@@ -1,0 +1,2276 @@
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
+import '../styles/classicTheme.css';
+
+interface MasterScreenProps {
+  onClose: () => void;
+  isEnglish: boolean;
+}
+
+/* ============================================================================
+   1. CATEGORY INFORMATION (Slides 12-13)
+   ============================================================================ */
+export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [tab, setTab] = useState<'info' | 'list'>('info');
+  const [code, setCode] = useState('61');
+  const [name, setName] = useState('OIL');
+  const [points, setPoints] = useState('0');
+  const [filterCode, setFilterCode] = useState('');
+  const [filterName, setFilterName] = useState('');
+  const [categories, setCategories] = useState([
+    { code: '1', name: 'APPALAM', points: 50 },
+    { code: '2', name: 'AXESPRAY BODYCENT', points: 0 },
+    { code: '3', name: 'BABY FOODS', points: 0 },
+    { code: '4', name: 'BABY POWDER & SOAPS', points: 0 },
+    { code: '5', name: 'BALMS', points: 0 },
+    { code: '6', name: 'BATHING SOAPS', points: 0 },
+    { code: '7', name: 'BISCUITS & SAVOURIES', points: 0 },
+    { code: '61', name: 'OIL', points: 0 },
+    { code: '12', name: 'SPICES & MASALA', points: 1 },
+    { code: '15', name: 'PULSES & DHAL', points: 1 },
+    { code: '24', name: 'SHAMPOOS', points: 2 }
+  ]);
+
+  const handleNew = useCallback(() => {
+    setCode('');
+    setName('');
+    setPoints('0');
+    setTab('info');
+  }, []);
+
+  const handleSave = useCallback(() => {
+    if (!code.trim() || !name.trim()) {
+      alert(isEnglish ? 'Please enter Category Code and Name.' : 'பிரிவு எண் மற்றும் பெயரை உள்ளிடவும்.');
+      return;
+    }
+    setCategories(prev => {
+      const idx = prev.findIndex(c => c.code === code.trim());
+      const item = { code: code.trim(), name: name.trim(), points: parseInt(points) || 0 };
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = item;
+        return next;
+      }
+      return [...prev, item];
+    });
+    alert(isEnglish ? 'Category saved!' : 'பிரிவு சேமிக்கப்பட்டது!');
+  }, [code, name, points, isEnglish]);
+
+  const handleDelete = useCallback(() => {
+    if (!code.trim()) return;
+    if (!window.confirm(isEnglish ? `Delete category ${code}?` : `பிரிவு ${code} ஐ நீக்கவா?`)) return;
+    setCategories(prev => prev.filter(c => c.code !== code.trim()));
+    handleNew();
+  }, [code, isEnglish, handleNew]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDelete(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNew, handleSave, handleDelete, onClose]);
+
+  const filteredCategories = categories.filter(c =>
+    (!filterCode.trim() || c.code.toLowerCase().includes(filterCode.trim().toLowerCase())) &&
+    (!filterName.trim() || c.name.toLowerCase().includes(filterName.trim().toLowerCase()))
+  );
+
+  return (
+    <div className="win-child-window" style={{ width: 640, height: 420, margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? 'CATEGORY INFORMATION' : 'பொருள் பிரிவு விவரம்'}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 10, background: '#ECE9D8', overflow: 'hidden' }}>
+        {/* Header + 4 Toolbar Buttons */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <div style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>
+            {isEnglish ? 'CATEGORY INFORMATION' : 'பொருள் பிரிவு விவரம்'}
+          </div>
+          <div className="action-buttons-box">
+            <div className="action-btn" title="New Record (CTRL+N)" onClick={handleNew}>
+              <span style={{ fontSize: 14 }}>📄</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'New' : 'சேர்ப்பு'}</span>
+            </div>
+            <div
+              className="action-btn"
+              title="Save Record (CTRL+S)"
+              onClick={handleSave}
+              style={{ opacity: tab === 'list' ? 0.55 : 1 }}
+            >
+              <span style={{ fontSize: 14 }}>💾</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div
+              className="action-btn"
+              title="Print"
+              onClick={() => window.print()}
+              style={{ opacity: tab === 'info' ? 0.55 : 1 }}
+            >
+              <span style={{ fontSize: 14 }}>🖨</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Print' : 'அச்சிடு'}</span>
+            </div>
+            <div className="action-btn" title="Close (ESC)" onClick={onClose}>
+              <span style={{ fontSize: 14, color: '#DC2626' }}>▲</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Close' : 'முற்றும்'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="win-tabs-container">
+          <div
+            className={`win-tab ${tab === 'info' ? 'active' : ''}`}
+            style={{ color: '#000080', fontWeight: tab === 'info' ? 'normal' : 'bold' }}
+            onClick={() => setTab('info')}
+          >
+            {isEnglish ? 'Category Information' : 'பிரிவு விவரம்'}
+          </div>
+          <div
+            className={`win-tab ${tab === 'list' ? 'active' : ''}`}
+            style={{ color: '#000080', fontWeight: tab === 'list' ? 'normal' : 'bold' }}
+            onClick={() => setTab('list')}
+          >
+            {isEnglish ? 'Category List' : 'பிரிவு பட்டியல்'}
+          </div>
+        </div>
+
+        <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 14, background: '#ECE9D8', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+          {tab === 'info' ? (
+            <div style={{ border: '1px solid #A0A0A0', padding: '24px 36px', background: '#ECE9D8', width: 430 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr', gap: 10, alignItems: 'center', fontSize: 11.5 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Category Code' : 'பிரிவு எண்'}</label>
+                <input type="text" className="win-input-classic" style={{ width: 95 }} value={code} onChange={e => setCode(e.target.value)} />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Category Name' : 'பிரிவு பெயர்'}</label>
+                <input type="text" className="win-input-classic" style={{ fontWeight: 'bold' }} value={name} onChange={e => setName(e.target.value)} />
+
+                <label style={{ fontWeight: 'bold', color: '#000', textAlign: 'right' }}>{isEnglish ? 'Reward Points' : 'புள்ளிகள்'}</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <input type="text" className="win-input-classic" style={{ width: 95 }} value={points} onChange={e => setPoints(e.target.value)} />
+                  <span style={{ fontWeight: 'bold' }}>Per 100Rs.</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
+              {/* Filter Row matching Slide 13 (Image 3) */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '0 4px', fontSize: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label style={{ fontWeight: 'bold', color: '#000080' }}>{isEnglish ? 'Code' : 'எண்'}</label>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: 110 }}
+                    value={filterCode}
+                    onChange={e => setFilterCode(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1 }}>
+                  <label style={{ fontWeight: 'bold', color: '#000080' }}>{isEnglish ? 'Name' : 'பெயர்'}</label>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: 220 }}
+                    value={filterName}
+                    onChange={e => setFilterName(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* Category DataGrid */}
+              <div style={{ flex: 1, background: '#FFFFFF', border: '1px inset #808080', overflowY: 'auto' }}>
+                <table className="vanigam-grid">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 70 }}>{isEnglish ? 'Code' : 'எண்'}</th>
+                      <th>{isEnglish ? 'Category Name' : 'பிரிவு பெயர்'}</th>
+                      <th style={{ width: 85, textAlign: 'right' }}>{isEnglish ? 'Points' : 'புள்ளிகள்'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredCategories.map(c => (
+                      <tr key={c.code} onClick={() => { setCode(c.code); setName(c.name); setPoints(String(c.points)); setTab('info'); }} style={{ cursor: 'pointer' }}>
+                        <td style={{ textAlign: 'right' }}><b>{c.code}</b></td>
+                        <td style={{ fontWeight: 'bold' }}>{c.name}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{c.points}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ marginTop: 6, fontSize: 11, fontWeight: 'bold', color: '#000' }}>
+          CTRL+N - New Record ; CTRL+S - Save Record ; CTRL+X - Delete Record; ESC - Exit
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   2. PRODUCT INFORMATION (Slides 14-17)
+   ============================================================================ */
+interface BarcodeBatch {
+  barcode: string;
+  prate: string;
+  mrp: string;
+  rate: string;
+}
+
+const TAMIL_VOWEL_SIGNS = ['', 'ா', 'ி', 'ீ', 'ு', 'ூ', 'ெ', 'ே', 'ை', 'ொ', 'ோ', 'ௌ', '்'];
+const makeUyirmei = (base: string) => TAMIL_VOWEL_SIGNS.map(sign => base + sign);
+
+const TAMIL_PALETTE_GROUPS: { label: string; chars: string[] }[] = [
+  { label: 'க', chars: makeUyirmei('க') },
+  { label: 'ச', chars: makeUyirmei('ச') },
+  { label: 'ட', chars: makeUyirmei('ட') },
+  { label: 'த', chars: makeUyirmei('த') },
+  { label: 'ப', chars: makeUyirmei('ப') },
+  { label: 'ற', chars: makeUyirmei('ற') },
+  { label: 'ங', chars: makeUyirmei('ங') },
+  { label: 'ஞ', chars: makeUyirmei('ஞ') },
+  { label: 'ண', chars: makeUyirmei('ண') },
+  { label: 'ந', chars: makeUyirmei('ந') },
+  { label: 'ம', chars: makeUyirmei('ம') },
+  { label: 'ன', chars: makeUyirmei('ன') },
+  { label: 'ய', chars: makeUyirmei('ய') },
+  { label: 'ர', chars: makeUyirmei('ர') },
+  { label: 'ல', chars: makeUyirmei('ல') },
+  { label: 'வ', chars: makeUyirmei('வ') },
+  { label: 'ழ', chars: makeUyirmei('ழ') },
+  { label: 'ள', chars: makeUyirmei('ள') },
+  { label: 'அ', chars: ['அ', 'ஆ', 'இ', 'ஈ', 'உ', 'ஊ', 'எ', 'ஏ', 'ஐ', 'ஒ', 'ஓ', 'ஔ', 'ஃ'] },
+  { label: 'ஸ', chars: makeUyirmei('ஸ') },
+  { label: '?', chars: ['ஜ', 'ஷ', 'ஹ', 'க்ஷ', 'ஸ்ரீ', 'ஶ', ' ', '-', '.', '/'] }
+];
+
+export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [tab, setTab] = useState<'details' | 'list'>('details');
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [showTamilPalette, setShowTamilPalette] = useState(false);
+  const [listFilterCode, setListFilterCode] = useState('');
+  const [listFilterName, setListFilterName] = useState('');
+  const barcodeInputRef = useRef<HTMLInputElement>(null);
+
+  const prod = SEED_PRODUCTS[selectedIdx] || SEED_PRODUCTS[0];
+  const [salesTax, setSalesTax] = useState('T1 - NON TAXABLE ITEMS');
+  const [purchaseTax, setPurchaseTax] = useState('T1 - NON TAXABLE ITEMS');
+  const [prodCode, setProdCode] = useState(prod.code);
+  const [prodName, setProdName] = useState(prod.name);
+  const [tamilName, setTamilName] = useState(prod.tamilName);
+  const [category, setCategory] = useState('SHAMPOOS');
+  const [unit, setUnit] = useState(prod.unit);
+  const [openingStock, setOpeningStock] = useState(String(prod.currentStock));
+  const [openingValue, setOpeningValue] = useState('0.00');
+  const [purchaseRate, setPurchaseRate] = useState((prod.wholesaleRate || prod.rate).toFixed(4));
+  const [mrp, setMrp] = useState(prod.mrp.toFixed(2));
+  const [retailMargin, setRetailMargin] = useState('14.79');
+  const [rate, setRate] = useState(prod.rate.toFixed(2));
+  const [wMargin, setWMargin] = useState('0');
+  const [wRate, setWRate] = useState((prod.wholesaleRate || 0).toFixed(2));
+  const [profitPct, setProfitPct] = useState('0');
+  const [discountPct, setDiscountPct] = useState('0.00');
+  const [reorderLevel, setReorderLevel] = useState('3.00');
+  const [location, setLocation] = useState('0');
+
+  const [isDec, setIsDec] = useState(prod.isDecimal);
+  const [isRateAlter, setIsRateAlter] = useState(false);
+  const [isWm, setIsWm] = useState(prod.isWeighingMachine);
+  const [freeText, setFreeText] = useState('');
+  const [supplier, setSupplier] = useState('CASH - F1');
+  const [hsnCode, setHsnCode] = useState('F1');
+
+  const [newBarcode, setNewBarcode] = useState('');
+  const [newPrate, setNewPrate] = useState('0.00');
+  const [newMrp, setNewMrp] = useState('0.00');
+  const [newRate, setNewRate] = useState('0.00');
+  const [barcodeRows, setBarcodeRows] = useState<BarcodeBatch[]>([
+    {
+      barcode: prod.barcode,
+      prate: (prod.wholesaleRate || prod.rate).toFixed(2),
+      mrp: prod.mrp.toFixed(2),
+      rate: prod.rate.toFixed(2)
+    }
+  ]);
+
+  const loadProduct = useCallback((idx: number) => {
+    const p = SEED_PRODUCTS[idx];
+    if (!p) return;
+    setSelectedIdx(idx);
+    setProdCode(p.code);
+    setProdName(p.name);
+    setTamilName(p.tamilName);
+    setUnit(p.unit);
+    setOpeningStock(String(p.currentStock));
+    setPurchaseRate((p.wholesaleRate || p.rate).toFixed(4));
+    setMrp(p.mrp.toFixed(2));
+    setRate(p.rate.toFixed(2));
+    setWRate((p.wholesaleRate || 0).toFixed(2));
+    setIsDec(p.isDecimal);
+    setIsWm(p.isWeighingMachine);
+    setBarcodeRows([
+      {
+        barcode: p.barcode,
+        prate: (p.wholesaleRate || p.rate).toFixed(2),
+        mrp: p.mrp.toFixed(2),
+        rate: p.rate.toFixed(2)
+      }
+    ]);
+  }, []);
+
+  const handleNewProduct = useCallback(() => {
+    setProdCode(String(10500 + SEED_PRODUCTS.length));
+    setProdName('');
+    setTamilName('');
+    setOpeningStock('0');
+    setOpeningValue('0.00');
+    setPurchaseRate('0.0000');
+    setMrp('0.00');
+    setRetailMargin('0');
+    setRate('0.00');
+    setWMargin('0');
+    setWRate('0.00');
+    setProfitPct('0');
+    setDiscountPct('0.00');
+    setReorderLevel('0.00');
+    setLocation('0');
+    setFreeText('');
+    setNewBarcode('');
+    setNewPrate('0.00');
+    setNewMrp('0.00');
+    setNewRate('0.00');
+    setBarcodeRows([]);
+    setTab('details');
+  }, []);
+
+  const handleSaveProduct = useCallback(() => {
+    if (!prodCode.trim() || !prodName.trim()) {
+      alert(isEnglish ? 'Please enter Product Code and Product Name.' : 'பொருள் குறியீடு மற்றும் பெயரை உள்ளிடவும்.');
+      return;
+    }
+    alert(isEnglish ? 'Product saved!' : 'பொருள் சேமிக்கப்பட்டது!');
+  }, [prodCode, prodName, isEnglish]);
+
+  const handleAddBarcodeRow = useCallback(() => {
+    const codeVal = newBarcode.trim();
+    if (!codeVal) return;
+    setBarcodeRows(prev => [
+      ...prev,
+      {
+        barcode: codeVal,
+        prate: (parseFloat(newPrate) || 0).toFixed(2),
+        mrp: (parseFloat(newMrp) || 0).toFixed(2),
+        rate: (parseFloat(newRate) || 0).toFixed(2)
+      }
+    ]);
+    setNewBarcode('');
+    setNewPrate('0.00');
+    setNewMrp('0.00');
+    setNewRate('0.00');
+  }, [newBarcode, newPrate, newMrp, newRate]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNewProduct(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProduct(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        if (window.confirm(isEnglish ? `Delete product ${prodCode}?` : `பொருள் ${prodCode} ஐ நீக்கவா?`)) {
+          handleNewProduct();
+        }
+      }
+      else if (e.key === 'F8') { e.preventDefault(); loadProduct(Math.max(0, selectedIdx - 1)); }
+      else if (e.key === 'F7') { e.preventDefault(); loadProduct(Math.min(SEED_PRODUCTS.length - 1, selectedIdx + 1)); }
+      else if (e.key === 'F2') {
+        e.preventDefault();
+        if (newBarcode.trim()) {
+          handleAddBarcodeRow();
+        } else {
+          barcodeInputRef.current?.focus();
+        }
+      }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNewProduct, handleSaveProduct, loadProduct, handleAddBarcodeRow, selectedIdx, prodCode, newBarcode, isEnglish, onClose]);
+
+  const filteredProducts = SEED_PRODUCTS.filter(p =>
+    (!listFilterCode.trim() || p.code.toLowerCase().includes(listFilterCode.trim().toLowerCase())) &&
+    (!listFilterName.trim() || p.name.toLowerCase().includes(listFilterName.trim().toLowerCase()))
+  );
+
+  return (
+    <div className="win-child-window" style={{ position: 'relative' }}>
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? 'PRODUCT INFORMATION' : 'பொருள் விவரம்'}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+
+      {/* Slide 15 Tamil Virtual Palette Overlay (21 dropdowns + Close button, Image 5) */}
+      {showTamilPalette && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 14,
+            top: 84,
+            zIndex: 500,
+            width: 162,
+            background: '#9E9E9E',
+            border: '2px outset #FFFFFF',
+            boxShadow: '2px 2px 6px rgba(0,0,0,0.45)',
+            padding: 4
+          }}
+        >
+          <div
+            style={{
+              textAlign: 'center',
+              fontWeight: 'bold',
+              fontSize: 11,
+              color: '#000000',
+              fontFamily: "'Noto Sans Tamil', sans-serif",
+              marginBottom: 4
+            }}
+          >
+            தமிழ் எழுத்துக்கள்
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 }}>
+            {TAMIL_PALETTE_GROUPS.map(group => (
+              <select
+                key={group.label}
+                className="win-input-classic"
+                value=""
+                onChange={e => {
+                  if (e.target.value) {
+                    setTamilName(prev => prev + e.target.value);
+                  }
+                }}
+                style={{
+                  fontFamily: "'Noto Sans Tamil', sans-serif",
+                  fontWeight: 'bold',
+                  fontSize: 11,
+                  height: 21,
+                  padding: '0 2px',
+                  background: '#ECE9D8'
+                }}
+              >
+                <option value="">{group.label}</option>
+                {group.chars.map(ch => (
+                  <option key={ch} value={ch}>
+                    {ch}
+                  </option>
+                ))}
+              </select>
+            ))}
+            <button
+              className="win-btn-classic"
+              style={{ height: 21, fontWeight: 'bold', fontSize: 11 }}
+              onClick={() => setShowTamilPalette(false)}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '6px 10px', background: '#ECE9D8', overflow: 'hidden' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 28 }}>
+            <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>
+              {isEnglish ? 'PRODUCT INFORMATION' : 'பொருள் தகவல்'}
+            </span>
+            <span style={{ fontSize: 11, fontWeight: 'bold', color: '#800000' }}>F2-BARCODE</span>
+          </div>
+
+          <div className="action-buttons-box">
+            <div className="action-btn" title="New Record (CTRL+N)" onClick={handleNewProduct}>
+              <span style={{ fontSize: 13 }}>📄</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'New' : 'சேர்ப்பு'}</span>
+            </div>
+            <div className="action-btn" title="Save Record (CTRL+S)" onClick={handleSaveProduct} style={{ opacity: tab === 'list' ? 0.55 : 1 }}>
+              <span style={{ fontSize: 13 }}>💾</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div className="action-btn" title="Print" onClick={() => window.print()}>
+              <span style={{ fontSize: 13 }}>🖨</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Print' : 'அச்சிடு'}</span>
+            </div>
+            <div className="action-btn" title="Close (ESC)" onClick={onClose}>
+              <span style={{ fontSize: 13, color: '#DC2626' }}>▲</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Close' : 'முற்றும்'}</span>
+            </div>
+            <div className="action-btn" title="Tamil Letters Palette" onClick={() => setShowTamilPalette(prev => !prev)}>
+              <span style={{ fontSize: 13 }}>🎨</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Letters' : 'எழுத்து'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="win-tabs-container">
+          <div
+            className={`win-tab ${tab === 'details' ? 'active' : ''}`}
+            style={{ color: '#000080', fontWeight: tab === 'details' ? 'normal' : 'bold' }}
+            onClick={() => setTab('details')}
+          >
+            {isEnglish ? 'Product Details' : 'பொருள் விவரம்'}
+          </div>
+          <div
+            className={`win-tab ${tab === 'list' ? 'active' : ''}`}
+            style={{ color: '#000080', fontWeight: tab === 'list' ? 'normal' : 'bold' }}
+            onClick={() => setTab('list')}
+          >
+            {isEnglish ? 'Product List' : 'பொருள் பட்டியல்'}
+          </div>
+        </div>
+
+        {tab === 'details' ? (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: '6px 12px', background: '#ECE9D8', overflowY: 'auto' }}>
+            {/* Nav arrows */}
+            <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 4 }}>
+              <div className="nav-btn-group">
+                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(0)}>|&lt;</button></div>
+                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(Math.max(0, selectedIdx - 1))}>&lt;&lt;</button><span className="nav-btn-subtext">F8</span></div>
+                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(Math.min(SEED_PRODUCTS.length - 1, selectedIdx + 1))}>&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
+                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(SEED_PRODUCTS.length - 1)}>&gt;|</button></div>
+              </div>
+            </div>
+
+            {/* Tax row */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginBottom: 6, fontSize: 11 }}>
+              <div>
+                <div style={{ color: '#800000', fontWeight: 'bold', textAlign: 'center', marginBottom: 1 }}>
+                  {isEnglish ? 'Sales Tax :' : 'விற்பனை வரி :'}
+                </div>
+                <select
+                  className="win-input-classic"
+                  style={{ width: '100%', fontWeight: 'bold' }}
+                  value={salesTax}
+                  onChange={e => setSalesTax(e.target.value)}
+                >
+                  <option>T1 - NON TAXABLE ITEMS</option>
+                  <option>T2 - 5% GST</option>
+                  <option>T3 - 12% GST</option>
+                  <option>T4 - 18% GST</option>
+                  <option>T5 - 28% GST</option>
+                  <option>T7 - GST @18%</option>
+                </select>
+              </div>
+              <div>
+                <div style={{ color: '#800000', fontWeight: 'bold', textAlign: 'center', marginBottom: 1 }}>
+                  {isEnglish ? 'Purchase Tax :' : 'கொள்முதல் வரி :'}
+                </div>
+                <select
+                  className="win-input-classic"
+                  style={{ width: '100%', fontWeight: 'bold' }}
+                  value={purchaseTax}
+                  onChange={e => setPurchaseTax(e.target.value)}
+                >
+                  <option>T1 - NON TAXABLE ITEMS</option>
+                  <option>T2 - 5% GST</option>
+                  <option>T3 - 12% GST</option>
+                  <option>T4 - 18% GST</option>
+                  <option>T5 - 28% GST</option>
+                  <option>T7 - GST @18%</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Main details 2-col (Image 4 layout) */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.15fr', gap: 10, fontSize: 11 }}>
+              {/* Left Column: 14 fields matching Image 4 */}
+              <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr', alignItems: 'center', gap: '2.5px 6px' }}>
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Product Code' : 'குறியீடு'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 140 }} value={prodCode} onChange={e => setProdCode(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Product Name' : 'பெயர்'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ fontWeight: 'bold' }} value={prodName} onChange={e => setProdName(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Product Category' : 'பிரிவு'}
+                </label>
+                <select className="win-input-classic" style={{ fontWeight: 'bold' }} value={category} onChange={e => setCategory(e.target.value)}>
+                  <option>SHAMPOOS</option>
+                  <option>HEALTH MIX</option>
+                  <option>APPALAM</option>
+                  <option>GROCERIES &amp; SPICES</option>
+                  <option>OIL</option>
+                </select>
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Product Unit' : 'அலகு'}
+                </label>
+                <select className="win-input-classic" style={{ width: 95, fontWeight: 'bold' }} value={unit} onChange={e => setUnit(e.target.value)}>
+                  <option value="Nos">Nos</option>
+                  <option value="Kg">Kg</option>
+                  <option value="Gms">Gms</option>
+                  <option value="Ltr">Ltr</option>
+                  <option value="Pcs">Pcs</option>
+                  <option value="Box">Box</option>
+                </select>
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Opening Stock' : 'ஆரம்ப இருப்பு'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={openingStock} onChange={e => setOpeningStock(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Opening Value' : 'ஆரம்ப மதிப்பு'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={openingValue} onChange={e => setOpeningValue(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Purchase Rate' : 'கொள்முதல் விலை'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={purchaseRate} onChange={e => setPurchaseRate(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>MRP</label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={mrp} onChange={e => setMrp(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Retail Rate' : 'விற்பனை விலை'}
+                </label>
+                <div style={{ display: 'flex', gap: 3 }}>
+                  <input type="text" className="win-input-classic" style={{ width: 46, fontWeight: 'bold' }} value={retailMargin} onChange={e => setRetailMargin(e.target.value)} />
+                  <input type="text" className="win-input-classic" style={{ width: 76, fontWeight: 'bold' }} value={rate} onChange={e => setRate(e.target.value)} />
+                </div>
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'W Rate' : 'மொத்த விலை'}
+                </label>
+                <div style={{ display: 'flex', gap: 3 }}>
+                  <input type="text" className="win-input-classic" style={{ width: 46, fontWeight: 'bold' }} value={wMargin} onChange={e => setWMargin(e.target.value)} />
+                  <input type="text" className="win-input-classic" style={{ width: 76, fontWeight: 'bold' }} value={wRate} onChange={e => setWRate(e.target.value)} />
+                </div>
+
+                <label style={{ color: '#800000', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Profit % :' : 'லாபம் % :'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={profitPct} onChange={e => setProfitPct(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Discount Percent' : 'தள்ளுபடி %'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={discountPct} onChange={e => setDiscountPct(e.target.value)} />
+
+                <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
+                  {isEnglish ? 'Reorder Level' : 'குறைந்த அளவு'}
+                </label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={reorderLevel} onChange={e => setReorderLevel(e.target.value)} />
+
+                <label style={{ color: '#CC0000', fontWeight: 'bold', textAlign: 'right' }}>LOCATION :</label>
+                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={location} onChange={e => setLocation(e.target.value)} />
+              </div>
+
+              {/* Right Column: பொருட்பெயர், flags, FREE, Supplier, HSN CODE, Barcode Entry + Subgrid */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ textAlign: 'center' }}>
+                  <div style={{ color: '#800000', fontWeight: 'bold', fontSize: 11.5, marginBottom: 1 }}>பொருட்பெயர்</div>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: '100%', fontFamily: "'Noto Sans Tamil', sans-serif", fontWeight: 'bold' }}
+                    value={tamilName}
+                    onChange={e => setTamilName(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 14, fontWeight: 'bold', marginTop: 4 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={isDec} onChange={e => setIsDec(e.target.checked)} /> DECIMAL
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={isRateAlter} onChange={e => setIsRateAlter(e.target.checked)} /> Rate Alter
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={isWm} onChange={e => setIsWm(e.target.checked)} /> WMACHINE
+                  </label>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '68px 1fr', alignItems: 'center', gap: '3px 6px', marginTop: 2 }}>
+                  <label style={{ color: '#800000', fontWeight: 'bold', textAlign: 'right' }}>FREE:</label>
+                  <input type="text" className="win-input-classic" value={freeText} onChange={e => setFreeText(e.target.value)} />
+
+                  <label style={{ color: '#CC0000', fontWeight: 'bold', textAlign: 'right' }}>
+                    {isEnglish ? 'Supplier :' : 'விநியோகஸ்தர் :'}
+                  </label>
+                  <select className="win-input-classic" style={{ fontWeight: 'bold' }} value={supplier} onChange={e => setSupplier(e.target.value)}>
+                    <option>CASH - F1</option>
+                    <option>BARAKAH - S1</option>
+                  </select>
+
+                  <label style={{ color: '#000000', fontWeight: 'bold', textAlign: 'right' }}>HSN CODE :</label>
+                  <input type="text" className="win-input-classic" style={{ fontWeight: 'bold' }} value={hsnCode} onChange={e => setHsnCode(e.target.value)} />
+                </div>
+
+                {/* Barcode entry strip matching Image 1 */}
+                <div style={{ border: '1px solid #C0C0C0', padding: '4px 6px', marginTop: 2, background: '#ECE9D8' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.7fr 1fr 1fr 1fr', gap: 4, fontSize: 10.5, fontWeight: 'bold', color: '#CC0000', marginBottom: 2 }}>
+                    <span>BARCODE :</span>
+                    <span>PRATE :</span>
+                    <span>MRP :</span>
+                    <span>RATE :</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.7fr 1fr 1fr 1fr', gap: 4 }}>
+                    <input
+                      ref={barcodeInputRef}
+                      type="text"
+                      className="win-input-classic"
+                      value={newBarcode}
+                      onChange={e => setNewBarcode(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleAddBarcodeRow(); }}
+                    />
+                    <input
+                      type="text"
+                      className="win-input-classic"
+                      style={{ fontWeight: 'bold' }}
+                      value={newPrate}
+                      onChange={e => setNewPrate(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleAddBarcodeRow(); }}
+                    />
+                    <input
+                      type="text"
+                      className="win-input-classic"
+                      style={{ fontWeight: 'bold' }}
+                      value={newMrp}
+                      onChange={e => setNewMrp(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleAddBarcodeRow(); }}
+                    />
+                    <input
+                      type="text"
+                      className="win-input-classic"
+                      style={{ fontWeight: 'bold' }}
+                      value={newRate}
+                      onChange={e => setNewRate(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') handleAddBarcodeRow(); }}
+                    />
+                  </div>
+                </div>
+
+                {/* Multi-Barcode Subgrid matching Image 1 */}
+                <div style={{ border: '1px inset #808080', background: '#808080', flex: 1, minHeight: 98, overflowY: 'auto' }}>
+                  <table className="vanigam-grid vanigam-grid-white">
+                    <thead>
+                      <tr>
+                        <th style={{ width: '42%' }}>BARCODE</th>
+                        <th>PRATE</th>
+                        <th>MRP</th>
+                        <th>RATE</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {barcodeRows.map((row, rIdx) => (
+                        <tr
+                          key={`${row.barcode}-${rIdx}`}
+                          title={isEnglish ? 'Double-click to remove row' : 'நீக்க இருமுறை கிளிக் செய்யவும்'}
+                          onDoubleClick={() => setBarcodeRows(prev => prev.filter((_, idx) => idx !== rIdx))}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <td><b>{row.barcode}</b></td>
+                          <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{row.prate}</td>
+                          <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{row.mrp}</td>
+                          <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{row.rate}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 10, background: '#ECE9D8', display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 11.5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080' }}>{isEnglish ? 'Product code' : 'பொருள் எண்'}</label>
+                <input type="text" className="win-input-classic" style={{ width: 120 }} value={listFilterCode} onChange={e => setListFilterCode(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080' }}>{isEnglish ? 'Product Name' : 'பொருள் பெயர்'}</label>
+                <input type="text" className="win-input-classic" style={{ width: 220 }} value={listFilterName} onChange={e => setListFilterName(e.target.value)} />
+              </div>
+            </div>
+            <div style={{ flex: 1, border: '1px inset #808080', background: '#808080', overflowY: 'scroll' }}>
+              <table className="vanigam-grid vanigam-grid-white" style={{ width: 'auto', minWidth: 530 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 72 }}>Code</th>
+                    <th style={{ width: 250 }}>Product Name</th>
+                    <th style={{ width: 95 }}>Sales Rate</th>
+                    <th style={{ width: 105 }}>Opening Stock</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredProducts.map(p => {
+                    const realIdx = SEED_PRODUCTS.findIndex(sp => sp.id === p.id);
+                    return (
+                      <tr key={p.id} onClick={() => { loadProduct(realIdx >= 0 ? realIdx : 0); setTab('details'); }} style={{ cursor: 'pointer' }}>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.code}</td>
+                        <td style={{ fontWeight: 'bold' }}>{p.name}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.rate.toFixed(2)}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.currentStock}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 'bold' }}>
+          CTRL+N - New Record ;CTRL+X-Delete Record; CTRL+S - Save Record ; ESC - Exit
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   3. CUSTOMER INFORMATION (Images 3 & 4 reference)
+   ============================================================================ */
+export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [tab, setTab] = useState<'info' | 'list'>('info');
+  const [filterCode, setFilterCode] = useState('');
+  const [filterName, setFilterName] = useState('');
+
+  interface CustRec {
+    code: string; name: string; tamilName: string;
+    address1: string; address2: string; address3: string; area: string;
+    tamilAddr1: string; tamilAddr2: string; tamilAddr3: string;
+    pincode: string; phone1: string; phone2: string; phone3: string;
+    faxNo: string; gstin: string; openingAmount: string;
+    customerType: 'Debit' | 'Credit';
+    maxCredit: string; creditDays: string; openingRewards: string;
+    balance: number;
+  }
+
+  const makeRec = (c: typeof SEED_CUSTOMERS[0]): CustRec => ({
+    code: c.code, name: c.name, tamilName: c.tamilName || '',
+    address1: '', address2: '', address3: '', area: 'Vadapalani',
+    tamilAddr1: '', tamilAddr2: '', tamilAddr3: '',
+    pincode: '', phone1: c.phone1, phone2: '', phone3: '',
+    faxNo: '', gstin: '', openingAmount: c.balance.toFixed(2),
+    customerType: 'Debit', maxCredit: '', creditDays: '', openingRewards: '0',
+    balance: c.balance
+  });
+
+  const [customerList, setCustomerList] = useState<CustRec[]>(SEED_CUSTOMERS.map(makeRec));
+  const [rec, setRec] = useState<CustRec>(makeRec(SEED_CUSTOMERS[1]));
+  const setF = (k: keyof CustRec, v: string) => setRec(p => ({ ...p, [k]: v }));
+
+  const handleNew = useCallback(() => {
+    setRec({ code:'', name:'', tamilName:'', address1:'', address2:'', address3:'', area:'Vadapalani',
+      tamilAddr1:'', tamilAddr2:'', tamilAddr3:'',
+      pincode:'', phone1:'', phone2:'', phone3:'', faxNo:'', gstin:'',
+      openingAmount:'0.00', customerType:'Debit', maxCredit:'', creditDays:'', openingRewards:'0', balance:0 });
+    setTab('info');
+  }, []);
+
+  const handleSave = useCallback(() => {
+    if (!rec.code.trim() || !rec.name.trim()) {
+      alert(isEnglish ? 'Enter Customer Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.'); return;
+    }
+    setCustomerList(prev => {
+      const idx = prev.findIndex(c => c.code === rec.code);
+      if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
+      return [...prev, { ...rec }];
+    });
+    alert(isEnglish ? 'Customer saved!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!');
+  }, [rec, isEnglish]);
+
+  const handleDelete = useCallback(() => {
+    if (!rec.code.trim()) return;
+    if (!window.confirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`)) return;
+    setCustomerList(prev => prev.filter(c => c.code !== rec.code));
+    handleNew();
+  }, [rec.code, isEnglish, handleNew]);
+
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDelete(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [handleNew, handleSave, handleDelete, onClose]);
+
+  const filtered = customerList.filter(c =>
+    (!filterCode.trim() || c.code.toLowerCase().includes(filterCode.toLowerCase())) &&
+    (!filterName.trim() || c.name.toLowerCase().includes(filterName.toLowerCase()))
+  );
+
+  const lbl = (txt: string, color = '#000080') => (
+    <label style={{ color, fontWeight: 'bold', textAlign: 'right' as const }}>{txt}</label>
+  );
+
+  return (
+    <div className="win-child-window" style={{ width: 760, height: 560, margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>CUSTOMER INFORMATION</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 10px', background: '#ECE9D8', overflow: 'hidden' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <div style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>CUSTOMER INFORMATION</div>
+          <div className="action-buttons-box">
+            <div className="action-btn" onClick={handleNew}><span style={{ fontSize: 13 }}>📄</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>New</span></div>
+            <div className="action-btn" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}><span style={{ fontSize: 13 }}>💾</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Save</span></div>
+            <div className="action-btn" onClick={() => window.print()}><span style={{ fontSize: 13 }}>🖨</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Print</span></div>
+            <div className="action-btn"><span style={{ fontSize: 13 }}>🔤</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Letters</span></div>
+            <div className="action-btn" onClick={onClose}><span style={{ fontSize: 13, color: '#B91C1C' }}>▲</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Close</span></div>
+          </div>
+        </div>
+        {/* Tabs */}
+        <div className="win-tabs-container">
+          <div className={`win-tab ${tab === 'info' ? 'active' : ''}`} onClick={() => setTab('info')}>Information</div>
+          <div className={`win-tab ${tab === 'list' ? 'active' : ''}`} onClick={() => setTab('list')}>List</div>
+        </div>
+
+        {tab === 'info' ? (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: '10px 14px', background: '#ECE9D8', overflowY: 'auto' }}>
+            {/* Blue dashed box matching Image 3 */}
+            <div style={{ border: '1.5px dashed #1D4ED8', borderRadius: 10, padding: '8px 12px', marginBottom: 10, display: 'grid', gridTemplateColumns: '100px 1.2fr 1fr', gap: '3px 6px', alignItems: 'center', fontSize: 11 }}>
+              {/* Row 1: Customer Code + Tamil Details header */}
+              {lbl('Customer Code')}
+              <input type="text" className="win-input-classic" style={{ width: 135 }} value={rec.code} onChange={e => setF('code', e.target.value)} />
+              <div style={{ textAlign: 'center', color: '#000080', fontWeight: 'bold' }}>Tamil Details</div>
+
+              {/* Row 2: Customer Name + Tamil Name */}
+              {lbl('Customer Name')}
+              <input type="text" className="win-input-classic" style={{ fontWeight: 'bold' }} value={rec.name} onChange={e => setF('name', e.target.value)} />
+              <input type="text" className="win-input-classic" style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }} value={rec.tamilName} onChange={e => setF('tamilName', e.target.value)} />
+
+              {/* Row 3: Address 1 + Tamil Addr 1 */}
+              {lbl('Address')}
+              <input type="text" className="win-input-classic" value={rec.address1} onChange={e => setF('address1', e.target.value)} />
+              <input type="text" className="win-input-classic" style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }} value={rec.tamilAddr1} onChange={e => setF('tamilAddr1', e.target.value)} />
+
+              {/* Row 4: Address 2 + Tamil Addr 2 */}
+              <span />
+              <input type="text" className="win-input-classic" value={rec.address2} onChange={e => setF('address2', e.target.value)} />
+              <input type="text" className="win-input-classic" style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }} value={rec.tamilAddr2} onChange={e => setF('tamilAddr2', e.target.value)} />
+
+              {/* Row 5: Address 3 + Tamil Addr 3 */}
+              <span />
+              <input type="text" className="win-input-classic" value={rec.address3} onChange={e => setF('address3', e.target.value)} />
+              <input type="text" className="win-input-classic" style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }} value={rec.tamilAddr3} onChange={e => setF('tamilAddr3', e.target.value)} />
+
+              {/* Row 6: Area : (red) + dropdown + F1-New F3-Delete F5-Refresh */}
+              {lbl('Area :', '#CC0000')}
+              <select className="win-input-classic" value={rec.area} onChange={e => setF('area', e.target.value)}>
+                <option>Vadapalani</option><option>Kodambakkam</option><option>T.Nagar</option><option>Mylapore</option>
+              </select>
+              <span style={{ fontSize: 10.5, color: '#CC0000', fontWeight: 'bold', whiteSpace: 'nowrap' }}>F1-New F3-Delete F5-Refresh</span>
+            </div>
+
+            {/* Fields below dashed box centered under column matching Image 3 */}
+            <div style={{ paddingLeft: 76, display: 'grid', gridTemplateColumns: '115px 1fr', gap: '3px 6px', alignItems: 'center', fontSize: 11 }}>
+              {lbl('Pincode')}
+              <input type="text" className="win-input-classic" style={{ width: 155 }} value={rec.pincode} onChange={e => setF('pincode', e.target.value)} />
+              {lbl('Phone No.')}
+              <div style={{ display: 'flex', gap: 2 }}>
+                <input type="text" className="win-input-classic" style={{ width: 105 }} value={rec.phone1} onChange={e => setF('phone1', e.target.value)} />
+                <input type="text" className="win-input-classic" style={{ width: 105 }} value={rec.phone2} onChange={e => setF('phone2', e.target.value)} />
+                <input type="text" className="win-input-classic" style={{ width: 105 }} value={rec.phone3} onChange={e => setF('phone3', e.target.value)} />
+              </div>
+              {lbl('Fax No.')}
+              <input type="text" className="win-input-classic" style={{ width: 195 }} value={rec.faxNo} onChange={e => setF('faxNo', e.target.value)} />
+              {lbl('GSTIN :')}
+              <input type="text" className="win-input-classic" style={{ width: 195 }} value={rec.gstin} onChange={e => setF('gstin', e.target.value)} />
+              {lbl('Opening Amount')}
+              <input type="text" className="win-input-classic" style={{ width: 115, fontWeight: 'bold' }} value={rec.openingAmount} onChange={e => setF('openingAmount', e.target.value)} />
+              {lbl('Customer Type')}
+              <div style={{ display: 'flex', gap: 10, fontSize: 11, color: '#000080', fontWeight: 'bold' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                  <input type="radio" name="ctype_bb" checked={rec.customerType === 'Debit'} onChange={() => setF('customerType', 'Debit')} /> Debit
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                  <input type="radio" name="ctype_bb" checked={rec.customerType === 'Credit'} onChange={() => setF('customerType', 'Credit')} /> Credit
+                </label>
+              </div>
+              {lbl('Maximum Credit :', '#CC0000')}
+              <input type="text" className="win-input-classic" style={{ width: 115 }} value={rec.maxCredit} onChange={e => setF('maxCredit', e.target.value)} />
+              {lbl('Credit Days :', '#CC0000')}
+              <input type="text" className="win-input-classic" style={{ width: 115 }} value={rec.creditDays} onChange={e => setF('creditDays', e.target.value)} />
+              {lbl('Opening Rewards :', '#CC0000')}
+              <input type="text" className="win-input-classic" style={{ width: 115 }} value={rec.openingRewards} onChange={e => setF('openingRewards', e.target.value)} />
+            </div>
+          </div>
+        ) : (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: '10px 14px', background: '#ECE9D8', display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 18, fontSize: 11.5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080' }}>Customer Code</label>
+                <input type="text" className="win-input-classic" style={{ width: 115 }} value={filterCode} onChange={e => setFilterCode(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080' }}>Customer Name</label>
+                <input type="text" className="win-input-classic" style={{ width: 210 }} value={filterName} onChange={e => setFilterName(e.target.value)} />
+              </div>
+            </div>
+            <div style={{ flex: 1, border: '1px inset #808080', background: '#808080', overflowY: 'auto' }}>
+              <table className="vanigam-grid vanigam-grid-white" style={{ width: 'auto', minWidth: 590 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 55 }}>Code</th>
+                    <th style={{ width: 185 }}>Name</th>
+                    <th style={{ width: 195 }}>Address</th>
+                    <th style={{ width: 80 }}>Credit</th>
+                    <th style={{ width: 75 }}>Debit</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map(c => (
+                    <tr key={c.code} onClick={() => { setRec({ ...c }); setTab('info'); }} style={{ cursor: 'pointer' }}>
+                      <td><b>{c.code}</b></td>
+                      <td style={{ fontWeight: 'bold' }}>{c.name}</td>
+                      <td style={{ fontWeight: 'bold' }}>{[c.address1, c.address2, c.address3].filter(Boolean).join(',')}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{c.balance < 0 ? Math.abs(c.balance).toFixed(2) : '0.00'}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{c.balance >= 0 && c.balance > 0 ? c.balance.toFixed(2) : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 'bold' }}>
+          CTRL+N - New Record ; CTRL+X- Delete Customer; CTRL+S - Save Record ; ESC - Exit
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   3b. SUPPLIER INFORMATION (Image 5 reference)
+   ============================================================================ */
+interface SupplierRecord {
+  code: string; name: string;
+  address1: string; address2: string; address3: string;
+  pincode: string; phoneNo: string; phoneNo2: string; cellNo: string;
+  faxNo: string; email: string; gstin: string; regNo2: string;
+  openingAmount: string; supplierType: 'Credit' | 'Debit'; dueDays: string;
+}
+
+export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [tab, setTab] = useState<'info' | 'list'>('info');
+  const [filterCode, setFilterCode] = useState('');
+  const [filterName, setFilterName] = useState('');
+
+  const blankRec = (): SupplierRecord => ({
+    code:'', name:'', address1:'', address2:'', address3:'',
+    pincode:'', phoneNo:'', phoneNo2:'', cellNo:'', faxNo:'', email:'',
+    gstin:'', regNo2:'', openingAmount:'', supplierType:'Credit', dueDays:''
+  });
+
+  const [supplierList, setSupplierList] = useState<SupplierRecord[]>([
+    { code:'S1', name:'VANIGAM', address1:'', address2:'', address3:'',
+      pincode:'', phoneNo:'', phoneNo2:'', cellNo:'', faxNo:'', email:'',
+      gstin:'', regNo2:'', openingAmount:'', supplierType:'Credit', dueDays:'' }
+  ]);
+  const [rec, setRec] = useState<SupplierRecord>({ ...supplierList[0] });
+  const setF = (k: keyof SupplierRecord, v: string) => setRec(p => ({ ...p, [k]: v }));
+
+  const handleNew = useCallback(() => { setRec(blankRec()); setTab('info'); }, []);
+
+  const handleSave = useCallback(() => {
+    if (!rec.code.trim() || !rec.name.trim()) {
+      alert(isEnglish ? 'Enter Supplier Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.'); return;
+    }
+    setSupplierList(prev => {
+      const idx = prev.findIndex(s => s.code === rec.code);
+      if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
+      return [...prev, { ...rec }];
+    });
+    alert(isEnglish ? 'Supplier saved!' : 'விநியோகஸ்தர் சேமிக்கப்பட்டது!');
+  }, [rec, isEnglish]);
+
+  const handleDelete = useCallback(() => {
+    if (!rec.code.trim()) return;
+    if (!window.confirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`)) return;
+    setSupplierList(prev => prev.filter(s => s.code !== rec.code));
+    handleNew();
+  }, [rec.code, isEnglish, handleNew]);
+
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDelete(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [handleNew, handleSave, handleDelete, onClose]);
+
+  const filtered = supplierList.filter(s =>
+    (!filterCode.trim() || s.code.toLowerCase().includes(filterCode.toLowerCase())) &&
+    (!filterName.trim() || s.name.toLowerCase().includes(filterName.toLowerCase()))
+  );
+
+  const lbl = (txt: string, color = '#000080') => (
+    <label style={{ color, fontWeight: 'bold', textAlign: 'right' as const }}>{txt}</label>
+  );
+
+  return (
+    <div className="win-child-window" style={{ width: 680, height: 520, margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>SUPPLIER INFORMATION</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 10px', background: '#ECE9D8', overflow: 'hidden' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <div style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>SUPPLIER INFORMATION</div>
+          <div className="action-buttons-box">
+            <div className="action-btn" onClick={handleNew}><span style={{ fontSize: 13 }}>📄</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>New</span></div>
+            <div className="action-btn" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}><span style={{ fontSize: 13 }}>💾</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Save</span></div>
+            <div className="action-btn" onClick={() => window.print()}><span style={{ fontSize: 13 }}>🖨</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Print</span></div>
+            <div className="action-btn" onClick={onClose}><span style={{ fontSize: 13, color: '#B91C1C' }}>▲</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Close</span></div>
+          </div>
+        </div>
+        {/* Tabs */}
+        <div className="win-tabs-container">
+          <div className={`win-tab ${tab === 'info' ? 'active' : ''}`} onClick={() => setTab('info')}>Supplier Information</div>
+          <div className={`win-tab ${tab === 'list' ? 'active' : ''}`} onClick={() => setTab('list')}>Supplier List</div>
+        </div>
+
+        {tab === 'info' ? (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: '10px 16px', background: '#ECE9D8', overflowY: 'auto' }}>
+            <div style={{ border: '1px solid #A0A0A0', padding: '12px 24px', background: '#ECE9D8' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr', gap: '3px 8px', alignItems: 'center', fontSize: 11 }}>
+                {lbl('Supplier Code')}
+                <input type="text" className="win-input-classic" style={{ width: 130 }} value={rec.code} onChange={e => setF('code', e.target.value)} />
+                {lbl('Supplier Name')}
+                <input type="text" className="win-input-classic" style={{ width: 270, fontWeight: 'bold' }} value={rec.name} onChange={e => setF('name', e.target.value)} />
+                {lbl('Address')}
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.address1} onChange={e => setF('address1', e.target.value)} />
+                <span />
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.address2} onChange={e => setF('address2', e.target.value)} />
+                <span />
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.address3} onChange={e => setF('address3', e.target.value)} />
+                {lbl('Pincode')}
+                <input type="text" className="win-input-classic" style={{ width: 130 }} value={rec.pincode} onChange={e => setF('pincode', e.target.value)} />
+                {lbl('Phone No.')}
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <input type="text" className="win-input-classic" style={{ width: 133 }} value={rec.phoneNo} onChange={e => setF('phoneNo', e.target.value)} />
+                  <input type="text" className="win-input-classic" style={{ width: 133 }} value={rec.phoneNo2} onChange={e => setF('phoneNo2', e.target.value)} />
+                </div>
+                {lbl('Cell No.')}
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.cellNo} onChange={e => setF('cellNo', e.target.value)} />
+                {lbl('Fax No.')}
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.faxNo} onChange={e => setF('faxNo', e.target.value)} />
+                {lbl('E-Mail')}
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.email} onChange={e => setF('email', e.target.value)} />
+                {lbl('GSTIN:')}
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.gstin} onChange={e => setF('gstin', e.target.value)} />
+                {lbl('Reg.No2')}
+                <input type="text" className="win-input-classic" style={{ width: 270 }} value={rec.regNo2} onChange={e => setF('regNo2', e.target.value)} />
+                {lbl('Opening Amount')}
+                <input type="text" className="win-input-classic" style={{ width: 125 }} value={rec.openingAmount} onChange={e => setF('openingAmount', e.target.value)} />
+                {lbl('Supplier Type')}
+                <div style={{ display: 'flex', gap: 12, fontSize: 11, color: '#000080', fontWeight: 'bold' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="radio" name="stype_bb" checked={rec.supplierType === 'Credit'} onChange={() => setF('supplierType', 'Credit')} /> Credit
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="radio" name="stype_bb" checked={rec.supplierType === 'Debit'} onChange={() => setF('supplierType', 'Debit')} /> Debit
+                  </label>
+                </div>
+                {lbl('Due Days')}
+                <input type="text" className="win-input-classic" style={{ width: 125 }} value={rec.dueDays} onChange={e => setF('dueDays', e.target.value)} />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 8, background: '#ECE9D8', display: 'flex', flexDirection: 'column', gap: 6, overflow: 'hidden' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 11.5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080' }}>Supplier Code</label>
+                <input type="text" className="win-input-classic" style={{ width: 110 }} value={filterCode} onChange={e => setFilterCode(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080' }}>Supplier Name</label>
+                <input type="text" className="win-input-classic" style={{ width: 200 }} value={filterName} onChange={e => setFilterName(e.target.value)} />
+              </div>
+            </div>
+            <div style={{ flex: 1, border: '1px inset #808080', background: '#808080', overflowY: 'auto' }}>
+              <table className="vanigam-grid vanigam-grid-white" style={{ width: 'auto', minWidth: 560 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 55 }}>Code</th>
+                    <th style={{ width: 185 }}>Name</th>
+                    <th style={{ width: 195 }}>Address</th>
+                    <th style={{ width: 100 }}>Opening Amt</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map(s => (
+                    <tr key={s.code} onClick={() => { setRec({ ...s }); setTab('info'); }} style={{ cursor: 'pointer' }}>
+                      <td><b>{s.code}</b></td>
+                      <td style={{ fontWeight: 'bold' }}>{s.name}</td>
+                      <td>{[s.address1, s.address2, s.address3].filter(Boolean).join(',')}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{parseFloat(s.openingAmount || '0').toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 'bold' }}>
+          CTRL+N - New Record ; CTRL+X -  Delete Supplier; CTRL+S - Save Record ; ESC - Exit
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   4. DENOMINATIONS (Slide 7 / image10.jpeg)
+   Matches reference: small floating dialog, COUNT field yellow, denomination
+   rows (2000,500,100,50,20,5,Coins), Save / Exit / Paid In/Outs buttons
+   ============================================================================ */
+interface DenomScreenProps extends MasterScreenProps {
+  onOpenPaidInOut?: () => void;
+}
+export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEnglish, onOpenPaidInOut }) => {
+  const DENOMS = [2000, 500, 100, 50, 20, 10, 5] as const;
+  const [counts, setCounts] = useState<Record<number, number>>({
+    2000: 1,
+    500: 2,
+    100: 20,
+    50: 110,
+    20: 0,
+    10: 50,
+    5: 0
+  });
+  const [coins, setCoins] = useState<string>('0.00');
+  const [countVal, setCountVal] = useState<string>('2');
+
+  const total =
+    DENOMS.reduce((sum, d) => sum + d * (counts[d] || 0), 0) +
+    (parseFloat(coins) || 0);
+
+  const handleSave = useCallback(() => {
+    alert(isEnglish ? 'Denomination Saved!' : 'பண மதிப்பு சேமிக்கப்பட்டது!');
+  }, [isEnglish]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  const denomRow = (denom: number, value: number, onChange: (v: number) => void) => (
+    <div
+      key={denom}
+      style={{
+        display: 'grid',
+        gridTemplateColumns: '64px 54px 14px 104px',
+        alignItems: 'center',
+        gap: 4,
+        marginBottom: 4
+      }}
+    >
+      <span style={{ textAlign: 'right', fontWeight: 'bold', color: '#CC0000', fontSize: 12 }}>
+        {denom} &nbsp;x
+      </span>
+      <input
+        type="number"
+        className="win-input-classic"
+        style={{ textAlign: 'left', fontWeight: 'bold', fontSize: 12, width: '100%' }}
+        min={0}
+        value={value}
+        onChange={e => onChange(Math.max(0, parseInt(e.target.value) || 0))}
+      />
+      <span style={{ textAlign: 'center', fontWeight: 'bold', color: '#CC0000', fontSize: 12 }}>=</span>
+      <input
+        type="text"
+        className="win-input-classic"
+        style={{ textAlign: 'left', fontWeight: 'bold', fontSize: 12, width: '100%' }}
+        readOnly
+        value={(denom * value).toFixed(2)}
+      />
+    </div>
+  );
+
+  return (
+    <div
+      className="win-child-window"
+      style={{
+        width: 396,
+        height: 'auto',
+        margin: 'auto',
+        display: 'flex',
+        flexDirection: 'column'
+      }}
+    >
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? 'Denominations' : 'பண மதிப்பு கணக்கு'}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+
+      <div style={{ display: 'flex', flex: 1, padding: '12px 12px 14px 16px', background: '#FFFFFF', gap: 10 }}>
+        {/* Left: COUNT + 7 denomination rows + Coins + Total */}
+        <div style={{ flex: 1 }}>
+          {/* COUNT row */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, paddingLeft: 66 }}>
+            <b style={{ color: '#000000', fontSize: 12 }}>COUNT :</b>
+            <input
+              type="text"
+              className="win-input-barcode-yellow"
+              style={{ width: 104, fontSize: 12, fontWeight: 'bold', backgroundColor: '#FFFFC0' }}
+              value={countVal}
+              onChange={e => setCountVal(e.target.value)}
+            />
+          </div>
+
+          {/* 2000, 500, 100, 50, 20, 10, 5 */}
+          {DENOMS.map(d =>
+            denomRow(d, counts[d] || 0, v => setCounts(p => ({ ...p, [d]: v })))
+          )}
+
+          {/* Coins row */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '64px 54px 14px 104px',
+              alignItems: 'center',
+              gap: 4,
+              marginTop: 6,
+              marginBottom: 8
+            }}
+          >
+            <span style={{ gridColumn: '1 / 4', textAlign: 'right', fontSize: 12, fontWeight: 'bold', color: '#CC0000', paddingRight: 4 }}>
+              Coins -
+            </span>
+            <input
+              type="text"
+              className="win-input-classic"
+              style={{ textAlign: 'left', fontWeight: 'bold', fontSize: 12, width: '100%' }}
+              value={coins}
+              onChange={e => setCoins(e.target.value)}
+            />
+          </div>
+
+          {/* Total row */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '64px 54px 14px 104px',
+              alignItems: 'center',
+              gap: 4,
+              marginTop: 4
+            }}
+          >
+            <span
+              style={{
+                gridColumn: '1 / 4',
+                textAlign: 'right',
+                fontWeight: 'bold',
+                fontSize: 12.5,
+                color: '#CC0000',
+                paddingRight: 4
+              }}
+            >
+              Total :
+            </span>
+            <input
+              type="text"
+              className="win-input-classic"
+              style={{
+                textAlign: 'left',
+                fontWeight: 'bold',
+                fontSize: 12,
+                color: '#000000',
+                width: '100%'
+              }}
+              readOnly
+              value={total.toFixed(2)}
+            />
+          </div>
+        </div>
+
+        {/* Right: Save / Exit / Paid In/Outs buttons */}
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+            paddingTop: 34,
+            width: 82
+          }}
+        >
+          <button
+            className="win-btn-classic"
+            style={{ height: 32, fontWeight: 'bold', width: '100%', background: '#FAD4D4', fontSize: 12 }}
+            onClick={handleSave}
+          >
+            Save
+          </button>
+          <button
+            className="win-btn-classic"
+            style={{ height: 32, fontWeight: 'bold', width: '100%', background: '#FAD4D4', fontSize: 12 }}
+            onClick={onClose}
+          >
+            Exit
+          </button>
+          <button
+            className="win-btn-classic"
+            style={{ height: 42, fontWeight: 'bold', width: '100%', background: '#FAD4D4', fontSize: 11.5, whiteSpace: 'normal', lineHeight: 1.25 }}
+            onClick={() => {
+              if (onOpenPaidInOut) {
+                onOpenPaidInOut();
+              }
+            }}
+          >
+            Paid<br />In/Outs
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   4b. PAID IN / PAID OUT (Slide 8 / image11.jpeg)
+   ============================================================================ */
+interface PaidInOutRecord {
+  code: string;
+  date: string;
+  partyName: string;
+  amount: string;
+  type: 'PAID OUT' | 'PAID IN';
+  info: string;
+}
+
+const today = () => {
+  const d = new Date();
+  return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+};
+
+export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [tab, setTab] = useState<'info' | 'list'>('info');
+  const [records, setRecords] = useState<PaidInOutRecord[]>([
+    { code: 'S1', date: '22/08/2018', partyName: 'Vanigam', amount: '1000.00', type: 'PAID OUT', info: '' }
+  ]);
+  const [current, setCurrent] = useState<PaidInOutRecord>({ ...records[0] });
+
+  const handleNew = useCallback(() => {
+    const nextCode = `S${records.length + 1}`;
+    const rec: PaidInOutRecord = {
+      code: nextCode,
+      date: today(),
+      partyName: '',
+      amount: '0.00',
+      type: 'PAID OUT',
+      info: ''
+    };
+    setCurrent(rec);
+    setTab('info');
+  }, [records.length]);
+
+  const handleSave = useCallback(() => {
+    if (!current.partyName.trim()) {
+      alert(isEnglish ? 'Please enter Party Name.' : 'தரப்பு பெயரை உள்ளிடவும்.');
+      return;
+    }
+    setRecords(prev => {
+      const idx = prev.findIndex(r => r.code === current.code);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...current };
+        return next;
+      }
+      return [...prev, { ...current }];
+    });
+    alert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!');
+  }, [current, isEnglish]);
+
+  const handleDelete = useCallback(() => {
+    if (!current.code) return;
+    if (!window.confirm(isEnglish ? `Delete record ${current.code}?` : `${current.code} நீக்கவா?`)) return;
+    setRecords(prev => {
+      const next = prev.filter(r => r.code !== current.code);
+      return next;
+    });
+    handleNew();
+  }, [current, isEnglish, handleNew]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDelete(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNew, handleSave, handleDelete, onClose]);
+
+  return (
+    <div className="win-child-window" style={{ width: 560, height: 360, margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? 'PAID IN - PAID OUT' : 'வரவு - செலவு'}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 12px', background: '#ECE9D8' }}>
+        {/* Header: Title + New/Save/Delete buttons */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>
+            {isEnglish ? 'PAID IN - PAID OUT' : 'வரவு - செலவு'}
+          </span>
+          <div className="action-buttons-box">
+            <div className="action-btn" title="New (Ctrl+N)" onClick={handleNew}>
+              <span style={{ fontSize: 13 }}>📄</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>
+                {isEnglish ? 'New' : 'சேர்ப்பு'}
+              </span>
+            </div>
+            <div className="action-btn" title="Save (Ctrl+S)" onClick={handleSave}>
+              <span style={{ fontSize: 13 }}>💾</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>
+                {isEnglish ? 'Save' : 'பதிவு'}
+              </span>
+            </div>
+            <div className="action-btn" title="Delete (Ctrl+X)" onClick={handleDelete}>
+              <span style={{ fontSize: 13, color: '#DC2626' }}>▲</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>
+                {isEnglish ? 'Delete' : 'நீக்கு'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Classic Tabs: Information | List */}
+        <div className="win-tabs-container">
+          <div
+            className={`win-tab ${tab === 'info' ? 'active' : ''}`}
+            style={{ color: '#800000', flex: 1, textAlign: 'center' }}
+            onClick={() => setTab('info')}
+          >
+            {isEnglish ? 'Information' : 'விவரம்'}
+          </div>
+          <div
+            className={`win-tab ${tab === 'list' ? 'active' : ''}`}
+            style={{ color: '#800000', flex: 1, textAlign: 'center' }}
+            onClick={() => setTab('list')}
+          >
+            {isEnglish ? 'List' : 'பட்டியல்'}
+          </div>
+        </div>
+
+        {/* Tab content */}
+        <div
+          style={{
+            flex: 1,
+            border: '1px solid #808080',
+            borderTop: 'none',
+            padding: '12px 18px',
+            background: '#ECE9D8',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden'
+          }}
+        >
+          {tab === 'info' ? (
+            <div style={{ width: '100%', border: '1px solid #A0A0A0', padding: '14px 20px', background: '#ECE9D8' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '95px 1fr',
+                  gap: '6px 8px',
+                  alignItems: 'center',
+                  fontSize: 12
+                }}
+              >
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Code :</label>
+                <input
+                  className="win-input-classic"
+                  style={{ width: 110 }}
+                  value={current.code}
+                  onChange={e => setCurrent(p => ({ ...p, code: e.target.value }))}
+                />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Date :</label>
+                <input
+                  className="win-input-classic"
+                  style={{ width: 110 }}
+                  value={current.date}
+                  onChange={e => setCurrent(p => ({ ...p, date: e.target.value }))}
+                />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Party Name :</label>
+                <input
+                  className="win-input-classic"
+                  style={{ fontWeight: 'bold' }}
+                  value={current.partyName}
+                  onChange={e => setCurrent(p => ({ ...p, partyName: e.target.value }))}
+                />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Amount :</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <input
+                    className="win-input-classic"
+                    style={{ width: 110, textAlign: 'left', fontWeight: 'bold' }}
+                    value={current.amount}
+                    onChange={e => setCurrent(p => ({ ...p, amount: e.target.value }))}
+                  />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: 11.5, fontWeight: 'bold' }}>
+                    <input
+                      type="radio"
+                      name="paidtype"
+                      checked={current.type === 'PAID OUT'}
+                      onChange={() => setCurrent(p => ({ ...p, type: 'PAID OUT' }))}
+                    />
+                    PAID OUT
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', fontSize: 11.5, fontWeight: 'bold' }}>
+                    <input
+                      type="radio"
+                      name="paidtype"
+                      checked={current.type === 'PAID IN'}
+                      onChange={() => setCurrent(p => ({ ...p, type: 'PAID IN' }))}
+                    />
+                    PAID IN
+                  </label>
+                </div>
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right', alignSelf: 'start', paddingTop: 3 }}>Info:</label>
+                <textarea
+                  className="win-input-classic"
+                  rows={2}
+                  style={{ height: 42, resize: 'none' }}
+                  value={current.info}
+                  onChange={e => setCurrent(p => ({ ...p, info: e.target.value }))}
+                />
+              </div>
+            </div>
+          ) : (
+            <div style={{ width: '100%', height: '100%', background: '#FFFFFF', border: '1px inset #808080', overflowY: 'auto' }}>
+              <table className="vanigam-grid">
+                <thead>
+                  <tr>
+                    <th style={{ width: 55 }}>Code</th>
+                    <th style={{ width: 90 }}>Date</th>
+                    <th>Party Name</th>
+                    <th style={{ width: 80, textAlign: 'right' }}>Amount</th>
+                    <th style={{ width: 72 }}>Type</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {records.map(r => (
+                    <tr
+                      key={r.code}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => { setCurrent({ ...r }); setTab('info'); }}
+                    >
+                      <td><b>{r.code}</b></td>
+                      <td>{r.date}</td>
+                      <td>{r.partyName}</td>
+                      <td style={{ textAlign: 'right' }}>{r.amount}</td>
+                      <td>{r.type}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom shortcut legend */}
+        <div style={{ marginTop: 5, fontSize: 11, fontWeight: 'bold', color: '#6B21A8' }}>
+          Ctrl + N - New Record &nbsp;&nbsp; Ctrl + S - Save Record &nbsp;&nbsp; Ctrl + X - Delete Record
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   5. DAY-END CASH REPORT RECEIPT (Slide 9)
+   ============================================================================ */
+export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  return (
+    <div className="win-child-window" style={{ width: 380, height: '90%', margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? 'DAY END CASH REPORT' : 'நாள் இறுதி பண அறிக்கை'}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+      <div style={{ flex: 1, overflowY: 'auto', background: '#FFF', margin: 8, padding: 12, border: '1px solid #808080', fontFamily: "'Courier New', monospace", fontSize: 11.5, lineHeight: 1.3 }}>
+        <div style={{ fontWeight: 'bold', fontSize: 14 }}>DAYEND REPORT &nbsp; 2</div>
+        <div style={{ fontWeight: 'bold' }}>ADMIN &nbsp;&nbsp; {new Date().toLocaleDateString('en-GB')}</div>
+        <div style={{ textAlign: 'center', marginTop: 4 }}>Credit Bills</div>
+        <div>--------------------------------------</div>
+        <div>Bill No Customer Name &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Amount</div>
+        <div>--------------------------------------</div>
+        <div>SI13 &nbsp;&nbsp;&nbsp; Barakah &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 150.00</div>
+        <div>--------------------------------------</div>
+        <div>Total Credit Sales - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 150.00</div>
+        <div>--------------------------------------</div>
+        <div style={{ textAlign: 'center', marginTop: 6 }}>Credit Card Bills</div>
+        <div>--------------------------------------</div>
+        <div>SI14 &nbsp;&nbsp;&nbsp; CASH &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 23.00</div>
+        <div>--------------------------------------</div>
+        <div>Total Card Sales &nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 23.00</div>
+        <div style={{ marginTop: 8, fontWeight: 'bold' }}>DAY END CASH REPORT</div>
+        <div>--------------------------------------</div>
+        <div>S A L E S &nbsp;&nbsp; S U M M A R Y</div>
+        <div>--------------------------------------</div>
+        <div>Cash Sales &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 5.00</div>
+        <div>Credit Sales &nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 150.00</div>
+        <div>Card Sales &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 23.00</div>
+        <div>--------------------------------------</div>
+        <div><b>Total Sales &nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 178.00</b></div>
+        <div style={{ marginTop: 8, fontWeight: 'bold' }}>CASH ON HAND</div>
+        <div>Rs.2000 &nbsp;&nbsp;&nbsp; 1 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 2000.00</div>
+        <div>Rs. 500 &nbsp;&nbsp;&nbsp; 2 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 1000.00</div>
+        <div>Rs. 100 &nbsp;&nbsp; 20 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 2000.00</div>
+        <div>Rs. &nbsp;50 &nbsp; 110 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 5500.00</div>
+        <div>Rs. &nbsp;10 &nbsp;&nbsp; 50 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 500.00</div>
+        <div>--------------------------------------</div>
+        <div><b>C A S H &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 11000.00</b></div>
+        <div style={{ marginTop: 8, fontWeight: 'bold' }}>D A Y &nbsp; E N D &nbsp; S U M M A R Y</div>
+        <div>**************************************</div>
+        <div>Cash Sales(+) &nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 5.00</div>
+        <div>Cash Returns(-) &nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 25.00</div>
+        <div>Total Amount &nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; -20.00</div>
+        <div>Cash on Hand &nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp; 11000.00</div>
+        <div><b>Excess Amount &nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp; 11020.00</b></div>
+        <div>**************************************</div>
+      </div>
+      <div style={{ padding: 6, background: '#ECE9D8', display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+        <button className="win-btn-classic" style={{ width: 80, fontWeight: 'bold' }} onClick={() => window.print()}>
+          {isEnglish ? 'Print' : 'அச்சிடு'}
+        </button>
+        <button className="win-btn-classic" style={{ width: 70 }} onClick={onClose}>
+          {isEnglish ? 'Close' : 'மூடு'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   6. LEDGER INFORMATION (Image 3 reference)
+   ============================================================================ */
+interface LedgerRecord {
+  code: string;
+  name: string;
+  groupName: string;
+  openingValue: string;
+  type: 'Debit' | 'Credit' | '';
+}
+
+export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [tab, setTab] = useState<'info' | 'list'>('info');
+  const [filterCode, setFilterCode] = useState('');
+  const [filterName, setFilterName] = useState('');
+  const [ledgers, setLedgers] = useState<LedgerRecord[]>([
+    { code: 'L1', name: '', groupName: '', openingValue: '0.00', type: '' }
+  ]);
+  const [code, setCode] = useState('L1');
+  const [name, setName] = useState('');
+  const [groupName, setGroupName] = useState('');
+  const [openingValue, setOpeningValue] = useState('0.00');
+  const [ledgerType, setLedgerType] = useState<'Debit' | 'Credit' | ''>('');
+
+  const handleNew = useCallback(() => {
+    setCode(`L${ledgers.length + 1}`);
+    setName('');
+    setGroupName('');
+    setOpeningValue('0.00');
+    setLedgerType('');
+    setTab('info');
+  }, [ledgers.length]);
+
+  const handleSave = useCallback(() => {
+    if (!code.trim() || !name.trim()) {
+      alert(isEnglish ? 'Enter Ledger Code and Ledger Name.' : 'லெட்ஜர் எண் மற்றும் பெயரை உள்ளிடவும்.');
+      return;
+    }
+    const item: LedgerRecord = {
+      code: code.trim(),
+      name: name.trim(),
+      groupName: groupName.trim(),
+      openingValue: (parseFloat(openingValue) || 0).toFixed(2),
+      type: ledgerType
+    };
+    setLedgers(prev => {
+      const idx = prev.findIndex(l => l.code === item.code);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = item;
+        return next;
+      }
+      return [...prev, item];
+    });
+    alert(isEnglish ? 'Ledger saved!' : 'லெட்ஜர் சேமிக்கப்பட்டது!');
+  }, [code, name, groupName, openingValue, ledgerType, isEnglish]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNew, handleSave, onClose]);
+
+  const filtered = ledgers.filter(l =>
+    (!filterCode.trim() || l.code.toLowerCase().includes(filterCode.trim().toLowerCase())) &&
+    (!filterName.trim() || l.name.toLowerCase().includes(filterName.trim().toLowerCase()))
+  );
+
+  return (
+    <div className="win-child-window" style={{ width: 640, height: 390, margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? 'LEDGER INFORMATION' : 'லெட்ஜர் விவரம்'}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '10px 14px', background: '#ECE9D8', overflow: 'hidden' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <div style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>
+            {isEnglish ? 'LEDGER INFORMATION' : 'லெட்ஜர் விவரம்'}
+          </div>
+          <div className="action-buttons-box">
+            <div className="action-btn" title="New Record (CTRL+N)" onClick={handleNew}>
+              <span style={{ fontSize: 14 }}>📄</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'New' : 'சேர்ப்பு'}</span>
+            </div>
+            <div className="action-btn" title="Save Record (CTRL+S)" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}>
+              <span style={{ fontSize: 14 }}>💾</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div className="action-btn" title="Print" onClick={() => window.print()} style={{ opacity: tab === 'info' ? 0.55 : 1 }}>
+              <span style={{ fontSize: 14 }}>🖨</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Print' : 'அச்சிடு'}</span>
+            </div>
+            <div className="action-btn" title="Close (ESC)" onClick={onClose}>
+              <span style={{ fontSize: 14, color: '#DC2626' }}>▲</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Close' : 'முற்றும்'}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <div className="win-tabs-container">
+          <div
+            className={`win-tab ${tab === 'info' ? 'active' : ''}`}
+            style={{ color: '#000080', fontWeight: tab === 'info' ? 'normal' : 'bold' }}
+            onClick={() => setTab('info')}
+          >
+            {isEnglish ? 'Ledger Information' : 'லெட்ஜர் விவரம்'}
+          </div>
+          <div
+            className={`win-tab ${tab === 'list' ? 'active' : ''}`}
+            style={{ color: '#000080', fontWeight: tab === 'list' ? 'normal' : 'bold' }}
+            onClick={() => setTab('list')}
+          >
+            {isEnglish ? 'Ledger List' : 'லெட்ஜர் பட்டியல்'}
+          </div>
+        </div>
+
+        {/* Tab content */}
+        <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 14, background: '#ECE9D8', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+          {tab === 'info' ? (
+            <div style={{ border: '1px solid #A0A0A0', padding: '24px 36px', background: '#ECE9D8', width: 470 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '105px 1fr', gap: '6px 10px', alignItems: 'center', fontSize: 11.5 }}>
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Ledger Code</label>
+                <input type="text" className="win-input-classic" style={{ width: 120 }} value={code} onChange={e => setCode(e.target.value)} />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Ledger Name</label>
+                <input type="text" className="win-input-classic" style={{ width: 265, fontWeight: 'bold' }} value={name} onChange={e => setName(e.target.value)} />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Group Name</label>
+                <input type="text" className="win-input-classic" style={{ width: 265 }} value={groupName} onChange={e => setGroupName(e.target.value)} />
+
+                <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Opening Value</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <input type="text" className="win-input-classic" style={{ width: 85, fontWeight: 'bold' }} value={openingValue} onChange={e => setOpeningValue(e.target.value)} />
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer', color: '#000080', fontWeight: 'bold', fontSize: 11.5 }}>
+                    <input type="radio" name="ltype" checked={ledgerType === 'Debit'} onChange={() => setLedgerType('Debit')} /> Debit
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer', color: '#000080', fontWeight: 'bold', fontSize: 11.5 }}>
+                    <input type="radio" name="ltype" checked={ledgerType === 'Credit'} onChange={() => setLedgerType('Credit')} /> Credit
+                  </label>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', gap: 8, overflow: 'hidden' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 16, fontSize: 11.5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label style={{ fontWeight: 'bold', color: '#000080' }}>Code</label>
+                  <input type="text" className="win-input-classic" style={{ width: 110 }} value={filterCode} onChange={e => setFilterCode(e.target.value)} />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label style={{ fontWeight: 'bold', color: '#000080' }}>Name</label>
+                  <input type="text" className="win-input-classic" style={{ width: 210 }} value={filterName} onChange={e => setFilterName(e.target.value)} />
+                </div>
+              </div>
+              <div style={{ flex: 1, border: '1px inset #808080', background: '#808080', overflowY: 'auto' }}>
+                <table className="vanigam-grid vanigam-grid-white">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 65 }}>Code</th>
+                      <th>Ledger Name</th>
+                      <th>Group Name</th>
+                      <th style={{ width: 95, textAlign: 'right' }}>Opening Value</th>
+                      <th style={{ width: 70 }}>Type</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filtered.map(l => (
+                      <tr
+                        key={l.code}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setCode(l.code);
+                          setName(l.name);
+                          setGroupName(l.groupName);
+                          setOpeningValue(l.openingValue);
+                          setLedgerType(l.type);
+                          setTab('info');
+                        }}
+                      >
+                        <td><b>{l.code}</b></td>
+                        <td style={{ fontWeight: 'bold' }}>{l.name}</td>
+                        <td>{l.groupName}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{l.openingValue}</td>
+                        <td>{l.type}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div style={{ marginTop: 6, fontSize: 11, fontWeight: 'bold', color: '#000' }}>
+          CTRL+N - New Record ; CTRL+S - Save Record ; ESC - Exit
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   7. BAR CODE GENERATOR (Image 4 reference)
+   ============================================================================ */
+interface BarcodeLabelItem {
+  code: string;
+  name: string;
+  rate: string;
+  qty: string;
+  mrp: string;
+}
+
+export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const [printer, setPrinter] = useState('');
+  const [code, setCode] = useState('2611');
+  const [barcodeVal, setBarcodeVal] = useState('');
+  const [name, setName] = useState('SUGAR 2KG');
+  const [mrp, setMrp] = useState('96.00');
+  const [rate, setRate] = useState('90.00');
+  const [labels, setLabels] = useState('4');
+  const [expChecked, setExpChecked] = useState(false);
+  const [expDate, setExpDate] = useState('05/05/2018');
+  const [pkdChecked, setPkdChecked] = useState(false);
+
+  const [queue, setQueue] = useState<BarcodeLabelItem[]>([
+    { code: '1551', name: 'BADAM 200G', rate: '148.00', qty: '4', mrp: '180.00' }
+  ]);
+
+  const lookupProductByCode = (val: string) => {
+    setCode(val);
+    const match = SEED_PRODUCTS.find(p => p.code.toLowerCase() === val.trim().toLowerCase());
+    if (match) {
+      setBarcodeVal(match.barcode);
+      setName(match.name);
+      setMrp(match.mrp.toFixed(2));
+      setRate(match.rate.toFixed(2));
+    }
+  };
+
+  const handleAdd = useCallback(() => {
+    if (!code.trim() || !name.trim()) {
+      alert(isEnglish ? 'Enter Product Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.');
+      return;
+    }
+    setQueue(prev => [
+      ...prev,
+      {
+        code: code.trim(),
+        name: name.trim(),
+        rate: (parseFloat(rate) || 0).toFixed(2),
+        qty: String(parseInt(labels) || 1),
+        mrp: (parseFloat(mrp) || 0).toFixed(2)
+      }
+    ]);
+  }, [code, name, rate, labels, mrp, isEnglish]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="win-child-window" style={{ width: 690, height: 'auto', margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>Bar Code Generator</span>
+        <div style={{ display: 'flex', alignItems: 'center' }}>
+          <button className="win-control-btn" onClick={onClose}>_</button>
+          <button className="win-control-btn">□</button>
+          <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+        </div>
+      </div>
+
+      <div style={{ padding: '10px 14px 12px 14px', background: '#ECE9D8', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* PRINTER row */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <label style={{ color: '#CC0000', fontWeight: 'bold', fontSize: 11.5, minWidth: 62, textAlign: 'right' }}>PRINTER :</label>
+          <select
+            className="win-input-classic"
+            style={{ flex: 1, fontWeight: 'bold' }}
+            value={printer}
+            onChange={e => setPrinter(e.target.value)}
+          >
+            <option value=""></option>
+            <option value="TSC TTP-244 Pro">TSC TTP-244 Pro</option>
+            <option value="Argox OS-214 Plus">Argox OS-214 Plus</option>
+            <option value="Zebra GC420t">Zebra GC420t</option>
+            <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
+          </select>
+        </div>
+
+        {/* Main 2-column body: Left Inputs + Right Grid */}
+        <div style={{ display: 'grid', gridTemplateColumns: '232px 1fr', gap: 10, alignItems: 'start' }}>
+          {/* Left Inputs Column */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '54px 1fr', gap: '5px 4px', alignItems: 'center', fontSize: 11.5 }}>
+              <label style={{ fontWeight: 'bold', color: '#000000', textAlign: 'right' }}>Code :</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="text"
+                  className="win-input-classic"
+                  style={{ width: 68, fontWeight: 'bold' }}
+                  value={code}
+                  onChange={e => lookupProductByCode(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleAdd(); }}
+                />
+                <input
+                  type="text"
+                  className="win-input-classic"
+                  style={{ flex: 1, backgroundColor: '#FFFF99', fontWeight: 'bold' }}
+                  value={barcodeVal}
+                  onChange={e => setBarcodeVal(e.target.value)}
+                />
+              </div>
+
+              <label style={{ fontWeight: 'bold', color: '#000000', textAlign: 'right' }}>Name :</label>
+              <input
+                type="text"
+                className="win-input-classic"
+                style={{ fontWeight: 'bold' }}
+                value={name}
+                onChange={e => setName(e.target.value)}
+              />
+
+              <label style={{ fontWeight: 'bold', color: '#000000', textAlign: 'right' }}>MRP :</label>
+              <input
+                type="text"
+                className="win-input-classic"
+                style={{ width: 92, fontWeight: 'bold' }}
+                value={mrp}
+                onChange={e => setMrp(e.target.value)}
+              />
+
+              <label style={{ fontWeight: 'bold', color: '#000000', textAlign: 'right' }}>Rate :</label>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingRight: 40 }}>
+                <input
+                  type="text"
+                  className="win-input-classic"
+                  style={{ width: 92, fontWeight: 'bold' }}
+                  value={rate}
+                  onChange={e => setRate(e.target.value)}
+                />
+                <span style={{ color: '#CC0000', fontWeight: 'bold', fontSize: 11.5 }}>0</span>
+              </div>
+
+              <label style={{ fontWeight: 'bold', color: '#000000', textAlign: 'right' }}>Labels :</label>
+              <input
+                type="text"
+                className="win-input-classic"
+                style={{ width: 92, fontWeight: 'bold' }}
+                value={labels}
+                onChange={e => setLabels(e.target.value)}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 4 }}>
+              <button
+                className="win-btn-classic"
+                style={{ width: 78, height: 22, fontWeight: 'bold' }}
+                onClick={handleAdd}
+              >
+                Add
+              </button>
+            </div>
+          </div>
+
+          {/* Right Column: Queue Grid + Bottom Controls */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ border: '1px inset #808080', background: '#808080', height: 142, overflowY: 'auto' }}>
+              <table className="vanigam-grid vanigam-grid-white">
+                <thead>
+                  <tr>
+                    <th style={{ width: 70 }}>Code</th>
+                    <th>Name</th>
+                    <th style={{ width: 64 }}>Rate</th>
+                    <th style={{ width: 34 }}>Qty</th>
+                    <th style={{ width: 60 }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {queue.map((item, idx) => (
+                    <tr
+                      key={`${item.code}-${idx}`}
+                      title={isEnglish ? 'Double-click to remove row' : 'நீக்க இருமுறை கிளிக் செய்யவும்'}
+                      onDoubleClick={() => setQueue(prev => prev.filter((_, i) => i !== idx))}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{item.code}</td>
+                      <td style={{ fontWeight: 'bold' }}>{item.name}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{item.rate}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{item.qty}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{item.mrp}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Bottom Controls: Exp checkbox + date, Pkd checkbox, Print, Close */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, fontSize: 11.5 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 3, fontWeight: 'bold', cursor: 'pointer' }}>
+                <input type="checkbox" checked={expChecked} onChange={e => setExpChecked(e.target.checked)} />
+                Exp
+              </label>
+              <input
+                type="text"
+                className="win-input-classic"
+                style={{ width: 88, fontWeight: 'bold' }}
+                value={expDate}
+                onChange={e => setExpDate(e.target.value)}
+              />
+              <label style={{ display: 'flex', alignItems: 'center', gap: 3, fontWeight: 'bold', cursor: 'pointer' }}>
+                <input type="checkbox" checked={pkdChecked} onChange={e => setPkdChecked(e.target.checked)} />
+                Pkd
+              </label>
+              <button
+                className="win-btn-classic"
+                style={{ width: 64, height: 22, fontWeight: 'bold', marginLeft: 4 }}
+                onClick={() => window.print()}
+              >
+                Print
+              </button>
+              <button
+                className="win-btn-classic"
+                style={{ width: 64, height: 22, fontWeight: 'bold' }}
+                onClick={onClose}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+   8. ADDITIONAL MASTERS & FILE SCREENS
+   ============================================================================ */
+export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId: string }> = ({ onClose, isEnglish, moduleId }) => {
+  const meta: Record<string, { en: string; ta: string; codeLabel: string; nameLabel: string; defCode: string; defName: string }> = {
+    user_master: { en: 'USER INFORMATION', ta: 'பயனர் விவரம்', codeLabel: 'User Name', nameLabel: 'User Level', defCode: 'ADMIN', defName: 'Administrator' },
+    config: { en: 'USER CONFIGURATION', ta: 'பயனர் அமைப்பு', codeLabel: 'Profile', nameLabel: 'Access', defCode: 'ADMIN', defName: 'Full Masters / Billing / Reports' },
+    paid_in_out: { en: 'PAID IN / PAID OUT', ta: 'வரவு / செலவு', codeLabel: 'Voucher Code', nameLabel: 'Party / Reason', defCode: 'S1', defName: 'Petty Cash' },
+    supplier_master: { en: 'SUPPLIER INFORMATION', ta: 'விநியோகஸ்தர் தகவல்', codeLabel: 'Supplier Code', nameLabel: 'Supplier Name', defCode: 'S1', defName: 'BARAKAH TRADERS' },
+    group_master: { en: 'GROUP INFORMATION', ta: 'குழு விவரம்', codeLabel: 'Group Code', nameLabel: 'Group Name', defCode: 'G1', defName: 'SUNDRY DEBTORS' },
+    tax_master: { en: 'TAX INFORMATION', ta: 'வரி விவரம்', codeLabel: 'Tax Code', nameLabel: 'GST Slab', defCode: 'T1', defName: 'GST 5% (CGST 2.5% + SGST 2.5%)' },
+    barcode_gen: { en: 'BARCODE GENERATOR', ta: 'பார்கோடு உருவாக்கி', codeLabel: 'Product Code', nameLabel: 'Label Text', defCode: '2611', defName: 'SUGAR 2KG - ₹90.00' }
+  };
+  const info = meta[moduleId] || meta.tax_master;
+  const [f1, setF1] = useState(info.defCode);
+  const [f2, setF2] = useState(info.defName);
+
+  return (
+    <div className="win-child-window" style={{ width: 580, height: 340, margin: 'auto' }}>
+      <div className="win-child-titlebar">
+        <span>{isEnglish ? info.en : info.ta}</span>
+        <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+      </div>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12, background: '#ECE9D8' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+          <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>{isEnglish ? info.en : info.ta}</span>
+          <div className="action-buttons-box">
+            <div className="action-btn" onClick={() => { setF1(''); setF2(''); }}>
+              <span style={{ fontSize: 13 }}>📄</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'New' : 'சேர்ப்பு'}</span>
+            </div>
+            <div className="action-btn" onClick={() => alert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!')}>
+              <span style={{ fontSize: 13 }}>💾</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div className="action-btn" onClick={() => window.print()}>
+              <span style={{ fontSize: 13 }}>🖨</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Print' : 'அச்சிடு'}</span>
+            </div>
+            <div className="action-btn" onClick={onClose}>
+              <span style={{ fontSize: 13, color: '#B91C1C' }}>🛑</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Close' : 'முற்றும்'}</span>
+            </div>
+          </div>
+        </div>
+        <div style={{ flex: 1, border: '1px solid #808080', padding: 18, display: 'grid', gridTemplateColumns: '120px 1fr', gap: 10, alignItems: 'center', alignContent: 'center', fontSize: 12 }}>
+          <b style={{ color: '#000080', textAlign: 'right' }}>{info.codeLabel}:</b>
+          <input className="win-input-classic" value={f1} onChange={e => setF1(e.target.value)} />
+          <b style={{ color: '#000080', textAlign: 'right' }}>{info.nameLabel}:</b>
+          <input className="win-input-classic" value={f2} onChange={e => setF2(e.target.value)} />
+        </div>
+      </div>
+    </div>
+  );
+};

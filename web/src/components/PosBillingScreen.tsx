@@ -1,0 +1,2701 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Product, CartItem, Customer, PaymentDetails, Invoice, Estimation } from '../types';
+import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
+import { PaymentModal } from './PaymentModal';
+import { ThermalReceiptModal } from './ThermalReceiptModal';
+import { GridNumericInput } from './GridCellInput';
+import {
+  recordPosInvoiceToAdminStore,
+  getSharedProductsForPos,
+  getSharedCustomersForPos
+} from '../lib/shopStore';
+import '../styles/classicTheme.css';
+
+const parseDMY = (dmy: string): number | null => {
+  const parts = dmy.trim().split('/');
+  if (parts.length !== 3) return null;
+  const [d, m, y] = parts.map(Number);
+  if (!d || !m || !y) return null;
+  const fullYear = y < 100 ? 2000 + y : y;
+  return new Date(fullYear, m - 1, d).getTime();
+};
+
+interface PosBillingScreenProps {
+  onOpenSettings: () => void;
+  isEnglishMode: boolean;
+  onToggleLanguage?: (isEnglish: boolean) => void;
+  onMinimize?: () => void;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
+  onCloseWindow?: () => void;
+}
+
+export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
+  onOpenSettings,
+  isEnglishMode,
+  onToggleLanguage,
+  onMinimize,
+  isMaximized = true,
+  onToggleMaximize,
+  onCloseWindow
+}) => {
+  // Data (two-way synced with Admin HQ store)
+  const [products, setProducts] = useState<Product[]>(() => getSharedProductsForPos());
+  const [customers, setCustomers] = useState<Customer[]>(() => getSharedCustomersForPos());
+  const [activeCustomer, setActiveCustomer] = useState<Customer>(() => getSharedCustomersForPos()[0] || SEED_CUSTOMERS[0]); // Default F1 Cash
+
+  // Checkboxes matching reference (Slide 30 / 1000x1000.webp)
+  const [isGstEnabled, setIsGstEnabled] = useState(true);
+  const [disableWeighingMachine, setDisableWeighingMachine] = useState(false);
+  const [isEstimateMode, setIsEstimateMode] = useState(false);
+  const [showBarcodeCol, setShowBarcodeCol] = useState(true);
+  const isEnglishOnly = isEnglishMode;
+  const [showName, setShowName] = useState(true);
+
+  // Active Tab
+  const [activeTab, setActiveTab] = useState<'info' | 'list'>('info');
+
+  // Invoice & Customer Fields
+  const [invoiceNo, setInvoiceNo] = useState('SI18');
+  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toLocaleDateString('en-GB'));
+  const [currentTime, setCurrentTime] = useState(() => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  const [rateType, setRateType] = useState('1 RRate');
+  const [customerCodeInput, setCustomerCodeInput] = useState('F1');
+  const [customerNameInput, setCustomerNameInput] = useState('Cash');
+  const [customerPointsInput, setCustomerPointsInput] = useState(() => ((getSharedCustomersForPos()[0] || SEED_CUSTOMERS[0]).points ?? 0).toFixed(2));
+  const [customerPrevPurchaseInput, setCustomerPrevPurchaseInput] = useState(() => (getSharedCustomersForPos()[0] || SEED_CUSTOMERS[0]).previousPurchase || '04/01/23');
+  const [customerBalanceInput, setCustomerBalanceInput] = useState(() => (getSharedCustomersForPos()[0] || SEED_CUSTOMERS[0]).balance.toFixed(2));
+  const [infoNote, setInfoNote] = useState('');
+
+  // Keyboard dropdown states for Invoice No & Customer Name
+  const [isInvoicePickerOpen, setIsInvoicePickerOpen] = useState(false);
+  const [invoicePickerIdx, setInvoicePickerIdx] = useState(0);
+  const [isCustomerDropOpen, setIsCustomerDropOpen] = useState(false);
+  const [customerDropIdx, setCustomerDropIdx] = useState(0);
+
+  // Cart
+  const [cartItems, setCartItems] = useState<CartItem[]>([]);
+  const [selectedRowIndex, setSelectedRowIndex] = useState<number>(-1);
+  const [selectedColIndex, setSelectedColIndex] = useState<number>(0);
+
+  // Product Entry Form state
+  const [entryBarcode, setEntryBarcode] = useState('');
+  const [entryCode, setEntryCode] = useState('');
+  const [entryName, setEntryName] = useState('');
+  const [entryMrp, setEntryMrp] = useState('0.00');
+  const [entryRate, setEntryRate] = useState('0.00');
+  const [entryPRate, setEntryPRate] = useState('');
+  const [entryQty, setEntryQty] = useState('1');
+  const [entryValue, setEntryValue] = useState('0.00');
+  const [entryGst, setEntryGst] = useState('0');
+  const [entryCess, setEntryCess] = useState('0');
+  const [entryAcess, setEntryAcess] = useState('0.00');
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  // Image 1: Multi-MRP Rate Slab Selector Popup (MRP | RATE | PRATE)
+  const [isRateSlabOpen, setIsRateSlabOpen] = useState(false);
+  const [rateSlabs, setRateSlabs] = useState<{ mrp: number; rate: number; prate: number }[]>([]);
+  const [slabRowIdx, setSlabRowIdx] = useState(0);
+  const [slabColIdx, setSlabColIdx] = useState(1);
+
+  // Image 2: Inline F6 Search Customer state
+  const [custSearchBy, setCustSearchBy] = useState<'name' | 'phone1' | 'phone2' | 'cell'>('phone1');
+  const [custSearchTerm, setCustSearchTerm] = useState('');
+  const [custSearchRowIdx, setCustSearchRowIdx] = useState(0);
+  const [custSearchColIdx, setCustSearchColIdx] = useState(5);
+
+  // Autocomplete
+  const [isAutoCompleteOpen, setIsAutoCompleteOpen] = useState(false);
+  const [autoCompleteIndex, setAutoCompleteIndex] = useState(0);
+
+  // Modals & Popups (Matching Slide 33, 34, 35, 36, 41 & Images 2-5)
+  const [isPrintConfirmOpen, setIsPrintConfirmOpen] = useState(false);
+  const [isSaveConfirmOpen, setIsSaveConfirmOpen] = useState(false);
+  const [savePaidAmt, setSavePaidAmt] = useState('0.00');
+  const [pendingSavePayment, setPendingSavePayment] = useState<PaymentDetails | null>(null);
+  const [isHoldConfirmOpen, setIsHoldConfirmOpen] = useState(false);
+  const [isHoldListOpen, setIsHoldListOpen] = useState(false);
+  const [holdListIndex, setHoldListIndex] = useState(0);
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const [isCustomerSearchOpen, setIsCustomerSearchOpen] = useState(false);
+
+  // Parked Bills Queue (Slide 35 F12 banner) & Sales List History (Slide 39)
+  const [heldBills, setHeldBills] = useState<{ id: string; ticket: string; customer: string; count: number; total: number; items: CartItem[] }[]>([]);
+  const [savedEstimates, setSavedEstimates] = useState<Estimation[]>([]);
+  const [invoicesHistory, setInvoicesHistory] = useState<Invoice[]>([
+    {
+      id: 'inv-seed-17',
+      invoiceNo: 'SI17',
+      date: '14/08/2018',
+      time: '10:30:00 AM',
+      customer: SEED_CUSTOMERS[0],
+      rateType: '1 RRate',
+      items: [
+        {
+          serialNo: 1,
+          product: SEED_PRODUCTS[0],
+          quantity: 1,
+          rate: SEED_PRODUCTS[0].rate,
+          lineValue: SEED_PRODUCTS[0].rate,
+          mrp: SEED_PRODUCTS[0].mrp,
+          taxPercent: 5,
+          taxAmount: 8.57,
+          cessAmount: 0,
+          additionalCess: 0
+        },
+        {
+          serialNo: 2,
+          product: SEED_PRODUCTS[5],
+          quantity: 1,
+          rate: SEED_PRODUCTS[5].rate,
+          lineValue: SEED_PRODUCTS[5].rate,
+          mrp: SEED_PRODUCTS[5].mrp,
+          taxPercent: 5,
+          taxAmount: 4.29,
+          cessAmount: 0,
+          additionalCess: 0
+        }
+      ],
+      itemsCount: 2,
+      grossAmount: 270.00,
+      pointsRedeemed: 0,
+      taxAmount: 12.86,
+      cessAmount: 0,
+      additionalCess: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      roundOff: 0,
+      netAmount: 270.00,
+      payment: { mode: 'CARD', amount: 270.00, paidAmount: 270.00, changeAmount: 0 },
+      isEstimate: false,
+      createdAt: '2018-08-14T10:30:00Z'
+    },
+    {
+      id: 'inv-seed-16',
+      invoiceNo: 'SI16',
+      date: '14/08/2018',
+      time: '09:15:00 AM',
+      customer: SEED_CUSTOMERS[1],
+      rateType: '1 RRate',
+      items: [
+        {
+          serialNo: 1,
+          product: SEED_PRODUCTS[1],
+          quantity: 2,
+          rate: SEED_PRODUCTS[1].rate,
+          lineValue: SEED_PRODUCTS[1].rate * 2,
+          mrp: SEED_PRODUCTS[1].mrp,
+          taxPercent: 5,
+          taxAmount: 26.67,
+          cessAmount: 0,
+          additionalCess: 0
+        }
+      ],
+      itemsCount: 1,
+      grossAmount: 560.00,
+      pointsRedeemed: 0,
+      taxAmount: 26.67,
+      cessAmount: 0,
+      additionalCess: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      roundOff: 0,
+      netAmount: 560.00,
+      payment: { mode: 'CASH', amount: 560.00, paidAmount: 600.00, changeAmount: 40.00 },
+      isEstimate: false,
+      createdAt: '2018-08-14T09:15:00Z'
+    }
+  ]);
+  const [historyIdx, setHistoryIdx] = useState<number | null>(null);
+  const [nextInvoiceSeq, setNextInvoiceSeq] = useState<number>(18);
+  const [listFilterInv, setListFilterInv] = useState('');
+  const [listFilterAmt, setListFilterAmt] = useState('');
+  const [listFilterCust, setListFilterCust] = useState('');
+  const [isDateFilterOpen, setIsDateFilterOpen] = useState(false);
+  const [dateFilterFrom, setDateFilterFrom] = useState('10/08/2018');
+  const [dateFilterTo, setDateFilterTo] = useState('14/08/2018');
+  const [appliedFromDate, setAppliedFromDate] = useState('');
+  const [appliedToDate, setAppliedToDate] = useState('');
+  const [listSelectedRow, setListSelectedRow] = useState(0);
+  const [listSelectedCol, setListSelectedCol] = useState(0);
+  const [latestInvoice, setLatestInvoice] = useState<Invoice | null>(null);
+  const [changeReturnedAmt, setChangeReturnedAmt] = useState('0.00');
+  const [billDiscPct, setBillDiscPct] = useState('0.00');
+  const [billDiscAmt, setBillDiscAmt] = useState('0.00');
+  const [deliveryCharge, setDeliveryCharge] = useState('0.00');
+  const [miscAmt, setMiscAmt] = useState('0.00');
+  const [otherAmt, setOtherAmt] = useState('0.00');
+  const [summaryPaidAmt, setSummaryPaidAmt] = useState('0.00');
+  const [pointsUsed, setPointsUsed] = useState('0.00');
+
+  // Input & grid refs
+  const barcodeRef = useRef<HTMLInputElement>(null);
+  const qtyRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const cartGridRef = useRef<HTMLDivElement>(null);
+  const listGridRef = useRef<HTMLDivElement>(null);
+
+  // Clock timer
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCurrentTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Initial focus on yellow barcode box
+  useEffect(() => {
+    barcodeRef.current?.focus();
+  }, []);
+
+  // Calculate Rate based on selected product and rate type
+  const getProductRate = (prod: Product): number => {
+    if (rateType.includes('3') && prod.wholesaleRate) return prod.wholesaleRate;
+    if (rateType.includes('2') && prod.branchRate) return prod.branchRate;
+    return prod.rate;
+  };
+
+  // Filtered products for autocomplete popup
+  const filteredProducts = products.filter(p => {
+    const query = (entryName || entryBarcode).trim().toLowerCase();
+    if (!query) return false;
+    return (
+      p.code.toLowerCase().includes(query) ||
+      p.barcode.includes(query) ||
+      p.name.toLowerCase().includes(query) ||
+      p.tamilName.includes(query)
+    );
+  });
+
+  const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
+    if (prod.code === '4991' || prod.barcode === '8901571001873') {
+      return [
+        { mrp: 105.00, rate: 102.00, prate: 82.00 },
+        { mrp: 110.00, rate: 108.00, prate: 88.00 }
+      ];
+    }
+    const baseRate = getProductRate(prod);
+    if (prod.wholesaleRate && prod.wholesaleRate !== prod.rate) {
+      return [
+        { mrp: prod.mrp, rate: prod.wholesaleRate, prate: Number((prod.wholesaleRate * 0.85).toFixed(2)) },
+        { mrp: prod.mrp, rate: prod.rate, prate: Number((prod.rate * 0.85).toFixed(2)) }
+      ];
+    }
+    return [{ mrp: prod.mrp, rate: baseRate, prate: Number((baseRate * 0.85).toFixed(2)) }];
+  };
+
+  const applyRateSlab = (slab: { mrp: number; rate: number; prate: number }) => {
+    setEntryMrp(slab.mrp.toFixed(2));
+    setEntryRate(slab.rate.toFixed(2));
+    setEntryPRate(slab.prate.toFixed(2));
+    const q = parseFloat(entryQty) || 1;
+    setEntryValue((q * slab.rate).toFixed(2));
+    setIsRateSlabOpen(false);
+    qtyRef.current?.focus();
+  };
+
+  // Select a product from autocomplete
+  const handleSelectProduct = (prod: Product) => {
+    setSelectedProduct(prod);
+    setEntryCode(prod.code);
+    setEntryBarcode(prod.barcode);
+    setEntryName(prod.name);
+    setEntryMrp(prod.mrp.toFixed(2));
+    const r = getProductRate(prod);
+    setEntryRate(r.toFixed(2));
+    const q = prod.isDecimal ? '1.000' : '1';
+    setEntryQty(q);
+    setEntryValue((parseFloat(q) * r).toFixed(2));
+    const gstPct = prod.taxSlabId === 'T4' ? '18' : prod.taxSlabId === 'T2' ? '12' : prod.taxSlabId === 'T1' ? '5' : '0';
+    setEntryGst(gstPct);
+    const slabs = getProductSlabs(prod);
+    setEntryPRate(slabs[slabs.length - 1].prate.toFixed(2));
+    setIsAutoCompleteOpen(false);
+    if (prod.code === '4991' || prod.barcode === '8901571001873') {
+      setRateSlabs(slabs);
+      setSlabRowIdx(0);
+      setSlabColIdx(1);
+      setIsRateSlabOpen(true);
+    } else {
+      qtyRef.current?.focus();
+    }
+  };
+
+  // When Qty or Rate changes, update Value
+  const handleQtyChange = (val: string) => {
+    setEntryQty(val);
+    const q = parseFloat(val) || 0;
+    const r = parseFloat(entryRate) || 0;
+    setEntryValue((q * r).toFixed(2));
+  };
+
+  const handleRateChange = (val: string) => {
+    setEntryRate(val);
+    const q = parseFloat(entryQty) || 0;
+    const r = parseFloat(val) || 0;
+    setEntryValue((q * r).toFixed(2));
+  };
+
+  // Add Item to Table
+  const handleAddItem = () => {
+    if (!selectedProduct) {
+      const found = products.find(p => p.code === entryBarcode || p.barcode === entryBarcode || p.name.toLowerCase() === entryName.toLowerCase());
+      if (found) {
+        handleSelectProduct(found);
+        return;
+      }
+      alert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.');
+      return;
+    }
+
+    const q = parseFloat(entryQty) || 1;
+    const r = parseFloat(entryRate) || selectedProduct.rate;
+    const lineVal = q * r;
+    const taxP = selectedProduct.taxSlabId === 'T1' ? 5 : 0;
+    const taxAmt = taxP > 0 ? (lineVal - (lineVal / (1 + (taxP / 100)))) : 0;
+
+    const newItem: CartItem = {
+      serialNo: cartItems.length + 1,
+      product: selectedProduct,
+      quantity: q,
+      rate: r,
+      lineValue: lineVal,
+      mrp: parseFloat(entryMrp) || selectedProduct.mrp,
+      taxPercent: taxP,
+      taxAmount: taxAmt,
+      cessAmount: 0,
+      additionalCess: 0
+    };
+
+    setCartItems(prev => [...prev, newItem]);
+    setSelectedRowIndex(cartItems.length);
+
+    // Reset entry fields
+    setSelectedProduct(null);
+    setEntryBarcode('');
+    setEntryCode('');
+    setEntryName('');
+    setEntryMrp('0.00');
+    setEntryRate('0.00');
+    setEntryPRate('');
+    setEntryQty('1');
+    setEntryValue('0.00');
+    setEntryGst('0');
+    setEntryCess('0');
+    setEntryAcess('0.00');
+    setIsAutoCompleteOpen(false);
+    barcodeRef.current?.focus();
+  };
+
+  // Delete line item (CTRL+X or F7)
+  const handleDeleteRow = (idx?: number) => {
+    const target = idx !== undefined ? idx : selectedRowIndex;
+    if (target >= 0 && target < cartItems.length) {
+      const item = cartItems[target];
+      const msg = isEnglishOnly
+        ? `Remove "${item.product.name}" (Qty: ${item.quantity}) from this bill?`
+        : `"${item.product.tamilName || item.product.name}" (அளவு: ${item.quantity}) ஐ பில்லில் இருந்து நீக்கவா?`;
+      if (!window.confirm(msg)) return;
+      setCartItems(prev => {
+        const next = prev.filter((_, i) => i !== target);
+        return next.map((item, i) => ({ ...item, serialNo: i + 1 }));
+      });
+      setSelectedRowIndex(prev => Math.min(prev, cartItems.length - 2));
+    }
+  };
+
+  // Inline cart cell edit helper (Rate, Qty, Mrp, Code, Product Name, Tamil Name)
+  const handleUpdateCartCell = (
+    rowIdx: number,
+    field: 'code' | 'name' | 'rate' | 'quantity' | 'mrp' | 'tamilName',
+    rawVal: string
+  ) => {
+    setCartItems(prev =>
+      prev.map((item, idx) => {
+        if (idx !== rowIdx) return item;
+        if (field === 'code') {
+          return { ...item, product: { ...item.product, code: rawVal } };
+        }
+        if (field === 'name') {
+          return { ...item, product: { ...item.product, name: rawVal } };
+        }
+        if (field === 'tamilName') {
+          return { ...item, product: { ...item.product, tamilName: rawVal } };
+        }
+        const num = Math.max(0, parseFloat(rawVal) || 0);
+        const nextQty = field === 'quantity' ? num : item.quantity;
+        const nextRate = field === 'rate' ? num : item.rate;
+        const nextMrp = field === 'mrp' ? num : item.mrp;
+        const lineVal = nextQty * nextRate;
+        const taxAmt = item.taxPercent > 0 ? lineVal - lineVal / (1 + item.taxPercent / 100) : 0;
+        return {
+          ...item,
+          quantity: nextQty,
+          rate: nextRate,
+          mrp: nextMrp,
+          lineValue: lineVal,
+          taxAmount: taxAmt
+        };
+      })
+    );
+  };
+
+  // Close POS child window cleanly
+  const handleClosePos = () => {
+    if (cartItems.length > 0 && historyIdx === null) {
+      const ok = window.confirm(
+        isEnglishOnly
+          ? 'Current bill has unsaved items. Close Sales Info window?'
+          : 'பில் சேமிக்கப்படவில்லை. விற்பனைத் திரையை மூட வேண்டுமா?'
+      );
+      if (!ok) return;
+    }
+    onCloseWindow?.();
+  };
+
+  // Unified customer selection syncing all customer-dependent fields consistently
+  const selectCustomer = (cust: Customer) => {
+    setActiveCustomer(cust);
+    setCustomerCodeInput(cust.code);
+    setCustomerNameInput(cust.name);
+    setCustomerPointsInput((cust.points ?? 0).toFixed(2));
+    setCustomerPrevPurchaseInput(cust.previousPurchase || '04/01/23');
+    setCustomerBalanceInput(cust.balance.toFixed(2));
+  };
+
+  const updateActiveCustomerField = (field: 'points' | 'previousPurchase' | 'balance', raw: string) => {
+    if (field === 'points') setCustomerPointsInput(raw);
+    if (field === 'previousPurchase') setCustomerPrevPurchaseInput(raw);
+    if (field === 'balance') setCustomerBalanceInput(raw);
+
+    const parsedNum = parseFloat(raw);
+    setActiveCustomer(prev => {
+      const updated: Customer = {
+        ...prev,
+        ...(field === 'points' ? { points: Number.isFinite(parsedNum) ? parsedNum : 0 } : {}),
+        ...(field === 'previousPurchase' ? { previousPurchase: raw } : {}),
+        ...(field === 'balance' ? { balance: Number.isFinite(parsedNum) ? parsedNum : 0 } : {})
+      };
+      setCustomers(list => list.map(c => (c.code === updated.code ? updated : c)));
+      return updated;
+    });
+  };
+
+  // Load a saved invoice from history into the POS view
+  const loadHistoryInvoice = (idx: number) => {
+    const inv = invoicesHistory[idx];
+    if (!inv) return;
+    setHistoryIdx(idx);
+    setInvoiceNo(inv.invoiceNo);
+    setInvoiceDate(inv.date);
+    selectCustomer(inv.customer);
+    setCartItems(inv.items);
+    setChangeReturnedAmt(inv.payment.changeAmount.toFixed(2));
+    setLatestInvoice(inv);
+    setSelectedRowIndex(inv.items.length > 0 ? 0 : -1);
+    setIsInvoicePickerOpen(false);
+  };
+
+  const handleSelectInvoiceByNo = (rawNo: string) => {
+    const clean = rawNo.trim().toLowerCase();
+    if (!clean) return;
+    const exactIdx = invoicesHistory.findIndex(
+      inv => inv.invoiceNo.toLowerCase() === clean || inv.invoiceNo.toLowerCase() === `si${clean}`
+    );
+    if (exactIdx >= 0) {
+      if (exactIdx !== historyIdx && confirmDiscardForHistory()) {
+        loadHistoryInvoice(exactIdx);
+      }
+      return;
+    }
+    const newInvLabel = `si${nextInvoiceSeq}`;
+    if ((clean === newInvLabel || clean === String(nextInvoiceSeq)) && historyIdx !== null) {
+      setHistoryIdx(null);
+      setInvoiceNo(`SI${nextInvoiceSeq}`);
+      setInvoiceDate(new Date().toLocaleDateString('en-GB'));
+      selectCustomer(customers[0] || SEED_CUSTOMERS[0]);
+      setCartItems([]);
+      setSelectedRowIndex(-1);
+      setChangeReturnedAmt('0.00');
+      setIsInvoicePickerOpen(false);
+    }
+  };
+
+  // Record Navigation Controls (|<, << F8, >> F7, >|)
+  const confirmDiscardForHistory = (): boolean => {
+    if (cartItems.length > 0 && historyIdx === null) {
+      const msg = isEnglishOnly
+        ? 'Current bill has unsaved items. Discard and view saved invoice?'
+        : 'தற்போதைய பில் சேமிக்கப்படவில்லை. பழைய பில்லைப் பார்க்கவா?';
+      return window.confirm(msg);
+    }
+    return true;
+  };
+
+  const handleFirstBill = () => {
+    if (invoicesHistory.length === 0 || !confirmDiscardForHistory()) return;
+    loadHistoryInvoice(invoicesHistory.length - 1); // Oldest
+  };
+
+  const handlePrevBill = () => {
+    if (invoicesHistory.length === 0 || !confirmDiscardForHistory()) return;
+    if (historyIdx === null) {
+      loadHistoryInvoice(0); // Step back from new bill to most recent saved
+    } else if (historyIdx < invoicesHistory.length - 1) {
+      loadHistoryInvoice(historyIdx + 1);
+    }
+  };
+
+  const handleNextBill = () => {
+    if (historyIdx === null) return;
+    if (historyIdx > 0) {
+      loadHistoryInvoice(historyIdx - 1);
+    } else {
+      // Back to fresh new invoice
+      setHistoryIdx(null);
+      setInvoiceNo(`SI${nextInvoiceSeq}`);
+      setInvoiceDate(new Date().toLocaleDateString('en-GB'));
+      selectCustomer(customers[0] || SEED_CUSTOMERS[0]);
+      setCartItems([]);
+      setSelectedRowIndex(-1);
+      setChangeReturnedAmt('0.00');
+      barcodeRef.current?.focus();
+    }
+  };
+
+  const handleLatestBill = () => {
+    if (invoicesHistory.length === 0 || !confirmDiscardForHistory()) return;
+    loadHistoryInvoice(0); // Newest saved
+  };
+
+  // Print handler (Print button / ALT+P)
+  const handlePrintClick = () => {
+    if (cartItems.length > 0) {
+      setIsPrintConfirmOpen(true);
+    } else if (latestInvoice) {
+      setIsReceiptModalOpen(true);
+    } else {
+      alert(isEnglishOnly ? 'No items or invoice to print.' : 'அச்சிட பொருட்கள் இல்லை.');
+    }
+  };
+
+  const resetSummaryInputs = () => {
+    setBillDiscPct('0.00');
+    setBillDiscAmt('0.00');
+    setDeliveryCharge('0.00');
+    setMiscAmt('0.00');
+    setOtherAmt('0.00');
+    setSummaryPaidAmt('0.00');
+    setPointsUsed('0.00');
+  };
+
+  // New Record (CTRL+N)
+  const handleNewRecord = () => {
+    const confirmMsg = isEnglishOnly ? 'Start new invoice? Any unsaved items will be cleared.' : 'புதிய பில் தொடங்கவா? சேமிக்காதவை அழியும்.';
+    if (cartItems.length > 0 && historyIdx === null && !window.confirm(confirmMsg)) {
+      return;
+    }
+    setHistoryIdx(null);
+    setInvoiceNo(`SI${nextInvoiceSeq}`);
+    setInvoiceDate(new Date().toLocaleDateString('en-GB'));
+    selectCustomer(customers[0] || SEED_CUSTOMERS[0]);
+    setCartItems([]);
+    setSelectedRowIndex(-1);
+    setSelectedProduct(null);
+    setEntryBarcode('');
+    setEntryName('');
+    setEntryQty('1');
+    setChangeReturnedAmt('0.00');
+    resetSummaryInputs();
+    barcodeRef.current?.focus();
+  };
+
+  // Save Bill (CTRL+S) -> triggers Confirm Print modal matching Slide 33
+  const handleSaveBill = () => {
+    if (cartItems.length === 0) {
+      alert(isEnglishOnly ? 'Cart is empty. Please scan items to bill.' : 'பொருட்கள் எதுவும் சேர்க்கப்படவில்லை.');
+      return;
+    }
+
+    if (isEstimateMode) {
+      // Estimate Mode: Save quotation with ZERO stock deduction
+      const newEst: Estimation = {
+        estimateCode: `EST-${Date.now().toString().slice(-4)}`,
+        date: invoiceDate,
+        time: currentTime,
+        customer: activeCustomer,
+        items: cartItems,
+        grossAmount: totalGrossAmt,
+        taxAmount: totalTaxAmt,
+        netAmount: Math.round(totalNetAmt),
+        status: 'ACTIVE'
+      };
+      setSavedEstimates(prev => [newEst, ...prev]);
+      window.barakahFs?.appendTransaction({ type: 'ESTIMATE', ...newEst }).catch(() => {});
+      alert(isEnglishOnly
+        ? `Estimate ${newEst.estimateCode} saved!\nZero stock deducted from inventory.`
+        : `மதிப்பீடு ${newEst.estimateCode} சேமிக்கப்பட்டது!\nசரக்கு இருப்பு குறையாது.`);
+      handleNewRecord();
+      return;
+    }
+
+    // Open Image 5 Save Record Confirmation Dialog (Tot Amt / Paid Amt / Bal Amt)
+    const footerPaid = parseFloat(summaryPaidAmt) || 0;
+    setSavePaidAmt((footerPaid > 0 ? footerPaid : totalNetAmt).toFixed(2));
+    setIsSaveConfirmOpen(true);
+  };
+
+  // Confirm Print Action (Slide 33 / Image 2: "Do you want to print? Yes / No")
+  const handleConfirmPrintAction = (shouldPrint: boolean, overridePayment?: PaymentDetails) => {
+    setIsPrintConfirmOpen(false);
+
+    // Build invoice record (preserving PaymentModal / Save Record paidAmount & changeAmount)
+    const finalPayment: PaymentDetails = overridePayment || pendingSavePayment || {
+      mode: 'CASH',
+      amount: Math.round(totalNetAmt),
+      paidAmount: Math.round(totalNetAmt),
+      changeAmount: 0
+    };
+    setPendingSavePayment(null);
+
+    const roundedNet = Math.round(totalNetAmt);
+    const newInv: Invoice = {
+      id: `inv-${Date.now()}`,
+      invoiceNo: invoiceNo,
+      date: invoiceDate,
+      time: currentTime,
+      customer: activeCustomer,
+      rateType,
+      items: cartItems,
+      itemsCount: cartItems.length,
+      grossAmount: totalGrossAmt,
+      pointsRedeemed: parseFloat(pointsUsed) || 0,
+      taxAmount: totalTaxAmt,
+      cessAmount: 0,
+      additionalCess: 0,
+      discountAmount: billDiscNum,
+      deliveryCharge: deliveryNum,
+      roundOff: roundedNet - totalNetAmt,
+      netAmount: roundedNet,
+      payment: finalPayment,
+      isEstimate: false,
+      createdAt: new Date().toISOString()
+    };
+
+    // Deduct stock for official invoice
+    setProducts(prev => {
+      const copy = [...prev];
+      cartItems.forEach(item => {
+        const p = copy.find(x => x.id === item.product.id);
+        if (p) {
+          p.currentStock = Math.max(0, p.currentStock - item.quantity);
+        }
+      });
+      return copy;
+    });
+
+    setLatestInvoice(newInv);
+    setInvoicesHistory(prev => [newInv, ...prev]);
+    recordPosInvoiceToAdminStore(newInv);
+    window.barakahFs?.appendTransaction({ type: 'INVOICE', ...newInv }).catch(() => {});
+    window.barakahFs?.saveSnapshot(`invoice_${newInv.invoiceNo}`, newInv).catch(() => {});
+
+    if (shouldPrint) {
+      setIsReceiptModalOpen(true);
+    } else {
+      alert(isEnglishOnly ? `Invoice ${invoiceNo} saved successfully!` : `பில் ${invoiceNo} வெற்றிகரமாக சேமிக்கப்பட்டது!`);
+    }
+
+    // Increment bill no
+    const nextSeq = nextInvoiceSeq + 1;
+    setNextInvoiceSeq(nextSeq);
+    setHistoryIdx(null);
+    setInvoiceNo(`SI${nextSeq}`);
+    setCartItems([]);
+    setSelectedRowIndex(-1);
+    resetSummaryInputs();
+    barcodeRef.current?.focus();
+  };
+
+  // Hold Bill (F11 - Slide 34)
+  const handleHoldBill = () => {
+    if (cartItems.length === 0) {
+      alert(isEnglishOnly ? 'Cart is empty. Nothing to put on hold.' : 'நிறுத்தி வைக்க பொருட்கள் இல்லை.');
+      return;
+    }
+    setIsHoldConfirmOpen(true);
+  };
+
+  const confirmHoldData = () => {
+    setIsHoldConfirmOpen(false);
+    const shortDate = invoiceDate.slice(0, 6) + invoiceDate.slice(-2);
+    const ticket = `${shortDate.replace(/\//g, '-')} ${activeCustomer.name} | ${cartItems.length} | ${totalNetAmt.toFixed(2)}`;
+    setHeldBills(prev => [
+      ...prev,
+      {
+        id: `hold-${Date.now()}`,
+        ticket,
+        customer: activeCustomer.name,
+        count: cartItems.length,
+        total: totalNetAmt,
+        items: cartItems
+      }
+    ]);
+    setCartItems([]);
+    setSelectedRowIndex(-1);
+    setChangeReturnedAmt('0.00');
+  };
+
+  // Retrieve Held Bill (F12 - Image 4)
+  const handleRetrieveHeldBill = (bill: typeof heldBills[0]) => {
+    setCartItems(bill.items);
+    setHeldBills(prev => prev.filter(b => b.id !== bill.id));
+    setIsHoldListOpen(false);
+    barcodeRef.current?.focus();
+  };
+
+  // Calculate totals
+  const totalItemsCount = cartItems.length;
+  const totalQtySum = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const totalGrossAmt = cartItems.reduce((sum, item) => sum + item.lineValue, 0);
+  const billDiscNum = parseFloat(billDiscAmt) || 0;
+  const deliveryNum = parseFloat(deliveryCharge) || 0;
+  const miscNum = parseFloat(miscAmt) || 0;
+  const otherNum = parseFloat(otherAmt) || 0;
+  const rawNetTotal = Math.max(0, totalGrossAmt - billDiscNum + deliveryNum + miscNum + otherNum);
+  const totalNetAmt = Math.round(rawNetTotal * 100) / 100;
+  const totalTaxAmt = cartItems.reduce((sum, item) => sum + item.taxAmount, 0);
+
+  // Computed filtered lists for Sales List (Images 3 & 4) and Inline Search Customer (Image 2)
+  const filteredSalesInvoices = invoicesHistory.filter(inv => {
+    if (listFilterInv && !inv.invoiceNo.toLowerCase().includes(listFilterInv.toLowerCase())) return false;
+    if (listFilterAmt && !inv.netAmount.toString().includes(listFilterAmt)) return false;
+    if (listFilterCust && !inv.customer.name.toLowerCase().includes(listFilterCust.toLowerCase())) return false;
+    if (appliedFromDate || appliedToDate) {
+      const invTs = parseDMY(inv.date);
+      const fromTs = appliedFromDate ? parseDMY(appliedFromDate) : null;
+      const toTs = appliedToDate ? parseDMY(appliedToDate) : null;
+      if (invTs !== null) {
+        if (fromTs !== null && invTs < fromTs) return false;
+        if (toTs !== null && invTs > toTs) return false;
+      }
+    }
+    return true;
+  });
+
+  const filteredSearchCustomers = customers.filter(c => {
+    const q = custSearchTerm.trim().toLowerCase();
+    if (!q) return true;
+    if (custSearchBy === 'name') return c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q);
+    if (custSearchBy === 'phone1') return c.phone1.includes(q);
+    if (custSearchBy === 'phone2') return (c.phone2 && c.phone2.includes(q)) || false;
+    return c.phone1.includes(q) || (c.phone2 && c.phone2.includes(q)) || c.name.toLowerCase().includes(q);
+  });
+
+  const customerDropMatches = customers.filter(c => {
+    const q = customerNameInput.trim().toLowerCase();
+    if (!q || q === activeCustomer.name.toLowerCase()) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.code.toLowerCase().includes(q) ||
+      c.phone1.includes(q)
+    );
+  });
+
+  // Keyboard Shortcuts & Row/Column Cell Navigation Hook
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement)?.tagName;
+      const inInput = targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
+
+      if (e.key === 'F1') {
+        e.preventDefault();
+        barcodeRef.current?.focus();
+      } else if (e.key === 'F2') {
+        e.preventDefault();
+        if (cartItems.length > 0) setIsPaymentModalOpen(true);
+      } else if (e.key === 'F3' && activeTab === 'info' && selectedProduct) {
+        e.preventDefault();
+        setRateSlabs(getProductSlabs(selectedProduct));
+        setSlabRowIdx(0);
+        setSlabColIdx(1);
+        setIsRateSlabOpen(prev => !prev);
+      } else if (e.key === 'F4' && activeTab === 'list') {
+        e.preventDefault();
+        setIsDateFilterOpen(true);
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        setRateType(prev => (prev === '1 RRate' ? '2 SRate' : prev === '2 SRate' ? '3 WRate' : '1 RRate'));
+      } else if (e.key === 'F6') {
+        e.preventDefault();
+        setIsCustomerDropOpen(false);
+        setIsInvoicePickerOpen(false);
+        setCustSearchRowIdx(0);
+        setCustSearchColIdx(5);
+        setIsCustomerSearchOpen(prev => !prev);
+      } else if (e.key === 'F7') {
+        e.preventDefault();
+        handleNextBill();
+      } else if (e.key === 'F8') {
+        e.preventDefault();
+        handlePrevBill();
+      } else if (e.key === 'Escape') {
+        if (isRateSlabOpen) {
+          e.preventDefault();
+          setIsRateSlabOpen(false);
+        } else if (isDateFilterOpen) {
+          e.preventDefault();
+          setIsDateFilterOpen(false);
+        } else if (isInvoicePickerOpen) {
+          e.preventDefault();
+          setIsInvoicePickerOpen(false);
+        } else if (isAutoCompleteOpen) {
+          e.preventDefault();
+          setIsAutoCompleteOpen(false);
+        } else if (isCustomerDropOpen) {
+          e.preventDefault();
+          setIsCustomerDropOpen(false);
+        } else if (isCustomerSearchOpen) {
+          e.preventDefault();
+          setIsCustomerSearchOpen(false);
+        } else if (isHoldListOpen) {
+          e.preventDefault();
+          setIsHoldListOpen(false);
+        } else if (!isPrintConfirmOpen && !isSaveConfirmOpen && !isHoldConfirmOpen && !isPaymentModalOpen && !isReceiptModalOpen) {
+          e.preventDefault();
+          handleClosePos();
+        }
+      } else if (e.key === 'F11') {
+        e.preventDefault();
+        handleHoldBill();
+      } else if (e.key === 'F12') {
+        e.preventDefault();
+        if (heldBills.length > 0) {
+          setHoldListIndex(0);
+          setIsHoldListOpen(prev => !prev);
+        } else {
+          alert('No bills currently on hold.');
+        }
+      } else if (isInvoicePickerOpen) {
+        const totalOpts = invoicesHistory.length + 1;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setInvoicePickerIdx(p => Math.min(totalOpts - 1, p + 1));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setInvoicePickerIdx(p => Math.max(0, p - 1));
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          if (invoicePickerIdx === 0) {
+            handleSelectInvoiceByNo(`SI${nextInvoiceSeq}`);
+          } else {
+            const targetInv = invoicesHistory[invoicePickerIdx - 1];
+            if (targetInv) handleSelectInvoiceByNo(targetInv.invoiceNo);
+          }
+          setIsInvoicePickerOpen(false);
+        }
+      } else if (isCustomerDropOpen && customerDropMatches.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setCustomerDropIdx(p => Math.min(customerDropMatches.length - 1, p + 1));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setCustomerDropIdx(p => Math.max(0, p - 1));
+        } else if (e.key === 'Enter' && customerDropMatches[customerDropIdx]) {
+          e.preventDefault();
+          selectCustomer(customerDropMatches[customerDropIdx]);
+          setIsCustomerDropOpen(false);
+          barcodeRef.current?.focus();
+        }
+      } else if (isRateSlabOpen && rateSlabs.length > 0) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); setSlabRowIdx(p => Math.min(rateSlabs.length - 1, p + 1)); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); setSlabRowIdx(p => Math.max(0, p - 1)); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); setSlabColIdx(p => Math.min(2, p + 1)); }
+        else if (e.key === 'ArrowLeft') { e.preventDefault(); setSlabColIdx(p => Math.max(0, p - 1)); }
+        else if (e.key === 'Enter' && rateSlabs[slabRowIdx]) { e.preventDefault(); applyRateSlab(rateSlabs[slabRowIdx]); }
+      } else if (isCustomerSearchOpen && filteredSearchCustomers.length > 0 && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.key)) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); setCustSearchRowIdx(p => Math.min(filteredSearchCustomers.length - 1, p + 1)); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); setCustSearchRowIdx(p => Math.max(0, p - 1)); }
+        else if (e.key === 'ArrowRight' && !inInput) { e.preventDefault(); setCustSearchColIdx(p => Math.min(7, p + 1)); }
+        else if (e.key === 'ArrowLeft' && !inInput) { e.preventDefault(); setCustSearchColIdx(p => Math.max(0, p - 1)); }
+        else if (e.key === 'Enter' && filteredSearchCustomers[custSearchRowIdx]) {
+          e.preventDefault();
+          selectCustomer(filteredSearchCustomers[custSearchRowIdx]);
+          setIsCustomerSearchOpen(false);
+          barcodeRef.current?.focus();
+        }
+      } else if (e.key === 'ArrowDown' && isHoldListOpen) {
+        e.preventDefault();
+        setHoldListIndex(prev => Math.min(prev + 1, heldBills.length - 1));
+      } else if (e.key === 'ArrowUp' && isHoldListOpen) {
+        e.preventDefault();
+        setHoldListIndex(prev => Math.max(prev - 1, 0));
+      } else if (e.key === 'Enter' && isHoldListOpen && heldBills[holdListIndex]) {
+        e.preventDefault();
+        handleRetrieveHeldBill(heldBills[holdListIndex]);
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        handleNewRecord();
+      } else if (e.ctrlKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveBill();
+      } else if (e.ctrlKey && e.key.toLowerCase() === 'x') {
+        e.preventDefault();
+        handleDeleteRow();
+      } else if (e.key === 'ArrowDown' && isAutoCompleteOpen) {
+        e.preventDefault();
+        setAutoCompleteIndex(prev => Math.min(prev + 1, filteredProducts.length - 1));
+      } else if (e.key === 'ArrowUp' && isAutoCompleteOpen) {
+        e.preventDefault();
+        setAutoCompleteIndex(prev => Math.max(prev - 1, 0));
+      } else if (e.key === 'Enter' && isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+        e.preventDefault();
+        handleSelectProduct(filteredProducts[autoCompleteIndex]);
+      } else if (!inInput && activeTab === 'list' && e.key === 'Enter' && filteredSalesInvoices[listSelectedRow]) {
+        e.preventDefault();
+        setLatestInvoice(filteredSalesInvoices[listSelectedRow]);
+        setIsReceiptModalOpen(true);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isPrintConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
+
+  return (
+    <div className={`win-child-window ${isMaximized ? 'maximized' : 'restored'}`}>
+      {/* Child Window Title Bar */}
+      <div className="win-child-titlebar">
+        <span>{isEnglishOnly ? 'Sales Info' : 'விற்பனை விபரம்'}{historyIdx !== null ? ` [${invoiceNo}]` : ''}</span>
+        <div style={{ display: 'flex', alignItems: 'center' }}>
+          <button className="win-control-btn" title="Minimize Sales Info" onClick={onMinimize}>_</button>
+          <button className="win-control-btn" title={isMaximized ? 'Restore Down' : 'Maximize'} onClick={onToggleMaximize}>□</button>
+          <button className="win-control-btn" style={{ color: '#B91C1C' }} title="Close Sales Info (ESC)" onClick={handleClosePos}>✕</button>
+        </div>
+      </div>
+
+      {/* Slide 35 F12 Held Bills Blue Top Banner (When active) */}
+      {heldBills.length > 0 && (
+        <div style={{
+          background: '#000080',
+          color: '#FFFFFF',
+          padding: '3px 8px',
+          fontSize: 11.5,
+          fontWeight: 'bold',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          borderBottom: '1px solid #FFF'
+        }}>
+          <span>📥 {isEnglishOnly ? 'HELD BILL:' : 'நிறுத்திய பில்:'} {heldBills[0].ticket}</span>
+          <button
+            className="win-btn-classic"
+            style={{ fontSize: 10, height: 18, padding: '0 8px', background: '#FFF' }}
+            onClick={() => { setHoldListIndex(0); setIsHoldListOpen(prev => !prev); }}
+          >
+            {isEnglishOnly ? 'F12 - Retrive Holded Bill' : 'F12 - நிறுத்திய பில் எடு'}
+          </button>
+        </div>
+      )}
+
+      {/* MAIN POS TOP HEADER (Matching Image 2: Amount + Nos + Red Bal Amt + Stock) */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 6px', background: '#ECE9D8', borderBottom: '1px solid #808080' }}>
+        {/* Left: Huge Amount, Qty/Nos, and Red Change/Balance Amount when > 0 */}
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
+          <span style={{ fontSize: 28, fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', color: '#000000', letterSpacing: -0.5 }}>
+            {totalNetAmt.toFixed(2)}
+          </span>
+          <span style={{ fontSize: 20, fontWeight: 'bold', color: '#000080' }}>
+            {isEnglishOnly
+              ? `${totalQtySum % 1 === 0 ? totalQtySum : totalQtySum.toFixed(2)} Nos`
+              : `${totalQtySum % 1 === 0 ? totalQtySum : totalQtySum.toFixed(2)} எண்`}
+          </span>
+          {parseFloat(changeReturnedAmt) > 0 && (
+            <span style={{ fontSize: 26, fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', color: '#CC0000', marginLeft: 8 }}>
+              {changeReturnedAmt}
+            </span>
+          )}
+        </div>
+
+        {/* Center: Red Stock Balance & Admin/Time */}
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+          <div style={{ fontSize: 15, fontWeight: 'bold', color: '#CC0000' }}>
+            {isEnglishOnly ? 'Stock - 0.0' : 'இருப்பு : -74'}
+          </div>
+          <div style={{ display: 'flex', gap: 10, fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
+            <span>{currentTime}</span>
+            <span>ADMIN</span>
+          </div>
+        </div>
+
+        {/* Right: The 5 Iconic Buttons + Checkboxes */}
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+          {/* 5 Iconic Toolbar Buttons (New, Save, Delete, Print, Close) */}
+          <div className="action-buttons-box">
+            {/* 1. New */}
+            <div className="action-btn" title="New Bill (CTRL+N)" onClick={handleNewRecord}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" strokeWidth="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+              </svg>
+              {isEnglishOnly ? (
+                <span className="action-btn-label-en">New</span>
+              ) : (
+                <span className="action-btn-label-ta">சேர்ப்பு</span>
+              )}
+            </div>
+
+            {/* 2. Save */}
+            <div className="action-btn" title="Save Bill (CTRL+S)" onClick={handleSaveBill}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="#1D4ED8" stroke="#1D4ED8" strokeWidth="1">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                <polyline points="17 21 17 13 7 13 7 21" fill="#FFF"></polyline>
+                <rect x="7" y="3" width="9" height="5" fill="#FFF"></rect>
+              </svg>
+              {isEnglishOnly ? (
+                <span className="action-btn-label-en">Save</span>
+              ) : (
+                <span className="action-btn-label-ta">பதிவு</span>
+              )}
+            </div>
+
+            {/* 3. Delete */}
+            <div className="action-btn" title="Delete Row (CTRL+X)" onClick={() => handleDeleteRow()}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="#DC2626" stroke="#DC2626" strokeWidth="1">
+                <polygon points="12 2 22 20 2 20"></polygon>
+                <line x1="12" y1="9" x2="12" y2="13" stroke="#FFF" strokeWidth="2"></line>
+                <circle cx="12" cy="17" r="1" fill="#FFF"></circle>
+              </svg>
+              {isEnglishOnly ? (
+                <span className="action-btn-label-en">Delete</span>
+              ) : (
+                <span className="action-btn-label-ta">ரத்து</span>
+              )}
+            </div>
+
+            {/* 4. Print */}
+            <div className="action-btn" title="Print Slip (ALT+P)" onClick={handlePrintClick}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2">
+                <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+                <rect x="6" y="14" width="12" height="8"></rect>
+              </svg>
+              {isEnglishOnly ? (
+                <span className="action-btn-label-en">Print</span>
+              ) : (
+                <span className="action-btn-label-ta">அச்சிடு</span>
+              )}
+            </div>
+
+            {/* 5. Close */}
+            <div className="action-btn" title="Exit / Close (ESC)" onClick={handleClosePos}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="#B91C1C" stroke="#B91C1C" strokeWidth="1">
+                <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon>
+                <line x1="12" y1="8" x2="12" y2="12" stroke="#FFF" strokeWidth="2"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16" stroke="#FFF" strokeWidth="2"></line>
+              </svg>
+              {isEnglishOnly ? (
+                <span className="action-btn-label-en">Close</span>
+              ) : (
+                <span className="action-btn-label-ta">முற்றும்</span>
+              )}
+            </div>
+          </div>
+
+          {/* Checkboxes Row */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer', color: '#800000', fontWeight: 'bold' }}>
+              <input type="checkbox" checked={isGstEnabled} onChange={e => setIsGstEnabled(e.target.checked)} />
+              GST
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer' }}>
+              <input type="checkbox" checked={disableWeighingMachine} onChange={e => setDisableWeighingMachine(e.target.checked)} />
+              DISABLE W/M
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer', color: isEstimateMode ? '#B45309' : '#000', fontWeight: isEstimateMode ? 'bold' : 'normal' }}>
+              <input type="checkbox" checked={isEstimateMode} onChange={e => setIsEstimateMode(e.target.checked)} />
+              EST
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer' }}>
+              <input type="checkbox" checked={showBarcodeCol} onChange={e => setShowBarcodeCol(e.target.checked)} />
+              BCODE
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={isEnglishOnly}
+                onChange={e => onToggleLanguage?.(e.target.checked)}
+                title="Toggle English / Tamil"
+              />
+              ENG
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 2, cursor: 'pointer' }}>
+              <input type="checkbox" checked={showName} onChange={e => setShowName(e.target.checked)} />
+              NAME
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* TAB HEADER STRIP (Sales Info | Sales List) */}
+      <div className="win-tabs-container">
+        <div
+          tabIndex={0}
+          className={`win-tab ${activeTab === 'info' ? 'active' : ''}`}
+          onClick={() => setActiveTab('info')}
+        >
+          {isEnglishOnly ? 'Sales Info' : 'விபரங்கள்'}
+        </div>
+        <div
+          tabIndex={0}
+          className={`win-tab ${activeTab === 'list' ? 'active' : ''}`}
+          onClick={() => setActiveTab('list')}
+        >
+          {isEnglishOnly ? 'Sales List' : 'பட்டியல்'}
+        </div>
+      </div>
+
+      {/* TAB CONTENT AREA */}
+      {activeTab === 'list' ? (
+        /* Images 3 & 4: SALES LIST TAB (White grid + Display Records Between date popup + cell arrow nav) */
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#ECE9D8', padding: '4px 6px', overflow: 'hidden', position: 'relative' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, fontSize: 11 }}>
+            <label style={{ color: '#000080', fontWeight: 'bold' }}>{isEnglishOnly ? 'Invoice No' : 'பில் எண்'}</label>
+            <input
+              type="text"
+              className="win-input-classic"
+              style={{ width: 90 }}
+              value={listFilterInv}
+              onChange={e => setListFilterInv(e.target.value)}
+            />
+            <span
+              style={{ color: '#CC0000', fontWeight: 'bold', cursor: 'pointer' }}
+              onClick={() => setIsDateFilterOpen(true)}
+            >
+              {isEnglishOnly ? 'Press F4 for Date Selection' : 'தேதி தேர்வுக்கு F4 அழுத்தவும்'}
+              {(appliedFromDate || appliedToDate) ? ` (${appliedFromDate || '..'} - ${appliedToDate || '..'})` : ''}
+            </span>
+            <label style={{ color: '#000080', fontWeight: 'bold' }}>{isEnglishOnly ? 'Amount' : 'தொகை'}</label>
+            <input
+              type="text"
+              className="win-input-classic"
+              style={{ width: 90 }}
+              value={listFilterAmt}
+              onChange={e => setListFilterAmt(e.target.value)}
+            />
+            <label style={{ color: '#000080', fontWeight: 'bold' }}>{isEnglishOnly ? 'Customer Name :' : 'வாடிக்கையாளர் :'}</label>
+            <input
+              type="text"
+              className="win-input-classic"
+              style={{ flex: 1 }}
+              value={listFilterCust}
+              onChange={e => setListFilterCust(e.target.value)}
+            />
+          </div>
+
+          <div
+            ref={listGridRef}
+            style={{ flex: 1, overflowY: 'auto', background: '#808080', border: '1px inset #808080', position: 'relative' }}
+          >
+            <table className="vanigam-grid vanigam-grid-white">
+              <thead>
+                <tr>
+                  <th style={{ width: 70 }}>{isEnglishOnly ? 'Inv No' : 'பில் எண்'}</th>
+                  <th style={{ width: 90 }}>{isEnglishOnly ? 'Inv Date' : 'தேதி'}</th>
+                  <th style={{ width: 180 }}>{isEnglishOnly ? 'Customer Name' : 'வாடிக்கையாளர்'}</th>
+                  <th style={{ width: 55, textAlign: 'right' }}>{isEnglishOnly ? 'Items' : 'எண்'}</th>
+                  <th style={{ width: 85, textAlign: 'right' }}>{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</th>
+                  <th style={{ width: 80, textAlign: 'right' }}>{isEnglishOnly ? 'Cash Amt' : 'ரொக்கம்'}</th>
+                  <th style={{ width: 80, textAlign: 'right' }}>{isEnglishOnly ? 'Card Amt' : 'கார்டு'}</th>
+                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Sodexho' : 'சோடெக்சோ'}</th>
+                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Cheque' : 'காசோலை'}</th>
+                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Others' : 'மற்றவை'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSalesInvoices.map((inv, rIdx) => {
+                  const isRowSel = rIdx === listSelectedRow;
+                  const cellHighlight = (cIdx: number): React.CSSProperties =>
+                    isRowSel && listSelectedCol === cIdx ? { outline: '2px solid #000080', outlineOffset: -2, background: '#DBEAFE' } : {};
+                  const cellAttrs = (cIdx: number) => ({
+                    tabIndex: 0,
+                    'data-grid-cell': 'true',
+                    'data-row': rIdx,
+                    'data-col': cIdx,
+                    onFocus: () => { setListSelectedRow(rIdx); setListSelectedCol(cIdx); },
+                    onClick: () => { setListSelectedRow(rIdx); setListSelectedCol(cIdx); }
+                  });
+                  return (
+                    <tr
+                      key={inv.id}
+                      onDoubleClick={() => { setLatestInvoice(inv); setIsReceiptModalOpen(true); }}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td style={{ fontWeight: 'bold', ...cellHighlight(0) }} {...cellAttrs(0)}>{inv.invoiceNo}</td>
+                      <td style={{ fontWeight: 'bold', ...cellHighlight(1) }} {...cellAttrs(1)}>{inv.date}</td>
+                      <td style={{ fontWeight: 'bold', ...cellHighlight(2) }} {...cellAttrs(2)}>{inv.customer.name}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(3) }} {...cellAttrs(3)}>{inv.itemsCount}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(4) }} {...cellAttrs(4)}>{inv.netAmount.toFixed(2)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(5) }} {...cellAttrs(5)}>{inv.payment.mode === 'CASH' ? inv.netAmount.toFixed(2) : '0.00'}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(6) }} {...cellAttrs(6)}>{inv.payment.mode === 'CARD' ? inv.netAmount.toFixed(2) : '0.00'}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(7) }} {...cellAttrs(7)}>{inv.payment.mode === 'SODEXHO' ? inv.netAmount.toFixed(2) : ''}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(8) }} {...cellAttrs(8)}>{inv.payment.mode === 'CHQ/DD' ? inv.netAmount.toFixed(2) : ''}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(9) }} {...cellAttrs(9)}></td>
+                    </tr>
+                  );
+                })}
+                <tr><td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+                <tr style={{ fontWeight: 'bold' }}>
+                  <td></td>
+                  <td>{isEnglishOnly ? 'Total' : 'மொத்தம்'}</td>
+                  <td></td>
+                  <td></td>
+                  <td style={{ textAlign: 'right' }}>
+                    {filteredSalesInvoices.reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CASH').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CARD').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    {filteredSalesInvoices.filter(i => i.payment.mode === 'SODEXHO').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CHQ/DD').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CREDIT').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* Image 4: Display Records Between Popup Dialog (Press F4 for Date Selection) */}
+            {isDateFilterOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '35%',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  background: '#FFFFFF',
+                  border: '1px solid #808080',
+                  padding: '6px 12px 10px 12px',
+                  boxShadow: '2px 2px 6px rgba(0,0,0,0.35)',
+                  zIndex: 500
+                }}
+              >
+                <fieldset style={{ border: '1px solid #A0A0A0', padding: '6px 12px 10px 12px', margin: 0 }}>
+                  <legend style={{ color: '#CC0000', fontWeight: 'bold', fontSize: 12 }}>
+                    {isEnglishOnly ? 'Display Records Between' : 'தேதி வரம்பு தேர்வு'}
+                  </legend>
+                  <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginBottom: 8 }}>
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 11, marginBottom: 2 }}>
+                        {isEnglishOnly ? 'From Date' : 'தொடக்க தேதி'}
+                      </div>
+                      <input
+                        type="text"
+                        className="win-input-classic"
+                        style={{ width: 100, fontWeight: 'bold' }}
+                        value={dateFilterFrom}
+                        autoFocus
+                        onChange={e => setDateFilterFrom(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            setAppliedFromDate(dateFilterFrom.trim());
+                            setAppliedToDate(dateFilterTo.trim());
+                            setIsDateFilterOpen(false);
+                          }
+                        }}
+                      />
+                    </div>
+                    <div style={{ textAlign: 'center' }}>
+                      <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 11, marginBottom: 2 }}>
+                        {isEnglishOnly ? 'To Date' : 'முடிவு தேதி'}
+                      </div>
+                      <input
+                        type="text"
+                        className="win-input-classic"
+                        style={{ width: 100, fontWeight: 'bold' }}
+                        value={dateFilterTo}
+                        onChange={e => setDateFilterTo(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            setAppliedFromDate(dateFilterFrom.trim());
+                            setAppliedToDate(dateFilterTo.trim());
+                            setIsDateFilterOpen(false);
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+                    <button
+                      className="win-btn-classic"
+                      style={{ width: 65, fontWeight: 'bold' }}
+                      onClick={() => {
+                        setAppliedFromDate(dateFilterFrom.trim());
+                        setAppliedToDate(dateFilterTo.trim());
+                        setIsDateFilterOpen(false);
+                      }}
+                    >
+                      OK
+                    </button>
+                    {(appliedFromDate || appliedToDate) && (
+                      <button
+                        className="win-btn-classic"
+                        style={{ width: 60 }}
+                        onClick={() => {
+                          setAppliedFromDate('');
+                          setAppliedToDate('');
+                          setIsDateFilterOpen(false);
+                        }}
+                      >
+                        All
+                      </button>
+                    )}
+                  </div>
+                </fieldset>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+      <>
+      {/* TOP INVOICE & CUSTOMER SECTION */}
+      <div style={{
+        display: 'flex',
+        padding: '3px 6px',
+        background: '#ECE9D8',
+        borderBottom: '1px solid #808080',
+        gap: 8,
+        alignItems: 'flex-start',
+        position: 'relative'
+      }}>
+        {/* Image 4: Floating Blue Held Bills Selector Popup (F12-Retrive Holded Bill) */}
+        {isHoldListOpen && heldBills.length > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 12,
+              left: 200,
+              width: 480,
+              background: '#FFFFFF',
+              border: '1px solid #404040',
+              boxShadow: '2px 3px 6px rgba(0,0,0,0.35)',
+              zIndex: 600,
+              fontFamily: 'Tahoma, sans-serif',
+              fontSize: 11.5
+            }}
+          >
+            {heldBills.map((hb, idx) => {
+              const isActive = idx === holdListIndex;
+              return (
+                <div
+                  key={hb.id}
+                  onClick={() => handleRetrieveHeldBill(hb)}
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '75px 1fr 48px 80px',
+                    padding: '3px 8px',
+                    cursor: 'pointer',
+                    background: isActive ? '#316AC5' : '#FFFFFF',
+                    color: isActive ? '#FFFFFF' : '#000000',
+                    fontWeight: 'bold',
+                    borderBottom: '1px solid #D4D0C8'
+                  }}
+                >
+                  <span>{hb.ticket.split(' ')[0]}</span>
+                  <span>{hb.customer}</span>
+                  <span style={{ textAlign: 'right', borderLeft: '1px solid rgba(255,255,255,0.4)', paddingRight: 6 }}>{hb.count}</span>
+                  <span style={{ textAlign: 'right', borderLeft: '1px solid rgba(255,255,255,0.4)' }}>{hb.total.toFixed(2)}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {/* Left: Invoice Fields */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 230, position: 'relative' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative' }}>
+            <span style={{ fontSize: 10, color: '#666' }}>0</span>
+            <label style={{ width: 80, fontSize: 11, textAlign: 'right' }}>
+              {isEnglishOnly ? 'Invoice No' : 'பில் எண்:'}
+            </label>
+            <input
+              type="text"
+              data-nav-order="10"
+              title={isEnglishOnly ? 'Enter Invoice No & press Enter, or Alt+Down to pick saved bill' : 'பில் எண்ணை உள்ளிடவும் அல்லது Alt+Down அழுத்தவும்'}
+              className="win-input-classic"
+              style={{ width: 120, fontWeight: 'bold' }}
+              value={invoiceNo}
+              onChange={e => setInvoiceNo(e.target.value)}
+              onBlur={() => setTimeout(() => setIsInvoicePickerOpen(false), 150)}
+              onKeyDown={e => {
+                if (e.altKey && e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setInvoicePickerIdx(0);
+                  setIsInvoicePickerOpen(prev => !prev);
+                } else if (e.key === 'Enter' && !isInvoicePickerOpen) {
+                  e.preventDefault();
+                  handleSelectInvoiceByNo(invoiceNo);
+                }
+              }}
+            />
+            {isInvoicePickerOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 21,
+                  left: 94,
+                  width: 195,
+                  maxHeight: 160,
+                  overflowY: 'auto',
+                  background: '#FFFFFF',
+                  border: '1px solid #404040',
+                  boxShadow: '2px 2px 6px rgba(0,0,0,0.3)',
+                  zIndex: 550,
+                  fontSize: 11
+                }}
+              >
+                <div
+                  onMouseDown={() => handleSelectInvoiceByNo(`SI${nextInvoiceSeq}`)}
+                  style={{
+                    padding: '2px 6px',
+                    cursor: 'pointer',
+                    fontWeight: 'bold',
+                    background: invoicePickerIdx === 0 ? '#316AC5' : '#FFFFEE',
+                    color: invoicePickerIdx === 0 ? '#FFF' : '#000080',
+                    borderBottom: '1px solid #D4D0C8'
+                  }}
+                >
+                  SI{nextInvoiceSeq} ({isEnglishOnly ? 'New Bill' : 'புதிய பில்'})
+                </div>
+                {invoicesHistory.map((inv, idx) => {
+                  const sel = invoicePickerIdx === idx + 1;
+                  return (
+                    <div
+                      key={inv.id}
+                      onMouseDown={() => handleSelectInvoiceByNo(inv.invoiceNo)}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        padding: '2px 6px',
+                        cursor: 'pointer',
+                        fontWeight: 'bold',
+                        background: sel ? '#316AC5' : '#FFFFFF',
+                        color: sel ? '#FFF' : '#000'
+                      }}
+                    >
+                      <span>{inv.invoiceNo} - {inv.customer.name}</span>
+                      <span>{inv.netAmount.toFixed(0)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ fontSize: 10, color: 'transparent' }}>0</span>
+            <label style={{ width: 80, fontSize: 11, textAlign: 'right' }}>
+              {isEnglishOnly ? 'Invoice Date' : 'பில் தேதி:'}
+            </label>
+            <input
+              type="text"
+              data-nav-order="20"
+              className="win-input-classic"
+              style={{ width: 92 }}
+              value={invoiceDate}
+              onChange={e => setInvoiceDate(e.target.value)}
+            />
+            <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>ADMIN</span>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ fontSize: 10, color: 'transparent' }}>0</span>
+            <label style={{ width: 80, fontSize: 11, textAlign: 'right', color: '#800000', fontWeight: 'bold' }}>
+              {isEnglishOnly ? 'RATE TYPE:' : 'விலை வகை:'}
+            </label>
+            <select
+              data-nav-order="30"
+              className="win-input-classic"
+              style={{ width: 120, fontSize: 11 }}
+              value={rateType}
+              onMouseDown={e => { e.currentTarget.dataset.selectOpen = 'true'; }}
+              onBlur={e => { delete e.currentTarget.dataset.selectOpen; }}
+              onChange={e => {
+                delete e.currentTarget.dataset.selectOpen;
+                setRateType(e.target.value);
+              }}
+              onKeyDown={e => {
+                if (e.altKey && e.key === 'ArrowDown') {
+                  e.currentTarget.dataset.selectOpen = 'true';
+                }
+              }}
+            >
+              <option value="1 RRate">1 RRate</option>
+              <option value="2 SRate">2 SRate</option>
+              <option value="3 WRate">3 மொ.விலை</option>
+            </select>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ fontSize: 10, color: 'transparent' }}>0</span>
+            <label style={{ width: 80, fontSize: 11, textAlign: 'right' }}>
+              {isEnglishOnly ? 'Customer Code' : 'எண் :'}
+            </label>
+            <input
+              type="text"
+              data-nav-order="40"
+              className="win-input-classic"
+              style={{ width: 120 }}
+              value={customerCodeInput}
+              onChange={e => setCustomerCodeInput(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const q = customerCodeInput.trim().toLowerCase();
+                  const found =
+                    customers.find(c => c.code.toLowerCase() === q) ||
+                    customers.find(c => c.code.toLowerCase().startsWith(q));
+                  if (found) {
+                    selectCustomer(found);
+                    barcodeRef.current?.focus();
+                  }
+                }
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Middle Navigation Red Pill Buttons (F8 & F7 neatly below << and >>) */}
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: 2 }}>
+          <div className="nav-btn-group">
+            <div className="nav-btn-col">
+              <button className="nav-btn" title={isEnglishOnly ? 'First Saved Bill (Oldest)' : 'முதல் பில்'} onClick={handleFirstBill}>|&lt;</button>
+            </div>
+            <div className="nav-btn-col">
+              <button className="nav-btn" title={isEnglishOnly ? 'Previous / Last Bill (F8)' : 'முந்தைய பில் (F8)'} onClick={handlePrevBill}>&lt;&lt;</button>
+              <span className="nav-btn-subtext">F8</span>
+            </div>
+            <div className="nav-btn-col">
+              <button className="nav-btn" title={isEnglishOnly ? 'Next Bill / New Bill (F7)' : 'அடுத்த பில் (F7)'} onClick={handleNextBill}>&gt;&gt;</button>
+              <span className="nav-btn-subtext">F7</span>
+            </div>
+            <div className="nav-btn-col">
+              <button className="nav-btn" title={isEnglishOnly ? 'Latest Saved Bill' : 'கடைசி பில்'} onClick={handleLatestBill}>&gt;|</button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Bordered Customer Box */}
+        <fieldset style={{
+          flex: 1,
+          border: '1px solid #7F9DB9',
+          padding: '2px 6px',
+          background: '#F0F8FF', // Soft light cyan/blue
+          margin: 0
+        }}>
+          <legend style={{ fontSize: 10.5, color: '#B45309', fontWeight: 'bold' }}>
+            {isEnglishOnly ? 'Customer Name' : 'வாடிக்கையாளர்'}
+          </legend>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center', position: 'relative' }}>
+              <input
+                type="text"
+                data-nav-order="50"
+                className="win-input-classic"
+                style={{ flex: 1, background: '#FFF' }}
+                value={customerNameInput}
+                onChange={e => {
+                  const val = e.target.value;
+                  setCustomerNameInput(val);
+                  setCustomerDropIdx(0);
+                  setIsCustomerDropOpen(val.trim().length > 0);
+                }}
+                onBlur={() => setTimeout(() => setIsCustomerDropOpen(false), 150)}
+                onKeyDown={e => {
+                  if (e.altKey && e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setCustomerDropIdx(0);
+                    setIsCustomerDropOpen(prev => !prev);
+                  } else if (e.key === 'Enter' && !isCustomerDropOpen) {
+                    const q = customerNameInput.trim().toLowerCase();
+                    const found = customers.find(c => c.name.toLowerCase() === q) || customers.find(c => c.name.toLowerCase().includes(q));
+                    if (found) selectCustomer(found);
+                  }
+                }}
+              />
+              {isCustomerDropOpen && customerDropMatches.length > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 21,
+                    left: 0,
+                    right: 68,
+                    maxHeight: 150,
+                    overflowY: 'auto',
+                    background: '#FFFFFF',
+                    border: '1px solid #404040',
+                    boxShadow: '2px 2px 6px rgba(0,0,0,0.3)',
+                    zIndex: 540,
+                    fontSize: 11
+                  }}
+                >
+                  {customerDropMatches.map((c, idx) => {
+                    const sel = idx === customerDropIdx;
+                    return (
+                      <div
+                        key={c.code}
+                        onMouseDown={() => {
+                          selectCustomer(c);
+                          setIsCustomerDropOpen(false);
+                          barcodeRef.current?.focus();
+                        }}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '48px 1fr 90px',
+                          padding: '2px 6px',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          background: sel ? '#316AC5' : idx % 2 === 0 ? '#F8C8F8' : '#FBD8FA',
+                          color: sel ? '#FFF' : '#000'
+                        }}
+                      >
+                        <span>{c.code}</span>
+                        <span>{c.name}</span>
+                        <span style={{ textAlign: 'right' }}>{c.phone1}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <button
+                className="win-btn-classic"
+                style={{ fontSize: 10, height: 20 }}
+                onClick={() => setIsCustomerSearchOpen(true)}
+              >
+                {isEnglishOnly ? 'F6 Search' : 'F6 தேடு'}
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4, alignItems: 'center', fontSize: 10.5 }}>
+              <div>
+                <label style={{ display: 'block', color: '#666' }}>{isEnglishOnly ? 'T.POINTS' : 'பாயிண்ட்'}</label>
+                <input
+                  type="text"
+                  data-nav-order="60"
+                  className="win-input-classic"
+                  style={{ width: '100%' }}
+                  value={customerPointsInput}
+                  onChange={e => updateActiveCustomerField('points', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', color: '#666' }}>{isEnglishOnly ? 'Prev Purchase' : 'முன் பாக்கி'}</label>
+                <input
+                  type="text"
+                  data-nav-order="70"
+                  className="win-input-classic"
+                  style={{ width: '100%' }}
+                  value={customerPrevPurchaseInput}
+                  onChange={e => updateActiveCustomerField('previousPurchase', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', color: '#666' }}>{isEnglishOnly ? 'Balance' : 'மு.கொள்முதல்'}</label>
+                <input
+                  type="text"
+                  data-nav-order="80"
+                  className="win-input-classic"
+                  style={{ width: '100%', color: (parseFloat(customerBalanceInput) || 0) > 0 ? '#B22222' : '#000', fontWeight: 'bold' }}
+                  value={customerBalanceInput}
+                  onChange={e => updateActiveCustomerField('balance', e.target.value)}
+                />
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        {/* Far Right Vertical S A L E Ribbon */}
+        <div className="sale-vertical-ribbon">
+          <span>S</span>
+          <span>A</span>
+          <span>L</span>
+          <span>E</span>
+        </div>
+      </div>
+
+      {/* PRODUCT ENTRY BOX (Bordered 'Product' Groupbox) */}
+      <fieldset style={{
+        margin: '2px 6px',
+        padding: '2px 6px',
+        border: '1px solid #808080',
+        background: '#ECE9D8',
+        position: 'relative'
+      }}>
+        <legend style={{ color: '#800000', fontWeight: 'bold', fontSize: 11 }}>
+          {isEnglishOnly ? 'Product' : 'பொருள்'}
+        </legend>
+
+        <span style={{ position: 'absolute', top: -8, left: 70, fontSize: 10, color: '#666' }}>0</span>
+
+        {/* Top line: Barcode + Yellow Input + Green Stock Balance (Images 3, 4, 5) */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
+          <span style={{ fontSize: 10, color: '#666' }}>0</span>
+          <label style={{ fontSize: 11, fontWeight: 'bold', color: '#800000' }}>
+            {isEnglishOnly ? 'Barcode :' : 'பார்கோடு :'}
+          </label>
+          <input
+            ref={barcodeRef}
+            type="text"
+            data-nav-order="90"
+            className="win-input-barcode-yellow"
+            style={{ flex: 1 }}
+            placeholder={isEnglishOnly ? 'Scan Barcode / Code...' : 'பார்கோடு / குறியீடு...'}
+            value={entryBarcode}
+            onChange={e => {
+              setEntryBarcode(e.target.value);
+              setIsAutoCompleteOpen(e.target.value.trim().length > 0);
+              setAutoCompleteIndex(0);
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                if (isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+                  handleSelectProduct(filteredProducts[autoCompleteIndex]);
+                } else {
+                  handleAddItem();
+                }
+              }
+            }}
+          />
+          <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>
+            {entryPRate ? <span style={{ color: '#000', fontWeight: 'bold' }}>{entryPRate}</span> : '0'}
+          </span>
+          <span style={{ marginLeft: 'auto', fontSize: 13, fontWeight: 'bold', color: '#008000' }}>
+            Stock : {selectedProduct ? selectedProduct.currentStock.toFixed(2) : '0.00'}
+          </span>
+        </div>
+
+        {/* Bottom line: Inputs aligned with labels + Full-width Pink Autocomplete Overlay (Images 3 & 4) */}
+        <div style={{ position: 'relative' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr 78px 72px 60px 85px 110px', gap: 3, alignItems: 'end' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold' }}>
+                {isEnglishOnly ? 'Code' : 'எண்:'}
+              </label>
+              <input
+                type="text"
+                data-nav-order="100"
+                className="win-input-classic"
+                style={{ width: '100%' }}
+                value={entryCode}
+                onChange={e => setEntryCode(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    const q = entryCode.trim().toLowerCase();
+                    const found = products.find(p => p.code.toLowerCase() === q || p.barcode === entryCode.trim());
+                    if (found) handleSelectProduct(found);
+                  }
+                }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold' }}>
+                {isEnglishOnly ? 'Name' : 'பொருட்பெயர்'}
+              </label>
+              <input
+                ref={nameRef}
+                type="text"
+                data-nav-order="110"
+                className="win-input-classic"
+                style={{ width: '100%', fontWeight: 'bold' }}
+                value={entryName}
+                onChange={e => {
+                  setEntryName(e.target.value);
+                  setIsAutoCompleteOpen(e.target.value.trim().length > 0);
+                  setAutoCompleteIndex(0);
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    if (isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+                      handleSelectProduct(filteredProducts[autoCompleteIndex]);
+                    } else {
+                      handleAddItem();
+                    }
+                  }
+                }}
+              />
+            </div>
+
+            <div>
+              <label
+                style={{ display: 'block', fontSize: 10, color: '#800000', fontWeight: 'bold', textAlign: 'center', cursor: selectedProduct ? 'pointer' : 'default' }}
+                title={selectedProduct ? 'Click or press F3 to choose MRP / Rate slab' : ''}
+                onClick={() => {
+                  if (selectedProduct) {
+                    setRateSlabs(getProductSlabs(selectedProduct));
+                    setSlabRowIdx(0);
+                    setSlabColIdx(1);
+                    setIsRateSlabOpen(prev => !prev);
+                  }
+                }}
+              >
+                MRP
+              </label>
+              <input
+                type="text"
+                data-nav-order="120"
+                className="win-input-classic"
+                style={{ width: '100%', textAlign: 'left' }}
+                value={entryMrp}
+                onChange={e => setEntryMrp(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold', textAlign: 'center' }}>
+                {isEnglishOnly ? 'Rate' : 'விலை'}
+              </label>
+              <input
+                type="text"
+                data-nav-order="130"
+                className="win-input-classic"
+                style={{ width: '100%', textAlign: 'left', fontWeight: 'bold' }}
+                value={entryRate}
+                onChange={e => handleRateChange(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold', textAlign: 'center' }}>
+                {isEnglishOnly ? 'Qty' : 'அளவு'}
+              </label>
+              <input
+                ref={qtyRef}
+                type="text"
+                data-nav-order="140"
+                className="win-input-classic"
+                style={{ width: '100%', textAlign: 'left', fontWeight: 'bold' }}
+                value={entryQty}
+                onChange={e => handleQtyChange(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold', textAlign: 'center' }}>
+                {isEnglishOnly ? 'Value' : 'தொகை'}
+              </label>
+              <input
+                type="text"
+                data-nav-order="150"
+                className="win-input-classic"
+                style={{ width: '100%', textAlign: 'left', fontWeight: 'bold', color: '#B22222' }}
+                value={entryValue}
+                readOnly
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000', fontWeight: 'bold', textAlign: 'center' }}>
+                TAX INFO
+              </label>
+              <div style={{ display: 'flex', gap: 2 }}>
+                <input type="text" data-nav-order="160" className="win-input-classic" style={{ width: '44%', textAlign: 'left' }} value={entryGst} readOnly />
+                <input type="text" data-nav-order="165" className="win-input-classic" style={{ width: '56%', textAlign: 'left' }} value={entryCess === '0' ? '' : entryCess} readOnly />
+              </div>
+            </div>
+          </div>
+
+          {/* Image 3 Pink Product Autocomplete Overlay directly below entry row */}
+          {isAutoCompleteOpen && filteredProducts.length > 0 && (
+            <div className="autocomplete-overlay" style={{ width: '100%', left: 0, right: 0 }}>
+              <table className="autocomplete-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 70 }}>Code</th>
+                    <th style={{ width: 220 }}>Name</th>
+                    <th style={{ width: 75, textAlign: 'right' }}>Mrp</th>
+                    <th style={{ width: 75, textAlign: 'right' }}>Rate</th>
+                    <th style={{ width: 60, textAlign: 'right' }}>Stock</th>
+                    <th>TamilName</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredProducts.map((p, idx) => (
+                    <tr
+                      key={p.id}
+                      className={idx === autoCompleteIndex ? 'selected' : ''}
+                      onMouseDown={() => handleSelectProduct(p)}
+                    >
+                      <td><b>{p.code}</b></td>
+                      <td><b>{p.name}</b></td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.mrp.toFixed(2)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{getProductRate(p).toFixed(2)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.currentStock.toFixed(p.isDecimal ? 2 : 0)}</td>
+                      <td style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}>{p.tamilName}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </fieldset>
+
+      {/* MAIN DATAGRID OR INLINE SEARCH CUSTOMER PANEL (Images 1 & 2) */}
+      <div
+        ref={cartGridRef}
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          background: '#808080', // Classic container border background
+          margin: '2px 6px',
+          border: '1px inset #808080',
+          position: 'relative'
+        }}
+      >
+        {isCustomerSearchOpen ? (
+          /* Image 2: Inline F6 Search Customer Panel matching exact lavender design & 8 columns */
+          <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: '#808080' }}>
+            <fieldset style={{ border: '1px solid #7F9DB9', padding: '4px 8px 6px 8px', background: '#CCCCFF', margin: 0 }}>
+              <legend style={{ fontWeight: 'bold', fontSize: 11, color: '#000' }}>
+                {isEnglishOnly ? 'Search Customer' : 'வாடிக்கையாளர் தேடல்'}
+              </legend>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
+                <div style={{ display: 'flex', gap: 12, fontSize: 11, fontWeight: 'bold' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="radio" name="inlineSearchBy" checked={custSearchBy === 'name'} onChange={() => setCustSearchBy('name')} /> Name
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="radio" name="inlineSearchBy" checked={custSearchBy === 'phone1'} onChange={() => setCustSearchBy('phone1')} /> Phone1
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="radio" name="inlineSearchBy" checked={custSearchBy === 'phone2'} onChange={() => setCustSearchBy('phone2')} /> Phone2
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                    <input type="radio" name="inlineSearchBy" checked={custSearchBy === 'cell'} onChange={() => setCustSearchBy('cell')} /> Cell No
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  className="win-input-classic"
+                  style={{ width: 225, fontWeight: 'bold' }}
+                  value={custSearchTerm}
+                  onChange={e => { setCustSearchTerm(e.target.value); setCustSearchRowIdx(0); }}
+                  autoFocus
+                />
+              </div>
+            </fieldset>
+
+            <div style={{ flex: 1, overflowY: 'auto', background: '#808080' }}>
+              <table className="vanigam-grid" style={{ width: 'auto', minWidth: 740 }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 58 }}>Code</th>
+                    <th style={{ width: 145 }}>Name</th>
+                    <th style={{ width: 105 }}>Add1</th>
+                    <th style={{ width: 105 }}>Add2</th>
+                    <th style={{ width: 95 }}>Add4</th>
+                    <th style={{ width: 85, textAlign: 'right' }}>Phone1</th>
+                    <th style={{ width: 85, textAlign: 'right' }}>Phone2</th>
+                    <th style={{ width: 75, textAlign: 'right' }}>CellNo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredSearchCustomers.map((c, rIdx) => {
+                    const isRow = rIdx === custSearchRowIdx;
+                    const cStyle = (cIdx: number): React.CSSProperties => ({
+                      background: isRow && custSearchColIdx === cIdx ? '#316AC5' : '#D8D8EC',
+                      color: isRow && custSearchColIdx === cIdx ? '#FFF' : '#000',
+                      fontWeight: 'bold'
+                    });
+                    return (
+                      <tr
+                        key={c.code}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          selectCustomer(c);
+                          setIsCustomerSearchOpen(false);
+                          barcodeRef.current?.focus();
+                        }}
+                      >
+                        <td style={cStyle(0)}>{c.code}</td>
+                        <td style={cStyle(1)}>{c.name}</td>
+                        <td style={cStyle(2)}>Vadapalani</td>
+                        <td style={cStyle(3)}>Chennai</td>
+                        <td style={cStyle(4)}>Chennai</td>
+                        <td style={{ ...cStyle(5), textAlign: 'right' }}>{c.phone1}</td>
+                        <td style={{ ...cStyle(6), textAlign: 'right' }}>{c.phone2 || '0'}</td>
+                        <td style={{ ...cStyle(7), textAlign: 'right' }}>{c.phone2 || '0'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <table className="vanigam-grid" data-nav-grid="cart">
+            <thead>
+              <tr>
+                <th style={{ width: 70, textAlign: 'center' }}>{isEnglishOnly ? 'Code' : 'எண்'}</th>
+                <th style={{ width: 220 }}>{isEnglishOnly ? 'Product Name' : 'பொருள் பெயர்'}</th>
+                <th style={{ width: 85, textAlign: 'right' }}>{isEnglishOnly ? 'Rate' : 'விலை'}</th>
+                <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Qty' : 'அளவு'}</th>
+                <th style={{ width: 85, textAlign: 'right' }}>{isEnglishOnly ? 'Mrp' : 'MRP'}</th>
+                <th style={{ width: 210 }}>{isEnglishOnly ? 'Tamil Name' : 'பொருட்பெயர்'}</th>
+                <th style={{ width: 105, textAlign: 'right' }}>{isEnglishOnly ? 'Value' : 'தொகை'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {cartItems.length === 0 ? (
+                <tr>
+                  <td style={{ textAlign: 'center' }}>&nbsp;</td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                  <td></td>
+                </tr>
+              ) : (
+                cartItems.map((item, idx) => {
+                  const isSelected = idx === selectedRowIndex;
+                  const cellCls = (cIdx: number): React.CSSProperties =>
+                    isSelected && selectedColIndex === cIdx
+                      ? { background: '#0000CC', color: '#FFFFFF', outline: '1px solid #FFFF80', outlineOffset: -1 }
+                      : {};
+                  const handleCellEnter = (colIdx: number) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    const table = e.currentTarget.closest('table');
+                    if (colIdx < 4 && table) {
+                      const next = table.querySelector<HTMLInputElement>(
+                        `[data-grid-cell="true"][data-row="${idx}"][data-col="${colIdx + 1}"]`
+                      );
+                      if (next) {
+                        next.focus();
+                        return;
+                      }
+                    }
+                    if (idx + 1 < cartItems.length && table) {
+                      const nextRowCell = table.querySelector<HTMLInputElement>(
+                        `[data-grid-cell="true"][data-row="${idx + 1}"][data-col="2"]`
+                      );
+                      if (nextRowCell) {
+                        nextRowCell.focus();
+                        return;
+                      }
+                    }
+                    barcodeRef.current?.focus();
+                  };
+                  return (
+                    <tr
+                      key={idx}
+                      className={isSelected ? 'selected' : ''}
+                      onClick={() => setSelectedRowIndex(idx)}
+                    >
+                      <td style={{ padding: 0, ...cellCls(0) }}>
+                        <input
+                          type="text"
+                          data-grid-cell="true"
+                          data-row={idx}
+                          data-col={0}
+                          className="vanigam-grid-cell-input"
+                          style={{ textAlign: 'right' }}
+                          value={item.product.code}
+                          onFocus={e => {
+                            setSelectedRowIndex(idx);
+                            setSelectedColIndex(0);
+                            const inp = e.currentTarget;
+                            requestAnimationFrame(() => inp.select());
+                          }}
+                          onKeyDown={handleCellEnter(0)}
+                          onChange={e => handleUpdateCartCell(idx, 'code', e.target.value)}
+                        />
+                      </td>
+                      <td style={{ padding: 0, ...cellCls(1) }}>
+                        <input
+                          type="text"
+                          data-grid-cell="true"
+                          data-row={idx}
+                          data-col={1}
+                          className="vanigam-grid-cell-input"
+                          value={item.product.name}
+                          onFocus={e => {
+                            setSelectedRowIndex(idx);
+                            setSelectedColIndex(1);
+                            const inp = e.currentTarget;
+                            requestAnimationFrame(() => inp.select());
+                          }}
+                          onKeyDown={handleCellEnter(1)}
+                          onChange={e => handleUpdateCartCell(idx, 'name', e.target.value)}
+                        />
+                      </td>
+                      <td style={{ padding: 0, ...cellCls(2) }}>
+                        <GridNumericInput
+                          value={item.rate}
+                          decimals={2}
+                          dataRow={idx}
+                          dataCol={2}
+                          onFocusCell={() => { setSelectedRowIndex(idx); setSelectedColIndex(2); }}
+                          onKeyDown={handleCellEnter(2)}
+                          onCommit={val => handleUpdateCartCell(idx, 'rate', val)}
+                        />
+                      </td>
+                      <td style={{ padding: 0, ...cellCls(3) }}>
+                        <GridNumericInput
+                          value={item.quantity}
+                          dataRow={idx}
+                          dataCol={3}
+                          onFocusCell={() => { setSelectedRowIndex(idx); setSelectedColIndex(3); }}
+                          onKeyDown={handleCellEnter(3)}
+                          onCommit={val => handleUpdateCartCell(idx, 'quantity', val)}
+                        />
+                      </td>
+                      <td style={{ padding: 0, ...cellCls(4) }}>
+                        <GridNumericInput
+                          value={item.mrp}
+                          decimals={2}
+                          dataRow={idx}
+                          dataCol={4}
+                          onFocusCell={() => { setSelectedRowIndex(idx); setSelectedColIndex(4); }}
+                          onKeyDown={handleCellEnter(4)}
+                          onCommit={val => handleUpdateCartCell(idx, 'mrp', val)}
+                        />
+                      </td>
+                      <td style={{ padding: 0, ...cellCls(5) }}>
+                        <input
+                          type="text"
+                          data-grid-cell="true"
+                          data-row={idx}
+                          data-col={5}
+                          className="vanigam-grid-cell-input"
+                          style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}
+                          value={item.product.tamilName}
+                          onFocus={e => {
+                            setSelectedRowIndex(idx);
+                            setSelectedColIndex(5);
+                            const inp = e.currentTarget;
+                            requestAnimationFrame(() => inp.select());
+                          }}
+                          onKeyDown={handleCellEnter(5)}
+                          onChange={e => handleUpdateCartCell(idx, 'tamilName', e.target.value)}
+                        />
+                      </td>
+                      <td style={{ padding: 0, ...cellCls(6) }}>
+                        <input
+                          type="text"
+                          readOnly
+                          data-grid-cell="true"
+                          data-row={idx}
+                          data-col={6}
+                          className="vanigam-grid-cell-input"
+                          style={{ textAlign: 'right', color: isSelected ? '#FFF' : '#CC0000' }}
+                          value={item.lineValue.toFixed(2)}
+                          onFocus={() => { setSelectedRowIndex(idx); setSelectedColIndex(6); }}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        )}
+
+        {/* Image 1: Multi-MRP Rate Slab Selector Popup (MRP | RATE | PRATE) with L/R/U/D cell navigation */}
+        {isRateSlabOpen && rateSlabs.length > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              top: 6,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 340,
+              background: '#808080',
+              border: '1px solid #404040',
+              boxShadow: '2px 3px 6px rgba(0,0,0,0.45)',
+              zIndex: 450
+            }}
+          >
+            <table className="vanigam-grid" style={{ fontSize: 11 }}>
+              <thead>
+                <tr>
+                  <th>MRP</th>
+                  <th>RATE</th>
+                  <th>PRATE</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rateSlabs.map((slab, rIdx) => (
+                  <tr key={rIdx} style={{ cursor: 'pointer' }} onClick={() => applyRateSlab(slab)}>
+                    <td
+                      style={{
+                        textAlign: 'right',
+                        fontWeight: 'bold',
+                        background: rIdx === slabRowIdx && slabColIdx === 0 ? '#0000CC' : '#F8C4C4',
+                        color: rIdx === slabRowIdx && slabColIdx === 0 ? '#FFFFFF' : '#000000'
+                      }}
+                    >
+                      {slab.mrp.toFixed(2)}
+                    </td>
+                    <td
+                      style={{
+                        textAlign: 'right',
+                        fontWeight: 'bold',
+                        background: rIdx === slabRowIdx && slabColIdx === 1 ? '#0000CC' : '#F8C4C4',
+                        color: rIdx === slabRowIdx && slabColIdx === 1 ? '#FFFFFF' : '#000000'
+                      }}
+                    >
+                      {slab.rate.toFixed(2)}
+                    </td>
+                    <td
+                      style={{
+                        textAlign: 'right',
+                        fontWeight: 'bold',
+                        background: rIdx === slabRowIdx && slabColIdx === 2 ? '#0000CC' : '#F8C4C4',
+                        color: rIdx === slabRowIdx && slabColIdx === 2 ? '#FFFFFF' : '#000000'
+                      }}
+                    >
+                      {slab.prate.toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* DENSE SUMMARY FOOTER (Exact 13-cell Vanigam Layout - Label above, Sunken Box below) */}
+      <div style={{
+        background: '#ECE9D8',
+        borderTop: '1px solid #808080',
+        padding: '2px 6px',
+        fontSize: 10.5
+      }}>
+        {/* Row 1: The 13 Inline Metrics Cells (Editable Discount, Delivery, MISC, Other Amt, Points, Paid Amt) */}
+        <div style={{ display: 'flex', gap: 3, alignItems: 'flex-end' }}>
+          <div className="pos-summary-cell" style={{ width: 42 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Items' : 'எண்'}</span>
+            <input type="text" data-nav-order="200" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalItemsCount} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 72 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Gross Amt' : 'நி.தொகை'}</span>
+            <input type="text" data-nav-order="210" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalGrossAmt.toFixed(2)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 48 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'POINTS' : 'புள்ளி'}</span>
+            <input type="text" data-nav-order="220" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={pointsUsed} onChange={e => setPointsUsed(e.target.value)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 60 }}>
+            <span className="pos-summary-label" style={{ color: '#CC0000' }}>{isEnglishOnly ? 'Tax Amt' : 'வரி'}</span>
+            <input type="text" data-nav-order="230" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalTaxAmt.toFixed(2)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 52 }}>
+            <span className="pos-summary-label" style={{ color: '#CC0000' }}>CESS</span>
+            <input type="text" data-nav-order="240" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value="0.00" />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 52 }}>
+            <span className="pos-summary-label" style={{ color: '#CC0000' }}>A.CESS</span>
+            <input type="text" data-nav-order="250" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value="0.00" />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 88 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Discount Info' : 'தள்ளுபடி'}</span>
+            <div style={{ display: 'flex', gap: 2 }}>
+              <input
+                type="text"
+                data-nav-order="260"
+                className="win-input-classic"
+                style={{ width: '42%', height: 17, fontWeight: 'bold' }}
+                value={billDiscPct}
+                onChange={e => {
+                  const pct = e.target.value;
+                  setBillDiscPct(pct);
+                  const pctNum = parseFloat(pct) || 0;
+                  setBillDiscAmt(((totalGrossAmt * pctNum) / 100).toFixed(2));
+                }}
+              />
+              <input
+                type="text"
+                data-nav-order="270"
+                className="win-input-classic"
+                style={{ width: '58%', height: 17, fontWeight: 'bold' }}
+                value={billDiscAmt}
+                onChange={e => setBillDiscAmt(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 54 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Delivery' : 'டெலிவரி'}</span>
+            <input type="text" data-nav-order="280" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={deliveryCharge} onChange={e => setDeliveryCharge(e.target.value)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 48 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'ROff' : 'ரவுண்ட்'}</span>
+            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={(Math.round(totalNetAmt) - totalNetAmt).toFixed(2)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 74 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</span>
+            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalNetAmt.toFixed(2)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 48 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'MISC' : 'மற்றவை'}</span>
+            <input type="text" data-nav-order="310" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={miscAmt} onChange={e => setMiscAmt(e.target.value)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 58 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Other Amt' : 'இ.தொகை'}</span>
+            <input type="text" data-nav-order="320" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={otherAmt} onChange={e => setOtherAmt(e.target.value)} />
+          </div>
+
+          <div className="pos-summary-cell" style={{ width: 65 }}>
+            <span className="pos-summary-label">{isEnglishOnly ? 'Paid Amt' : 'செலுத்தியது'}</span>
+            <input
+              type="text"
+              data-nav-order="330"
+              className="win-input-classic"
+              style={{ width: '100%', height: 17, fontWeight: 'bold' }}
+              value={summaryPaidAmt}
+              onChange={e => {
+                const raw = e.target.value;
+                setSummaryPaidAmt(raw);
+                const paid = parseFloat(raw) || 0;
+                setChangeReturnedAmt(Math.max(0, paid - totalNetAmt).toFixed(2));
+              }}
+            />
+          </div>
+
+          {/* FAR RIGHT MASSIVE BOLD RED CHANGE / RETURNED AMOUNT */}
+          <div style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            paddingRight: 6
+          }}>
+            <span style={{
+              fontSize: 22,
+              fontWeight: 'bold',
+              fontFamily: 'Arial, sans-serif',
+              color: '#CC0000'
+            }}>
+              {isSaveConfirmOpen ? ((parseFloat(savePaidAmt) || 0).toFixed(2)) : changeReturnedAmt}
+            </span>
+          </div>
+        </div>
+
+        {/* Row 2: Information Note Input */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+          <label style={{ fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
+            {isEnglishOnly ? 'Information :' : 'குறிப்பு :'}
+          </label>
+          <input
+            type="text"
+            data-nav-order="340"
+            className="win-input-classic"
+            style={{ flex: 1, height: 18 }}
+            placeholder={isEnglishOnly ? 'Scan barcode or press F1 / type product name above...' : 'மேலே உள்ள மஞ்சள் பெட்டியில் பார்கோடு ஸ்கேன் செய்யவும்...'}
+            value={infoNote}
+            onChange={e => setInfoNote(e.target.value)}
+          />
+        </div>
+      </div>
+      </>
+      )}
+
+      {/* BOTTOM SHORTCUT STATUS BAR (2 Lines matching reference) */}
+      <div style={{
+        background: '#ECE9D8',
+        borderTop: '1px solid #808080',
+        padding: '2px 6px',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        userSelect: 'none'
+      }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+          {/* Line 1: Red text */}
+          <div style={{ color: '#CC0000', fontWeight: 'bold', fontSize: 10.5 }}>
+            {isEnglishOnly ? (
+              <>
+                <span style={{ cursor: 'pointer' }} onClick={handleNewRecord}>CTRL+N - New</span> ;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={handleSaveBill}>CTRL+S - Save</span> ;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={() => handleDeleteRow()}>CTRL+X - Delete</span> ;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={handleClosePos}>ESC - Exit</span> &nbsp;ALT+P - New Product ; F5-Rate Type ;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={() => { if (cartItems.length > 0) setIsPaymentModalOpen(true); }}>F2-Card/Sodexho</span>
+              </>
+            ) : (
+              'CTRL+N - சேர்ப்பு ; CTRL+S - பதிவு ; CTRL+X - ரத்து ; ESC - முற்றும்  ALT+P - அச்சிடு ; F5-விலை வகை'
+            )}
+          </div>
+          {/* Line 2: Black text */}
+          <div style={{ color: '#000000', fontSize: 10.5 }}>
+            {isEnglishOnly ? (
+              <>
+                <span style={{ cursor: 'pointer' }} onClick={() => barcodeRef.current?.focus()}>F1 - Product</span>;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={handleNextBill}>F7-Next Bill</span> ;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={handlePrevBill}>F8-Last Bill</span> ;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={handleHoldBill}>F11-Hold Bill</span> ;{' '}
+                <span
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => {
+                    if (heldBills.length > 0) { setHoldListIndex(0); setIsHoldListOpen(prev => !prev); }
+                    else alert('No bills currently on hold.');
+                  }}
+                >
+                  F12-Retrive Holded Bill
+                </span>;{' '}
+                <span style={{ cursor: 'pointer' }} onClick={() => setIsCustomerSearchOpen(true)}>F6-Customer Search</span>
+              </>
+            ) : (
+              'F1 - பொருள் ; F7-அடுத்த பில் ; F8-முந்தைய பில் ; F11-நிறுத்தி வை ; F12-நிறுத்திய பில் எடு ; F6-வாடிக்கையாளர் தேடல்'
+            )}
+          </div>
+        </div>
+
+        {/* Navigation arrow buttons on bottom right */}
+        <div className="nav-btn-group">
+          <button className="nav-btn" title={isEnglishOnly ? 'First Saved Bill (Oldest)' : 'முதல் பில்'} onClick={handleFirstBill}>|&lt;</button>
+          <button className="nav-btn" title={isEnglishOnly ? 'Previous / Last Bill (F8)' : 'முந்தைய பில் (F8)'} onClick={handlePrevBill}>&lt;&lt;</button>
+          <button className="nav-btn" title={isEnglishOnly ? 'Next Bill / New Bill (F7)' : 'அடுத்த பில் (F7)'} onClick={handleNextBill}>&gt;&gt;</button>
+          <button className="nav-btn" title={isEnglishOnly ? 'Latest Saved Bill' : 'கடைசி பில்'} onClick={handleLatestBill}>&gt;|</button>
+        </div>
+      </div>
+
+      {/* POPUP MODALS */}
+
+      {/* Image 5: Save Records Dialog (Tot Amt / Paid Amt / Bal Amt + Do You Want To Save The Records ?) */}
+      {isSaveConfirmOpen && (() => {
+        const paidNum = parseFloat(savePaidAmt) || 0;
+        const balNum = Math.max(0, paidNum - totalNetAmt);
+        const confirmSave = () => {
+          setIsSaveConfirmOpen(false);
+          setChangeReturnedAmt(balNum.toFixed(2));
+          setPendingSavePayment({
+            mode: 'CASH',
+            amount: Math.round(totalNetAmt),
+            paidAmount: paidNum,
+            changeAmount: balNum
+          });
+          setIsPrintConfirmOpen(true);
+        };
+        return (
+          <div className="win-modal-overlay" style={{ background: 'transparent' }}>
+            <div
+              className="win-modal-window"
+              style={{
+                width: 410,
+                background: '#FFFFFF',
+                border: '1px solid #808080',
+                padding: '10px 14px 12px 14px',
+                boxShadow: '2px 2px 6px rgba(0,0,0,0.35)'
+              }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 8 }}>
+                <div>
+                  <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 15, textAlign: 'center', marginBottom: 2 }}>
+                    {isEnglishOnly ? 'Tot Amt' : 'மொ.தொகை'}
+                  </div>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 24, border: 'none', borderTop: '1px solid #C0C0C0' }}
+                    value={totalNetAmt.toFixed(2)}
+                    readOnly
+                  />
+                </div>
+                <div>
+                  <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 15, textAlign: 'center', marginBottom: 2 }}>
+                    {isEnglishOnly ? 'Paid Amt' : 'செலுத்தியது'}
+                  </div>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 24 }}
+                    value={savePaidAmt}
+                    autoFocus
+                    onChange={e => setSavePaidAmt(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') { e.preventDefault(); confirmSave(); }
+                      else if (e.key === 'Escape') { e.preventDefault(); setIsSaveConfirmOpen(false); }
+                    }}
+                  />
+                </div>
+                <div>
+                  <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 15, textAlign: 'center', marginBottom: 2 }}>
+                    {isEnglishOnly ? 'Bal Amt' : 'மீதி'}
+                  </div>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 24, border: 'none', borderTop: '1px solid #C0C0C0' }}
+                    value={balNum.toFixed(2)}
+                    readOnly
+                  />
+                </div>
+              </div>
+
+              <div style={{ textAlign: 'center', color: '#CC0000', fontWeight: 'bold', fontSize: 16, marginBottom: 10 }}>
+                {isEnglishOnly ? 'Do You Want To Save The Records ?' : 'பதிவுகளைச் சேமிக்க வேண்டுமா ?'}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, position: 'relative' }}>
+                <span style={{ position: 'absolute', left: 6, fontSize: 18 }}>📖</span>
+                <button
+                  className="win-btn-classic"
+                  style={{
+                    width: 82,
+                    height: 23,
+                    fontWeight: 'bold',
+                    background: '#B4B4DC',
+                    border: '1px solid #404080'
+                  }}
+                  onClick={confirmSave}
+                >
+                  {isEnglishOnly ? 'Yes' : 'ஆம்'}
+                </button>
+                <button
+                  className="win-btn-classic"
+                  style={{
+                    width: 82,
+                    height: 23,
+                    fontWeight: 'bold',
+                    background: '#B4B4DC',
+                    border: '1px solid #8080A0'
+                  }}
+                  onClick={() => setIsSaveConfirmOpen(false)}
+                >
+                  {isEnglishOnly ? 'No' : 'இல்லை'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Image 2: Confirm Print Modal */}
+      {isPrintConfirmOpen && (
+        <div className="win-modal-overlay" style={{ background: 'transparent' }}>
+          <div className="win-modal-window" style={{ width: 280, background: '#FFFFFF' }}>
+            <div className="win-modal-titlebar">
+              <span>{isEnglishOnly ? 'Confirm Print' : 'உறுதி செய்'}</span>
+              <button className="win-control-btn" onClick={() => setIsPrintConfirmOpen(false)}>✕</button>
+            </div>
+            <div style={{ padding: '18px 14px 12px 14px', fontSize: 12, background: '#FFFFFF' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+                <div style={{
+                  width: 30, height: 30, borderRadius: '50%', background: 'linear-gradient(180deg, #5B9BD5 0%, #1E5B99 100%)',
+                  color: '#FFF', fontWeight: 'bold', fontSize: 20, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  border: '1px solid #164473', flexShrink: 0
+                }}>?</div>
+                <span style={{ fontWeight: 'normal', fontSize: 12 }}>
+                  {isEnglishOnly ? 'Do you want to print?' : 'பில் அச்சிட வேண்டுமா?'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+                <button
+                  className="win-btn-classic"
+                  style={{ width: 78, height: 23, fontWeight: 'bold' }}
+                  onClick={() => handleConfirmPrintAction(true)}
+                  autoFocus
+                >
+                  {isEnglishOnly ? 'Yes' : 'சரி'}
+                </button>
+                <button
+                  className="win-btn-classic"
+                  style={{ width: 78, height: 23 }}
+                  onClick={() => handleConfirmPrintAction(false)}
+                >
+                  {isEnglishOnly ? 'No' : 'வேண்டாம்'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image 3: Hold Data Modal */}
+      {isHoldConfirmOpen && (
+        <div className="win-modal-overlay" style={{ background: 'transparent' }}>
+          <div className="win-modal-window" style={{ width: 305, background: '#FFFFFF' }}>
+            <div className="win-modal-titlebar">
+              <span>{isEnglishOnly ? `Hold Data - ${cartItems.length}` : `நிறுத்தி வை - ${cartItems.length}`}</span>
+              <button className="win-control-btn" onClick={() => setIsHoldConfirmOpen(false)}>✕</button>
+            </div>
+            <div style={{ padding: '18px 14px 12px 14px', fontSize: 12, background: '#FFFFFF' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+                <div style={{
+                  width: 30, height: 30, borderRadius: '50%', background: 'linear-gradient(180deg, #5B9BD5 0%, #1E5B99 100%)',
+                  color: '#FFF', fontWeight: 'bold', fontSize: 20, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  border: '1px solid #164473', flexShrink: 0
+                }}>?</div>
+                <span style={{ fontSize: 12 }}>
+                  {isEnglishOnly ? 'Do you want Hold this Information' : 'இந்த தகவலை நிறுத்தி வைக்க வேண்டுமா?'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+                <button
+                  className="win-btn-classic"
+                  style={{ width: 78, height: 23, fontWeight: 'bold' }}
+                  onClick={confirmHoldData}
+                  autoFocus
+                >
+                  {isEnglishOnly ? 'Yes' : 'சரி'}
+                </button>
+                <button
+                  className="win-btn-classic"
+                  style={{ width: 78, height: 23 }}
+                  onClick={() => setIsHoldConfirmOpen(false)}
+                >
+                  {isEnglishOnly ? 'No' : 'வேண்டாம்'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Slide 36: Split Payment Modal */}
+      <PaymentModal
+        isOpen={isPaymentModalOpen}
+        onClose={() => setIsPaymentModalOpen(false)}
+        netAmount={Math.round(totalNetAmt)}
+        isEnglish={isEnglishOnly}
+        onConfirmPayment={p => {
+          setIsPaymentModalOpen(false);
+          setChangeReturnedAmt(p.changeAmount.toFixed(2));
+          handleConfirmPrintAction(true, p);
+        }}
+      />
+
+      {/* Slide 41: Thermal Receipt Slip */}
+      <ThermalReceiptModal
+        isOpen={isReceiptModalOpen}
+        onClose={() => setIsReceiptModalOpen(false)}
+        invoice={latestInvoice}
+        isEnglish={isEnglishOnly}
+      />
+    </div>
+  );
+};
