@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
+  AdminDeltaAction,
   fetchCatalogFromApi,
   getApiToken,
   saveStoreToApi,
+  sendAdminDeltaToApi,
   syncBatchToApi
 } from './apiClient';
 import {
@@ -19,9 +21,15 @@ export const STORE_SYNCED_EVENT = 'barakah:store-synced';
 let engineStarted = false;
 let isSyncInProgress = false;
 
+export interface QueuedDeltaOp {
+  action: AdminDeltaAction;
+  data: Record<string, unknown>;
+}
+
 export interface OfflineOutbox {
   bills: AdminBill[];
   pendingAdminStore?: boolean;
+  deltaOps?: QueuedDeltaOp[];
 }
 
 function readOutbox(): OfflineOutbox {
@@ -32,12 +40,13 @@ function readOutbox(): OfflineOutbox {
       if (parsed && Array.isArray(parsed.bills)) {
         return {
           bills: parsed.bills,
-          pendingAdminStore: Boolean(parsed.pendingAdminStore)
+          pendingAdminStore: Boolean(parsed.pendingAdminStore),
+          deltaOps: Array.isArray(parsed.deltaOps) ? parsed.deltaOps : []
         };
       }
     }
   } catch {}
-  return { bills: [], pendingAdminStore: false };
+  return { bills: [], pendingAdminStore: false, deltaOps: [] };
 }
 
 function writeOutbox(outbox: OfflineOutbox): void {
@@ -49,11 +58,18 @@ function writeOutbox(outbox: OfflineOutbox): void {
 
 export function getPendingOutboxCount(): number {
   const ob = readOutbox();
-  return ob.bills.length + (ob.pendingAdminStore ? 1 : 0);
+  return ob.bills.length + (ob.pendingAdminStore ? 1 : 0) + (ob.deltaOps?.length || 0);
 }
 
 export function hasPendingAdminSync(): boolean {
-  return Boolean(readOutbox().pendingAdminStore);
+  const ob = readOutbox();
+  return Boolean(ob.pendingAdminStore) || (ob.deltaOps?.length || 0) > 0;
+}
+
+export function enqueueAdminDeltaOp(action: AdminDeltaAction, data: Record<string, unknown>): void {
+  const ob = readOutbox();
+  ob.deltaOps = [...(ob.deltaOps || []), { action, data }];
+  writeOutbox(ob);
 }
 
 export function getLastSyncTime(): string | null {
@@ -139,8 +155,18 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       await saveStoreToApi(localStore);
       outbox = readOutbox();
       outbox.pendingAdminStore = false;
+      outbox.deltaOps = [];
       writeOutbox(outbox);
       syncedCount += 1;
+    } else if (outbox.deltaOps && outbox.deltaOps.length > 0) {
+      const remainingOps: QueuedDeltaOp[] = [...outbox.deltaOps];
+      while (remainingOps.length > 0) {
+        const nextOp = remainingOps[0];
+        await sendAdminDeltaToApi(nextOp.action, nextOp.data);
+        remainingOps.shift();
+        syncedCount += 1;
+        writeOutbox({ ...readOutbox(), deltaOps: remainingOps });
+      }
     }
 
     // 2. Push any pending Shop POS bills
@@ -168,7 +194,7 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
     }
 
     // 3. Pull latest Cloud catalog only if no pending Admin changes remain
-    if (!readOutbox().pendingAdminStore) {
+    if (!hasPendingAdminSync()) {
       try {
         const catRes = await fetchCatalogFromApi();
         if (catRes?.catalog && catRes.catalog.shops.length > 0) {

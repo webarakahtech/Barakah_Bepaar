@@ -1,39 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { MdiShell } from './components/MdiShell';
 import { LoginScreen } from './components/LoginScreen';
-import { AdminLayout } from './components/admin/AdminLayout';
-import { PosBillingScreen } from './components/PosBillingScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
 import { initOfflineSyncEngine, syncOfflineData } from './lib/offlineSync';
 import { saveAdminStore } from './lib/shopStore';
 import { savePermissionsForUser } from './lib/userStore';
-import {
-  CategoryMasterScreen,
-  ProductMasterScreen,
-  CustomerMasterScreen,
-  SupplierMasterScreen,
-  LedgerMasterScreen,
-  BarcodeGeneratorScreen,
-  DenominationScreen,
-  PaidInOutScreen,
-  DayEndReportScreen,
-  GenericMasterUtilityScreen
-} from './components/MasterScreens';
-import {
-  UserMasterScreen,
-  UserConfigurationScreen
-} from './components/UserScreens';
-import {
-  SalesReturnScreen,
-  PurchaseInvoiceScreen,
-  VoucherEntryScreen,
-  RedeemPointsScreen,
-  ReceiptPaymentScreen,
-  StockUtilityScreen,
-  ReportsScreen
-} from './components/TransactionScreens';
 import './styles/classicTheme.css';
+
+const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then(m => ({ default: m.AdminLayout })));
+const PosBillingScreen = lazy(() => import('./components/PosBillingScreen').then(m => ({ default: m.PosBillingScreen })));
+const CategoryMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.CategoryMasterScreen })));
+const ProductMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.ProductMasterScreen })));
+const CustomerMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.CustomerMasterScreen })));
+const SupplierMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.SupplierMasterScreen })));
+const LedgerMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.LedgerMasterScreen })));
+const BarcodeGeneratorScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.BarcodeGeneratorScreen })));
+const DenominationScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.DenominationScreen })));
+const PaidInOutScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.PaidInOutScreen })));
+const DayEndReportScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.DayEndReportScreen })));
+const GenericMasterUtilityScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.GenericMasterUtilityScreen })));
+const UserMasterScreen = lazy(() => import('./components/UserScreens').then(m => ({ default: m.UserMasterScreen })));
+const UserConfigurationScreen = lazy(() => import('./components/UserScreens').then(m => ({ default: m.UserConfigurationScreen })));
+const SalesReturnScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.SalesReturnScreen })));
+const PurchaseInvoiceScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.PurchaseInvoiceScreen })));
+const VoucherEntryScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.VoucherEntryScreen })));
+const RedeemPointsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.RedeemPointsScreen })));
+const ReceiptPaymentScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReceiptPaymentScreen })));
+const StockUtilityScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.StockUtilityScreen })));
+const ReportsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReportsScreen })));
 
 const DEFAULT_SETTINGS: AppSettings = {
   language: 'tamil',
@@ -292,13 +287,15 @@ export const App: React.FC = () => {
   // Admin role opens Modern HQ Admin Dashboard (unless explicitly previewing Classic POS)
   if (currentUser.role === 'Administrator' && !adminPreviewClassicPos) {
     return (
-      <AdminLayout
-        currentUser={currentUser}
-        onLogOff={handleLogOff}
-        onPreviewClassicPos={() => setAdminPreviewClassicPos(true)}
-        isEnglish={isEnglish}
-        onToggleLanguage={handleToggleLanguage}
-      />
+      <Suspense fallback={<div style={{ padding: 24, fontFamily: 'sans-serif' }}>Loading HQ Dashboard...</div>}>
+        <AdminLayout
+          currentUser={currentUser}
+          onLogOff={handleLogOff}
+          onPreviewClassicPos={() => setAdminPreviewClassicPos(true)}
+          isEnglish={isEnglish}
+          onToggleLanguage={handleToggleLanguage}
+        />
+      </Suspense>
     );
   }
 
@@ -337,7 +334,9 @@ export const App: React.FC = () => {
         currentUser={currentUser}
         onLogOff={handleLogOff}
       >
-        {renderModuleContent()}
+        <Suspense fallback={<div style={{ padding: 20, fontFamily: 'Tahoma, sans-serif', fontSize: 12 }}>Loading module...</div>}>
+          {renderModuleContent()}
+        </Suspense>
 
         <SettingsModal
           isOpen={isSettingsOpen}

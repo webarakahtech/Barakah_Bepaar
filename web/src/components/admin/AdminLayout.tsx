@@ -31,9 +31,10 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { ApiError, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi } from '../../lib/apiClient';
+import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi } from '../../lib/apiClient';
 import {
   clearPendingAdminSync,
+  enqueueAdminDeltaOp,
   enqueueAdminStoreSync,
   hasPendingAdminSync,
   STORE_SYNCED_EVENT,
@@ -132,6 +133,25 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           message: err instanceof Error ? err.message : 'Saved locally; will auto-sync when connection stabilizes.'
         });
       });
+  };
+
+  const handleDeltaUpdate = (
+    next: AdminStoreData,
+    action: AdminDeltaAction,
+    data: Record<string, unknown>
+  ) => {
+    setStore(next);
+    saveAdminStore(next);
+    if (!getApiToken()) return;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      enqueueAdminDeltaOp(action, data);
+      return;
+    }
+
+    void sendAdminDeltaToApi(action, data).catch(() => {
+      enqueueAdminDeltaOp(action, data);
+    });
   };
 
   const handleResetDemo = () => {
@@ -454,6 +474,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             <AdminShopsView
               store={store}
               onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
               onNotify={handleNotify}
               onOpenDispatchSlip={setDispatchSlip}
               isEnglish={isEnglish}
@@ -475,6 +496,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               store={store}
               searchQuery={searchQuery}
               onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
               onNotify={handleNotify}
               onConfirm={handleConfirm}
               isEnglish={isEnglish}
@@ -498,6 +520,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               store={store}
               initialProductId={reorderProductId}
               onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
               onNotify={handleNotify}
               isEnglish={isEnglish}
             />
@@ -509,6 +532,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               searchQuery={searchQuery}
               initialBillLookup={selectedBillLookup}
               onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
               onNotify={handleNotify}
               onConfirm={handleConfirm}
               isEnglish={isEnglish}

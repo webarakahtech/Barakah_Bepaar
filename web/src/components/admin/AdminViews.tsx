@@ -49,6 +49,7 @@ import {
 } from '../../lib/apiClient';
 import { TurnoverSplineChart, AccuracyGaugeChart } from './AdminCharts';
 import { AdminNotifyFn, AdminConfirmFn, DispatchSlipData } from './AdminNotifications';
+import { AdminDeltaAction } from '../../lib/apiClient';
 
 /* ============================================================================
    1. SHOPS & BRANCH ALLOCATION VIEW (1 Pre-seeded Shop, Max 5 Shops)
@@ -56,10 +57,11 @@ import { AdminNotifyFn, AdminConfirmFn, DispatchSlipData } from './AdminNotifica
 export const AdminShopsView: React.FC<{
   store: AdminStoreData;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
   isEnglish?: boolean;
-}> = ({ store, onUpdateStore, onNotify, onOpenDispatchSlip, isEnglish = true }) => {
+}> = ({ store, onUpdateStore, onDeltaUpdate, onNotify, onOpenDispatchSlip, isEnglish = true }) => {
   const [newName, setNewName] = useState('');
   const [newLocation, setNewLocation] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -131,35 +133,47 @@ export const AdminShopsView: React.FC<{
     const refNo = `ALLOC-${String(store.allocations.length + 101)}`;
     const today = new Date().toISOString().slice(0, 10);
 
+    let updatedProduct: AdminProduct | undefined;
     const updatedProducts = store.products.map(p => {
       if (p.id !== prod.id) return p;
-      return {
+      updatedProduct = {
         ...p,
         centralStock: nextCentral,
         currentStock: p.currentStock + qty,
         shopStocks: { ...p.shopStocks, [shop.id]: nextShopQty }
       };
+      return updatedProduct;
     });
 
-    onUpdateStore({
+    const newAllocation = {
+      id: `alloc-${Date.now()}`,
+      date: today,
+      fromLocation: 'Central Warehouse',
+      toShopId: shop.id,
+      toShopName: shop.name,
+      productId: prod.id,
+      productName: prod.name,
+      qty,
+      unitLabel: prod.unit,
+      note: 'Admin HQ allocation'
+    };
+
+    const nextStore: AdminStoreData = {
       ...store,
       products: updatedProducts,
-      allocations: [
-        {
-          id: `alloc-${Date.now()}`,
-          date: today,
-          fromLocation: 'Central Warehouse',
-          toShopId: shop.id,
-          toShopName: shop.name,
-          productId: prod.id,
-          productName: prod.name,
-          qty,
-          unitLabel: prod.unit,
-          note: 'Admin HQ allocation'
-        },
-        ...store.allocations
-      ]
-    });
+      allocations: [newAllocation, ...store.allocations]
+    };
+    if (onDeltaUpdate && updatedProduct) {
+      onDeltaUpdate(nextStore, 'allocate_stock', {
+        productId: prod.id,
+        centralStock: updatedProduct.centralStock,
+        currentStock: updatedProduct.currentStock,
+        shopStocks: updatedProduct.shopStocks,
+        allocation: newAllocation
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
 
     const slip: DispatchSlipData = {
       refNo,
@@ -1559,9 +1573,10 @@ export const AdminPurchaseView: React.FC<{
   store: AdminStoreData;
   initialProductId?: string;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   isEnglish?: boolean;
-}> = ({ store, initialProductId, onUpdateStore, onNotify, isEnglish = true }) => {
+}> = ({ store, initialProductId, onUpdateStore, onDeltaUpdate, onNotify, isEnglish = true }) => {
   const [vendorId, setVendorId] = useState(store.vendors[0]?.id || '');
   const [productId, setProductId] = useState(initialProductId || store.products[0]?.id || '');
   const [packType, setPackType] = useState<'Box' | 'Bag' | 'Loose'>('Box');
@@ -1711,11 +1726,12 @@ export const AdminPurchaseView: React.FC<{
     const paid = Number(paidAmount) || 0;
     const due = Math.max(0, totalBill - paid);
 
+    let updatedProd: AdminProduct | undefined;
     const updatedProducts = store.products.map(p => {
       if (p.id !== prod.id) return p;
       const isDirectShop = targetLoc !== 'Central';
       const prevShopStock = isDirectShop ? (p.shopStocks[targetLoc] ?? p.currentStock) : 0;
-      return {
+      updatedProd = {
         ...p,
         purchasePrice: Number(costPerUnit) || p.purchasePrice,
         centralStock: !isDirectShop ? p.centralStock + totalUnits : p.centralStock,
@@ -1724,44 +1740,55 @@ export const AdminPurchaseView: React.FC<{
           ? { ...p.shopStocks, [targetLoc]: prevShopStock + totalUnits }
           : p.shopStocks
       };
+      return updatedProd;
     });
 
-    const updatedVendors = store.vendors.map(v =>
-      v.id === vendor.id
-        ? {
-            ...v,
-            totalPurchased: v.totalPurchased + totalBill,
-            totalPaid: v.totalPaid + paid,
-            balanceDue: v.balanceDue + due
-          }
-        : v
-    );
+    let updatedVendor = vendor;
+    const updatedVendors = store.vendors.map(v => {
+      if (v.id !== vendor.id) return v;
+      updatedVendor = {
+        ...v,
+        totalPurchased: v.totalPurchased + totalBill,
+        totalPaid: v.totalPaid + paid,
+        balanceDue: v.balanceDue + due
+      };
+      return updatedVendor;
+    });
 
-    onUpdateStore({
+    const newPurchase = {
+      id: `pur-${Date.now()}`,
+      invoiceNo: `PINV-${100 + store.purchases.length}`,
+      date: new Date().toISOString().slice(0, 10),
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      productId: prod.id,
+      productName: prod.name,
+      packType,
+      packCount: Number(packCount) || 1,
+      unitsPerPack: packType === 'Loose' ? 1 : Number(unitsPerPack) || 1,
+      totalUnitsAdded: totalUnits,
+      costPerUnit: Number(costPerUnit) || 0,
+      totalAmount: totalBill,
+      paidAmount: paid,
+      targetLocation: targetLoc
+    };
+
+    const nextStore: AdminStoreData = {
       ...store,
       products: updatedProducts,
       vendors: updatedVendors,
-      purchases: [
-        {
-          id: `pur-${Date.now()}`,
-          invoiceNo: `PINV-${100 + store.purchases.length}`,
-          date: new Date().toISOString().slice(0, 10),
-          vendorId: vendor.id,
-          vendorName: vendor.name,
-          productId: prod.id,
-          productName: prod.name,
-          packType,
-          packCount: Number(packCount) || 1,
-          unitsPerPack: packType === 'Loose' ? 1 : Number(unitsPerPack) || 1,
-          totalUnitsAdded: totalUnits,
-          costPerUnit: Number(costPerUnit) || 0,
-          totalAmount: totalBill,
-          paidAmount: paid,
-          targetLocation: targetLoc
-        },
-        ...store.purchases
-      ]
-    });
+      purchases: [newPurchase, ...store.purchases]
+    };
+
+    if (onDeltaUpdate && updatedProd) {
+      onDeltaUpdate(nextStore, 'purchase_inward', {
+        product: updatedProd,
+        vendor: updatedVendor,
+        purchase: newPurchase
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'success',
       title: 'Purchase Inward Recorded',

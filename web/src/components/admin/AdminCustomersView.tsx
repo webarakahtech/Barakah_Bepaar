@@ -24,12 +24,14 @@ import {
   collectCustomerUdharPayment
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
+import { AdminDeltaAction } from '../../lib/apiClient';
 
 interface AdminCustomersViewProps {
   store: AdminStoreData;
   searchQuery: string;
   initialBillLookup?: string;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -54,6 +56,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
   searchQuery,
   initialBillLookup,
   onUpdateStore,
+  onDeltaUpdate,
   onNotify,
   onConfirm,
   isEnglish = true
@@ -156,7 +159,24 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       method: collectMethod,
       specificBillNo: collectBillNo || undefined
     });
-    onUpdateStore(updated);
+    if (onDeltaUpdate) {
+      const updatedCust = updated.customers.find(c => c.code === collectCust.code);
+      const changedBills = updated.bills
+        .filter(nb => {
+          const ob = store.bills.find(b => b.id === nb.id);
+          return ob && (ob.paidAmount !== nb.paidAmount || ob.pendingAmount !== nb.pendingAmount);
+        })
+        .map(b => ({ id: b.id, paidAmount: b.paidAmount, pendingAmount: b.pendingAmount, status: b.status }));
+      const latestPayment = updated.customerPayments?.[0];
+      onDeltaUpdate(updated, 'collect_udhar', {
+        customerCode: collectCust.code,
+        balance: updatedCust?.balance ?? 0,
+        billUpdates: changedBills,
+        payment: latestPayment
+      });
+    } else {
+      onUpdateStore(updated);
+    }
     setCollectCust(null);
   };
 

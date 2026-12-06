@@ -278,4 +278,187 @@ if ($method === 'POST' && $action === 'record_pos_event') {
     json_ok(['recorded' => $type]);
 }
 
+if ($method === 'POST' && $action === 'allocate_stock') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $productId = (string) ($body['productId'] ?? '');
+    $alloc = $body['allocation'] ?? null;
+    if ($productId === '' || !is_array($alloc)) {
+        json_error('Invalid allocation payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $upd = $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+        $upd->execute([
+            (float) ($body['centralStock'] ?? 0),
+            (float) ($body['currentStock'] ?? 0),
+            json_encode($body['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+            $productId,
+        ]);
+
+        $ins = $pdo->prepare(
+            'INSERT INTO stock_allocations (id, date, from_location, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE qty = VALUES(qty), note = VALUES(note)'
+        );
+        $ins->execute([
+            (string) ($alloc['id'] ?? ('alloc-' . time())),
+            (string) ($alloc['date'] ?? date('Y-m-d')),
+            (string) ($alloc['fromLocation'] ?? 'Central Warehouse'),
+            (string) ($alloc['toShopId'] ?? 'shop-1'),
+            (string) ($alloc['toShopName'] ?? ''),
+            $productId,
+            (string) ($alloc['productName'] ?? ''),
+            (float) ($alloc['qty'] ?? 0),
+            (string) ($alloc['unitLabel'] ?? ''),
+            (string) ($alloc['note'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        json_error('Failed to allocate stock: ' . $e->getMessage(), 500);
+    }
+    json_ok(['action' => 'allocate_stock']);
+}
+
+if ($method === 'POST' && $action === 'upsert_product') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $p = $body['product'] ?? null;
+    if (!is_array($p) || empty($p['id'])) {
+        json_error('Invalid product payload.', 400);
+    }
+
+    $stmt = $pdo->prepare(
+        'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name),
+            category = VALUES(category), unit = VALUES(unit), box_size = VALUES(box_size),
+            purchase_price = VALUES(purchase_price), mrp = VALUES(mrp), rate = VALUES(rate),
+            wholesale_rate = VALUES(wholesale_rate), branch_rate = VALUES(branch_rate),
+            extra_rates_json = VALUES(extra_rates_json), current_stock = VALUES(current_stock),
+            low_stock_threshold = VALUES(low_stock_threshold), central_stock = VALUES(central_stock),
+            shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
+            tax_slab_id = VALUES(tax_slab_id)'
+    );
+    $stmt->execute([
+        (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
+        (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
+        (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
+        (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
+        json_encode($p['extraRates'] ?? [], JSON_UNESCAPED_UNICODE),
+        (float) ($p['currentStock'] ?? 0), (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
+        json_encode($p['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+        (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
+    ]);
+    json_ok(['action' => 'upsert_product', 'id' => $p['id']]);
+}
+
+if ($method === 'POST' && $action === 'purchase_inward') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $prod = $body['product'] ?? null;
+    $vendor = $body['vendor'] ?? null;
+    $pur = $body['purchase'] ?? null;
+    if (!is_array($prod) || !is_array($vendor) || !is_array($pur)) {
+        json_error('Invalid purchase inward payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare(
+            'UPDATE products SET purchase_price = ?, central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?'
+        )->execute([
+            (float) ($prod['purchasePrice'] ?? 0),
+            (float) ($prod['centralStock'] ?? 0),
+            (float) ($prod['currentStock'] ?? 0),
+            json_encode($prod['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+            (string) $prod['id'],
+        ]);
+
+        $pdo->prepare(
+            'UPDATE vendors SET total_purchased = ?, total_paid = ?, balance_due = ? WHERE id = ?'
+        )->execute([
+            (float) ($vendor['totalPurchased'] ?? 0),
+            (float) ($vendor['totalPaid'] ?? 0),
+            (float) ($vendor['balanceDue'] ?? 0),
+            (string) $vendor['id'],
+        ]);
+
+        $pdo->prepare(
+            'INSERT INTO purchases (id, invoice_no, date, vendor_id, vendor_name, product_id, product_name, pack_type, pack_count, units_per_pack, total_units_added, cost_per_unit, total_amount, paid_amount, target_location)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE paid_amount = VALUES(paid_amount), total_amount = VALUES(total_amount)'
+        )->execute([
+            (string) $pur['id'], (string) $pur['invoiceNo'], (string) $pur['date'],
+            (string) $pur['vendorId'], (string) $pur['vendorName'],
+            (string) $pur['productId'], (string) $pur['productName'],
+            (string) ($pur['packType'] ?? 'Loose'), (float) ($pur['packCount'] ?? 1),
+            (float) ($pur['unitsPerPack'] ?? 1), (float) ($pur['totalUnitsAdded'] ?? 0),
+            (float) ($pur['costPerUnit'] ?? 0), (float) ($pur['totalAmount'] ?? 0),
+            (float) ($pur['paidAmount'] ?? 0), (string) ($pur['targetLocation'] ?? 'Central'),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        json_error('Failed to record purchase inward: ' . $e->getMessage(), 500);
+    }
+    json_ok(['action' => 'purchase_inward']);
+}
+
+if ($method === 'POST' && $action === 'collect_udhar') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $custCode = (string) ($body['customerCode'] ?? '');
+    $balance = (float) ($body['balance'] ?? 0);
+    $billUpdates = $body['billUpdates'] ?? [];
+    $payment = $body['payment'] ?? null;
+    if ($custCode === '' || !is_array($payment)) {
+        json_error('Invalid Udhar collection payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$balance, $custCode]);
+
+        $updBill = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
+        foreach ($billUpdates as $bu) {
+            if (!is_array($bu) || empty($bu['id'])) continue;
+            $updBill->execute([
+                (float) ($bu['paidAmount'] ?? 0),
+                (float) ($bu['pendingAmount'] ?? 0),
+                (string) ($bu['status'] ?? 'Completed'),
+                (string) $bu['id'],
+            ]);
+        }
+
+        $pdo->prepare(
+            'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+        )->execute([
+            (string) $payment['id'], (string) $payment['date'], (string) $payment['time'],
+            (string) $payment['customerCode'], (string) $payment['customerName'],
+            (string) ($payment['customerPhone'] ?? ''), (string) ($payment['billNo'] ?? ''),
+            (float) ($payment['amount'] ?? 0), (string) ($payment['method'] ?? 'CASH'),
+            (float) ($payment['balanceAfter'] ?? 0), (string) ($payment['note'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        json_error('Failed to collect Udhar payment: ' . $e->getMessage(), 500);
+    }
+    json_ok(['action' => 'collect_udhar']);
+}
+
 json_error('Unsupported delta route.', 404);

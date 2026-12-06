@@ -272,6 +272,18 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });
 }
 
+export type AdminDeltaAction = 'allocate_stock' | 'upsert_product' | 'purchase_inward' | 'collect_udhar';
+
+export async function sendAdminDeltaToApi(
+  action: AdminDeltaAction,
+  data: Record<string, unknown>
+): Promise<void> {
+  await apiRequest(`/api/delta.php?action=${encodeURIComponent(action)}`, {
+    method: 'POST',
+    body: JSON.stringify(data)
+  });
+}
+
 export async function recordPosEventToApi(
   type: 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
   data: Record<string, unknown>

@@ -20,11 +20,13 @@ import {
   formatINR
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
+import { AdminDeltaAction } from '../../lib/apiClient';
 
 interface AdminMastersViewProps {
   store: AdminStoreData;
   searchQuery: string;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -34,6 +36,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   store,
   searchQuery,
   onUpdateStore,
+  onDeltaUpdate,
   onNotify,
   onConfirm,
   isEnglish = true
@@ -151,37 +154,43 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const shopStockVal = Number(pShopStock) || 0;
 
     if (editingProdId) {
-      const nextProducts = store.products.map(p =>
-        p.id === editingProdId
-          ? {
-              ...p,
-              code: pCode.trim(),
-              name: pName.trim().toUpperCase(),
-              tamilName: pTamilName.trim() || pName.trim(),
-              category: pCategory,
-              unit: pUnit,
-              boxSize: Number(pBoxSize) || 1,
-              purchasePrice: Number(pPurchasePrice) || 0,
-              mrp: Number(pMrp) || rateVal,
-              rate: rateVal,
-              wholesaleRate: wsVal,
-              branchRate: brVal,
-              centralStock: Number(pCentralStock) || 0,
-              currentStock: shopStockVal,
-              lowStockThreshold: Number(pLowThresh) || 10,
-              barcode: pBarcode.trim() || p.barcode,
-              taxSlabId: pTaxSlabId,
-              shopStocks: { ...p.shopStocks, [shopId]: shopStockVal },
-              extraRates: [
-                { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
-                { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
-                { id: 'r3', label: 'Branch / Bulk', rate: brVal, unitNote: 'Bulk Pack' },
-                ...p.extraRates.filter(r => !['r1', 'r2', 'r3'].includes(r.id))
-              ]
-            }
-          : p
-      );
-      onUpdateStore({ ...store, products: nextProducts });
+      let updatedProd: AdminProduct | undefined;
+      const nextProducts = store.products.map(p => {
+        if (p.id !== editingProdId) return p;
+        updatedProd = {
+          ...p,
+          code: pCode.trim(),
+          name: pName.trim().toUpperCase(),
+          tamilName: pTamilName.trim() || pName.trim(),
+          category: pCategory,
+          unit: pUnit,
+          boxSize: Number(pBoxSize) || 1,
+          purchasePrice: Number(pPurchasePrice) || 0,
+          mrp: Number(pMrp) || rateVal,
+          rate: rateVal,
+          wholesaleRate: wsVal,
+          branchRate: brVal,
+          centralStock: Number(pCentralStock) || 0,
+          currentStock: shopStockVal,
+          lowStockThreshold: Number(pLowThresh) || 10,
+          barcode: pBarcode.trim() || p.barcode,
+          taxSlabId: pTaxSlabId,
+          shopStocks: { ...p.shopStocks, [shopId]: shopStockVal },
+          extraRates: [
+            { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
+            { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
+            { id: 'r3', label: 'Branch / Bulk', rate: brVal, unitNote: 'Bulk Pack' },
+            ...p.extraRates.filter(r => !['r1', 'r2', 'r3'].includes(r.id))
+          ]
+        };
+        return updatedProd;
+      });
+      const nextStore = { ...store, products: nextProducts };
+      if (onDeltaUpdate && updatedProd) {
+        onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({
         type: 'success',
         title: 'Product Master Updated',
@@ -214,7 +223,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         taxSlabId: pTaxSlabId,
         lastSoldDaysAgo: 0
       };
-      onUpdateStore({ ...store, products: [newProd, ...store.products] });
+      const nextStore = { ...store, products: [newProd, ...store.products] };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_product', { product: newProd });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({
         type: 'success',
         title: 'New Product Created',
