@@ -7,8 +7,10 @@ import { GridNumericInput } from './GridCellInput';
 import {
   recordPosInvoiceToAdminStore,
   getSharedProductsForPos,
-  getSharedCustomersForPos
+  getSharedCustomersForPos,
+  getSharedInvoicesForPos
 } from '../lib/shopStore';
+import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import '../styles/classicTheme.css';
 
 const parseDMY = (dmy: string): number | null => {
@@ -43,10 +45,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   cashierUsername = 'SHOP1',
   shopId
 }) => {
-  // Data (two-way synced with Admin HQ store)
-  const [products, setProducts] = useState<Product[]>(() => getSharedProductsForPos());
+  // Data (two-way synced with Admin HQ store for this shop)
+  const [products, setProducts] = useState<Product[]>(() => getSharedProductsForPos(shopId));
   const [customers, setCustomers] = useState<Customer[]>(() => getSharedCustomersForPos());
   const [activeCustomer, setActiveCustomer] = useState<Customer>(() => getSharedCustomersForPos()[0] || SEED_CUSTOMERS[0]); // Default F1 Cash
+
+  useEffect(() => {
+    const refreshCatalog = () => {
+      setProducts(getSharedProductsForPos(shopId));
+      setCustomers(getSharedCustomersForPos());
+      setInvoicesHistory(getSharedInvoicesForPos(shopId));
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refreshCatalog);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refreshCatalog);
+  }, [shopId]);
 
   // Checkboxes matching reference (Slide 30 / 1000x1000.webp)
   const [isGstEnabled, setIsGstEnabled] = useState(true);
@@ -127,92 +139,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Parked Bills Queue (Slide 35 F12 banner) & Sales List History (Slide 39)
   const [heldBills, setHeldBills] = useState<{ id: string; ticket: string; customer: string; count: number; total: number; items: CartItem[] }[]>([]);
   const [savedEstimates, setSavedEstimates] = useState<Estimation[]>([]);
-  const [invoicesHistory, setInvoicesHistory] = useState<Invoice[]>([
-    {
-      id: 'inv-seed-17',
-      invoiceNo: 'SI17',
-      date: '14/08/2018',
-      time: '10:30:00 AM',
-      customer: SEED_CUSTOMERS[0],
-      rateType: '1 RRate',
-      items: [
-        {
-          serialNo: 1,
-          product: SEED_PRODUCTS[0],
-          quantity: 1,
-          rate: SEED_PRODUCTS[0].rate,
-          lineValue: SEED_PRODUCTS[0].rate,
-          mrp: SEED_PRODUCTS[0].mrp,
-          taxPercent: 5,
-          taxAmount: 8.57,
-          cessAmount: 0,
-          additionalCess: 0
-        },
-        {
-          serialNo: 2,
-          product: SEED_PRODUCTS[5],
-          quantity: 1,
-          rate: SEED_PRODUCTS[5].rate,
-          lineValue: SEED_PRODUCTS[5].rate,
-          mrp: SEED_PRODUCTS[5].mrp,
-          taxPercent: 5,
-          taxAmount: 4.29,
-          cessAmount: 0,
-          additionalCess: 0
-        }
-      ],
-      itemsCount: 2,
-      grossAmount: 270.00,
-      pointsRedeemed: 0,
-      taxAmount: 12.86,
-      cessAmount: 0,
-      additionalCess: 0,
-      discountAmount: 0,
-      deliveryCharge: 0,
-      roundOff: 0,
-      netAmount: 270.00,
-      payment: { mode: 'CARD', amount: 270.00, paidAmount: 270.00, changeAmount: 0 },
-      isEstimate: false,
-      createdAt: '2018-08-14T10:30:00Z'
-    },
-    {
-      id: 'inv-seed-16',
-      invoiceNo: 'SI16',
-      date: '14/08/2018',
-      time: '09:15:00 AM',
-      customer: SEED_CUSTOMERS[1],
-      rateType: '1 RRate',
-      items: [
-        {
-          serialNo: 1,
-          product: SEED_PRODUCTS[1],
-          quantity: 2,
-          rate: SEED_PRODUCTS[1].rate,
-          lineValue: SEED_PRODUCTS[1].rate * 2,
-          mrp: SEED_PRODUCTS[1].mrp,
-          taxPercent: 5,
-          taxAmount: 26.67,
-          cessAmount: 0,
-          additionalCess: 0
-        }
-      ],
-      itemsCount: 1,
-      grossAmount: 560.00,
-      pointsRedeemed: 0,
-      taxAmount: 26.67,
-      cessAmount: 0,
-      additionalCess: 0,
-      discountAmount: 0,
-      deliveryCharge: 0,
-      roundOff: 0,
-      netAmount: 560.00,
-      payment: { mode: 'CASH', amount: 560.00, paidAmount: 600.00, changeAmount: 40.00 },
-      isEstimate: false,
-      createdAt: '2018-08-14T09:15:00Z'
-    }
-  ]);
+  const [invoicesHistory, setInvoicesHistory] = useState<Invoice[]>(() => getSharedInvoicesForPos(shopId));
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
-  const [nextInvoiceSeq, setNextInvoiceSeq] = useState<number>(18);
+  const [nextInvoiceSeq, setNextInvoiceSeq] = useState<number>(() => Math.max(18, getSharedInvoicesForPos(shopId).length + 1));
   const [listFilterInv, setListFilterInv] = useState('');
   const [listFilterAmt, setListFilterAmt] = useState('');
   const [listFilterCust, setListFilterCust] = useState('');
@@ -1029,7 +958,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           </div>
           <div style={{ display: 'flex', gap: 10, fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
             <span>{currentTime}</span>
-            <span>ADMIN</span>
+            <span>{cashierUsername}</span>
           </div>
         </div>
 
@@ -1516,7 +1445,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               value={invoiceDate}
               onChange={e => setInvoiceDate(e.target.value)}
             />
-            <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>ADMIN</span>
+            <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>{cashierUsername}</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>

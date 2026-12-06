@@ -1,5 +1,6 @@
 import React from 'react';
 import { Invoice } from '../types';
+import { loadAdminStore } from '../lib/shopStore';
 import '../styles/classicTheme.css';
 
 interface ThermalReceiptModalProps {
@@ -36,12 +37,20 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           <span>
             {invoice.isEstimate
               ? (isEnglish ? 'Estimate Slip' : 'மதிப்பீட்டு ரசீது')
-              : (isEnglish ? 'Thermal Receipt [Slide 41 Format]' : 'அச்சு ரசீது')}
+              : (isEnglish ? 'Thermal Receipt' : 'அச்சு ரசீது')}
           </span>
           <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
         </div>
 
-        {/* Exact Slide 41 Thermal Receipt Format */}
+        {/* Thermal Receipt Format */}
+        {(() => {
+          const store = loadAdminStore();
+          const company = store.company;
+          const storeTitle = (company?.name || 'BARAKAH BEPAAR').toUpperCase();
+          const storeAddr = company?.address || 'No. 42, Broadway Main Road, Chennai - 600108';
+          const storePhone = company?.phone || '98400 48123';
+          const storeGstin = company?.gstin || '33AAACB1234F1Z5';
+          return (
         <div style={{
           flex: 1,
           overflowY: 'auto',
@@ -54,13 +63,12 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           margin: 6,
           border: '1px solid #808080'
         }}>
-          {/* Header (Slide 41) */}
-          <div style={{ marginBottom: 6 }}>
-            <div style={{ fontSize: 18, fontWeight: 'bold' }}>BARAKAH BEPAAR</div>
-            <div style={{ fontSize: 12, fontWeight: 'bold' }}>No.220,Rahat Plaza,3rd floor</div>
-            <div style={{ fontSize: 12, fontWeight: 'bold' }}>Arcot Road,Vadapalani,Chennai-26</div>
-            <div style={{ fontSize: 12, fontWeight: 'bold', textAlign: 'center' }}>Phone :9840048123,9600246616</div>
-            <div style={{ fontSize: 12, fontWeight: 'bold', textAlign: 'center' }}>GSTIN :1234567890</div>
+          {/* Header */}
+          <div style={{ marginBottom: 6, textAlign: 'center' }}>
+            <div style={{ fontSize: 17, fontWeight: 'bold' }}>{storeTitle}</div>
+            <div style={{ fontSize: 11.5, fontWeight: 'bold' }}>{storeAddr}</div>
+            <div style={{ fontSize: 11.5, fontWeight: 'bold' }}>Phone: {storePhone}</div>
+            <div style={{ fontSize: 11.5, fontWeight: 'bold' }}>GSTIN: {storeGstin}</div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, fontWeight: 'bold', marginBottom: 4 }}>
@@ -133,10 +141,12 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <span>Returned Amt: {invoice.payment.changeAmount.toFixed(2)}</span>
           </div>
 
-          <div style={{ marginTop: 18, fontSize: 12, fontWeight: 'bold' }}>
-            THANK YOU.VISIT AGAIN.
+          <div style={{ marginTop: 18, fontSize: 12, fontWeight: 'bold', textAlign: 'center' }}>
+            {company?.receiptFooter || 'THANK YOU. VISIT AGAIN.'}
           </div>
         </div>
+          );
+        })()}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: 6, background: '#ECE9D8', borderTop: '1px solid #808080' }}>
           <button className="win-btn-classic" style={{ width: 95, fontWeight: 'bold' }} onClick={handlePrint}>

@@ -1323,9 +1323,9 @@ export function recordPosInvoiceToAdminStore(
 }
 
 /* Two-way Sync Helpers: Let Classic Shop POS read Admin-created Products, Rates, Stock & Customers */
-export function getSharedProductsForPos(): Product[] {
+export function getSharedProductsForPos(shopId?: string): Product[] {
   const store = loadAdminStore();
-  const activeShopId = store.shops[0]?.id || 'shop-1';
+  const activeShopId = shopId || store.shops[0]?.id || 'shop-1';
   const seedMap = new Map(SEED_PRODUCTS.map(p => [p.id, p]));
 
   return store.products.map(p => {
@@ -1348,6 +1348,95 @@ export function getSharedProductsForPos(): Product[] {
       currentStock: shopQty
     };
   });
+}
+
+export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
+  const store = loadAdminStore();
+  const activeShopId = shopId || store.shops[0]?.id || 'shop-1';
+  const prodMap = new Map(store.products.map(p => [p.id, p]));
+  const custMap = new Map(store.customers.map(c => [c.code.toUpperCase(), c]));
+
+  return store.bills
+    .filter(b => b.shopId === activeShopId && b.status !== 'Cancelled')
+    .slice(0, 50)
+    .map(b => {
+      const cust = custMap.get((b.customerCode || '').toUpperCase());
+      const items = (b.items || []).map((it, idx) => {
+        const prod = prodMap.get(it.productId);
+        return {
+          serialNo: idx + 1,
+          product: {
+            id: it.productId || prod?.id || `prod-${idx}`,
+            code: it.code,
+            name: it.name,
+            tamilName: prod?.tamilName || it.name,
+            mrp: prod?.mrp || it.rate,
+            rate: it.rate,
+            wholesaleRate: prod?.wholesaleRate,
+            branchRate: prod?.branchRate,
+            unit: prod?.unit || 'Nos',
+            isDecimal: (prod?.unit || '').toLowerCase() === 'kg',
+            isWeighingMachine: (prod?.unit || '').toLowerCase() === 'kg',
+            taxSlabId: prod?.taxSlabId || 'TAX-5',
+            barcode: prod?.barcode || '',
+            currentStock: prod?.shopStocks?.[activeShopId] ?? prod?.currentStock ?? 0
+          },
+          quantity: it.qty,
+          rate: it.rate,
+          lineValue: it.total,
+          mrp: prod?.mrp || it.rate,
+          taxPercent: 5,
+          taxAmount: Number((it.total * 0.05).toFixed(2)),
+          cessAmount: 0,
+          additionalCess: 0
+        };
+      });
+
+      return {
+        id: b.id,
+        invoiceNo: b.billNo,
+        date: b.date,
+        time: b.time,
+        customer: cust
+          ? {
+              code: cust.code,
+              name: cust.name,
+              tamilName: cust.tamilName,
+              phone1: cust.phone1,
+              phone2: cust.phone2,
+              balance: cust.balance,
+              previousPurchase: cust.previousPurchase,
+              points: cust.points
+            }
+          : {
+              code: b.customerCode || 'F1',
+              name: b.customerName || 'CASH',
+              phone1: b.customerPhone || '',
+              balance: 0,
+              points: 0
+            },
+        rateType: b.saleType === 'Wholesale' ? '3 WRate' : '1 RRate',
+        items,
+        itemsCount: b.itemsCount || items.length,
+        grossAmount: b.grossAmount,
+        pointsRedeemed: 0,
+        taxAmount: Number((b.netAmount * 0.05).toFixed(2)),
+        cessAmount: 0,
+        additionalCess: 0,
+        discountAmount: b.discountAmount,
+        deliveryCharge: 0,
+        roundOff: 0,
+        netAmount: b.netAmount,
+        payment: {
+          mode: b.paymentMode === 'CARD' ? 'CARD' : b.paymentMode === 'CREDIT' ? 'CREDIT' : 'CASH',
+          amount: b.netAmount,
+          paidAmount: b.paidAmount,
+          changeAmount: 0
+        },
+        isEstimate: false,
+        createdAt: `${b.date}T00:00:00Z`
+      };
+    });
 }
 
 export function getSharedCustomersForPos(): Customer[] {
