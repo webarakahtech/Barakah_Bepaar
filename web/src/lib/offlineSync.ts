@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   fetchCatalogFromApi,
   getApiToken,
+  saveStoreToApi,
   syncBatchToApi
 } from './apiClient';
 import {
@@ -13,12 +14,14 @@ import {
 const OUTBOX_KEY = 'barakah_sync_outbox_v1';
 const LAST_SYNC_KEY = 'barakah_last_sync_v1';
 const SYNC_EVENT = 'barakah:sync-state';
+export const STORE_SYNCED_EVENT = 'barakah:store-synced';
 
 let engineStarted = false;
 let isSyncInProgress = false;
 
 export interface OfflineOutbox {
   bills: AdminBill[];
+  pendingAdminStore?: boolean;
 }
 
 function readOutbox(): OfflineOutbox {
@@ -27,11 +30,14 @@ function readOutbox(): OfflineOutbox {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.bills)) {
-        return parsed;
+        return {
+          bills: parsed.bills,
+          pendingAdminStore: Boolean(parsed.pendingAdminStore)
+        };
       }
     }
   } catch {}
-  return { bills: [] };
+  return { bills: [], pendingAdminStore: false };
 }
 
 function writeOutbox(outbox: OfflineOutbox): void {
@@ -42,7 +48,12 @@ function writeOutbox(outbox: OfflineOutbox): void {
 }
 
 export function getPendingOutboxCount(): number {
-  return readOutbox().bills.length;
+  const ob = readOutbox();
+  return ob.bills.length + (ob.pendingAdminStore ? 1 : 0);
+}
+
+export function hasPendingAdminSync(): boolean {
+  return Boolean(readOutbox().pendingAdminStore);
 }
 
 export function getLastSyncTime(): string | null {
@@ -83,6 +94,28 @@ export function enqueueBillForSync(bill: AdminBill): void {
   }
 }
 
+export function enqueueAdminStoreSync(): void {
+  const outbox = readOutbox();
+  if (!outbox.pendingAdminStore) {
+    outbox.pendingAdminStore = true;
+    writeOutbox(outbox);
+  } else {
+    emitSyncState();
+  }
+
+  if (typeof window !== 'undefined' && window.barakahFs?.saveSnapshot) {
+    window.barakahFs.saveSnapshot('admin_pending_store', loadAdminStore()).catch(() => {});
+  }
+}
+
+export function clearPendingAdminSync(): void {
+  const outbox = readOutbox();
+  if (outbox.pendingAdminStore) {
+    outbox.pendingAdminStore = false;
+    writeOutbox(outbox);
+  }
+}
+
 export async function syncOfflineData(): Promise<{ synced: number; remaining: number }> {
   if (isSyncInProgress) {
     return { synced: 0, remaining: getPendingOutboxCount() };
@@ -99,17 +132,27 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
 
   let syncedCount = 0;
   try {
-    const outbox = readOutbox();
+    // 1. Push pending Admin HQ edits FIRST so stale Cloud data never overwrites offline Admin changes
+    let outbox = readOutbox();
+    if (outbox.pendingAdminStore) {
+      const localStore = loadAdminStore();
+      await saveStoreToApi(localStore);
+      outbox = readOutbox();
+      outbox.pendingAdminStore = false;
+      writeOutbox(outbox);
+      syncedCount += 1;
+    }
+
+    // 2. Push any pending Shop POS bills
+    outbox = readOutbox();
     if (outbox.bills.length > 0) {
       const res = await syncBatchToApi({ bills: outbox.bills });
       const syncedSet = new Set(res.syncedBillIds || []);
-      syncedCount = syncedSet.size;
+      syncedCount += syncedSet.size;
 
-      // Remove synced bills from outbox
       const remainingBills = outbox.bills.filter(b => !syncedSet.has(b.id));
-      writeOutbox({ bills: remainingBills });
+      writeOutbox({ ...readOutbox(), bills: remainingBills });
 
-      // Mark synced inside cached AdminStoreData
       const store = loadAdminStore();
       let changed = false;
       const nextBills = store.bills.map(b => {
@@ -124,22 +167,26 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       }
     }
 
-    // Pull latest Cloud catalog (products, prices, categories, tax slabs, customers, shops)
-    try {
-      const catRes = await fetchCatalogFromApi();
-      if (catRes?.catalog && catRes.catalog.shops.length > 0) {
-        const current = loadAdminStore();
-        saveAdminStore({
-          ...current,
-          shops: catRes.catalog.shops,
-          categories: catRes.catalog.categories,
-          taxSlabs: catRes.catalog.taxSlabs,
-          products: catRes.catalog.products,
-          customers: catRes.catalog.customers
-        });
+    // 3. Pull latest Cloud catalog only if no pending Admin changes remain
+    if (!readOutbox().pendingAdminStore) {
+      try {
+        const catRes = await fetchCatalogFromApi();
+        if (catRes?.catalog && catRes.catalog.shops.length > 0) {
+          const current = loadAdminStore();
+          const merged = {
+            ...current,
+            shops: catRes.catalog.shops,
+            categories: catRes.catalog.categories,
+            taxSlabs: catRes.catalog.taxSlabs,
+            products: catRes.catalog.products,
+            customers: catRes.catalog.customers
+          };
+          saveAdminStore(merged);
+          window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: merged }));
+        }
+      } catch {
+        // Non-fatal if catalog pull fails transiently
       }
-    } catch {
-      // Non-fatal if catalog pull fails transiently
     }
 
     try {

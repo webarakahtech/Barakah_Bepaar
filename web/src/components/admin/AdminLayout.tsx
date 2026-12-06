@@ -31,8 +31,15 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { fetchStoreFromApi, getApiToken, saveStoreToApi } from '../../lib/apiClient';
-import { useNetworkStatus } from '../../lib/offlineSync';
+import { ApiError, fetchStoreFromApi, getApiToken, saveStoreToApi } from '../../lib/apiClient';
+import {
+  clearPendingAdminSync,
+  enqueueAdminStoreSync,
+  hasPendingAdminSync,
+  STORE_SYNCED_EVENT,
+  syncOfflineData,
+  useNetworkStatus
+} from '../../lib/offlineSync';
 import { AdminDashboard } from './AdminDashboard';
 import {
   AdminShopsView,
@@ -102,57 +109,81 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const handleUpdateStore = (next: AdminStoreData) => {
     setStore(next);
     saveAdminStore(next);
-    if (getApiToken()) {
-      void saveStoreToApi(next).catch((err) => {
+    if (!getApiToken()) return;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      enqueueAdminStoreSync();
+      return;
+    }
+
+    void saveStoreToApi(next)
+      .then(() => {
+        clearPendingAdminSync();
+      })
+      .catch((err) => {
+        if (err instanceof ApiError && (err.status === 0 || err.code === 'NETWORK_ERROR')) {
+          enqueueAdminStoreSync();
+          return;
+        }
+        enqueueAdminStoreSync();
         handleNotify({
-          type: 'error',
-          title: isEnglish ? 'Server Sync Failed' : 'சர்வர் ஒத்திசைவு தோல்வி',
-          message: err instanceof Error ? err.message : 'Failed to save changes to MySQL database.'
+          type: 'warning',
+          title: isEnglish ? 'Queued for Cloud Sync' : 'கிளவுட் ஒத்திசைவுக்கு வரிசைப்படுத்தப்பட்டது',
+          message: err instanceof Error ? err.message : 'Saved locally; will auto-sync when connection stabilizes.'
         });
       });
-    }
   };
 
   const handleResetDemo = () => {
     const fresh = resetAdminStore();
     setStore(fresh);
-    if (getApiToken()) {
-      void saveStoreToApi(fresh).catch((err) => {
-        handleNotify({
-          type: 'error',
-          title: isEnglish ? 'Reset Sync Failed' : 'மீட்டமைப்பு தோல்வி',
-          message: err instanceof Error ? err.message : 'Failed to reset MySQL database.'
-        });
-      });
+    if (!getApiToken()) return;
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      enqueueAdminStoreSync();
+      return;
     }
+
+    void saveStoreToApi(fresh)
+      .then(() => {
+        clearPendingAdminSync();
+      })
+      .catch(() => {
+        enqueueAdminStoreSync();
+      });
   };
+
+  useEffect(() => {
+    const onSynced = () => {
+      setStore(loadAdminStore());
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, onSynced);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, onSynced);
+  }, []);
 
   useEffect(() => {
     const token = getApiToken();
     if (!token) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     let cancelled = false;
-    fetchStoreFromApi()
-      .then((res) => {
-        if (cancelled) return;
-        if (res.empty) {
-          // Brand-new MySQL database: auto-seed with current initial dataset
-          return saveStoreToApi(store);
-        }
-        if (res.store) {
-          setStore(res.store);
-          saveAdminStore(res.store);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          handleNotify({
-            type: 'warning',
-            title: isEnglish ? 'Database Load Warning' : 'தரவுத்தள எச்சரிக்கை',
-            message: err instanceof Error ? err.message : 'Using cached store data.'
-          });
-        }
-      });
+    const hydrate = async () => {
+      if (hasPendingAdminSync()) {
+        await syncOfflineData();
+      }
+      const res = await fetchStoreFromApi();
+      if (cancelled) return;
+      if (res.empty) {
+        await saveStoreToApi(store);
+      } else if (res.store && !hasPendingAdminSync()) {
+        setStore(res.store);
+        saveAdminStore(res.store);
+      }
+    };
+
+    void hydrate().catch(() => {
+      // Keep cached local store if server is temporarily unreachable
+    });
 
     return () => {
       cancelled = true;
