@@ -1,7 +1,7 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { Customer, Invoice, Product } from '../types';
-import { getApiToken } from './apiClient';
-import { enqueueBillForSync, syncOfflineData } from './offlineSync';
+import { getApiToken, recordPosEventToApi } from './apiClient';
+import { enqueueAdminStoreSync, enqueueBillForSync, syncOfflineData } from './offlineSync';
 
 export interface ShopProfile {
   id: string;
@@ -1437,6 +1437,115 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
         createdAt: `${b.date}T00:00:00Z`
       };
     });
+}
+
+export function recordPosSalesReturnToStore(params: {
+  returnNo: string;
+  originalBillNo?: string;
+  customerName: string;
+  amount: number;
+  reason?: string;
+  shopId?: string;
+}): void {
+  const store = loadAdminStore();
+  const activeShop = (params.shopId ? store.shops.find(s => s.id === params.shopId) : undefined) || store.shops[0];
+  const rec: SalesReturnRecord = {
+    id: `sr-${Date.now()}`,
+    returnNo: params.returnNo,
+    originalBillNo: params.originalBillNo || 'POS-RETURN',
+    date: todayStr(0),
+    shopId: activeShop?.id || params.shopId || 'shop-1',
+    shopName: activeShop?.name || 'Barakah Main Store',
+    customerName: params.customerName || 'CASH',
+    amount: Number(params.amount || 0),
+    reason: params.reason || 'POS Sales Return'
+  };
+  saveAdminStore({ ...store, salesReturns: [rec, ...(store.salesReturns || [])] });
+  if (getApiToken() && navigator.onLine) {
+    void recordPosEventToApi('sales_return', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+  } else if (getApiToken()) {
+    enqueueAdminStoreSync();
+  }
+}
+
+export function recordPosExpenseToStore(params: {
+  title: string;
+  category: string;
+  amount: number;
+  shopId?: string;
+}): void {
+  const store = loadAdminStore();
+  const activeShop = (params.shopId ? store.shops.find(s => s.id === params.shopId) : undefined) || store.shops[0];
+  const rec: AdminExpense = {
+    id: `exp-${Date.now()}`,
+    date: todayStr(0),
+    title: params.title,
+    category: params.category || 'POS',
+    shopId: activeShop?.id || params.shopId || 'shop-1',
+    amount: Number(params.amount || 0)
+  };
+  saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
+  if (getApiToken() && navigator.onLine) {
+    void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+  } else if (getApiToken()) {
+    enqueueAdminStoreSync();
+  }
+}
+
+export function recordPosDenominationToStore(params: {
+  cashier: string;
+  notesTotal: number;
+  paidIn: number;
+  paidOut: number;
+  closingNet: number;
+  note?: string;
+}): void {
+  const store = loadAdminStore();
+  const rec: CashDenominationLog = {
+    id: `denom-${Date.now()}`,
+    date: todayStr(0),
+    cashier: params.cashier || 'SHOP1',
+    notesTotal: Number(params.notesTotal || 0),
+    paidIn: Number(params.paidIn || 0),
+    paidOut: Number(params.paidOut || 0),
+    closingNet: Number(params.closingNet || 0),
+    note: params.note || 'POS Till Denomination'
+  };
+  saveAdminStore({ ...store, denominationLogs: [rec, ...(store.denominationLogs || [])] });
+  if (getApiToken() && navigator.onLine) {
+    void recordPosEventToApi('denomination', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+  } else if (getApiToken()) {
+    enqueueAdminStoreSync();
+  }
+}
+
+export function recordPosReceiptToStore(params: {
+  customerCode: string;
+  amount: number;
+  method: 'CASH' | 'UPI' | 'CARD';
+  note?: string;
+}): void {
+  const store = loadAdminStore();
+  const updated = collectCustomerUdharPayment(store, {
+    customerCode: params.customerCode,
+    amount: params.amount,
+    method: params.method,
+    note: params.note || 'POS Receipt Entry'
+  });
+  saveAdminStore(updated);
+  if (getApiToken() && navigator.onLine) {
+    void recordPosEventToApi('customer_receipt', {
+      id: `cpay-${Date.now()}`,
+      date: todayStr(0),
+      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      customerCode: params.customerCode,
+      amount: params.amount,
+      method: params.method,
+      note: params.note || 'POS Receipt Entry'
+    }).catch(() => enqueueAdminStoreSync());
+  } else if (getApiToken()) {
+    enqueueAdminStoreSync();
+  }
 }
 
 export function getSharedCustomersForPos(): Customer[] {

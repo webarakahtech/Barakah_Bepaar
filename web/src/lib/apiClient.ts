@@ -257,3 +257,27 @@ export async function deleteUserInApi(username: string): Promise<void> {
     method: 'DELETE'
   });
 }
+
+export async function pollLiveAdminUpdatesFromApi(): Promise<{
+  live: {
+    bills: AdminStoreData['bills'];
+    products: AdminStoreData['products'];
+    customers: AdminStoreData['customers'];
+    expenses: AdminStoreData['expenses'];
+    salesReturns: NonNullable<AdminStoreData['salesReturns']>;
+    customerPayments: NonNullable<AdminStoreData['customerPayments']>;
+    denominationLogs: NonNullable<AdminStoreData['denominationLogs']>;
+  };
+}> {
+  return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });
+}
+
+export async function recordPosEventToApi(
+  type: 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
+  data: Record<string, unknown>
+): Promise<void> {
+  await apiRequest('/api/delta.php?action=record_pos_event', {
+    method: 'POST',
+    body: JSON.stringify({ type, data })
+  });
+}

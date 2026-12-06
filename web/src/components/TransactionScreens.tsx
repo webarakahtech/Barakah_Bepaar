@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { GridNumericInput } from './GridCellInput';
+import {
+  recordPosExpenseToStore,
+  recordPosReceiptToStore,
+  recordPosSalesReturnToStore
+} from '../lib/shopStore';
 import '../styles/classicTheme.css';
 
 interface ScreenProps {
@@ -88,6 +93,12 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
       const idx = prev.findIndex(x => x.returnNo === returnNo);
       if (idx >= 0) { const n = [...prev]; n[idx] = rec; return n; }
       return [rec, ...prev];
+    });
+    recordPosSalesReturnToStore({
+      returnNo,
+      customerName: custName,
+      amount: net,
+      reason: 'POS Sales Return'
     });
     window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo, custCode, net });
     alert(isEnglish ? `Sales Return ${returnNo} saved!` : `விற்பனை திரும்பல் ${returnNo} சேமிக்கப்பட்டது!`);
@@ -1136,6 +1147,14 @@ export const VoucherEntryScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
       if (idx >= 0) { const n = [...prev]; n[idx] = { ...rec }; return n; }
       return [...prev, { ...rec }];
     });
+    const amt = parseFloat(rec.amount) || 0;
+    if (amt > 0) {
+      recordPosExpenseToStore({
+        title: `${rec.voucherNo}: ${rec.ledgerName}${rec.narration ? ` (${rec.narration})` : ''}`,
+        category: rec.type || 'Voucher',
+        amount: amt
+      });
+    }
     window.barakahFs?.appendTransaction({ txnType: 'VOUCHER', ...rec });
     alert(isEnglish ? `Voucher ${rec.voucherNo} saved!` : `வவுச்சர் ${rec.voucherNo} சேமிக்கப்பட்டது!`);
   }, [rec, isEnglish]);
@@ -1334,7 +1353,25 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
               if (parseFloat(amount) > 0 && !window.confirm(isEnglish ? 'Clear current amount and start new entry?' : 'தற்போதைய தொகையை அழித்து புதிய பதிவு தொடங்கவா?')) return;
               setAmount('0.00');
             }} />
-            <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => { window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount }); alert(isEnglish ? `${docNo} saved!` : `${docNo} சேமிக்கப்பட்டது!`); }} />
+            <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => {
+              const numAmt = parseFloat(amount) || 0;
+              if (isRec && numAmt > 0) {
+                recordPosReceiptToStore({
+                  customerCode: partyCode,
+                  amount: numAmt,
+                  method: payMode === 'CARD' ? 'CARD' : 'CASH',
+                  note: `${docNo} · POS Receipt`
+                });
+              } else if (!isRec && numAmt > 0) {
+                recordPosExpenseToStore({
+                  title: `${docNo}: Supplier Payment (${partyName})`,
+                  category: 'Supplier Payment',
+                  amount: numAmt
+                });
+              }
+              window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount });
+              alert(isEnglish ? `${docNo} saved!` : `${docNo} சேமிக்கப்பட்டது!`);
+            }} />
             <ToolbarButton icon="▲" en="Delete" ta="ரத்து" isEnglish={isEnglish} color="#DC2626" onClick={() => {
               if (!window.confirm(isEnglish ? `Cancel/delete voucher ${docNo}?` : `வவுச்சர் ${docNo} ஐ ரத்து செய்யவா?`)) return;
               setAmount('0.00');

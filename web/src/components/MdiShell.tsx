@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { APP_VERSION_TAG } from '../lib/version';
 import { handleGlobalSpatialKeyboardNav } from '../lib/keyboardNav';
 import { useNetworkStatus } from '../lib/offlineSync';
+import { getPermissionsForUser, UserLevel } from '../lib/userStore';
 import barakahLogo from '../assets/barakah-logo.jpg';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
@@ -34,6 +35,8 @@ export const MdiShell: React.FC<MdiShellProps> = ({
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [appExited, setAppExited] = useState(false);
   const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
+  const perms = getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel);
+  const isAdmin = currentUser?.role === 'Administrator';
 
   // Global 2D keyboard navigation across tabs, fields, summary boxes, and grid cells
   useEffect(() => {
@@ -150,12 +153,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Company Information' : 'நிறுவன விவரம்'}</div>
               <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Calculator' : 'கணிப்பான்'}</div>
               <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Calendar' : 'நாட்காட்டி'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('user_master')}>{isEnglish ? 'User Information' : 'பயனர் விவரம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('config')}>{isEnglish ? 'Configuration' : 'பயனர் அமைப்பு'}</div>
+              {isAdmin && <div className="win-dropdown-item" onClick={() => handleSelect('user_master')}>{isEnglish ? 'User Information' : 'பயனர் விவரம்'}</div>}
+              {isAdmin && <div className="win-dropdown-item" onClick={() => handleSelect('config')}>{isEnglish ? 'Configuration' : 'பயனர் அமைப்பு'}</div>}
               <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Repair Database' : 'தரவுத்தளம் சரிசெய்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('product_master')}>{isEnglish ? 'Edit Product' : 'பொருள் திருத்து'}</div>
+              {(perms.editProduct || perms.addProduct) && <div className="win-dropdown-item" onClick={() => handleSelect('product_master')}>{isEnglish ? 'Edit Product' : 'பொருள் திருத்து'}</div>}
               <div className="win-dropdown-item" onClick={() => handleSelect('denomination')}>{isEnglish ? 'Denomination' : 'பண மதிப்பு'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('barcode_gen')}>{isEnglish ? 'Edit Barcode' : 'பார்கோடு திருத்து'}</div>
+              {perms.barcodeGenerator && <div className="win-dropdown-item" onClick={() => handleSelect('barcode_gen')}>{isEnglish ? 'Edit Barcode' : 'பார்கோடு திருத்து'}</div>}
               <div className="win-dropdown-item" onClick={handleExitToLogin}>
                 {isEnglish ? 'Log Off' : 'பயனர் வெளியேறு (Log Off)'}
               </div>
@@ -168,14 +171,14 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {isEnglish ? <><u>M</u>asters</> : 'முதன்மை'}
           {openMenu === 'masters' && (
             <div className="win-dropdown-menu">
-              <div className="win-dropdown-item" onClick={() => handleSelect('category_master')}>{isEnglish ? 'Product Category' : 'பொருள் பிரிவு'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('product_master')}>{isEnglish ? 'Product Details' : 'பொருள் விவரம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('customer_master')}>{isEnglish ? 'Customer Information' : 'வாடிக்கையாளர் தகவல்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('supplier_master')}>{isEnglish ? 'Supplier Information' : 'விநியோகஸ்தர் தகவல்'}</div>
+              {perms.addProductCategory && <div className="win-dropdown-item" onClick={() => handleSelect('category_master')}>{isEnglish ? 'Product Category' : 'பொருள் பிரிவு'}</div>}
+              {(perms.addProduct || perms.editProduct) && <div className="win-dropdown-item" onClick={() => handleSelect('product_master')}>{isEnglish ? 'Product Details' : 'பொருள் விவரம்'}</div>}
+              {perms.addCustomer && <div className="win-dropdown-item" onClick={() => handleSelect('customer_master')}>{isEnglish ? 'Customer Information' : 'வாடிக்கையாளர் தகவல்'}</div>}
+              {perms.addSupplier && <div className="win-dropdown-item" onClick={() => handleSelect('supplier_master')}>{isEnglish ? 'Supplier Information' : 'விநியோகஸ்தர் தகவல்'}</div>}
               <div className="win-dropdown-item" onClick={() => handleSelect('group_master')}>{isEnglish ? 'Group Information' : 'குழு விவரம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('ledger_master')}>{isEnglish ? 'Ledger Information' : 'லெட்ஜர் விவரம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('tax_master')}>{isEnglish ? 'Tax Information' : 'வரி விவரம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('barcode_gen')}>{isEnglish ? 'BarCode Generator' : 'பார்கோடு உருவாக்கி'}</div>
+              {perms.addLedger && <div className="win-dropdown-item" onClick={() => handleSelect('ledger_master')}>{isEnglish ? 'Ledger Information' : 'லெட்ஜர் விவரம்'}</div>}
+              {perms.taxInformation && <div className="win-dropdown-item" onClick={() => handleSelect('tax_master')}>{isEnglish ? 'Tax Information' : 'வரி விவரம்'}</div>}
+              {perms.barcodeGenerator && <div className="win-dropdown-item" onClick={() => handleSelect('barcode_gen')}>{isEnglish ? 'BarCode Generator' : 'பார்கோடு உருவாக்கி'}</div>}
             </div>
           )}
         </div>
@@ -185,19 +188,21 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {isEnglish ? <><u>T</u>ransactions</> : 'பரிவர்த்தனைகள்'}
           {openMenu === 'transactions' && (
             <div className="win-dropdown-menu" style={{ minWidth: 190 }}>
-              <div className="win-dropdown-item" onClick={() => handleSelect('purchase_invoice')}>{isEnglish ? 'Purchase Invoice' : 'கொள்முதல் பில்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('purchase_return')}>{isEnglish ? 'Purchase Return' : 'கொள்முதல் திரும்பல்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('sales_billing')}>
-                <span>{isEnglish ? 'Sales Invoice' : 'விற்பனை பில்'}</span>
-                <span style={{ marginLeft: 18 }}>Ctrl+I</span>
-              </div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('sales_return')}>{isEnglish ? 'Sales Return' : 'விற்பனை திரும்பல்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('voucher_entry')}>{isEnglish ? 'Voucher Entry' : 'வவுச்சர் பதிவு'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('receipt_entry')}>{isEnglish ? 'Receipt Details' : 'ரசீது விவரம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('payment_entry')}>{isEnglish ? 'Payment Details' : 'பணம் செலுத்தல்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('redeem_points')}>{isEnglish ? 'Redeem Points' : 'புள்ளிகள் மீட்பு'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('stock_conversion')}>{isEnglish ? 'Stock Convertion' : 'சரக்கு மாற்றம்'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('stock_update')}>{isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு'}</div>
+              {perms.purchaseInformation && <div className="win-dropdown-item" onClick={() => handleSelect('purchase_invoice')}>{isEnglish ? 'Purchase Invoice' : 'கொள்முதல் பில்'}</div>}
+              {perms.purchaseReturnInformation && <div className="win-dropdown-item" onClick={() => handleSelect('purchase_return')}>{isEnglish ? 'Purchase Return' : 'கொள்முதல் திரும்பல்'}</div>}
+              {perms.salesInformation && (
+                <div className="win-dropdown-item" onClick={() => handleSelect('sales_billing')}>
+                  <span>{isEnglish ? 'Sales Invoice' : 'விற்பனை பில்'}</span>
+                  <span style={{ marginLeft: 18 }}>Ctrl+I</span>
+                </div>
+              )}
+              {perms.salesReturnInformation && <div className="win-dropdown-item" onClick={() => handleSelect('sales_return')}>{isEnglish ? 'Sales Return' : 'விற்பனை திரும்பல்'}</div>}
+              {perms.voucherInformation && <div className="win-dropdown-item" onClick={() => handleSelect('voucher_entry')}>{isEnglish ? 'Voucher Entry' : 'வவுச்சர் பதிவு'}</div>}
+              {perms.receiptInformation && <div className="win-dropdown-item" onClick={() => handleSelect('receipt_entry')}>{isEnglish ? 'Receipt Details' : 'ரசீது விவரம்'}</div>}
+              {perms.paymentInformation && <div className="win-dropdown-item" onClick={() => handleSelect('payment_entry')}>{isEnglish ? 'Payment Details' : 'பணம் செலுத்தல்'}</div>}
+              {perms.redemption && <div className="win-dropdown-item" onClick={() => handleSelect('redeem_points')}>{isEnglish ? 'Redeem Points' : 'புள்ளிகள் மீட்பு'}</div>}
+              {perms.stockConvertor && <div className="win-dropdown-item" onClick={() => handleSelect('stock_conversion')}>{isEnglish ? 'Stock Convertion' : 'சரக்கு மாற்றம்'}</div>}
+              {perms.stockUpdate && <div className="win-dropdown-item" onClick={() => handleSelect('stock_update')}>{isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு'}</div>}
             </div>
           )}
         </div>
@@ -207,12 +212,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {isEnglish ? <><u>R</u>eports</> : 'அறிக்கைகள்'}
           {openMenu === 'reports' && (
             <div className="win-dropdown-menu">
-              <div className="win-dropdown-item" onClick={() => handleSelect('sales_reports')}>{isEnglish ? 'Sales Reports' : 'விற்பனை அறிக்கை'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('stock_reports')}>{isEnglish ? 'Stock Reports' : 'சரக்கு அறிக்கை'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('customer_reports')}>{isEnglish ? 'Customer Reports' : 'வாடிக்கையாளர் அறிக்கை'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('supplier_reports')}>{isEnglish ? 'Supplier Reports' : 'விநியோகஸ்தர் அறிக்கை'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('profit_reports')}>{isEnglish ? 'Profit Reports' : 'லாப அறிக்கை'}</div>
-              <div className="win-dropdown-item" onClick={() => handleSelect('day_end_report')}>{isEnglish ? 'Day End Report' : 'நாள் இறுதி அறிக்கை'}</div>
+              {perms.salesReport && <div className="win-dropdown-item" onClick={() => handleSelect('sales_reports')}>{isEnglish ? 'Sales Reports' : 'விற்பனை அறிக்கை'}</div>}
+              {perms.stockDetails && <div className="win-dropdown-item" onClick={() => handleSelect('stock_reports')}>{isEnglish ? 'Stock Reports' : 'சரக்கு அறிக்கை'}</div>}
+              {perms.customerReport && <div className="win-dropdown-item" onClick={() => handleSelect('customer_reports')}>{isEnglish ? 'Customer Reports' : 'வாடிக்கையாளர் அறிக்கை'}</div>}
+              {perms.supplierReport && <div className="win-dropdown-item" onClick={() => handleSelect('supplier_reports')}>{isEnglish ? 'Supplier Reports' : 'விநியோகஸ்தர் அறிக்கை'}</div>}
+              {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('profit_reports')}>{isEnglish ? 'Profit Reports' : 'லாப அறிக்கை'}</div>}
+              {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('day_end_report')}>{isEnglish ? 'Day End Report' : 'நாள் இறுதி அறிக்கை'}</div>}
             </div>
           )}
         </div>

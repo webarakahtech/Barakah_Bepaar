@@ -31,7 +31,7 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { ApiError, fetchStoreFromApi, getApiToken, saveStoreToApi } from '../../lib/apiClient';
+import { ApiError, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi } from '../../lib/apiClient';
 import {
   clearPendingAdminSync,
   enqueueAdminStoreSync,
@@ -185,8 +185,39 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       // Keep cached local store if server is temporarily unreachable
     });
 
+    // Live 20s background poll for real-time shop bills, stock & KPIs
+    const pollTimer = window.setInterval(() => {
+      if (
+        !cancelled &&
+        navigator.onLine &&
+        document.visibilityState === 'visible' &&
+        !hasPendingAdminSync()
+      ) {
+        pollLiveAdminUpdatesFromApi()
+          .then((res) => {
+            if (cancelled || !res?.live || hasPendingAdminSync()) return;
+            setStore((prev) => {
+              const merged: AdminStoreData = {
+                ...prev,
+                bills: res.live.bills,
+                products: res.live.products,
+                customers: res.live.customers,
+                expenses: res.live.expenses,
+                salesReturns: res.live.salesReturns,
+                customerPayments: res.live.customerPayments,
+                denominationLogs: res.live.denominationLogs
+              };
+              saveAdminStore(merged);
+              return merged;
+            });
+          })
+          .catch(() => {});
+      }
+    }, 20000);
+
     return () => {
       cancelled = true;
+      window.clearInterval(pollTimer);
     };
   }, []);
 

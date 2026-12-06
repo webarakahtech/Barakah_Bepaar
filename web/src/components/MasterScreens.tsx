@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
+import { recordPosDenominationToStore, recordPosExpenseToStore } from '../lib/shopStore';
 import '../styles/classicTheme.css';
 
 interface MasterScreenProps {
@@ -1270,8 +1271,16 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
     (parseFloat(coins) || 0);
 
   const handleSave = useCallback(() => {
+    recordPosDenominationToStore({
+      cashier: 'SHOP1',
+      notesTotal: total,
+      paidIn: 0,
+      paidOut: 0,
+      closingNet: total,
+      note: 'POS Cash Denomination Tally'
+    });
     alert(isEnglish ? 'Denomination Saved!' : 'பண மதிப்பு சேமிக்கப்பட்டது!');
-  }, [isEnglish]);
+  }, [isEnglish, total]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1504,6 +1513,14 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
       }
       return [...prev, { ...current }];
     });
+    const amt = parseFloat(current.amount) || 0;
+    if (amt > 0 && current.type === 'PAID OUT') {
+      recordPosExpenseToStore({
+        title: `Paid Out (${current.code}): ${current.partyName}${current.info ? ` - ${current.info}` : ''}`,
+        category: 'Paid Out',
+        amount: amt
+      });
+    }
     alert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!');
   }, [current, isEnglish]);
 
