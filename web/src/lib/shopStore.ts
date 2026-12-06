@@ -1,6 +1,7 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { Customer, Invoice, Product } from '../types';
-import { commitPosBillToApi, getApiToken } from './apiClient';
+import { getApiToken } from './apiClient';
+import { enqueueBillForSync, syncOfflineData } from './offlineSync';
 
 export interface ShopProfile {
   id: string;
@@ -77,6 +78,7 @@ export interface AdminBill {
   paymentMode: 'CASH' | 'UPI' | 'CARD' | 'CREDIT';
   status: 'Completed' | 'Credit Pending' | 'Cancelled';
   saleType: 'Retail' | 'Wholesale';
+  syncStatus?: 'pending' | 'synced';
   items?: AdminBillLineItem[];
 }
 
@@ -1193,10 +1195,18 @@ export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string 
   ].join('\n');
 }
 
-export function recordPosInvoiceToAdminStore(inv: Invoice, cashierUsername = 'SHOP1'): void {
+export function recordPosInvoiceToAdminStore(
+  inv: Invoice,
+  cashierUsername = 'SHOP1',
+  userShopId?: string
+): void {
   const store = loadAdminStore();
-  const activeShop = store.shops[0];
-  const shopId = activeShop?.id || 'shop-1';
+  const activeShop =
+    (userShopId ? store.shops.find(s => s.id === userShopId) : undefined) ||
+    store.shops.find(s => s.cashierUsername.toUpperCase() === cashierUsername.toUpperCase()) ||
+    store.shops[0];
+  const shopId = activeShop?.id || userShopId || 'shop-1';
+  const shopCode = activeShop?.code || 'SH1';
 
   const lineItems: AdminBillLineItem[] = inv.items.map(it => {
     const prod = store.products.find(p => p.id === it.product.id || p.code === it.product.code);
@@ -1220,9 +1230,15 @@ export function recordPosInvoiceToAdminStore(inv: Invoice, cashierUsername = 'SH
   const paidAmount = paymentMode === 'CREDIT' ? 0 : Math.min(inv.netAmount, inv.payment.paidAmount || inv.netAmount);
   const pendingAmount = Math.max(0, inv.netAmount - paidAmount);
 
+  const uniqueBillId = `${shopCode}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const dateCompact = todayStr(0).replace(/-/g, '').slice(2);
+  const prefixedBillNo = inv.invoiceNo.startsWith(`${shopCode}-`)
+    ? inv.invoiceNo
+    : `${shopCode}-${dateCompact}-${inv.invoiceNo}`;
+
   const newBill: AdminBill = {
-    id: inv.id,
-    billNo: `${activeShop?.code || 'SH1'}-${inv.invoiceNo}`,
+    id: uniqueBillId,
+    billNo: prefixedBillNo,
     shopId,
     shopName: activeShop?.name || 'Barakah Main Store',
     date: todayStr(0),
@@ -1243,6 +1259,7 @@ export function recordPosInvoiceToAdminStore(inv: Invoice, cashierUsername = 'SH
     paymentMode,
     status: pendingAmount > 0 ? 'Credit Pending' : 'Completed',
     saleType: inv.rateType.toLowerCase().includes('wholesale') || inv.rateType.includes('3') ? 'Wholesale' : 'Retail',
+    syncStatus: 'pending',
     items: lineItems
   };
 
@@ -1299,10 +1316,9 @@ export function recordPosInvoiceToAdminStore(inv: Invoice, cashierUsername = 'SH
     bills: [newBill, ...store.bills]
   });
 
-  if (getApiToken()) {
-    void commitPosBillToApi(newBill).catch(() => {
-      // Keep local snapshot intact; next full sync or retry can reconcile
-    });
+  enqueueBillForSync(newBill);
+  if (typeof navigator !== 'undefined' && navigator.onLine && getApiToken()) {
+    void syncOfflineData();
   }
 }
 

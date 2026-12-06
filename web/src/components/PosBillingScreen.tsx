@@ -28,6 +28,8 @@ interface PosBillingScreenProps {
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
   onCloseWindow?: () => void;
+  cashierUsername?: string;
+  shopId?: string;
 }
 
 export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
@@ -37,7 +39,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   onMinimize,
   isMaximized = true,
   onToggleMaximize,
-  onCloseWindow
+  onCloseWindow,
+  cashierUsername = 'SHOP1',
+  shopId
 }) => {
   // Data (two-way synced with Admin HQ store)
   const [products, setProducts] = useState<Product[]>(() => getSharedProductsForPos());
@@ -697,7 +701,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     setLatestInvoice(newInv);
     setInvoicesHistory(prev => [newInv, ...prev]);
-    recordPosInvoiceToAdminStore(newInv);
+    recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId);
     window.barakahFs?.appendTransaction({ type: 'INVOICE', ...newInv }).catch(() => {});
     window.barakahFs?.saveSnapshot(`invoice_${newInv.invoiceNo}`, newInv).catch(() => {});
 

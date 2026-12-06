@@ -16,7 +16,10 @@ import {
   Smartphone,
   X,
   Database,
-  Fingerprint
+  Fingerprint,
+  Wifi,
+  WifiOff,
+  RefreshCw
 } from 'lucide-react';
 import barakahIcon from '../../assets/barakah-icon.png';
 import {
@@ -29,6 +32,7 @@ import {
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
 import { fetchStoreFromApi, getApiToken, saveStoreToApi } from '../../lib/apiClient';
+import { useNetworkStatus } from '../../lib/offlineSync';
 import { AdminDashboard } from './AdminDashboard';
 import {
   AdminShopsView,
@@ -81,6 +85,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<AdminConfirmRequest | null>(null);
   const [dispatchSlip, setDispatchSlip] = useState<DispatchSlipData | null>(null);
+  const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
 
   const handleNotify = (toast: Omit<AdminToastItem, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -292,6 +297,32 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             >
               <Smartphone size={14} color="currentColor" />
               {isEnglish ? 'Owner Mobile' : 'உரிமையாளர் மொபைல்'}
+            </button>
+
+            {/* Offline-First Network & Sync Status Pill */}
+            <button
+              onClick={() => { void syncNow(); }}
+              className="bb-btn-outline"
+              style={{
+                padding: '5px 11px',
+                fontSize: 12,
+                borderRadius: 999,
+                background: isOnline ? (pendingCount > 0 ? '#FEF3C7' : '#ECFDF5') : '#FEF2F2',
+                borderColor: isOnline ? (pendingCount > 0 ? '#F59E0B' : '#10B981') : '#EF4444',
+                color: isOnline ? (pendingCount > 0 ? '#92400E' : '#065F46') : '#991B1B'
+              }}
+              title={isEnglish ? 'Network & Cloud Sync Status (click to sync)' : 'நெட்வொர்க் & கிளவுட் ஒத்திசைவு நிலை'}
+            >
+              {isSyncing ? <RefreshCw size={13} /> : isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
+              <span>
+                {isSyncing
+                  ? (isEnglish ? 'Syncing...' : 'ஒத்திசைக்கிறது...')
+                  : !isOnline
+                    ? (isEnglish ? `Offline (${pendingCount})` : `ஆஃப்லைன் (${pendingCount})`)
+                    : pendingCount > 0
+                      ? (isEnglish ? `Sync (${pendingCount})` : `ஒத்திசை (${pendingCount})`)
+                      : (isEnglish ? 'Cloud Live' : 'கிளவுட் இணைப்பு')}
+              </span>
             </button>
 
             {/* Light / Dark Mode Switch Pill matching Screenshot 1-4 */}

@@ -135,6 +135,90 @@ export async function commitPosBillToApi(bill: AdminBill): Promise<void> {
   });
 }
 
+export async function syncBatchToApi(payload: {
+  bills: AdminBill[];
+}): Promise<{ syncedBillIds: string[]; serverTime: string }> {
+  return apiRequest('/api/sync.php', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchCatalogFromApi(): Promise<{
+  serverTime: string;
+  catalog: {
+    shops: AdminStoreData['shops'];
+    categories: NonNullable<AdminStoreData['categories']>;
+    taxSlabs: NonNullable<AdminStoreData['taxSlabs']>;
+    products: AdminStoreData['products'];
+    customers: AdminStoreData['customers'];
+  };
+}> {
+  return apiRequest('/api/sync.php?action=catalog', { method: 'GET' });
+}
+
+/* ============================================================================
+   OFFLINE CREDENTIAL VERIFIER CACHE (Allows 9 AM shop login when internet is down)
+   ============================================================================ */
+const OFFLINE_CRED_KEY = 'barakah_offline_creds_v1';
+
+interface CachedOfflineCred {
+  username: string;
+  passHash: string;
+  role: UserLevel;
+  shopId?: string;
+  permissions?: UserPermissions;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function cacheOfflineCredential(
+  username: string,
+  password: string,
+  user: { username: string; role: UserLevel; shopId?: string },
+  permissions?: UserPermissions
+): Promise<void> {
+  try {
+    const key = username.trim().toUpperCase();
+    const passHash = await sha256Hex(`${key}:${password.trim()}`);
+    const raw = localStorage.getItem(OFFLINE_CRED_KEY);
+    const map: Record<string, CachedOfflineCred> = raw ? JSON.parse(raw) : {};
+    map[key] = {
+      username: user.username,
+      passHash,
+      role: user.role,
+      shopId: user.shopId,
+      permissions
+    };
+    localStorage.setItem(OFFLINE_CRED_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage / crypto errors
+  }
+}
+
+export async function verifyOfflineCredential(
+  username: string,
+  password: string
+): Promise<CachedOfflineCred | null> {
+  try {
+    const key = username.trim().toUpperCase();
+    const raw = localStorage.getItem(OFFLINE_CRED_KEY);
+    if (!raw) return null;
+    const map: Record<string, CachedOfflineCred> = JSON.parse(raw);
+    const entry = map[key];
+    if (!entry) return null;
+    const passHash = await sha256Hex(`${key}:${password.trim()}`);
+    return entry.passHash === passHash ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchUsersFromApi(): Promise<{
   users: (Omit<UserAccount, 'password'> & { password?: string; shopId?: string; isActive?: boolean })[];
   permissions: Record<string, UserPermissions>;

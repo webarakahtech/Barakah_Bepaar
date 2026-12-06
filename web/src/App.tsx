@@ -5,6 +5,7 @@ import { AdminLayout } from './components/admin/AdminLayout';
 import { PosBillingScreen } from './components/PosBillingScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
+import { initOfflineSyncEngine, syncOfflineData } from './lib/offlineSync';
 import { saveAdminStore } from './lib/shopStore';
 import { savePermissionsForUser } from './lib/userStore';
 import {
@@ -49,7 +50,7 @@ export const App: React.FC = () => {
    * - Chrome / Vercel web: use sessionStorage (require login every page load) */
   const getStorage = () => (window as any).isElectron ? localStorage : sessionStorage;
 
-  const [currentUser, setCurrentUser] = useState<{ username: string; role: string } | null>(() => {
+  const [currentUser, setCurrentUser] = useState<{ username: string; role: string; shopId?: string } | null>(() => {
     try {
       const saved = getStorage().getItem('barakah_user');
       return saved ? JSON.parse(saved) : null;
@@ -122,6 +123,8 @@ export const App: React.FC = () => {
             isMaximized={childMaximized}
             onToggleMaximize={() => setChildMaximized(prev => !prev)}
             onCloseWindow={() => setActiveModule('none')}
+            cashierUsername={currentUser?.username}
+            shopId={currentUser?.shopId}
           />
         );
 
@@ -212,6 +215,8 @@ export const App: React.FC = () => {
             isMaximized={childMaximized}
             onToggleMaximize={() => setChildMaximized(prev => !prev)}
             onCloseWindow={() => setActiveModule('none')}
+            cashierUsername={currentUser?.username}
+            shopId={currentUser?.shopId}
           />
         );
     }
@@ -230,10 +235,14 @@ export const App: React.FC = () => {
     setActiveModule('sales_billing');
   };
 
-  // Validate active API session on reload & hydrate shared store for Shop POS
+  // Initialize offline-first sync engine & validate active API session on reload
   useEffect(() => {
+    if (!currentUser) return;
+    initOfflineSyncEngine();
+
     const token = getApiToken();
-    if (!currentUser || !token) return;
+    if (!token) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     let cancelled = false;
     fetchMeApi()
@@ -242,7 +251,7 @@ export const App: React.FC = () => {
         if (me.permissions) {
           savePermissionsForUser(me.user.username, me.permissions);
         }
-        return fetchStoreFromApi();
+        return syncOfflineData().then(() => fetchStoreFromApi());
       })
       .then((storeRes) => {
         if (!cancelled && storeRes && !storeRes.empty && storeRes.store) {
@@ -250,6 +259,7 @@ export const App: React.FC = () => {
         }
       })
       .catch((err) => {
+        // Only log off on genuine 401 token rejection — never on network drop
         if (!cancelled && err instanceof ApiError && err.status === 401) {
           handleLogOff();
         }

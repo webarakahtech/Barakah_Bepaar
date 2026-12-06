@@ -3020,6 +3020,7 @@ export const AdminSettingsView: React.FC<{
   const [newUser, setNewUser] = useState('');
   const [newPass, setNewPass] = useState('');
   const [newLevel, setNewLevel] = useState<'User' | 'Administrator'>('User');
+  const [newShopId, setNewShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [whatsappNo, setWhatsappNo] = useState(store.ownerWhatsapp || '');
   const [companyName, setCompanyName] = useState(store.company?.name || 'Barakah Bepaar Retail & Wholesale');
   const [companyAddr, setCompanyAddr] = useState(store.company?.address || '');
@@ -3105,7 +3106,12 @@ export const AdminSettingsView: React.FC<{
 
     if (getApiToken()) {
       try {
-        const res = await createUserInApi({ username: uname, password: pass, level: newLevel });
+        const res = await createUserInApi({
+          username: uname,
+          password: pass,
+          level: newLevel,
+          shopId: newLevel === 'User' ? newShopId : undefined
+        });
         savePermissionsForUser(uname, res.permissions);
         setUsers(prev => [...prev, { username: uname, password: '••••••', level: newLevel }]);
         setNewUser('');
@@ -3386,6 +3392,13 @@ export const AdminSettingsView: React.FC<{
               <option value="User">{isEnglish ? 'Shop POS' : 'கடை POS'}</option>
               <option value="Administrator">{isEnglish ? 'HQ Admin' : 'HQ நிர்வாகம்'}</option>
             </select>
+            {newLevel === 'User' && (
+              <select value={newShopId} onChange={e => setNewShopId(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+                {store.shops.map(s => (
+                  <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
+                ))}
+              </select>
+            )}
             <button type="submit" className="bb-btn-primary">
               <Plus size={14} /> {isEnglish ? 'Add User' : 'பயனர் சேர்'}
             </button>

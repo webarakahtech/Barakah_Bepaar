@@ -16,7 +16,14 @@ import {
 } from 'lucide-react';
 import { APP_VERSION_TAG } from '../lib/version';
 import { findStoredUser, savePermissionsForUser } from '../lib/userStore';
-import { ApiError, isLocalDevHost, loginWithApi, setApiToken } from '../lib/apiClient';
+import {
+  ApiError,
+  cacheOfflineCredential,
+  isLocalDevHost,
+  loginWithApi,
+  setApiToken,
+  verifyOfflineCredential
+} from '../lib/apiClient';
 import barakahIcon from '../assets/barakah-icon.png';
 import slide1Img from '../assets/login/slide_1.jpg';
 import slide2Img from '../assets/login/slide_2.jpg';
@@ -24,7 +31,7 @@ import slide3Img from '../assets/login/slide_3.jpg';
 import './LoginScreen.css';
 
 interface LoginScreenProps {
-  onLogin: (user: { username: string; role: string }) => void;
+  onLogin: (user: { username: string; role: string; shopId?: string }) => void;
   isEnglish: boolean;
   onToggleLanguage: (isEnglish: boolean) => void;
 }
@@ -183,9 +190,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (apiRes.permissions) {
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
       }
+      void cacheOfflineCredential(trimmedUser, trimmedPass, apiRes.user, apiRes.permissions);
       rememberAdminIfNeeded();
       setFailedAttempts([]);
-      onLogin({ username: apiRes.user.username, role: apiRes.user.role });
+      onLogin({ username: apiRes.user.username, role: apiRes.user.role, shopId: apiRes.user.shopId });
       return;
     } catch (err) {
       if (err instanceof ApiError) {
@@ -199,8 +207,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           setErrorMsg(err.message);
           return;
         }
-        // Only fall back to local demo store when running local Vite dev without PHP backend
-        if (!isLocalDevHost()) {
+        // Offline / network down: allow cached offline credential login if previously authenticated
+        if (err.code === 'NETWORK_ERROR' || err.status === 0) {
+          const cached = await verifyOfflineCredential(trimmedUser, trimmedPass);
+          if (cached) {
+            if (loginMode === 'admin' && cached.role !== 'Administrator') {
+              setErrorMsg('This is a Shop/Staff account. Please use the "Shop / Staff" tab to open POS.');
+              return;
+            }
+            if (loginMode === 'shop' && cached.role === 'Administrator') {
+              setErrorMsg('This is an Admin account. Please use the "Admin" tab to access HQ Dashboard.');
+              return;
+            }
+            if (cached.permissions) {
+              savePermissionsForUser(cached.username, cached.permissions);
+            }
+            rememberAdminIfNeeded();
+            setFailedAttempts([]);
+            onLogin({ username: cached.username, role: cached.role, shopId: cached.shopId });
+            return;
+          }
+          if (!isLocalDevHost()) {
+            setErrorMsg(
+              isEnglish
+                ? 'Internet offline and no cached offline login found for this user. Connect once online first.'
+                : 'இணையம் இல்லை. முதலில் ஒருமுறை இணையத்துடன் உள்நுழையவும்.'
+            );
+            return;
+          }
+        } else if (!isLocalDevHost()) {
           setErrorMsg(err.message || 'Unable to reach authentication server.');
           return;
         }

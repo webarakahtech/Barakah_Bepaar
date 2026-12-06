@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { APP_VERSION_TAG } from '../lib/version';
 import { handleGlobalSpatialKeyboardNav } from '../lib/keyboardNav';
+import { useNetworkStatus } from '../lib/offlineSync';
 import barakahLogo from '../assets/barakah-logo.jpg';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
@@ -32,6 +33,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [appExited, setAppExited] = useState(false);
+  const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
 
   // Global 2D keyboard navigation across tabs, fields, summary boxes, and grid cells
   useEffect(() => {
@@ -223,6 +225,46 @@ export const MdiShell: React.FC<MdiShellProps> = ({
         {/* EXIT -> Redirects cleanly to Login Screen */}
         <div className="win-menubar-item" onClick={handleExitToLogin} title={isEnglish ? 'Exit to Login Screen' : 'உள்நுழைவு திரைக்குத் திரும்பு'}>
           {isEnglish ? <><u>E</u>xit</> : 'வெளியேறு'}
+        </div>
+
+        {/* LIVE OFFLINE / SYNC STATUS PILL */}
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, paddingRight: 8 }}>
+          <button
+            type="button"
+            onClick={() => { void syncNow(); }}
+            title={
+              isOnline
+                ? (pendingCount > 0 ? `${pendingCount} bill(s) pending cloud sync — click to sync now` : 'Online & Synced')
+                : 'Offline Mode — bills are saved locally and auto-sync when internet returns'
+            }
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '2px 8px',
+              borderRadius: 999,
+              border: '1px solid #94A3B8',
+              background: isOnline ? (pendingCount > 0 ? '#FEF3C7' : '#DCFCE7') : '#FEE2E2',
+              color: isOnline ? (pendingCount > 0 ? '#92400E' : '#166534') : '#991B1B',
+              fontSize: 11,
+              fontWeight: 700,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{
+              width: 7,
+              height: 7,
+              borderRadius: '50%',
+              background: isOnline ? (pendingCount > 0 ? '#D97706' : '#16A34A') : '#DC2626'
+            }} />
+            {isSyncing
+              ? (isEnglish ? 'Syncing...' : 'ஒத்திசைக்கிறது...')
+              : !isOnline
+                ? (isEnglish ? `Offline (${pendingCount} queued)` : `ஆஃப்லைன் (${pendingCount})`)
+                : pendingCount > 0
+                  ? (isEnglish ? `Pending Sync (${pendingCount})` : `ஒத்திசைவு நிலுவை (${pendingCount})`)
+                  : (isEnglish ? 'Online · Synced' : 'ஆன்லைன் · ஒத்திசைவு')}
+          </button>
         </div>
       </div>
 
