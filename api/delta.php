@@ -461,4 +461,175 @@ if ($method === 'POST' && $action === 'collect_udhar') {
     json_ok(['action' => 'collect_udhar']);
 }
 
+if ($method === 'POST' && $action === 'shop_transfer') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $tr = $body['transfer'] ?? null;
+    if (!is_array($tr) || empty($tr['id'])) {
+        json_error('Invalid transfer payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        if (!empty($body['productId']) && isset($body['shopStocks'])) {
+            $pdo->prepare('UPDATE products SET shop_stocks_json = ? WHERE id = ?')->execute([
+                json_encode($body['shopStocks'], JSON_UNESCAPED_UNICODE),
+                (string) $body['productId'],
+            ]);
+        }
+        $pdo->prepare(
+            'INSERT INTO shop_transfers (id, transfer_no, date, from_shop_id, from_shop_name, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, status, reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE status = VALUES(status)'
+        )->execute([
+            (string) $tr['id'], (string) ($tr['transferNo'] ?? ''), (string) ($tr['date'] ?? date('Y-m-d')),
+            (string) ($tr['fromShopId'] ?? ''), (string) ($tr['fromShopName'] ?? ''),
+            (string) ($tr['toShopId'] ?? ''), (string) ($tr['toShopName'] ?? ''),
+            (string) ($tr['productId'] ?? ''), (string) ($tr['productName'] ?? ''),
+            (float) ($tr['qty'] ?? 0), (string) ($tr['unitLabel'] ?? ''),
+            (string) ($tr['status'] ?? 'Dispatched'), (string) ($tr['reason'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        json_error('Failed to save shop transfer: ' . $e->getMessage(), 500);
+    }
+    json_ok(['action' => 'shop_transfer']);
+}
+
+if ($method === 'POST' && $action === 'cancel_return_bill') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $billId = (string) ($body['billId'] ?? '');
+    $ret = $body['salesReturn'] ?? null;
+    if ($billId === '' || !is_array($ret)) {
+        json_error('Invalid bill return payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('UPDATE bills SET status = ?, pending_amount = 0 WHERE id = ?')->execute(['Cancelled', $billId]);
+
+        $updProd = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+        foreach ($body['productUpdates'] ?? [] as $pu) {
+            if (!is_array($pu) || empty($pu['id'])) continue;
+            $updProd->execute([
+                (float) ($pu['currentStock'] ?? 0),
+                json_encode($pu['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+                (string) $pu['id'],
+            ]);
+        }
+
+        if (!empty($body['customerCode']) && isset($body['customerBalance'])) {
+            $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([
+                (float) $body['customerBalance'],
+                (string) $body['customerCode'],
+            ]);
+        }
+
+        $pdo->prepare(
+            'INSERT INTO sales_returns (id, return_no, original_bill_no, date, shop_id, shop_name, customer_name, amount, reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+        )->execute([
+            (string) $ret['id'], (string) $ret['returnNo'], (string) $ret['originalBillNo'],
+            (string) $ret['date'], (string) $ret['shopId'], (string) $ret['shopName'],
+            (string) $ret['customerName'], (float) ($ret['amount'] ?? 0), (string) ($ret['reason'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        json_error('Failed to process sales return: ' . $e->getMessage(), 500);
+    }
+    json_ok(['action' => 'cancel_return_bill']);
+}
+
+if ($method === 'POST' && $action === 'staff_attendance') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $a = $body['attendance'] ?? null;
+    if (!is_array($a) || empty($a['id'])) {
+        json_error('Invalid attendance payload.', 400);
+    }
+
+    $pdo->prepare(
+        'INSERT INTO attendance_logs (id, staff_id, emp_code, staff_name, shop_id, date, check_in, check_out, method, status, late_minutes, overtime_minutes, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            check_in = VALUES(check_in), check_out = VALUES(check_out),
+            method = VALUES(method), status = VALUES(status),
+            late_minutes = VALUES(late_minutes), overtime_minutes = VALUES(overtime_minutes),
+            note = VALUES(note)'
+    )->execute([
+        (string) $a['id'], (string) $a['staffId'], (string) $a['empCode'], (string) $a['staffName'],
+        (string) $a['shopId'], (string) $a['date'], $a['checkIn'] ?? null, $a['checkOut'] ?? null,
+        (string) ($a['method'] ?? 'Manual Regularized'), (string) ($a['status'] ?? 'Present'),
+        (int) ($a['lateMinutes'] ?? 0), (int) ($a['overtimeMinutes'] ?? 0), $a['note'] ?? null,
+    ]);
+    json_ok(['action' => 'staff_attendance']);
+}
+
+if ($method === 'POST' && $action === 'staff_advance') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $adv = $body['advance'] ?? null;
+    if (!is_array($adv) || empty($adv['id'])) {
+        json_error('Invalid advance payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare(
+            'INSERT INTO staff_advances (id, date, staff_id, staff_name, amount, method, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount), note = VALUES(note)'
+        )->execute([
+            (string) $adv['id'], (string) $adv['date'], (string) $adv['staffId'],
+            (string) $adv['staffName'], (float) ($adv['amount'] ?? 0),
+            (string) ($adv['method'] ?? 'CASH'), (string) ($adv['note'] ?? ''),
+        ]);
+
+        $exp = $body['expense'] ?? null;
+        if (is_array($exp) && !empty($exp['id'])) {
+            $pdo->prepare(
+                'INSERT INTO expenses (id, date, title, category, shop_id, amount)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+            )->execute([
+                (string) $exp['id'], (string) $exp['date'], (string) $exp['title'],
+                (string) ($exp['category'] ?? 'Staff Salary / Advance'),
+                (string) ($exp['shopId'] ?? 'shop-1'), (float) ($exp['amount'] ?? 0),
+            ]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        json_error('Failed to save staff advance: ' . $e->getMessage(), 500);
+    }
+    json_ok(['action' => 'staff_advance']);
+}
+
+if ($method === 'POST' && $action === 'stock_adjust') {
+    $body = read_json_body();
+    $prodId = (string) ($body['productId'] ?? '');
+    if ($prodId === '') {
+        json_error('Invalid product ID.', 400);
+    }
+    $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
+        (float) ($body['currentStock'] ?? 0),
+        (float) ($body['rate'] ?? 0),
+        json_encode($body['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+        $prodId,
+    ]);
+    json_ok(['action' => 'stock_adjust']);
+}
+
 json_error('Unsupported delta route.', 404);

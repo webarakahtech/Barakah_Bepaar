@@ -1,9 +1,22 @@
-const CACHE_NAME = 'barakah-bepaar-shell-v1';
+const CACHE_NAME = 'barakah-bepaar-shell-v2';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/index.html', '/site.webmanifest']).catch(() => {}))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await cache.addAll(['/', '/index.html', '/site.webmanifest']).catch(() => {});
+      try {
+        const res = await fetch('/index.html', { cache: 'no-cache' });
+        const html = await res.text();
+        const matches = html.match(/\/assets\/[a-zA-Z0-9._-]+\.(js|css|webp|png|jpg)/g) || [];
+        const unique = Array.from(new Set(matches));
+        if (unique.length > 0) {
+          await cache.addAll(unique).catch(() => {});
+        }
+      } catch {
+        // Offline install fallback
+      }
+    })
   );
 });
 

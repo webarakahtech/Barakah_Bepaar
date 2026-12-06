@@ -25,9 +25,9 @@ import {
   verifyOfflineCredential
 } from '../lib/apiClient';
 import barakahIcon from '../assets/barakah-icon.png';
-import slide1Img from '../assets/login/slide_1.jpg';
-import slide2Img from '../assets/login/slide_2.jpg';
-import slide3Img from '../assets/login/slide_3.jpg';
+import slide1Img from '../assets/login/slide_1.webp';
+import slide2Img from '../assets/login/slide_2.webp';
+import slide3Img from '../assets/login/slide_3.webp';
 import './LoginScreen.css';
 
 interface LoginScreenProps {

@@ -1,7 +1,7 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { Customer, Invoice, Product } from '../types';
-import { getApiToken, recordPosEventToApi } from './apiClient';
-import { enqueueAdminStoreSync, enqueueBillForSync, syncOfflineData } from './offlineSync';
+import { getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
+import { enqueueAdminDeltaOp, enqueueAdminStoreSync, enqueueBillForSync, syncOfflineData } from './offlineSync';
 
 export interface ShopProfile {
   id: string;
@@ -1545,6 +1545,67 @@ export function recordPosReceiptToStore(params: {
     }).catch(() => enqueueAdminStoreSync());
   } else if (getApiToken()) {
     enqueueAdminStoreSync();
+  }
+}
+
+export function recordPosStockAdjustToStore(params: {
+  productId: string;
+  newStock: number;
+  newRate: number;
+  shopId?: string;
+}): void {
+  const store = loadAdminStore();
+  const activeShopId = params.shopId || store.shops[0]?.id || 'shop-1';
+  let updatedShopStocks: Record<string, number> = {};
+  const nextProducts = store.products.map(p => {
+    if (p.id !== params.productId) return p;
+    updatedShopStocks = { ...p.shopStocks, [activeShopId]: params.newStock };
+    return {
+      ...p,
+      currentStock: params.newStock,
+      rate: params.newRate,
+      shopStocks: updatedShopStocks
+    };
+  });
+  saveAdminStore({ ...store, products: nextProducts });
+  const payload = {
+    productId: params.productId,
+    currentStock: params.newStock,
+    rate: params.newRate,
+    shopStocks: updatedShopStocks
+  };
+  if (getApiToken() && navigator.onLine) {
+    void sendAdminDeltaToApi('stock_adjust', payload).catch(() => enqueueAdminDeltaOp('stock_adjust', payload));
+  } else if (getApiToken()) {
+    enqueueAdminDeltaOp('stock_adjust', payload);
+  }
+}
+
+export function recordPosPurchaseToStore(params: {
+  refNo: string;
+  supplierName: string;
+  totalAmount: number;
+  paidAmount: number;
+  isReturn?: boolean;
+  shopId?: string;
+}): void {
+  const store = loadAdminStore();
+  const activeShop = (params.shopId ? store.shops.find(s => s.id === params.shopId) : undefined) || store.shops[0];
+  const rec: AdminExpense = {
+    id: `pos-pur-${Date.now()}`,
+    date: todayStr(0),
+    title: `${params.isReturn ? 'POS Purchase Return' : 'POS Purchase'} ${params.refNo}: ${params.supplierName}`,
+    category: params.isReturn ? 'Purchase Return' : 'Purchase',
+    shopId: activeShop?.id || params.shopId || 'shop-1',
+    amount: Number(params.paidAmount || params.totalAmount || 0)
+  };
+  if (rec.amount > 0) {
+    saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
+    if (getApiToken() && navigator.onLine) {
+      void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+    } else if (getApiToken()) {
+      enqueueAdminStoreSync();
+    }
   }
 }
 

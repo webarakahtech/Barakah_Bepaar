@@ -3,8 +3,10 @@ import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { GridNumericInput } from './GridCellInput';
 import {
   recordPosExpenseToStore,
+  recordPosPurchaseToStore,
   recordPosReceiptToStore,
-  recordPosSalesReturnToStore
+  recordPosSalesReturnToStore,
+  recordPosStockAdjustToStore
 } from '../lib/shopStore';
 import '../styles/classicTheme.css';
 
@@ -536,6 +538,13 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
         return next;
       }
       return [...prev, rec];
+    });
+    recordPosPurchaseToStore({
+      refNo,
+      supplierName: supplierName || 'VANIGAM',
+      totalAmount: nettAmt,
+      paidAmount: parseFloat(paidAmt) || 0,
+      isReturn
     });
     window.barakahFs?.appendTransaction({ type: isReturn ? 'PURCHASE_RETURN' : 'PURCHASE', refNo, nett: nettAmt });
     alert(isEnglish ? `${refNo} saved!` : `${refNo} சேமிக்கப்பட்டது!`);
@@ -1461,7 +1470,14 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
               if (!window.confirm(isEnglish ? 'Reset stock quantity to 0?' : 'இருப்பு எண்ணிக்கையை 0 ஆக மாற்றவா?')) return;
               setStock('0');
             }} />
-            <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => alert(isEnglish ? 'Stock updated!' : 'சரக்கு புதுப்பிக்கப்பட்டது!')} />
+            <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => {
+              recordPosStockAdjustToStore({
+                productId: prod.id,
+                newStock: parseFloat(stock) || 0,
+                newRate: parseFloat(retailRate) || prod.rate
+              });
+              alert(isEnglish ? 'Stock updated!' : 'சரக்கு புதுப்பிக்கப்பட்டது!');
+            }} />
             <ToolbarButton icon="🛑" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#B91C1C" onClick={onClose} />
           </div>
         </div>

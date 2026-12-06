@@ -28,11 +28,13 @@ import {
   exportRowsToCSV
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
+import { AdminDeltaAction } from '../../lib/apiClient';
 
 interface AdminStaffViewProps {
   store: AdminStoreData;
   searchQuery: string;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -54,6 +56,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   store,
   searchQuery,
   onUpdateStore,
+  onDeltaUpdate,
   onNotify,
   onConfirm,
   isEnglish = true
@@ -233,8 +236,14 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         note: `${simMethod} punch recorded`
       };
 
-      const nextLogs = existingIdx >= 0 ? logs.map((l, i) => (i === existingIdx ? { ...l, ...newLog, id: l.id } : l)) : [newLog, ...logs];
-      onUpdateStore({ ...store, attendanceLogs: nextLogs });
+      const savedRec = existingIdx >= 0 ? { ...logs[existingIdx], ...newLog, id: logs[existingIdx].id } : newLog;
+      const nextLogs = existingIdx >= 0 ? logs.map((l, i) => (i === existingIdx ? savedRec : l)) : [newLog, ...logs];
+      const nextStore = { ...store, attendanceLogs: nextLogs };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'staff_attendance', { attendance: savedRec });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify?.({
         type: status === 'Late' ? 'warning' : 'success',
         title: `${simMethod} Check-In Recorded`,
@@ -250,17 +259,19 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         return;
       }
       const overtimeMinutes = punchMin > shiftEndMin ? punchMin - shiftEndMin : 0;
-      const nextLogs = logs.map((l, i) =>
-        i === existingIdx
-          ? {
-              ...l,
-              checkOut: simTime,
-              overtimeMinutes,
-              note: `${l.note ? l.note + ' · ' : ''}Out via ${simMethod}`
-            }
-          : l
-      );
-      onUpdateStore({ ...store, attendanceLogs: nextLogs });
+      const savedOut = {
+        ...logs[existingIdx],
+        checkOut: simTime,
+        overtimeMinutes,
+        note: `${logs[existingIdx].note ? logs[existingIdx].note + ' · ' : ''}Out via ${simMethod}`
+      };
+      const nextLogs = logs.map((l, i) => (i === existingIdx ? savedOut : l));
+      const nextStore = { ...store, attendanceLogs: nextLogs };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'staff_attendance', { attendance: savedOut });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify?.({
         type: 'success',
         title: `${simMethod} Check-Out Recorded`,
@@ -287,7 +298,12 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
       note: `Admin marked ${status}`
     };
     const nextLogs = existingIdx >= 0 ? logs.map((l, i) => (i === existingIdx ? updated : l)) : [updated, ...logs];
-    onUpdateStore({ ...store, attendanceLogs: nextLogs });
+    const nextStore = { ...store, attendanceLogs: nextLogs };
+    if (onDeltaUpdate) {
+      onDeltaUpdate(nextStore, 'staff_attendance', { attendance: updated });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({ type: 'info', title: 'Attendance Updated', message: `${member.name} marked as ${status} for ${selectedDate}.` });
   };
 
@@ -418,9 +434,10 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
       note: advNote.trim() || 'Salary advance'
     };
 
+    let expRec: AdminExpense | undefined;
     let nextExpenses = store.expenses;
     if (advPostExpense) {
-      const exp: AdminExpense = {
+      expRec = {
         id: `exp-adv-${Date.now()}`,
         date: newAdv.date,
         title: `Staff Advance: ${member.name} (${newAdv.note})`,
@@ -428,14 +445,19 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         shopId: member.shopId,
         amount: amt
       };
-      nextExpenses = [exp, ...store.expenses];
+      nextExpenses = [expRec, ...store.expenses];
     }
 
-    onUpdateStore({
+    const nextStore: AdminStoreData = {
       ...store,
       staffAdvances: [newAdv, ...advances],
       expenses: nextExpenses
-    });
+    };
+    if (onDeltaUpdate) {
+      onDeltaUpdate(nextStore, 'staff_advance', { advance: newAdv, expense: expRec });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setAdvModalOpen(false);
     onNotify?.({
       type: 'success',

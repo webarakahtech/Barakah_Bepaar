@@ -242,9 +242,10 @@ export const AdminShopsView: React.FC<{
     const srcAfter = Math.max(0, srcPrev - qty);
     const dstAfter = dstPrev + qty;
 
+    let updatedProd: AdminProduct | undefined;
     const updatedProducts = store.products.map(p => {
       if (p.id !== prod.id) return p;
-      return {
+      updatedProd = {
         ...p,
         shopStocks: {
           ...p.shopStocks,
@@ -252,6 +253,7 @@ export const AdminShopsView: React.FC<{
           [toShop.id]: dstAfter
         }
       };
+      return updatedProd;
     });
 
     const newTransfer = {
@@ -270,11 +272,20 @@ export const AdminShopsView: React.FC<{
       reason: trReason.trim() || 'Branch stock balancing'
     };
 
-    onUpdateStore({
+    const nextStore: AdminStoreData = {
       ...store,
       products: updatedProducts,
       shopTransfers: [newTransfer, ...(store.shopTransfers || [])]
-    });
+    };
+    if (onDeltaUpdate && updatedProd) {
+      onDeltaUpdate(nextStore, 'shop_transfer', {
+        productId: prod.id,
+        shopStocks: updatedProd.shopStocks,
+        transfer: newTransfer
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
 
     const slip: DispatchSlipData = {
       refNo: newTransfer.transferNo,
@@ -303,10 +314,14 @@ export const AdminShopsView: React.FC<{
   };
 
   const handleMarkTransferReceived = (trId: string) => {
-    onUpdateStore({
-      ...store,
-      shopTransfers: (store.shopTransfers || []).map(t => (t.id === trId ? { ...t, status: 'Received' } : t))
-    });
+    const updatedTransfers = (store.shopTransfers || []).map(t => (t.id === trId ? { ...t, status: 'Received' as const } : t));
+    const targetTr = updatedTransfers.find(t => t.id === trId);
+    const nextStore = { ...store, shopTransfers: updatedTransfers };
+    if (onDeltaUpdate && targetTr) {
+      onDeltaUpdate(nextStore, 'shop_transfer', { transfer: targetTr });
+    } else {
+      onUpdateStore(nextStore);
+    }
   };
 
   return (
@@ -980,10 +995,11 @@ export const AdminOrdersView: React.FC<{
   searchQuery: string;
   initialBillLookup?: string;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
-}> = ({ store, searchQuery, initialBillLookup, onUpdateStore, onNotify, onConfirm, isEnglish = true }) => {
+}> = ({ store, searchQuery, initialBillLookup, onUpdateStore, onDeltaUpdate, onNotify, onConfirm, isEnglish = true }) => {
   const [activeTab, setActiveTab] = useState<'all' | 'summary' | 'completed' | 'credit' | 'cancelled'>('all');
   const [billLookupInput, setBillLookupInput] = useState(initialBillLookup || '');
   const [payAmountInput, setPayAmountInput] = useState('');
@@ -1067,7 +1083,7 @@ export const AdminOrdersView: React.FC<{
         amount: bill.netAmount,
         reason: 'Sales Return recorded from HQ Orders'
       };
-      // Restore sold quantities back into shop & total inventory when line items exist
+      const changedProducts: { id: string; currentStock: number; shopStocks: Record<string, number> }[] = [];
       const nextProducts =
         bill.items && bill.items.length > 0
           ? store.products.map(p => {
@@ -1076,36 +1092,52 @@ export const AdminOrdersView: React.FC<{
                 .reduce((s, it) => s + it.qty, 0);
               if (returnedQty <= 0) return p;
               const prevShopQty = p.shopStocks[bill.shopId] ?? p.currentStock;
+              const nextCur = Number((p.currentStock + returnedQty).toFixed(2));
+              const nextShops = {
+                ...p.shopStocks,
+                [bill.shopId]: Number((prevShopQty + returnedQty).toFixed(2))
+              };
+              changedProducts.push({ id: p.id, currentStock: nextCur, shopStocks: nextShops });
               return {
                 ...p,
-                currentStock: Number((p.currentStock + returnedQty).toFixed(2)),
-                shopStocks: {
-                  ...p.shopStocks,
-                  [bill.shopId]: Number((prevShopQty + returnedQty).toFixed(2))
-                }
+                currentStock: nextCur,
+                shopStocks: nextShops
               };
             })
           : store.products;
 
       // Also adjust customer pending balance if bill had unpaid Udhaar
+      let updatedCustBal: number | undefined;
       const nextCustomers =
         bill.pendingAmount > 0 && bill.customerCode && bill.customerCode !== 'F1'
-          ? store.customers.map(c =>
-              c.code === bill.customerCode
-                ? { ...c, balance: Number(Math.max(0, c.balance - bill.pendingAmount).toFixed(2)) }
-                : c
-            )
+          ? store.customers.map(c => {
+              if (c.code !== bill.customerCode) return c;
+              updatedCustBal = Number(Math.max(0, c.balance - bill.pendingAmount).toFixed(2));
+              return { ...c, balance: updatedCustBal };
+            })
           : store.customers;
 
-      onUpdateStore({
+      const nextStore: AdminStoreData = {
         ...store,
         products: nextProducts,
         customers: nextCustomers,
         bills: store.bills.map(b =>
-          b.id === bill.id ? { ...b, status: 'Cancelled', pendingAmount: 0 } : b
+          b.id === bill.id ? { ...b, status: 'Cancelled' as const, pendingAmount: 0 } : b
         ),
         salesReturns: [retEntry, ...(store.salesReturns || [])]
-      });
+      };
+
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'cancel_return_bill', {
+          billId: bill.id,
+          salesReturn: retEntry,
+          productUpdates: changedProducts,
+          customerCode: updatedCustBal !== undefined ? bill.customerCode : undefined,
+          customerBalance: updatedCustBal
+        });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify?.({
         type: 'warning',
         title: `Sales Return ${retEntry.returnNo} Processed`,

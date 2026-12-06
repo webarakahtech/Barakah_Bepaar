@@ -272,7 +272,16 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });
 }
 
-export type AdminDeltaAction = 'allocate_stock' | 'upsert_product' | 'purchase_inward' | 'collect_udhar';
+export type AdminDeltaAction =
+  | 'allocate_stock'
+  | 'upsert_product'
+  | 'purchase_inward'
+  | 'collect_udhar'
+  | 'shop_transfer'
+  | 'cancel_return_bill'
+  | 'staff_attendance'
+  | 'staff_advance'
+  | 'stock_adjust';
 
 export async function sendAdminDeltaToApi(
   action: AdminDeltaAction,
