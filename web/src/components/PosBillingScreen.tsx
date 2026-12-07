@@ -2583,53 +2583,58 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         )}
       </div>
 
-      {/* DENSE SUMMARY FOOTER (Exact 13-cell Vanigam Layout - Label above, Sunken Box below) */}
+      {/* FULL-WIDTH SUMMARY FOOTER (Expanded 13-cell Metrics + Return/Change Readout) */}
       <div style={{
         background: '#ECE9D8',
         borderTop: '1px solid #808080',
-        padding: '2px 6px',
-        fontSize: 10.5
+        padding: '4px 8px',
+        fontSize: 11
       }}>
-        {/* Row 1: The 13 Inline Metrics Cells (Editable Discount, Delivery, MISC, Other Amt, Points, Paid Amt) */}
-        <div style={{ display: 'flex', gap: 3, alignItems: 'flex-end' }}>
-          <div className="pos-summary-cell" style={{ width: 42 }}>
+        {/* Row 1: Full-width responsive CSS Grid so all 13 fields breathe cleanly */}
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: '0.6fr 1.1fr 0.75fr 0.9fr 0.7fr 0.7fr 1.35fr 0.85fr 0.75fr 1.15fr 0.8fr 0.85fr 1.05fr minmax(96px, auto)',
+          gap: 5,
+          alignItems: 'end'
+        }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Items' : 'எண்'}</span>
-            <input type="text" data-nav-order="200" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalItemsCount} />
+            <input type="text" data-nav-order="200" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={totalItemsCount} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 72 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Gross Amt' : 'நி.தொகை'}</span>
-            <input type="text" data-nav-order="210" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalGrossAmt.toFixed(2)} />
+            <input type="text" data-nav-order="210" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={totalGrossAmt.toFixed(2)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 48 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'POINTS' : 'புள்ளி'}</span>
-            <input type="text" data-nav-order="220" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={pointsUsed} onChange={e => setPointsUsed(e.target.value)} />
+            <input type="text" data-nav-order="220" className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={pointsUsed} onChange={e => setPointsUsed(e.target.value)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 60 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label" style={{ color: '#CC0000' }}>{isEnglishOnly ? 'Tax Amt' : 'வரி'}</span>
-            <input type="text" data-nav-order="230" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalTaxAmt.toFixed(2)} />
+            <input type="text" data-nav-order="230" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={totalTaxAmt.toFixed(2)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 52 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label" style={{ color: '#CC0000' }}>CESS</span>
-            <input type="text" data-nav-order="240" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value="0.00" />
+            <input type="text" data-nav-order="240" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value="0.00" />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 52 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label" style={{ color: '#CC0000' }}>A.CESS</span>
-            <input type="text" data-nav-order="250" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value="0.00" />
+            <input type="text" data-nav-order="250" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value="0.00" />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 88 }}>
-            <span className="pos-summary-label">{isEnglishOnly ? 'Discount Info' : 'தள்ளுபடி'}</span>
-            <div style={{ display: 'flex', gap: 2 }}>
+          <div className="pos-summary-cell">
+            <span className="pos-summary-label">{isEnglishOnly ? 'Discount (% / ₹)' : 'தள்ளுபடி'}</span>
+            <div style={{ display: 'flex', gap: 3 }}>
               <input
                 type="text"
                 data-nav-order="260"
                 className="win-input-classic"
-                style={{ width: '42%', height: 17, fontWeight: 'bold' }}
+                style={{ width: '42%', height: 21, fontSize: 11.5, fontWeight: 'bold' }}
                 value={billDiscPct}
                 onChange={e => {
                   const pct = e.target.value;
@@ -2642,45 +2647,45 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 type="text"
                 data-nav-order="270"
                 className="win-input-classic"
-                style={{ width: '58%', height: 17, fontWeight: 'bold' }}
+                style={{ width: '58%', height: 21, fontSize: 11.5, fontWeight: 'bold' }}
                 value={billDiscAmt}
                 onChange={e => setBillDiscAmt(e.target.value)}
               />
             </div>
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 54 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Delivery' : 'டெலிவரி'}</span>
-            <input type="text" data-nav-order="280" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={deliveryCharge} onChange={e => setDeliveryCharge(e.target.value)} />
+            <input type="text" data-nav-order="280" className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={deliveryCharge} onChange={e => setDeliveryCharge(e.target.value)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 48 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'ROff' : 'ரவுண்ட்'}</span>
-            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={(Math.round(totalNetAmt) - totalNetAmt).toFixed(2)} />
+            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={(Math.round(totalNetAmt) - totalNetAmt).toFixed(2)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 74 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</span>
-            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={totalNetAmt.toFixed(2)} />
+            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold', background: '#F0FDF4', color: '#14532D' }} value={totalNetAmt.toFixed(2)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 48 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'MISC' : 'மற்றவை'}</span>
-            <input type="text" data-nav-order="310" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={miscAmt} onChange={e => setMiscAmt(e.target.value)} />
+            <input type="text" data-nav-order="310" className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={miscAmt} onChange={e => setMiscAmt(e.target.value)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 58 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Other Amt' : 'இ.தொகை'}</span>
-            <input type="text" data-nav-order="320" className="win-input-classic" style={{ width: '100%', height: 17, fontWeight: 'bold' }} value={otherAmt} onChange={e => setOtherAmt(e.target.value)} />
+            <input type="text" data-nav-order="320" className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={otherAmt} onChange={e => setOtherAmt(e.target.value)} />
           </div>
 
-          <div className="pos-summary-cell" style={{ width: 65 }}>
+          <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Paid Amt' : 'செலுத்தியது'}</span>
             <input
               type="text"
               data-nav-order="330"
               className="win-input-classic"
-              style={{ width: '100%', height: 17, fontWeight: 'bold' }}
+              style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }}
               value={summaryPaidAmt}
               onChange={e => {
                 const raw = e.target.value;
@@ -2691,19 +2696,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             />
           </div>
 
-          {/* FAR RIGHT MASSIVE BOLD RED CHANGE / RETURNED AMOUNT */}
+          {/* FAR RIGHT RETURN / CHANGE DISPLAY WITH LABEL */}
           <div style={{
-            flex: 1,
             display: 'flex',
-            alignItems: 'center',
+            flexDirection: 'column',
+            alignItems: 'flex-end',
             justifyContent: 'flex-end',
-            paddingRight: 6
+            paddingLeft: 8,
+            borderLeft: '1px solid #C0C0C0'
           }}>
+            <span style={{ fontSize: 9.5, fontWeight: 'bold', color: '#475569', textTransform: 'uppercase', lineHeight: 1 }}>
+              {isEnglishOnly ? 'Return Chg' : 'மீதி'}
+            </span>
             <span style={{
               fontSize: 22,
               fontWeight: 'bold',
               fontFamily: 'Arial, sans-serif',
-              color: '#CC0000'
+              color: '#CC0000',
+              lineHeight: 1.05
             }}>
               {isSaveConfirmOpen ? ((parseFloat(savePaidAmt) || 0).toFixed(2)) : changeReturnedAmt}
             </span>
@@ -2711,15 +2721,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         </div>
 
         {/* Row 2: Information Note Input */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
-          <label style={{ fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
+          <label style={{ fontSize: 10.5, color: '#000080', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
             {isEnglishOnly ? 'Information :' : 'குறிப்பு :'}
           </label>
           <input
             type="text"
             data-nav-order="340"
             className="win-input-classic"
-            style={{ flex: 1, height: 18 }}
+            style={{ flex: 1, height: 20, fontSize: 11.5 }}
             placeholder={isEnglishOnly ? 'Scan barcode or press F1 / type product name above...' : 'மேலே உள்ள மஞ்சள் பெட்டியில் பார்கோடு ஸ்கேன் செய்யவும்...'}
             value={infoNote}
             onChange={e => setInfoNote(e.target.value)}
@@ -2729,58 +2739,84 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       </>
       )}
 
-      {/* BOTTOM SHORTCUT STATUS BAR (2 Lines matching reference) */}
+      {/* ELABORATED FULL-WIDTH SHORTCUT KEYCAP STRIP + BILL NAVIGATOR */}
       <div style={{
-        background: '#ECE9D8',
+        background: '#E5E1CE',
         borderTop: '1px solid #808080',
-        padding: '2px 6px',
+        padding: '4px 8px',
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
+        gap: 10,
         userSelect: 'none'
       }}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-          {/* Line 1: Red text */}
-          <div style={{ color: '#CC0000', fontWeight: 'bold', fontSize: 10.5 }}>
-            {isEnglishOnly ? (
-              <>
-                <span style={{ cursor: 'pointer' }} onClick={handleNewRecord}>CTRL+N - New</span> ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={handleSaveBill}>CTRL+S - Save</span> ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={() => handleDeleteRow()}>CTRL+X - Delete</span> ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={handleClosePos}>ESC - Exit</span> &nbsp;ALT+P - New Product ; F5-Rate Type ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={() => { if (cartItems.length > 0) setIsPaymentModalOpen(true); }}>F2-UPI / Split / Card</span>
-              </>
-            ) : (
-              'CTRL+N - சேர்ப்பு ; CTRL+S - பதிவு ; CTRL+X - ரத்து ; ESC - முற்றும்  ALT+P - அச்சிடு ; F5-விலை வகை'
-            )}
-          </div>
-          {/* Line 2: Black text */}
-          <div style={{ color: '#000000', fontSize: 10.5 }}>
-            {isEnglishOnly ? (
-              <>
-                <span style={{ cursor: 'pointer' }} onClick={() => barcodeRef.current?.focus()}>F1 - Product</span>;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={handleNextBill}>F7-Next Bill</span> ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={handlePrevBill}>F8-Last Bill</span> ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={handleHoldBill}>F11-Hold Bill</span> ;{' '}
-                <span
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => {
-                    if (heldBills.length > 0) { setHoldListIndex(0); setIsHoldListOpen(prev => !prev); }
-                    else alert('No bills currently on hold.');
-                  }}
-                >
-                  F12-Retrive Holded Bill
-                </span>;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={() => setIsCustomerSearchOpen(true)}>F6-Customer Search</span>
-              </>
-            ) : (
-              'F1 - பொருள் ; F7-அடுத்த பில் ; F8-முந்தைய பில் ; F11-நிறுத்தி வை ; F12-நிறுத்திய பில் எடு ; F6-வாடிக்கையாளர் தேடல்'
-            )}
-          </div>
+        <div style={{
+          flex: 1,
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '4px 6px',
+          alignItems: 'center'
+        }}>
+          {[
+            { key: 'CTRL+N', label: isEnglishOnly ? 'New Bill' : 'புதிய பில்', primary: true, onClick: handleNewRecord },
+            { key: 'CTRL+S', label: isEnglishOnly ? 'Finalize & Save' : 'சேமி', primary: true, onClick: handleSaveBill },
+            { key: 'CTRL+X', label: isEnglishOnly ? 'Delete Row' : 'நீக்கு', primary: true, onClick: () => handleDeleteRow() },
+            { key: 'ALT+P', label: isEnglishOnly ? 'Print' : 'அச்சிடு', primary: true, onClick: handlePrintClick },
+            { key: 'F2', label: isEnglishOnly ? 'UPI / Split / Card' : 'UPI / கார்டு', primary: true, onClick: () => { if (cartItems.length > 0) setIsPaymentModalOpen(true); } },
+            { key: 'F1', label: isEnglishOnly ? 'Product' : 'பொருள்', primary: false, onClick: () => barcodeRef.current?.focus() },
+            { key: 'F5', label: isEnglishOnly ? 'Rate Type' : 'விலை வகை', primary: false, onClick: () => setRateType(prev => (prev === '1 RRate' ? '2 SRate' : prev === '2 SRate' ? '3 WRate' : '1 RRate')) },
+            { key: 'F6', label: isEnglishOnly ? 'Customer' : 'வாடிக்கையாளர்', primary: false, onClick: () => setIsCustomerSearchOpen(true) },
+            { key: 'F7', label: isEnglishOnly ? 'Next Bill' : 'அடுத்த பில்', primary: false, onClick: handleNextBill },
+            { key: 'F8', label: isEnglishOnly ? 'Last Bill' : 'முந்தைய பில்', primary: false, onClick: handlePrevBill },
+            { key: 'F11', label: isEnglishOnly ? 'Hold Bill' : 'நிறுத்து', primary: false, onClick: handleHoldBill },
+            {
+              key: 'F12',
+              label: isEnglishOnly ? 'Retrieve Hold' : 'நிறுத்தியது எடு',
+              primary: false,
+              onClick: () => {
+                if (heldBills.length > 0) { setHoldListIndex(0); setIsHoldListOpen(prev => !prev); }
+                else alert('No bills currently on hold.');
+              }
+            },
+            { key: 'ESC', label: isEnglishOnly ? 'Clear / Close' : 'முற்றும்', primary: false, onClick: handleClosePos }
+          ].map(sc => (
+            <button
+              key={sc.key}
+              type="button"
+              onClick={sc.onClick}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '2px 7px',
+                borderRadius: 3,
+                border: sc.primary ? '1px solid #FCA5A5' : '1px solid #94A3B8',
+                background: sc.primary ? '#FFF5F5' : '#F8FAFC',
+                cursor: 'pointer',
+                fontSize: 10.5,
+                lineHeight: 1.3
+              }}
+            >
+              <kbd style={{
+                background: sc.primary ? '#B91C1C' : '#1E3A8A',
+                color: '#FFFFFF',
+                padding: '0px 4px',
+                borderRadius: 2,
+                fontSize: 9.5,
+                fontWeight: 'bold',
+                fontFamily: 'Tahoma, sans-serif'
+              }}>
+                {sc.key}
+              </kbd>
+              <span style={{ fontWeight: 'bold', color: sc.primary ? '#991B1B' : '#1E293B', whiteSpace: 'nowrap' }}>
+                {sc.label}
+              </span>
+            </button>
+          ))}
         </div>
 
         {/* Navigation arrow buttons on bottom right */}
-        <div className="nav-btn-group">
+        <div className="nav-btn-group" style={{ flexShrink: 0 }}>
           <button className="nav-btn" title={isEnglishOnly ? 'First Saved Bill (Oldest)' : 'முதல் பில்'} onClick={handleFirstBill}>|&lt;</button>
           <button className="nav-btn" title={isEnglishOnly ? 'Previous / Last Bill (F8)' : 'முந்தைய பில் (F8)'} onClick={handlePrevBill}>&lt;&lt;</button>
           <button className="nav-btn" title={isEnglishOnly ? 'Next Bill / New Bill (F7)' : 'அடுத்த பில் (F7)'} onClick={handleNextBill}>&gt;&gt;</button>
