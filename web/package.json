@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "verify:nav": "node scripts/verify-keyboard-nav.mjs",
+    "build": "node scripts/verify-keyboard-nav.mjs && tsc && vite build",
     "preview": "vite preview"
   },
   "dependencies": {

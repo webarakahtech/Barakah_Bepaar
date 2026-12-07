@@ -1,4 +1,5 @@
 /**
+ * LOCKED & FROZEN CORE FEATURE — DO NOT REMOVE OR BREAK.
  * Global 2D spatial + logical sequence + grid keyboard navigation for Barakah Bepaar desktop POS screens.
  * Enables moving smoothly across tabs, form fields, summary boxes, buttons, and table rows/columns
  * using ArrowDown / ArrowUp / ArrowLeft / ArrowRight / Enter / Space without interfering with open
@@ -22,12 +23,21 @@ function getActiveContainer(activeEl: Element | null): HTMLElement | null {
   if (activeEl) {
     const modal = activeEl.closest('.win-modal-window');
     if (modal instanceof HTMLElement) return modal;
+    const overlayChild = activeEl.closest('.win-overlay-backdrop .win-child-window');
+    if (overlayChild instanceof HTMLElement) return overlayChild;
     const child = activeEl.closest('.win-child-window');
     if (child instanceof HTMLElement) return child;
+    const dockedPos = activeEl.closest('.win-pos-docked');
+    if (dockedPos instanceof HTMLElement) return dockedPos;
   }
   const modals = document.querySelectorAll<HTMLElement>('.win-modal-window');
   if (modals.length > 0) return modals[modals.length - 1];
-  return document.querySelector<HTMLElement>('.win-child-window');
+  const overlayChildren = document.querySelectorAll<HTMLElement>('.win-overlay-backdrop .win-child-window');
+  if (overlayChildren.length > 0) return overlayChildren[overlayChildren.length - 1];
+  return (
+    document.querySelector<HTMLElement>('.win-child-window') ||
+    document.querySelector<HTMLElement>('.win-pos-docked')
+  );
 }
 
 function tagTableCellsIfNeeded(container: HTMLElement) {
@@ -378,6 +388,14 @@ export function handleGlobalSpatialKeyboardNav(e: KeyboardEvent): void {
 
   const container = getActiveContainer(activeEl);
   if (!container) return;
+
+  // Yield ArrowUp/ArrowDown to open autocomplete suggestions or menu dropdowns
+  if (
+    (dir === 'up' || dir === 'down') &&
+    (container.querySelector('.autocomplete-overlay') || document.querySelector('.win-dropdown-menu'))
+  ) {
+    return;
+  }
 
   const candidates = getFocusableElements(container);
   if (candidates.length === 0) return;

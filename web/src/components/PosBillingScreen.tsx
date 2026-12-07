@@ -2167,6 +2167,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 {isEnglishOnly ? 'Unit' : 'அலகு'}
               </label>
               <select
+                data-nav-order="145"
                 className="win-input-classic"
                 style={{ width: '100%', padding: '1px 2px', fontWeight: 'bold', fontSize: 11 }}
                 disabled={!selectedProduct}
