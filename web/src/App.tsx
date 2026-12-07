@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { MdiShell } from './components/MdiShell';
 import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
+import { PosDialogHost } from './components/PosDialogHost';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
 import { initOfflineSyncEngine, syncOfflineData } from './lib/offlineSync';
 import { saveAdminStore } from './lib/shopStore';
@@ -265,33 +266,39 @@ export const App: React.FC = () => {
   // If not logged in, show Login Screen
   if (!currentUser) {
     return (
-      <LoginScreen
-        onLogin={(user) => {
-          setCurrentUser(user);
-          setAdminPreviewClassicPos(false);
-          try {
-            getStorage().setItem('barakah_user', JSON.stringify(user));
-          } catch {}
-          setActiveModule('sales_billing');
-        }}
-        isEnglish={isEnglish}
-        onToggleLanguage={handleToggleLanguage}
-      />
+      <>
+        <LoginScreen
+          onLogin={(user) => {
+            setCurrentUser(user);
+            setAdminPreviewClassicPos(false);
+            try {
+              getStorage().setItem('barakah_user', JSON.stringify(user));
+            } catch {}
+            setActiveModule('sales_billing');
+          }}
+          isEnglish={isEnglish}
+          onToggleLanguage={handleToggleLanguage}
+        />
+        <PosDialogHost />
+      </>
     );
   }
 
   // Admin role opens Modern HQ Admin Dashboard (unless explicitly previewing Classic POS)
   if (currentUser.role === 'Administrator' && !adminPreviewClassicPos) {
     return (
-      <Suspense fallback={<div style={{ padding: 24, fontFamily: 'sans-serif' }}>Loading HQ Dashboard...</div>}>
-        <AdminLayout
-          currentUser={currentUser}
-          onLogOff={handleLogOff}
-          onPreviewClassicPos={() => setAdminPreviewClassicPos(true)}
-          isEnglish={isEnglish}
-          onToggleLanguage={handleToggleLanguage}
-        />
-      </Suspense>
+      <>
+        <Suspense fallback={<div style={{ padding: 24, fontFamily: 'sans-serif' }}>Loading HQ Dashboard...</div>}>
+          <AdminLayout
+            currentUser={currentUser}
+            onLogOff={handleLogOff}
+            onPreviewClassicPos={() => setAdminPreviewClassicPos(true)}
+            isEnglish={isEnglish}
+            onToggleLanguage={handleToggleLanguage}
+          />
+        </Suspense>
+        <PosDialogHost />
+      </>
     );
   }
 
@@ -360,6 +367,7 @@ export const App: React.FC = () => {
           onSaveSettings={handleSaveSettings}
         />
       </MdiShell>
+      <PosDialogHost />
     </>
   );
 };

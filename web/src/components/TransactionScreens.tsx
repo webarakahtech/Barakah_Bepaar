@@ -8,6 +8,7 @@ import {
   recordPosSalesReturnToStore,
   recordPosStockAdjustToStore
 } from '../lib/shopStore';
+import { posAlert, posConfirm, posPrompt } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
 interface ScreenProps {
@@ -71,8 +72,8 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
   ]);
   const [savedReturns, setSavedReturns] = useState<SavedSalesReturnRecord[]>([]);
 
-  const handleCloseSafe = React.useCallback(() => {
-    if (rows.length > 0 && !window.confirm(isEnglish ? 'Close Sales Return? Any unsaved items will be lost.' : 'விற்பனை திரும்பல் திரையை மூடவா? சேமிக்காதவை அழியும்.')) {
+  const handleCloseSafe = React.useCallback(async () => {
+    if (rows.length > 0 && !(await posConfirm(isEnglish ? 'Close Sales Return? Any unsaved items will be lost.' : 'விற்பனை திரும்பல் திரையை மூடவா? சேமிக்காதவை அழியும்.', { title: isEnglish ? 'Close Sales Return' : 'விற்பனை திரும்பல்', danger: true }))) {
       return;
     }
     onClose();
@@ -82,8 +83,8 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
   const net = Math.round(gross * 2) / 2;
   const rOff = net - gross;
 
-  const handleNewReturn = useCallback(() => {
-    if (rows.length > 0 && !window.confirm(isEnglish ? 'Start a new Sales Return? Current items will be cleared.' : 'புதிய விற்பனை திரும்பல் தொடங்கவா?')) return;
+  const handleNewReturn = useCallback(async () => {
+    if (rows.length > 0 && !(await posConfirm(isEnglish ? 'Start a new Sales Return? Current items will be cleared.' : 'புதிய விற்பனை திரும்பல் தொடங்கவா?', { title: isEnglish ? 'New Sales Return' : 'புதிய விற்பனை திரும்பல்', danger: true }))) return;
     setRows([]);
     setReturnNo(`SR${savedReturns.length + 2}`);
     setTab('info');
@@ -103,12 +104,12 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
       reason: 'POS Sales Return'
     });
     window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo, custCode, net });
-    alert(isEnglish ? `Sales Return ${returnNo} saved!` : `விற்பனை திரும்பல் ${returnNo} சேமிக்கப்பட்டது!`);
+    void posAlert(isEnglish ? `Sales Return ${returnNo} saved!` : `விற்பனை திரும்பல் ${returnNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [returnNo, returnDate, custCode, custName, balance, rows, net, isEnglish]);
 
-  const handleDeleteReturnRow = useCallback(() => {
+  const handleDeleteReturnRow = useCallback(async () => {
     if (rows.length === 0) return;
-    if (!window.confirm(isEnglish ? 'Remove the last item from Sales Return?' : 'கடைசிப் பொருளை நீக்கவா?')) return;
+    if (!(await posConfirm(isEnglish ? 'Remove the last item from Sales Return?' : 'கடைசிப் பொருளை நீக்கவா?', { title: isEnglish ? 'Remove Item' : 'பொருள் நீக்கம்', danger: true }))) return;
     setRows(r => r.slice(0, -1));
   }, [rows.length, isEnglish]);
 
@@ -547,7 +548,7 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
       isReturn
     });
     window.barakahFs?.appendTransaction({ type: isReturn ? 'PURCHASE_RETURN' : 'PURCHASE', refNo, nett: nettAmt });
-    alert(isEnglish ? `${refNo} saved!` : `${refNo} சேமிக்கப்பட்டது!`);
+    void posAlert(isEnglish ? `${refNo} saved!` : `${refNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [refNo, invNo, invDate, supplierCode, supplierName, addr1, addr2, addr3, items, nettAmt, paidAmt, isReturn, isEnglish]);
 
   const handleDeleteInvoice = useCallback(() => {
@@ -556,8 +557,8 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
     }
   }, [items.length]);
 
-  const handleClosePurchase = React.useCallback(() => {
-    if (items.length > 0 && !window.confirm(isEnglish ? 'Close Purchase screen? Unsaved lines will be lost.' : 'கொள்முதல் திரையை மூடவா? சேமிக்காதவை அழியும்.')) {
+  const handleClosePurchase = React.useCallback(async () => {
+    if (items.length > 0 && !(await posConfirm(isEnglish ? 'Close Purchase screen? Unsaved lines will be lost.' : 'கொள்முதல் திரையை மூடவா? சேமிக்காதவை அழியும்.', { title: isEnglish ? 'Close Purchase Screen' : 'கொள்முதல் திரை', danger: true }))) {
       return;
     }
     onClose();
@@ -570,8 +571,9 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
       else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDeleteInvoice(); }
       else if (e.key === 'F4' && tab === 'list') {
         e.preventDefault();
-        const d = window.prompt('Enter Date Filter (DD/MM/YYYY) or leave blank:', listFilterDate);
-        if (d !== null) setListFilterDate(d.trim());
+        void posPrompt('Enter Date Filter (DD/MM/YYYY) or leave blank:', listFilterDate, { title: 'Date Filter', placeholder: 'DD/MM/YYYY' }).then(d => {
+          if (d !== null) setListFilterDate(d.trim());
+        });
       }
       else if (e.key === 'Escape') {
         if (showDropdown) { setShowDropdown(false); }
@@ -1029,8 +1031,8 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
               </div>
               <span
                 style={{ fontWeight: 'bold', color: '#CC0000', cursor: 'pointer' }}
-                onClick={() => {
-                  const d = window.prompt('Enter Date Filter (DD/MM/YYYY) or leave blank:', listFilterDate);
+                onClick={async () => {
+                  const d = await posPrompt('Enter Date Filter (DD/MM/YYYY) or leave blank:', listFilterDate, { title: 'Date Filter', placeholder: 'DD/MM/YYYY' });
                   if (d !== null) setListFilterDate(d.trim());
                 }}
               >
@@ -1148,7 +1150,7 @@ export const VoucherEntryScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
 
   const handleSave = useCallback(() => {
     if (!rec.voucherNo.trim() || !rec.ledgerName.trim()) {
-      alert(isEnglish ? 'Enter Voucher No and Ledger Name.' : 'வவுச்சர் எண் மற்றும் பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Enter Voucher No and Ledger Name.' : 'வவுச்சர் எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Missing Fields' : 'தகவல் தேவை', tone: 'warning' });
       return;
     }
     setVouchers(prev => {
@@ -1165,7 +1167,7 @@ export const VoucherEntryScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
       });
     }
     window.barakahFs?.appendTransaction({ txnType: 'VOUCHER', ...rec });
-    alert(isEnglish ? `Voucher ${rec.voucherNo} saved!` : `வவுச்சர் ${rec.voucherNo} சேமிக்கப்பட்டது!`);
+    void posAlert(isEnglish ? `Voucher ${rec.voucherNo} saved!` : `வவுச்சர் ${rec.voucherNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
 
   useEffect(() => {
@@ -1265,13 +1267,13 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
 
   const handleSave = () => {
     if (rPts <= 0 || rPts > avail) {
-      alert(isEnglish ? 'Enter valid points to redeem.' : 'செல்லுபடியாகும் புள்ளிகளை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Enter valid points to redeem.' : 'செல்லுபடியாகும் புள்ளிகளை உள்ளிடவும்.', { title: isEnglish ? 'Invalid Points' : 'தவறான புள்ளிகள்', tone: 'warning' });
       return;
     }
     setAvailPoints(String(balancePts));
     setRedeemPts('0');
     window.barakahFs?.appendTransaction({ type: 'REDEEM_POINTS', redeemNo, custCode, points: rPts });
-    alert(isEnglish ? `Redeemed ${rPts} points for ${custName}!` : `${rPts} புள்ளிகள் மீட்கப்பட்டன!`);
+    void posAlert(isEnglish ? `Redeemed ${rPts} points for ${custName}!` : `${rPts} புள்ளிகள் மீட்கப்பட்டன!`, { title: isEnglish ? 'Points Redeemed' : 'புள்ளிகள் மீட்கப்பட்டன', tone: 'success' });
   };
 
   return (
@@ -1358,8 +1360,8 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
               : (isEnglish ? 'PAYMENT INFORMATION' : 'பணம் செலுத்தல் விவரம்')}
           </div>
           <div className="action-buttons-box">
-            <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={() => {
-              if (parseFloat(amount) > 0 && !window.confirm(isEnglish ? 'Clear current amount and start new entry?' : 'தற்போதைய தொகையை அழித்து புதிய பதிவு தொடங்கவா?')) return;
+            <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={async () => {
+              if (parseFloat(amount) > 0 && !(await posConfirm(isEnglish ? 'Clear current amount and start new entry?' : 'தற்போதைய தொகையை அழித்து புதிய பதிவு தொடங்கவா?', { title: isEnglish ? 'New Entry' : 'புதிய பதிவு', danger: true }))) return;
               setAmount('0.00');
             }} />
             <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => {
@@ -1379,10 +1381,10 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
                 });
               }
               window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount });
-              alert(isEnglish ? `${docNo} saved!` : `${docNo} சேமிக்கப்பட்டது!`);
+              void posAlert(isEnglish ? `${docNo} saved!` : `${docNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
             }} />
-            <ToolbarButton icon="▲" en="Delete" ta="ரத்து" isEnglish={isEnglish} color="#DC2626" onClick={() => {
-              if (!window.confirm(isEnglish ? `Cancel/delete voucher ${docNo}?` : `வவுச்சர் ${docNo} ஐ ரத்து செய்யவா?`)) return;
+            <ToolbarButton icon="▲" en="Delete" ta="ரத்து" isEnglish={isEnglish} color="#DC2626" onClick={async () => {
+              if (!(await posConfirm(isEnglish ? `Cancel/delete voucher ${docNo}?` : `வவுச்சர் ${docNo} ஐ ரத்து செய்யவா?`, { title: isEnglish ? 'Delete Voucher' : 'வவுச்சர் ரத்து', danger: true }))) return;
               setAmount('0.00');
             }} />
             <ToolbarButton icon="🖨" en="Print" ta="அச்சிடு" isEnglish={isEnglish} onClick={() => window.print()} />
@@ -1466,8 +1468,8 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
             {isConv ? (isEnglish ? 'STOCK TRANSFER' : 'சரக்கு மாற்றம்') : (isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு')}
           </span>
           <div className="action-buttons-box">
-            <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={() => {
-              if (!window.confirm(isEnglish ? 'Reset stock quantity to 0?' : 'இருப்பு எண்ணிக்கையை 0 ஆக மாற்றவா?')) return;
+            <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={async () => {
+              if (!(await posConfirm(isEnglish ? 'Reset stock quantity to 0?' : 'இருப்பு எண்ணிக்கையை 0 ஆக மாற்றவா?', { title: isEnglish ? 'Reset Stock' : 'இருப்பு மீட்டமைப்பு', danger: true }))) return;
               setStock('0');
             }} />
             <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => {
@@ -1476,7 +1478,7 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
                 newStock: parseFloat(stock) || 0,
                 newRate: parseFloat(retailRate) || prod.rate
               });
-              alert(isEnglish ? 'Stock updated!' : 'சரக்கு புதுப்பிக்கப்பட்டது!');
+              void posAlert(isEnglish ? 'Stock updated!' : 'சரக்கு புதுப்பிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
             }} />
             <ToolbarButton icon="🛑" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#B91C1C" onClick={onClose} />
           </div>

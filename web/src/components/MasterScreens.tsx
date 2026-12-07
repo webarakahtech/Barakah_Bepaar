@@ -8,6 +8,7 @@ import {
   saveAdminStore
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
 interface MasterScreenProps {
@@ -39,7 +40,7 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
 
   const handleSave = useCallback(() => {
     if (!code.trim() || !name.trim()) {
-      alert(isEnglish ? 'Please enter Category Code and Name.' : 'பிரிவு எண் மற்றும் பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Please enter Category Code and Name.' : 'பிரிவு எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Category Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
     setCategories(prev => {
@@ -52,12 +53,12 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       }
       return [...prev, item];
     });
-    alert(isEnglish ? 'Category saved!' : 'பிரிவு சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Category saved!' : 'பிரிவு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [code, name, points, isEnglish]);
 
-  const handleDelete = useCallback(() => {
+  const handleDelete = useCallback(async () => {
     if (!code.trim()) return;
-    if (!window.confirm(isEnglish ? `Delete category ${code}?` : `பிரிவு ${code} ஐ நீக்கவா?`)) return;
+    if (!(await posConfirm(isEnglish ? `Delete category ${code}?` : `பிரிவு ${code} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Category' : 'பிரிவை நீக்குக', danger: true }))) return;
     setCategories(prev => prev.filter(c => c.code !== code.trim()));
     handleNew();
   }, [code, isEnglish, handleNew]);
@@ -370,7 +371,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
 
   const handleSaveProduct = useCallback(() => {
     if (!prodCode.trim() || !prodName.trim()) {
-      alert(isEnglish ? 'Please enter Product Code and Product Name.' : 'பொருள் குறியீடு மற்றும் பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Please enter Product Code and Product Name.' : 'பொருள் குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Product Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
     const store = loadAdminStore();
@@ -428,7 +429,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     const nextStore = { ...store, products: nextProducts };
     saveAdminStore(nextStore);
     window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
-    alert(isEnglish ? 'Product saved & synced to POS!' : 'பொருள் சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Product saved & synced to POS!' : 'பொருள் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [prodCode, prodName, tamilName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, barcodeRows, isEnglish]);
 
   const handleAddBarcodeRow = useCallback(() => {
@@ -455,9 +456,9 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProduct(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 'x') {
         e.preventDefault();
-        if (window.confirm(isEnglish ? `Delete product ${prodCode}?` : `பொருள் ${prodCode} ஐ நீக்கவா?`)) {
-          handleNewProduct();
-        }
+        void posConfirm(isEnglish ? `Delete product ${prodCode}?` : `பொருள் ${prodCode} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Product' : 'பொருளை நீக்குக', danger: true }).then(ok => {
+          if (ok) handleNewProduct();
+        });
       }
       else if (e.key === 'F8') { e.preventDefault(); loadProduct(Math.max(0, selectedIdx - 1)); }
       else if (e.key === 'F7') { e.preventDefault(); loadProduct(Math.min(liveProducts.length - 1, selectedIdx + 1)); }
@@ -954,7 +955,7 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
 
   const handleSave = useCallback(() => {
     if (!rec.code.trim() || !rec.name.trim()) {
-      alert(isEnglish ? 'Enter Customer Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.'); return;
+      void posAlert(isEnglish ? 'Enter Customer Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Customer Validation' : 'சரிபார்ப்பு', tone: 'warning' }); return;
     }
     setCustomerList(prev => {
       const idx = prev.findIndex(c => c.code === rec.code);
@@ -979,12 +980,12 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     const nextStore = { ...store, customers: nextCusts };
     saveAdminStore(nextStore);
     window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
-    alert(isEnglish ? 'Customer saved & synced to POS!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Customer saved & synced to POS!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
 
-  const handleDelete = useCallback(() => {
+  const handleDelete = useCallback(async () => {
     if (!rec.code.trim()) return;
-    if (!window.confirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`)) return;
+    if (!(await posConfirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`, { title: isEnglish ? 'Delete Customer' : 'வாடிக்கையாளர் நீக்கம்', danger: true }))) return;
     setCustomerList(prev => prev.filter(c => c.code !== rec.code));
     handleNew();
   }, [rec.code, isEnglish, handleNew]);
@@ -1183,19 +1184,19 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
 
   const handleSave = useCallback(() => {
     if (!rec.code.trim() || !rec.name.trim()) {
-      alert(isEnglish ? 'Enter Supplier Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.'); return;
+      void posAlert(isEnglish ? 'Enter Supplier Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Supplier Validation' : 'சரிபார்ப்பு', tone: 'warning' }); return;
     }
     setSupplierList(prev => {
       const idx = prev.findIndex(s => s.code === rec.code);
       if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
       return [...prev, { ...rec }];
     });
-    alert(isEnglish ? 'Supplier saved!' : 'விநியோகஸ்தர் சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Supplier saved!' : 'விநியோகஸ்தர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
 
-  const handleDelete = useCallback(() => {
+  const handleDelete = useCallback(async () => {
     if (!rec.code.trim()) return;
-    if (!window.confirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`)) return;
+    if (!(await posConfirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`, { title: isEnglish ? 'Delete Supplier' : 'விநியோகஸ்தர் நீக்கம்', danger: true }))) return;
     setSupplierList(prev => prev.filter(s => s.code !== rec.code));
     handleNew();
   }, [rec.code, isEnglish, handleNew]);
@@ -1369,7 +1370,7 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
       closingNet: total,
       note: 'POS Cash Denomination Tally'
     });
-    alert(isEnglish ? 'Denomination Saved!' : 'பண மதிப்பு சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Denomination Saved!' : 'பண மதிப்பு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [isEnglish, total]);
 
   useEffect(() => {
@@ -1591,7 +1592,7 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
 
   const handleSave = useCallback(() => {
     if (!current.partyName.trim()) {
-      alert(isEnglish ? 'Please enter Party Name.' : 'தரப்பு பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Please enter Party Name.' : 'தரப்பு பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
     setRecords(prev => {
@@ -1611,12 +1612,12 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
         amount: amt
       });
     }
-    alert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [current, isEnglish]);
 
-  const handleDelete = useCallback(() => {
+  const handleDelete = useCallback(async () => {
     if (!current.code) return;
-    if (!window.confirm(isEnglish ? `Delete record ${current.code}?` : `${current.code} நீக்கவா?`)) return;
+    if (!(await posConfirm(isEnglish ? `Delete record ${current.code}?` : `${current.code} நீக்கவா?`, { title: isEnglish ? 'Delete Record' : 'பதிவு நீக்கம்', danger: true }))) return;
     setRecords(prev => {
       const next = prev.filter(r => r.code !== current.code);
       return next;
@@ -1915,7 +1916,7 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
 
   const handleSave = useCallback(() => {
     if (!code.trim() || !name.trim()) {
-      alert(isEnglish ? 'Enter Ledger Code and Ledger Name.' : 'லெட்ஜர் எண் மற்றும் பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Enter Ledger Code and Ledger Name.' : 'லெட்ஜர் எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Ledger Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
     const item: LedgerRecord = {
@@ -1934,7 +1935,7 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
       }
       return [...prev, item];
     });
-    alert(isEnglish ? 'Ledger saved!' : 'லெட்ஜர் சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'Ledger saved!' : 'லெட்ஜர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [code, name, groupName, openingValue, ledgerType, isEnglish]);
 
   useEffect(() => {
@@ -2128,7 +2129,7 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
 
   const handleAdd = useCallback(() => {
     if (!code.trim() || !name.trim()) {
-      alert(isEnglish ? 'Enter Product Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Enter Product Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Product Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
     setQueue(prev => [
@@ -2357,7 +2358,7 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
               <span style={{ fontSize: 13 }}>📄</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'New' : 'சேர்ப்பு'}</span>
             </div>
-            <div className="action-btn" onClick={() => alert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!')}>
+            <div className="action-btn" onClick={() => void posAlert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' })}>
               <span style={{ fontSize: 13 }}>💾</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
             </div>

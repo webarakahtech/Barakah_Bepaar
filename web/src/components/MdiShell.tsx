@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { APP_VERSION_TAG } from '../lib/version';
 import { handleGlobalSpatialKeyboardNav } from '../lib/keyboardNav';
 import { useNetworkStatus } from '../lib/offlineSync';
+import { posAlert, posConfirm } from '../lib/posDialog';
 import { getPermissionsForUser, UserLevel } from '../lib/userStore';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
@@ -83,7 +84,10 @@ export const MdiShell: React.FC<MdiShellProps> = ({
     if (window.electronAPI) {
       window.electronAPI.minimizeWindow();
     } else {
-      alert('Window minimized (in Desktop Electron app this minimizes to Windows taskbar).');
+      void posAlert('Window minimize is handled by the Desktop app taskbar; use your browser window button here.', {
+        title: isEnglish ? 'Minimize Window' : 'சாளரம் சுருக்கு',
+        tone: 'info'
+      });
     }
   };
 
@@ -99,12 +103,17 @@ export const MdiShell: React.FC<MdiShellProps> = ({
     }
   };
 
-  const handleExitToLogin = () => {
+  const handleExitToLogin = async () => {
     setOpenMenu(null);
     const msg = isEnglish
       ? 'Do you want to save & exit to the login screen? Any unsaved screen changes will be lost.'
       : 'சேமித்து உள்நுழைவு திரைக்கு வெளியேற விரும்புகிறீர்களா? சேமிக்காத தகவல்கள் அழியும்.';
-    if (!window.confirm(msg)) return;
+    const ok = await posConfirm(msg, {
+      title: isEnglish ? 'Exit to Login Screen' : 'வெளியேறு',
+      confirmLabel: isEnglish ? 'Yes, Exit' : 'ஆம்',
+      cancelLabel: isEnglish ? 'Cancel' : 'ரத்து'
+    });
+    if (!ok) return;
     if (onLogOff) {
       onLogOff();
     } else {
@@ -112,11 +121,17 @@ export const MdiShell: React.FC<MdiShellProps> = ({
     }
   };
 
-  const handleCloseApp = () => {
+  const handleCloseApp = async () => {
     const msg = isEnglish
       ? 'Are you sure you want to exit Barakah Bepaar Retail Software?'
       : 'மென்பொருளிலிருந்து வெளியேற வேண்டுமா?';
-    if (!window.confirm(msg)) return;
+    const ok = await posConfirm(msg, {
+      title: isEnglish ? 'Close Software' : 'மென்பொருள் மூடு',
+      confirmLabel: isEnglish ? 'Yes, Close' : 'ஆம்',
+      cancelLabel: isEnglish ? 'Cancel' : 'ரத்து',
+      danger: true
+    });
+    if (!ok) return;
 
     if (window.electronAPI) {
       window.electronAPI.closeWindow();

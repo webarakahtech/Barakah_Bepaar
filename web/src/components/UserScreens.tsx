@@ -8,6 +8,7 @@ import {
   getPermissionsForUser,
   savePermissionsForUser
 } from '../lib/userStore';
+import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
 interface UserScreenProps {
@@ -43,12 +44,12 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
   const handleSave = useCallback(() => {
     const cleanName = userName.trim().toUpperCase();
     if (!cleanName) {
-      alert(isEnglish ? 'Please enter User Name.' : 'பயனர் பெயரை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Please enter User Name.' : 'பயனர் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'User Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       userNameInputRef.current?.focus();
       return;
     }
     if (!password) {
-      alert(isEnglish ? 'Please enter Password.' : 'கடவுச்சொல்லை உள்ளிடவும்.');
+      void posAlert(isEnglish ? 'Please enter Password.' : 'கடவுச்சொல்லை உள்ளிடவும்.', { title: isEnglish ? 'User Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
 
@@ -74,7 +75,7 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
 
     setSelectedUsername(cleanName);
     setUserName(cleanName);
-    alert(isEnglish ? 'User saved!' : 'பயனர் சேமிக்கப்பட்டது!');
+    void posAlert(isEnglish ? 'User saved!' : 'பயனர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [userName, password, userLevel, selectedUsername, isEnglish]);
 
   const canDelete = Boolean(
@@ -83,12 +84,12 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
     users.some(u => u.username.toUpperCase() === selectedUsername.toUpperCase())
   );
 
-  const handleDelete = useCallback(() => {
+  const handleDelete = useCallback(async () => {
     if (!canDelete || !selectedUsername) return;
     const msg = isEnglish
       ? `Are you sure you want to delete user "${selectedUsername}"?`
       : `"${selectedUsername}" பயனரை நீக்க வேண்டுமா?`;
-    if (!window.confirm(msg)) return;
+    if (!(await posConfirm(msg, { title: isEnglish ? 'Delete User' : 'பயனரை நீக்குக', danger: true }))) return;
 
     setUsers(prev => {
       const next = prev.filter(u => u.username.toUpperCase() !== selectedUsername.toUpperCase());
@@ -386,10 +387,11 @@ export const UserConfigurationScreen: React.FC<UserScreenProps> = ({ onClose, is
 
   const handleSave = useCallback(() => {
     savePermissionsForUser(selectedUser, permissions);
-    alert(
+    void posAlert(
       isEnglish
         ? `User Login Configuration saved for ${selectedUser}!`
-        : `${selectedUser} பயனர் அனுமதி அமைப்பு சேமிக்கப்பட்டது!`
+        : `${selectedUser} பயனர் அனுமதி அமைப்பு சேமிக்கப்பட்டது!`,
+      { title: isEnglish ? 'Configuration Saved' : 'அமைப்பு சேமிக்கப்பட்டது', tone: 'success' }
     );
   }, [selectedUser, permissions, isEnglish]);
 

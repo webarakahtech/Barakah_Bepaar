@@ -14,6 +14,7 @@ import {
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
+import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
 const parseDMY = (dmy: string): number | null => {
@@ -374,7 +375,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         handleSelectProduct(found);
         return;
       }
-      alert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.');
+      void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.', {
+        title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
+        tone: 'warning'
+      });
       return;
     }
 
@@ -430,14 +434,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   // Delete line item (CTRL+X or F7)
-  const handleDeleteRow = (idx?: number) => {
+  const handleDeleteRow = async (idx?: number) => {
     const target = idx !== undefined ? idx : selectedRowIndex;
     if (target >= 0 && target < cartItems.length) {
       const item = cartItems[target];
       const msg = isEnglishOnly
         ? `Remove "${item.product.name}" (Qty: ${item.quantity}) from this bill?`
         : `"${item.product.tamilName || item.product.name}" (அளவு: ${item.quantity}) ஐ பில்லில் இருந்து நீக்கவா?`;
-      if (!window.confirm(msg)) return;
+      if (!(await posConfirm(msg, { title: isEnglishOnly ? 'Remove Item' : 'பொருள் நீக்கு', confirmLabel: isEnglishOnly ? 'Remove' : 'நீக்கு', danger: true }))) return;
       setCartItems(prev => {
         const next = prev.filter((_, i) => i !== target);
         return next.map((item, i) => ({ ...item, serialNo: i + 1 }));
@@ -486,24 +490,25 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   // Clear / Reset active bill cleanly when Close icon is clicked inside unified single window
-  const handleClosePos = () => {
+  const handleClosePos = async () => {
     if (editingBillId) {
-      if (window.confirm(isEnglishOnly ? 'Cancel editing this saved bill and start a fresh bill?' : 'பில் திருத்தத்தை ரத்து செய்யவா?')) {
-        cancelEditInvoice();
+      if (await posConfirm(isEnglishOnly ? 'Cancel editing this saved bill and start a fresh bill?' : 'பில் திருத்தத்தை ரத்து செய்யவா?', { title: isEnglishOnly ? 'Cancel Edit' : 'திருத்தம் ரத்து' })) {
+        cancelEditInvoice(true);
       }
       return;
     }
     if (cartItems.length > 0 && historyIdx === null) {
-      const ok = window.confirm(
+      const ok = await posConfirm(
         isEnglishOnly
           ? 'Current bill has unsaved items. Clear and start a new bill?'
-          : 'பில் சேமிக்கப்படவில்லை. புதிய பில் தொடங்கவா?'
+          : 'பில் சேமிக்கப்படவில்லை. புதிய பில் தொடங்கவா?',
+        { title: isEnglishOnly ? 'Clear Unsaved Bill' : 'புதிய பில்', danger: true }
       );
       if (!ok) return;
-      handleNewRecord();
+      await handleNewRecord(true);
       return;
     }
-    handleNewRecord();
+    await handleNewRecord(true);
   };
 
   // Unified customer selection syncing all customer-dependent fields consistently
@@ -549,14 +554,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setIsInvoicePickerOpen(false);
   };
 
-  const handleSelectInvoiceByNo = (rawNo: string) => {
+  const handleSelectInvoiceByNo = async (rawNo: string) => {
     const clean = rawNo.trim().toLowerCase();
     if (!clean) return;
     const exactIdx = invoicesHistory.findIndex(
       inv => inv.invoiceNo.toLowerCase() === clean || inv.invoiceNo.toLowerCase() === `si${clean}`
     );
     if (exactIdx >= 0) {
-      if (exactIdx !== historyIdx && confirmDiscardForHistory()) {
+      if (exactIdx !== historyIdx && (await confirmDiscardForHistory())) {
         loadHistoryInvoice(exactIdx);
       }
       return;
@@ -575,23 +580,23 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   // Record Navigation Controls (|<, << F8, >> F7, >|)
-  const confirmDiscardForHistory = (): boolean => {
+  const confirmDiscardForHistory = async (): Promise<boolean> => {
     if (cartItems.length > 0 && historyIdx === null) {
       const msg = isEnglishOnly
         ? 'Current bill has unsaved items. Discard and view saved invoice?'
         : 'தற்போதைய பில் சேமிக்கப்படவில்லை. பழைய பில்லைப் பார்க்கவா?';
-      return window.confirm(msg);
+      return await posConfirm(msg, { title: isEnglishOnly ? 'Discard Unsaved Items' : 'பழைய பில்', danger: true });
     }
     return true;
   };
 
-  const handleFirstBill = () => {
-    if (invoicesHistory.length === 0 || !confirmDiscardForHistory()) return;
+  const handleFirstBill = async () => {
+    if (invoicesHistory.length === 0 || !(await confirmDiscardForHistory())) return;
     loadHistoryInvoice(invoicesHistory.length - 1); // Oldest
   };
 
-  const handlePrevBill = () => {
-    if (invoicesHistory.length === 0 || !confirmDiscardForHistory()) return;
+  const handlePrevBill = async () => {
+    if (invoicesHistory.length === 0 || !(await confirmDiscardForHistory())) return;
     if (historyIdx === null) {
       loadHistoryInvoice(0); // Step back from new bill to most recent saved
     } else if (historyIdx < invoicesHistory.length - 1) {
@@ -616,8 +621,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
   };
 
-  const handleLatestBill = () => {
-    if (invoicesHistory.length === 0 || !confirmDiscardForHistory()) return;
+  const handleLatestBill = async () => {
+    if (invoicesHistory.length === 0 || !(await confirmDiscardForHistory())) return;
     loadHistoryInvoice(0); // Newest saved
   };
 
@@ -628,7 +633,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     } else if (latestInvoice) {
       setIsReceiptModalOpen(true);
     } else {
-      alert(isEnglishOnly ? 'No items or invoice to print.' : 'அச்சிட பொருட்கள் இல்லை.');
+      void posAlert(isEnglishOnly ? 'No items or invoice to print.' : 'அச்சிட பொருட்கள் இல்லை.', {
+        title: isEnglishOnly ? 'Print Receipt' : 'ரசீது',
+        tone: 'info'
+      });
     }
   };
 
@@ -694,7 +702,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     barcodeRef.current?.focus();
   };
 
-  const cancelEditInvoice = () => {
+  const cancelEditInvoice = (_skipPrompt?: boolean) => {
     setEditingBillId(null);
     setEditingOriginalInv(null);
     setHistoryIdx(null);
@@ -713,9 +721,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   // New Record (CTRL+N)
-  const handleNewRecord = () => {
+  const handleNewRecord = async (skipConfirm = false) => {
     const confirmMsg = isEnglishOnly ? 'Start new invoice? Any unsaved items will be cleared.' : 'புதிய பில் தொடங்கவா? சேமிக்காதவை அழியும்.';
-    if (cartItems.length > 0 && historyIdx === null && !window.confirm(confirmMsg)) {
+    if (!skipConfirm && cartItems.length > 0 && historyIdx === null && !(await posConfirm(confirmMsg, { title: isEnglishOnly ? 'Start New Bill' : 'புதிய பில்', danger: true }))) {
       return;
     }
     setEditingBillId(null);
@@ -738,7 +746,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Save Bill (CTRL+S) -> triggers unified Confirm Items + Payment + Finalize dialog
   const handleSaveBill = () => {
     if (cartItems.length === 0) {
-      alert(isEnglishOnly ? 'Cart is empty. Please scan items to bill.' : 'பொருட்கள் எதுவும் சேர்க்கப்படவில்லை.');
+      void posAlert(isEnglishOnly ? 'Cart is empty. Please scan items to bill.' : 'பொருட்கள் எதுவும் சேர்க்கப்படவில்லை.', {
+        title: isEnglishOnly ? 'Empty Bill' : 'பொருட்கள் இல்லை',
+        tone: 'warning'
+      });
       return;
     }
 
@@ -757,10 +768,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       };
       setSavedEstimates(prev => [newEst, ...prev]);
       window.barakahFs?.appendTransaction({ type: 'ESTIMATE', ...newEst }).catch(() => {});
-      alert(isEnglishOnly
+      void posAlert(isEnglishOnly
         ? `Estimate ${newEst.estimateCode} saved!\nZero stock deducted from inventory.`
-        : `மதிப்பீடு ${newEst.estimateCode} சேமிக்கப்பட்டது!\nசரக்கு இருப்பு குறையாது.`);
-      handleNewRecord();
+        : `மதிப்பீடு ${newEst.estimateCode} சேமிக்கப்பட்டது!\nசரக்கு இருப்பு குறையாது.`, {
+        title: isEnglishOnly ? 'Estimate Saved' : 'மதிப்பீடு',
+        tone: 'success'
+      });
+      void handleNewRecord(true);
       return;
     }
 
@@ -848,7 +862,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Hold Bill (F11 - Slide 34)
   const handleHoldBill = () => {
     if (cartItems.length === 0) {
-      alert(isEnglishOnly ? 'Cart is empty. Nothing to put on hold.' : 'நிறுத்தி வைக்க பொருட்கள் இல்லை.');
+      void posAlert(isEnglishOnly ? 'Cart is empty. Nothing to put on hold.' : 'நிறுத்தி வைக்க பொருட்கள் இல்லை.', {
+        title: isEnglishOnly ? 'Hold Bill' : 'நிறுத்து',
+        tone: 'info'
+      });
       return;
     }
     setIsHoldConfirmOpen(true);
@@ -1006,7 +1023,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           setHoldListIndex(0);
           setIsHoldListOpen(prev => !prev);
         } else {
-          alert('No bills currently on hold.');
+          void posAlert('No bills currently on hold.', { title: 'Held Bills', tone: 'info' });
         }
       } else if (isInvoicePickerOpen) {
         const totalOpts = invoicesHistory.length + 1;
@@ -1118,7 +1135,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           <button
             className="win-btn-classic"
             style={{ fontSize: 10.5, height: 20, padding: '0 8px', background: '#FFFFFF', color: '#991B1B', fontWeight: 'bold' }}
-            onClick={cancelEditInvoice}
+            onClick={() => cancelEditInvoice()}
           >
             {isEnglishOnly ? 'Cancel Edit' : 'திருத்தத்தை ரத்து'}
           </button>
@@ -1184,7 +1201,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           {/* 5 Iconic Toolbar Buttons (New, Save, Delete, Print, Close) */}
           <div className="action-buttons-box">
             {/* 1. New */}
-            <div className="action-btn" title="New Bill (CTRL+N)" onClick={handleNewRecord}>
+            <div className="action-btn" title="New Bill (CTRL+N)" onClick={() => { void handleNewRecord(); }}>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" strokeWidth="2">
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                 <polyline points="14 2 14 8 20 8"></polyline>
@@ -2759,7 +2776,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           alignItems: 'center'
         }}>
           {[
-            { key: 'CTRL+N', label: isEnglishOnly ? 'New Bill' : 'புதிய பில்', primary: true, onClick: handleNewRecord },
+            { key: 'CTRL+N', label: isEnglishOnly ? 'New Bill' : 'புதிய பில்', primary: true, onClick: () => { void handleNewRecord(); } },
             { key: 'CTRL+S', label: isEnglishOnly ? 'Finalize & Save' : 'சேமி', primary: true, onClick: handleSaveBill },
             { key: 'CTRL+X', label: isEnglishOnly ? 'Delete Row' : 'நீக்கு', primary: true, onClick: () => handleDeleteRow() },
             { key: 'ALT+P', label: isEnglishOnly ? 'Print' : 'அச்சிடு', primary: true, onClick: handlePrintClick },
@@ -2776,7 +2793,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               primary: false,
               onClick: () => {
                 if (heldBills.length > 0) { setHoldListIndex(0); setIsHoldListOpen(prev => !prev); }
-                else alert('No bills currently on hold.');
+                else void posAlert('No bills currently on hold.', { title: 'Held Bills', tone: 'info' });
               }
             },
             { key: 'ESC', label: isEnglishOnly ? 'Clear / Close' : 'முற்றும்', primary: false, onClick: handleClosePos }

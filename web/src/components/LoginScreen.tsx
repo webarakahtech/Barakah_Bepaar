@@ -15,6 +15,7 @@ import {
   Power
 } from 'lucide-react';
 import { APP_VERSION_TAG } from '../lib/version';
+import { posConfirm } from '../lib/posDialog';
 import { findStoredUser, savePermissionsForUser } from '../lib/userStore';
 import {
   ApiError,
@@ -112,8 +113,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
-  const handleCloseApp = () => {
-    if (window.confirm(isEnglish ? 'Are you sure you want to exit Barakah Bepaar?' : 'மென்பொருளிலிருந்து வெளியேற வேண்டுமா?')) {
+  const handleCloseApp = async () => {
+    const ok = await posConfirm(
+      isEnglish ? 'Are you sure you want to exit Barakah Bepaar?' : 'மென்பொருளிலிருந்து வெளியேற வேண்டுமா?',
+      { title: isEnglish ? 'Exit Barakah Bepaar' : 'வெளியேறு', confirmLabel: isEnglish ? 'Yes, Exit' : 'ஆம்', cancelLabel: isEnglish ? 'Cancel' : 'ரத்து' }
+    );
+    if (ok) {
       if (window.electronAPI) {
         window.electronAPI.closeWindow();
       } else {
