@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Product, CartItem, Customer, PaymentDetails, Invoice, Estimation } from '../types';
+import { Product, CartItem, Customer, PaymentDetails, PosPaymentMode, UpiSlotId, Invoice, Estimation } from '../types';
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { PaymentModal } from './PaymentModal';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
@@ -8,7 +8,9 @@ import {
   recordPosInvoiceToAdminStore,
   getSharedProductsForPos,
   getSharedCustomersForPos,
-  getSharedInvoicesForPos
+  getSharedInvoicesForPos,
+  getConfiguredUpiAccounts,
+  UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
@@ -50,12 +52,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [products, setProducts] = useState<Product[]>(() => getSharedProductsForPos(shopId));
   const [customers, setCustomers] = useState<Customer[]>(() => getSharedCustomersForPos());
   const [activeCustomer, setActiveCustomer] = useState<Customer>(() => getSharedCustomersForPos()[0] || SEED_CUSTOMERS[0]); // Default F1 Cash
+  const [upiAccounts, setUpiAccounts] = useState<UpiAccountConfig[]>(() => getConfiguredUpiAccounts());
 
   useEffect(() => {
     const refreshCatalog = () => {
       setProducts(getSharedProductsForPos(shopId));
       setCustomers(getSharedCustomersForPos());
       setInvoicesHistory(getSharedInvoicesForPos(shopId));
+      setUpiAccounts(getConfiguredUpiAccounts());
     };
     window.addEventListener(STORE_SYNCED_EVENT, refreshCatalog);
     return () => window.removeEventListener(STORE_SYNCED_EVENT, refreshCatalog);
@@ -126,11 +130,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [isAutoCompleteOpen, setIsAutoCompleteOpen] = useState(false);
   const [autoCompleteIndex, setAutoCompleteIndex] = useState(0);
 
-  // Modals & Popups (Matching Slide 33, 34, 35, 36, 41 & Images 2-5)
-  const [isPrintConfirmOpen, setIsPrintConfirmOpen] = useState(false);
+  // Modals, Payment Mode & Bill Edit state
   const [isSaveConfirmOpen, setIsSaveConfirmOpen] = useState(false);
   const [savePaidAmt, setSavePaidAmt] = useState('0.00');
-  const [pendingSavePayment, setPendingSavePayment] = useState<PaymentDetails | null>(null);
+  const [savePayMode, setSavePayMode] = useState<PosPaymentMode>('CASH');
+  const [saveUpiSlot, setSaveUpiSlot] = useState<UpiSlotId>('UPI_1');
+  const [saveSplitCash, setSaveSplitCash] = useState('0');
+  const [saveSplitUpi, setSaveSplitUpi] = useState('0');
+  const [saveSplitCard, setSaveSplitCard] = useState('0');
+  const [savePrintReceipt, setSavePrintReceipt] = useState(true);
+  const [editingBillId, setEditingBillId] = useState<string | null>(null);
+  const [editingOriginalInv, setEditingOriginalInv] = useState<Invoice | null>(null);
+  const [expandedListBillId, setExpandedListBillId] = useState<string | null>(null);
   const [isHoldConfirmOpen, setIsHoldConfirmOpen] = useState(false);
   const [isHoldListOpen, setIsHoldListOpen] = useState(false);
   const [holdListIndex, setHoldListIndex] = useState(0);
@@ -598,7 +609,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Print handler (Print button / ALT+P)
   const handlePrintClick = () => {
     if (cartItems.length > 0) {
-      setIsPrintConfirmOpen(true);
+      handleSaveBill();
     } else if (latestInvoice) {
       setIsReceiptModalOpen(true);
     } else {
@@ -616,12 +627,61 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setPointsUsed('0.00');
   };
 
-  // New Record (CTRL+N)
-  const handleNewRecord = () => {
-    const confirmMsg = isEnglishOnly ? 'Start new invoice? Any unsaved items will be cleared.' : 'புதிய பில் தொடங்கவா? சேமிக்காதவை அழியும்.';
-    if (cartItems.length > 0 && historyIdx === null && !window.confirm(confirmMsg)) {
-      return;
+  const getInvoicePaymentBreakdown = (inv: Invoice) => {
+    const p = inv.payment;
+    if (p.mode === 'SPLIT' && p.split) {
+      return {
+        cash: p.split.cashAmount || 0,
+        upi: p.split.upiAmount || 0,
+        card: p.split.cardAmount || 0,
+        sodexho: 0,
+        chq: 0,
+        credit: p.split.creditAmount || Math.max(0, inv.netAmount - p.paidAmount),
+        upiLabel: p.split.upiLabel || p.upiLabel || p.split.upiSlot || ''
+      };
     }
+    return {
+      cash: p.mode === 'CASH' ? inv.netAmount : 0,
+      upi: p.mode === 'UPI' ? inv.netAmount : 0,
+      card: p.mode === 'CARD' ? inv.netAmount : 0,
+      sodexho: p.mode === 'SODEXHO' ? inv.netAmount : 0,
+      chq: p.mode === 'CHQ/DD' ? inv.netAmount : 0,
+      credit: p.mode === 'CREDIT' ? inv.netAmount : 0,
+      upiLabel: p.mode === 'UPI' ? (p.upiLabel || p.upiSlot || 'UPI') : ''
+    };
+  };
+
+  const startEditInvoice = (inv: Invoice) => {
+    setEditingBillId(inv.id);
+    setEditingOriginalInv(inv);
+    setHistoryIdx(null);
+    setInvoiceNo(inv.invoiceNo);
+    setInvoiceDate(inv.date);
+    setRateType(inv.rateType || '1 RRate');
+    selectCustomer(inv.customer);
+    setCartItems(inv.items.map((it, idx) => ({ ...it, serialNo: idx + 1 })));
+    setSelectedRowIndex(inv.items.length > 0 ? 0 : -1);
+    setSavePayMode(inv.payment.mode || 'CASH');
+    setSaveUpiSlot(inv.payment.upiSlot || 'UPI_1');
+    setSavePaidAmt(String(inv.payment.paidAmount || inv.netAmount));
+    if (inv.payment.split) {
+      setSaveSplitCash(String(inv.payment.split.cashAmount || 0));
+      setSaveSplitUpi(String(inv.payment.split.upiAmount || 0));
+      setSaveSplitCard(String(inv.payment.split.cardAmount || 0));
+    } else {
+      setSaveSplitCash('0');
+      setSaveSplitUpi(String(inv.netAmount));
+      setSaveSplitCard('0');
+    }
+    setChangeReturnedAmt('0.00');
+    setActiveTab('info');
+    setIsAutoCompleteOpen(false);
+    barcodeRef.current?.focus();
+  };
+
+  const cancelEditInvoice = () => {
+    setEditingBillId(null);
+    setEditingOriginalInv(null);
     setHistoryIdx(null);
     setInvoiceNo(`SI${nextInvoiceSeq}`);
     setInvoiceDate(new Date().toLocaleDateString('en-GB'));
@@ -637,14 +697,37 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     barcodeRef.current?.focus();
   };
 
-  // Save Bill (CTRL+S) -> triggers Confirm Print modal matching Slide 33
+  // New Record (CTRL+N)
+  const handleNewRecord = () => {
+    const confirmMsg = isEnglishOnly ? 'Start new invoice? Any unsaved items will be cleared.' : 'புதிய பில் தொடங்கவா? சேமிக்காதவை அழியும்.';
+    if (cartItems.length > 0 && historyIdx === null && !window.confirm(confirmMsg)) {
+      return;
+    }
+    setEditingBillId(null);
+    setEditingOriginalInv(null);
+    setHistoryIdx(null);
+    setInvoiceNo(`SI${nextInvoiceSeq}`);
+    setInvoiceDate(new Date().toLocaleDateString('en-GB'));
+    selectCustomer(customers[0] || SEED_CUSTOMERS[0]);
+    setCartItems([]);
+    setSelectedRowIndex(-1);
+    setSelectedProduct(null);
+    setEntryBarcode('');
+    setEntryName('');
+    setEntryQty('1');
+    setChangeReturnedAmt('0.00');
+    resetSummaryInputs();
+    barcodeRef.current?.focus();
+  };
+
+  // Save Bill (CTRL+S) -> triggers unified Confirm Items + Payment + Finalize dialog
   const handleSaveBill = () => {
     if (cartItems.length === 0) {
       alert(isEnglishOnly ? 'Cart is empty. Please scan items to bill.' : 'பொருட்கள் எதுவும் சேர்க்கப்படவில்லை.');
       return;
     }
 
-    if (isEstimateMode) {
+    if (isEstimateMode && !editingBillId) {
       // Estimate Mode: Save quotation with ZERO stock deduction
       const newEst: Estimation = {
         estimateCode: `EST-${Date.now().toString().slice(-4)}`,
@@ -666,28 +749,34 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
-    // Open Image 5 Save Record Confirmation Dialog (Tot Amt / Paid Amt / Bal Amt)
     const footerPaid = parseFloat(summaryPaidAmt) || 0;
-    setSavePaidAmt((footerPaid > 0 ? footerPaid : totalNetAmt).toFixed(2));
+    const roundedTarget = Math.round(totalNetAmt);
+    setSavePaidAmt((footerPaid > 0 ? footerPaid : roundedTarget).toFixed(2));
+    if (editingOriginalInv) {
+      setSavePayMode(editingOriginalInv.payment.mode || 'CASH');
+      setSaveUpiSlot(editingOriginalInv.payment.upiSlot || 'UPI_1');
+      if (editingOriginalInv.payment.split) {
+        setSaveSplitCash(String(editingOriginalInv.payment.split.cashAmount || 0));
+        setSaveSplitUpi(String(editingOriginalInv.payment.split.upiAmount || 0));
+        setSaveSplitCard(String(editingOriginalInv.payment.split.cardAmount || 0));
+      }
+    } else {
+      setSavePayMode('CASH');
+      setSaveUpiSlot(upiAccounts[0]?.id || 'UPI_1');
+      setSaveSplitCash('0');
+      setSaveSplitUpi(String(roundedTarget));
+      setSaveSplitCard('0');
+    }
     setIsSaveConfirmOpen(true);
   };
 
-  // Confirm Print Action (Slide 33 / Image 2: "Do you want to print? Yes / No")
-  const handleConfirmPrintAction = (shouldPrint: boolean, overridePayment?: PaymentDetails) => {
-    setIsPrintConfirmOpen(false);
-
-    // Build invoice record (preserving PaymentModal / Save Record paidAmount & changeAmount)
-    const finalPayment: PaymentDetails = overridePayment || pendingSavePayment || {
-      mode: 'CASH',
-      amount: Math.round(totalNetAmt),
-      paidAmount: Math.round(totalNetAmt),
-      changeAmount: 0
-    };
-    setPendingSavePayment(null);
-
+  // Unified Finalize & Save Invoice (used by CTRL+S dialog and F2 PaymentModal)
+  const finalizeAndSaveInvoice = (finalPayment: PaymentDetails, shouldPrint: boolean) => {
+    setIsSaveConfirmOpen(false);
+    const isEdit = Boolean(editingBillId);
     const roundedNet = Math.round(totalNetAmt);
     const newInv: Invoice = {
-      id: `inv-${Date.now()}`,
+      id: editingBillId || `inv-${Date.now()}`,
       invoiceNo: invoiceNo,
       date: invoiceDate,
       time: currentTime,
@@ -706,26 +795,33 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       netAmount: roundedNet,
       payment: finalPayment,
       isEstimate: false,
-      createdAt: new Date().toISOString()
+      createdAt: editingOriginalInv?.createdAt || new Date().toISOString()
     };
 
-    // Deduct stock uniformly across Master pool & independent variants and refresh POS catalog
-    recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId);
+    const savedBill = recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId, editingBillId || undefined);
     setProducts(getSharedProductsForPos(shopId));
-    setLatestInvoice(newInv);
-    setInvoicesHistory(prev => [newInv, ...prev]);
-    window.barakahFs?.appendTransaction({ type: 'INVOICE', ...newInv }).catch(() => {});
-    window.barakahFs?.saveSnapshot(`invoice_${newInv.invoiceNo}`, newInv).catch(() => {});
+    setInvoicesHistory(getSharedInvoicesForPos(shopId));
+    const enrichedInv: Invoice = {
+      ...newInv,
+      invoiceNo: savedBill.billNo,
+      isEdited: savedBill.isEdited,
+      editCount: savedBill.editCount,
+      lastEditedAt: savedBill.lastEditedAt,
+      lastEditedBy: savedBill.lastEditedBy,
+      editHistory: savedBill.editHistory
+    };
+    setLatestInvoice(enrichedInv);
+    window.barakahFs?.appendTransaction({ type: isEdit ? 'INVOICE_EDIT' : 'INVOICE', ...enrichedInv }).catch(() => {});
+    window.barakahFs?.saveSnapshot(`invoice_${savedBill.billNo}`, enrichedInv).catch(() => {});
 
     if (shouldPrint) {
       setIsReceiptModalOpen(true);
-    } else {
-      alert(isEnglishOnly ? `Invoice ${invoiceNo} saved successfully!` : `பில் ${invoiceNo} வெற்றிகரமாக சேமிக்கப்பட்டது!`);
     }
 
-    // Increment bill no
-    const nextSeq = nextInvoiceSeq + 1;
-    setNextInvoiceSeq(nextSeq);
+    setEditingBillId(null);
+    setEditingOriginalInv(null);
+    const nextSeq = isEdit ? nextInvoiceSeq : nextInvoiceSeq + 1;
+    if (!isEdit) setNextInvoiceSeq(nextSeq);
     setHistoryIdx(null);
     setInvoiceNo(`SI${nextSeq}`);
     setCartItems([]);
@@ -878,7 +974,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         } else if (isHoldListOpen) {
           e.preventDefault();
           setIsHoldListOpen(false);
-        } else if (!isPrintConfirmOpen && !isSaveConfirmOpen && !isHoldConfirmOpen && !isPaymentModalOpen && !isReceiptModalOpen) {
+        } else if (isSaveConfirmOpen) {
+          e.preventDefault();
+          setIsSaveConfirmOpen(false);
+        } else if (!isHoldConfirmOpen && !isPaymentModalOpen && !isReceiptModalOpen) {
           e.preventDefault();
           handleClosePos();
         }
@@ -977,7 +1076,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isPrintConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
+  }, [cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
 
   return (
     <div className={`win-child-window ${isMaximized ? 'maximized' : 'restored'}`}>
@@ -990,6 +1089,34 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           <button className="win-control-btn" style={{ color: '#B91C1C' }} title="Close Sales Info (ESC)" onClick={handleClosePos}>✕</button>
         </div>
       </div>
+
+      {/* Editing Saved Bill Warning Banner */}
+      {editingBillId && editingOriginalInv && (
+        <div style={{
+          background: '#FEF3C7',
+          color: '#92400E',
+          padding: '4px 8px',
+          fontSize: 11.5,
+          fontWeight: 'bold',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          borderBottom: '1px solid #D97706'
+        }}>
+          <span>
+            ✏️ {isEnglishOnly
+              ? `EDITING SAVED BILL ${editingOriginalInv.invoiceNo} (Original: ₹${editingOriginalInv.netAmount.toFixed(2)} · ${editingOriginalInv.payment.mode}${editingOriginalInv.payment.upiLabel ? ` / ${editingOriginalInv.payment.upiLabel}` : ''}) — Add/edit items or press CTRL+S to update bill & payment mode`
+              : `பில் திருத்தம் ${editingOriginalInv.invoiceNo} (முன்பு: ₹${editingOriginalInv.netAmount.toFixed(2)}) — பொருட்கள் / கட்டண முறையை மாற்றவும்`}
+          </span>
+          <button
+            className="win-btn-classic"
+            style={{ fontSize: 10.5, height: 20, padding: '0 8px', background: '#FFFFFF', color: '#991B1B', fontWeight: 'bold' }}
+            onClick={cancelEditInvoice}
+          >
+            {isEnglishOnly ? 'Cancel Edit' : 'திருத்தத்தை ரத்து'}
+          </button>
+        </div>
+      )}
 
       {/* Slide 35 F12 Held Bills Blue Top Banner (When active) */}
       {heldBills.length > 0 && (
@@ -1217,21 +1344,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             <table className="vanigam-grid vanigam-grid-white">
               <thead>
                 <tr>
-                  <th style={{ width: 70 }}>{isEnglishOnly ? 'Inv No' : 'பில் எண்'}</th>
-                  <th style={{ width: 90 }}>{isEnglishOnly ? 'Inv Date' : 'தேதி'}</th>
-                  <th style={{ width: 180 }}>{isEnglishOnly ? 'Customer Name' : 'வாடிக்கையாளர்'}</th>
-                  <th style={{ width: 55, textAlign: 'right' }}>{isEnglishOnly ? 'Items' : 'எண்'}</th>
-                  <th style={{ width: 85, textAlign: 'right' }}>{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</th>
-                  <th style={{ width: 80, textAlign: 'right' }}>{isEnglishOnly ? 'Cash Amt' : 'ரொக்கம்'}</th>
-                  <th style={{ width: 80, textAlign: 'right' }}>{isEnglishOnly ? 'Card Amt' : 'கார்டு'}</th>
-                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Sodexho' : 'சோடெக்சோ'}</th>
-                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Cheque' : 'காசோலை'}</th>
-                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Others' : 'மற்றவை'}</th>
+                  <th style={{ width: 95 }}>{isEnglishOnly ? 'Inv No' : 'பில் எண்'}</th>
+                  <th style={{ width: 82 }}>{isEnglishOnly ? 'Inv Date' : 'தேதி'}</th>
+                  <th style={{ width: 155 }}>{isEnglishOnly ? 'Customer' : 'வாடிக்கையாளர்'}</th>
+                  <th style={{ width: 45, textAlign: 'right' }}>{isEnglishOnly ? 'Items' : 'எண்'}</th>
+                  <th style={{ width: 78, textAlign: 'right' }}>{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</th>
+                  <th style={{ width: 72, textAlign: 'right' }}>{isEnglishOnly ? 'Cash' : 'ரொக்கம்'}</th>
+                  <th style={{ width: 105, textAlign: 'right' }}>{isEnglishOnly ? 'UPI (1/2/3)' : 'UPI'}</th>
+                  <th style={{ width: 70, textAlign: 'right' }}>{isEnglishOnly ? 'Card' : 'கார்டு'}</th>
+                  <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Other/Bal' : 'மற்றவை'}</th>
+                  <th style={{ width: 96, textAlign: 'center' }}>{isEnglishOnly ? 'Actions' : 'செயல்கள்'}</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredSalesInvoices.map((inv, rIdx) => {
                   const isRowSel = rIdx === listSelectedRow;
+                  const isExpanded = expandedListBillId === inv.id;
+                  const bd = getInvoicePaymentBreakdown(inv);
+                  const otherTotal = bd.sodexho + bd.chq + bd.credit;
                   const cellHighlight = (cIdx: number): React.CSSProperties =>
                     isRowSel && listSelectedCol === cIdx ? { outline: '2px solid #000080', outlineOffset: -2, background: '#DBEAFE' } : {};
                   const cellAttrs = (cIdx: number) => ({
@@ -1240,25 +1370,133 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     'data-row': rIdx,
                     'data-col': cIdx,
                     onFocus: () => { setListSelectedRow(rIdx); setListSelectedCol(cIdx); },
-                    onClick: () => { setListSelectedRow(rIdx); setListSelectedCol(cIdx); }
+                    onClick: () => {
+                      setListSelectedRow(rIdx);
+                      setListSelectedCol(cIdx);
+                    }
                   });
                   return (
-                    <tr
-                      key={inv.id}
-                      onDoubleClick={() => { setLatestInvoice(inv); setIsReceiptModalOpen(true); }}
-                      style={{ cursor: 'pointer' }}
-                    >
-                      <td style={{ fontWeight: 'bold', ...cellHighlight(0) }} {...cellAttrs(0)}>{inv.invoiceNo}</td>
-                      <td style={{ fontWeight: 'bold', ...cellHighlight(1) }} {...cellAttrs(1)}>{inv.date}</td>
-                      <td style={{ fontWeight: 'bold', ...cellHighlight(2) }} {...cellAttrs(2)}>{inv.customer.name}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(3) }} {...cellAttrs(3)}>{inv.itemsCount}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(4) }} {...cellAttrs(4)}>{inv.netAmount.toFixed(2)}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(5) }} {...cellAttrs(5)}>{inv.payment.mode === 'CASH' ? inv.netAmount.toFixed(2) : '0.00'}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(6) }} {...cellAttrs(6)}>{inv.payment.mode === 'CARD' ? inv.netAmount.toFixed(2) : '0.00'}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(7) }} {...cellAttrs(7)}>{inv.payment.mode === 'SODEXHO' ? inv.netAmount.toFixed(2) : ''}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(8) }} {...cellAttrs(8)}>{inv.payment.mode === 'CHQ/DD' ? inv.netAmount.toFixed(2) : ''}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(9) }} {...cellAttrs(9)}></td>
-                    </tr>
+                    <React.Fragment key={inv.id}>
+                      <tr
+                        onClick={() => setExpandedListBillId(prev => (prev === inv.id ? null : inv.id))}
+                        onDoubleClick={() => { setLatestInvoice(inv); setIsReceiptModalOpen(true); }}
+                        style={{
+                          cursor: 'pointer',
+                          background: inv.isEdited ? '#FFFBEB' : undefined
+                        }}
+                        title={isEnglishOnly ? 'Click row to view items & payment · Double-click to print' : 'பொருட்களை பார்க்க கிளிக் செய்யவும்'}
+                      >
+                        <td style={{ fontWeight: 'bold', ...cellHighlight(0) }} {...cellAttrs(0)}>
+                          {isExpanded ? '▾ ' : '▸ '}
+                          {inv.invoiceNo}
+                          {inv.isEdited && (
+                            <span style={{ marginLeft: 4, fontSize: 9, padding: '1px 4px', background: '#FDE68A', color: '#92400E', border: '1px solid #F59E0B', borderRadius: 3 }}>
+                              EDITED{inv.editCount && inv.editCount > 1 ? ` x${inv.editCount}` : ''}
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ fontWeight: 'bold', ...cellHighlight(1) }} {...cellAttrs(1)}>{inv.date}</td>
+                        <td style={{ fontWeight: 'bold', ...cellHighlight(2) }} {...cellAttrs(2)}>{inv.customer.name}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(3) }} {...cellAttrs(3)}>{inv.itemsCount}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(4) }} {...cellAttrs(4)}>{inv.netAmount.toFixed(2)}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(5) }} {...cellAttrs(5)}>{bd.cash > 0 ? bd.cash.toFixed(2) : '0.00'}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(6), color: bd.upi > 0 ? '#0369A1' : undefined }} {...cellAttrs(6)}>
+                          {bd.upi > 0 ? `${bd.upi.toFixed(2)}${bd.upiLabel ? ` (${bd.upiLabel.split(' ')[0]})` : ''}` : '0.00'}
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(7) }} {...cellAttrs(7)}>{bd.card > 0 ? bd.card.toFixed(2) : '0.00'}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', ...cellHighlight(8), color: otherTotal > 0 ? '#B91C1C' : undefined }} {...cellAttrs(8)}>
+                          {otherTotal > 0 ? otherTotal.toFixed(2) : ''}
+                        </td>
+                        <td style={{ textAlign: 'center', padding: '1px 3px' }} onClick={e => e.stopPropagation()}>
+                          <button
+                            className="win-btn-classic"
+                            style={{ fontSize: 10, padding: '1px 6px', fontWeight: 'bold', background: '#DBEAFE', marginRight: 3 }}
+                            onClick={() => startEditInvoice(inv)}
+                            title={isEnglishOnly ? 'Edit items or change Cash/UPI payment mode' : 'பில் திருத்த'}
+                          >
+                            {isEnglishOnly ? 'Edit' : 'திருத்து'}
+                          </button>
+                          <button
+                            className="win-btn-classic"
+                            style={{ fontSize: 10, padding: '1px 5px' }}
+                            onClick={() => { setLatestInvoice(inv); setIsReceiptModalOpen(true); }}
+                            title={isEnglishOnly ? 'Print Receipt' : 'ரசீது'}
+                          >
+                            🖨
+                          </button>
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={10} style={{ background: '#F8FAFC', padding: '8px 10px', borderBottom: '2px solid #94A3B8' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                              <div style={{ flex: 1, minWidth: 320 }}>
+                                <div style={{ fontSize: 11, fontWeight: 'bold', color: '#000080', marginBottom: 4 }}>
+                                  {isEnglishOnly ? 'Billed Items' : 'பில் பொருட்கள்'} ({inv.items.length}) · {inv.time}
+                                </div>
+                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, background: '#FFFFFF', border: '1px solid #CBD5E1' }}>
+                                  <thead>
+                                    <tr style={{ background: '#E2E8F0', textAlign: 'left' }}>
+                                      <th style={{ padding: '2px 6px' }}>Code</th>
+                                      <th style={{ padding: '2px 6px' }}>Product</th>
+                                      <th style={{ padding: '2px 6px' }}>Unit</th>
+                                      <th style={{ padding: '2px 6px', textAlign: 'right' }}>Qty</th>
+                                      <th style={{ padding: '2px 6px', textAlign: 'right' }}>Rate</th>
+                                      <th style={{ padding: '2px 6px', textAlign: 'right' }}>Value</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {inv.items.map((it, i) => (
+                                      <tr key={i} style={{ borderTop: '1px solid #E2E8F0' }}>
+                                        <td style={{ padding: '2px 6px' }}>{it.product.code}</td>
+                                        <td style={{ padding: '2px 6px', fontWeight: 'bold' }}>{it.product.name}</td>
+                                        <td style={{ padding: '2px 6px' }}>{it.unit || it.product.unit}</td>
+                                        <td style={{ padding: '2px 6px', textAlign: 'right' }}>{it.quantity}</td>
+                                        <td style={{ padding: '2px 6px', textAlign: 'right' }}>₹{it.rate.toFixed(2)}</td>
+                                        <td style={{ padding: '2px 6px', textAlign: 'right', fontWeight: 'bold' }}>₹{it.lineValue.toFixed(2)}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                              <div style={{ width: 250, background: '#FFFFFF', border: '1px solid #CBD5E1', padding: '6px 8px', fontSize: 11 }}>
+                                <div style={{ fontWeight: 'bold', color: '#000080', marginBottom: 4 }}>
+                                  {isEnglishOnly ? 'Payment Summary' : 'கட்டண விவரம்'}
+                                </div>
+                                <div>Mode: <b>{inv.payment.mode}</b>{inv.payment.upiLabel ? ` · ${inv.payment.upiLabel}` : ''}</div>
+                                {inv.payment.split && (
+                                  <div style={{ marginTop: 2, color: '#334155' }}>
+                                    Cash ₹{inv.payment.split.cashAmount.toFixed(2)} · UPI ₹{inv.payment.split.upiAmount.toFixed(2)} · Card ₹{inv.payment.split.cardAmount.toFixed(2)}
+                                  </div>
+                                )}
+                                <div>Paid: <b>₹{(inv.payment.paidAmount ?? inv.netAmount).toFixed(2)}</b></div>
+                                {inv.isEdited && inv.editHistory && inv.editHistory.length > 0 && (
+                                  <div style={{ marginTop: 6, padding: 4, background: '#FEF3C7', border: '1px solid #F59E0B', fontSize: 10, color: '#92400E' }}>
+                                    <b>Last Edit ({inv.lastEditedBy}):</b> {inv.editHistory[0].summary}
+                                  </div>
+                                )}
+                                <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                                  <button
+                                    className="win-btn-classic"
+                                    style={{ flex: 1, fontWeight: 'bold', background: '#FEF3C7', borderColor: '#D97706' }}
+                                    onClick={() => startEditInvoice(inv)}
+                                  >
+                                    ✏️ {isEnglishOnly ? 'Edit Bill' : 'திருத்து'}
+                                  </button>
+                                  <button
+                                    className="win-btn-classic"
+                                    style={{ flex: 1 }}
+                                    onClick={() => { setLatestInvoice(inv); setIsReceiptModalOpen(true); }}
+                                  >
+                                    🖨 {isEnglishOnly ? 'Receipt' : 'ரசீது'}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
                 <tr><td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
@@ -1271,20 +1509,21 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     {filteredSalesInvoices.reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CASH').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                    {filteredSalesInvoices.reduce((s, i) => s + getInvoicePaymentBreakdown(i).cash, 0).toFixed(2)}
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CARD').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                    {filteredSalesInvoices.reduce((s, i) => s + getInvoicePaymentBreakdown(i).upi, 0).toFixed(2)}
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    {filteredSalesInvoices.filter(i => i.payment.mode === 'SODEXHO').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                    {filteredSalesInvoices.reduce((s, i) => s + getInvoicePaymentBreakdown(i).card, 0).toFixed(2)}
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CHQ/DD').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
+                    {filteredSalesInvoices.reduce((s, i) => {
+                      const b = getInvoicePaymentBreakdown(i);
+                      return s + b.sodexho + b.chq + b.credit;
+                    }, 0).toFixed(2)}
                   </td>
-                  <td style={{ textAlign: 'right' }}>
-                    {filteredSalesInvoices.filter(i => i.payment.mode === 'CREDIT').reduce((s, i) => s + i.netAmount, 0).toFixed(2)}
-                  </td>
+                  <td></td>
                 </tr>
               </tbody>
             </table>
@@ -2502,7 +2741,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 <span style={{ cursor: 'pointer' }} onClick={handleSaveBill}>CTRL+S - Save</span> ;{' '}
                 <span style={{ cursor: 'pointer' }} onClick={() => handleDeleteRow()}>CTRL+X - Delete</span> ;{' '}
                 <span style={{ cursor: 'pointer' }} onClick={handleClosePos}>ESC - Exit</span> &nbsp;ALT+P - New Product ; F5-Rate Type ;{' '}
-                <span style={{ cursor: 'pointer' }} onClick={() => { if (cartItems.length > 0) setIsPaymentModalOpen(true); }}>F2-Card/Sodexho</span>
+                <span style={{ cursor: 'pointer' }} onClick={() => { if (cartItems.length > 0) setIsPaymentModalOpen(true); }}>F2-UPI / Split / Card</span>
               </>
             ) : (
               'CTRL+N - சேர்ப்பு ; CTRL+S - பதிவு ; CTRL+X - ரத்து ; ESC - முற்றும்  ALT+P - அச்சிடு ; F5-விலை வகை'
@@ -2544,155 +2783,313 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
       {/* POPUP MODALS */}
 
-      {/* Image 5: Save Records Dialog (Tot Amt / Paid Amt / Bal Amt + Do You Want To Save The Records ?) */}
+      {/* Unified Finalize Bill & Payment Dialog (Zero Bypass, Full Cash/UPI/Split/Card) */}
       {isSaveConfirmOpen && (() => {
+        const billRounded = Math.round(totalNetAmt);
         const paidNum = parseFloat(savePaidAmt) || 0;
-        const balNum = Math.max(0, paidNum - totalNetAmt);
-        const confirmSave = () => {
-          setIsSaveConfirmOpen(false);
-          setChangeReturnedAmt(balNum.toFixed(2));
-          setPendingSavePayment({
-            mode: 'CASH',
-            amount: Math.round(totalNetAmt),
-            paidAmount: paidNum,
-            changeAmount: balNum
-          });
-          setIsPrintConfirmOpen(true);
+        const splitC = Math.max(0, parseFloat(saveSplitCash) || 0);
+        const splitU = Math.max(0, parseFloat(saveSplitUpi) || 0);
+        const splitCd = Math.max(0, parseFloat(saveSplitCard) || 0);
+        const splitSum = splitC + splitU + splitCd;
+        const effectivePaid =
+          savePayMode === 'SPLIT'
+            ? splitSum
+            : savePayMode === 'CREDIT'
+            ? 0
+            : savePayMode === 'CASH'
+            ? paidNum
+            : billRounded;
+        const returnChg = Math.max(0, effectivePaid - billRounded);
+        const dueCredit = Math.max(0, billRounded - effectivePaid);
+        const selectedUpiCfg = upiAccounts.find(a => a.id === saveUpiSlot) || upiAccounts[0];
+
+        const handleFinalizeSubmit = () => {
+          let finalPayment: PaymentDetails;
+          if (savePayMode === 'UPI') {
+            finalPayment = {
+              mode: 'UPI',
+              amount: billRounded,
+              paidAmount: billRounded,
+              changeAmount: 0,
+              upiSlot: saveUpiSlot,
+              upiLabel: selectedUpiCfg?.label || saveUpiSlot
+            };
+          } else if (savePayMode === 'SPLIT') {
+            finalPayment = {
+              mode: 'SPLIT',
+              amount: billRounded,
+              paidAmount: Math.min(billRounded, splitSum),
+              changeAmount: returnChg,
+              upiSlot: splitU > 0 ? saveUpiSlot : undefined,
+              upiLabel: splitU > 0 ? (selectedUpiCfg?.label || saveUpiSlot) : undefined,
+              split: {
+                cashAmount: splitC,
+                upiAmount: splitU,
+                upiSlot: splitU > 0 ? saveUpiSlot : undefined,
+                upiLabel: splitU > 0 ? (selectedUpiCfg?.label || saveUpiSlot) : undefined,
+                cardAmount: splitCd,
+                creditAmount: Math.max(0, billRounded - splitSum)
+              }
+            };
+          } else if (savePayMode === 'CARD') {
+            finalPayment = {
+              mode: 'CARD',
+              amount: billRounded,
+              paidAmount: billRounded,
+              changeAmount: 0
+            };
+          } else if (savePayMode === 'CREDIT') {
+            finalPayment = {
+              mode: 'CREDIT',
+              amount: billRounded,
+              paidAmount: 0,
+              changeAmount: 0
+            };
+          } else {
+            finalPayment = {
+              mode: 'CASH',
+              amount: billRounded,
+              paidAmount: paidNum,
+              changeAmount: returnChg
+            };
+          }
+          setChangeReturnedAmt(returnChg.toFixed(2));
+          finalizeAndSaveInvoice(finalPayment, savePrintReceipt);
         };
+
         return (
-          <div className="win-modal-overlay" style={{ background: 'transparent' }}>
+          <div className="win-modal-overlay" style={{ background: 'rgba(15, 23, 42, 0.28)' }}>
             <div
               className="win-modal-window"
               style={{
-                width: 410,
+                width: 490,
                 background: '#FFFFFF',
-                border: '1px solid #808080',
-                padding: '10px 14px 12px 14px',
-                boxShadow: '2px 2px 6px rgba(0,0,0,0.35)'
+                border: '2px solid #000080',
+                padding: '12px 16px 14px 16px',
+                boxShadow: '3px 4px 12px rgba(0,0,0,0.4)'
               }}
             >
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 8 }}>
-                <div>
-                  <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 15, textAlign: 'center', marginBottom: 2 }}>
-                    {isEnglishOnly ? 'Tot Amt' : 'மொ.தொகை'}
-                  </div>
-                  <input
-                    type="text"
-                    className="win-input-classic"
-                    style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 24, border: 'none', borderTop: '1px solid #C0C0C0' }}
-                    value={totalNetAmt.toFixed(2)}
-                    readOnly
-                  />
+              <div style={{ textAlign: 'center', color: editingBillId ? '#B45309' : '#000080', fontWeight: 'bold', fontSize: 15, marginBottom: 4 }}>
+                {editingBillId
+                  ? (isEnglishOnly ? `Update Saved Bill ${invoiceNo}?` : `பில் ${invoiceNo} புதுப்பிக்கவா?`)
+                  : (isEnglishOnly ? 'Are All Items Entered? Finalize Bill & Payment' : 'அனைத்து பொருட்களும் சேர்க்கப்பட்டதா? பில்லை உறுதி செய்யவும்')}
+              </div>
+              <div style={{ textAlign: 'center', fontSize: 11, color: '#475569', marginBottom: 10 }}>
+                {isEnglishOnly
+                  ? `${cartItems.length} item(s) · Stock will be updated automatically upon saving.`
+                  : `${cartItems.length} பொருட்கள் · சேமித்தவுடன் இருப்பு உடனடியாகப் புதுப்பிக்கப்படும்.`}
+              </div>
+
+              {/* Payment Mode Quick Pills */}
+              <div style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 'bold', color: '#000080', marginBottom: 4 }}>
+                  {isEnglishOnly ? 'Payment Mode:' : 'கட்டண முறை:'}
                 </div>
-                <div>
-                  <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 15, textAlign: 'center', marginBottom: 2 }}>
-                    {isEnglishOnly ? 'Paid Amt' : 'செலுத்தியது'}
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {([
+                    { id: 'CASH', label: isEnglishOnly ? 'Cash' : 'ரொக்கம்' },
+                    { id: 'UPI', label: 'UPI (1/2/3)' },
+                    { id: 'SPLIT', label: isEnglishOnly ? 'Split (Cash+UPI)' : 'பகிர்வு' },
+                    { id: 'CARD', label: isEnglishOnly ? 'Bank Card' : 'கார்டு' },
+                    { id: 'CREDIT', label: isEnglishOnly ? 'Credit (Udhaar)' : 'கடன்' }
+                  ] as { id: PosPaymentMode; label: string }[]).map(pm => (
+                    <button
+                      key={pm.id}
+                      type="button"
+                      className="win-btn-classic"
+                      onClick={() => setSavePayMode(pm.id)}
+                      style={{
+                        flex: 1,
+                        padding: '4px 6px',
+                        fontWeight: 'bold',
+                        fontSize: 11,
+                        background: savePayMode === pm.id ? '#000080' : '#ECE9D8',
+                        color: savePayMode === pm.id ? '#FFFFFF' : '#000000'
+                      }}
+                    >
+                      {pm.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* UPI 1 / UPI 2 / UPI 3 Sub-Selector */}
+              {(savePayMode === 'UPI' || savePayMode === 'SPLIT') && (
+                <div style={{ background: '#F0F9FF', border: '1px solid #7DD3FC', padding: 6, marginBottom: 10 }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 'bold', color: '#0369A1', marginBottom: 4 }}>
+                    {isEnglishOnly ? 'Select UPI QR / Account:' : 'UPI கணக்கு:'}
                   </div>
-                  <input
-                    type="text"
-                    className="win-input-classic"
-                    style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 24 }}
-                    value={savePaidAmt}
-                    autoFocus
-                    onChange={e => setSavePaidAmt(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') { e.preventDefault(); confirmSave(); }
-                      else if (e.key === 'Escape') { e.preventDefault(); setIsSaveConfirmOpen(false); }
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {upiAccounts.map(acc => (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => setSaveUpiSlot(acc.id)}
+                        style={{
+                          flex: 1,
+                          padding: '4px 6px',
+                          fontSize: 11,
+                          fontWeight: 'bold',
+                          cursor: 'pointer',
+                          border: saveUpiSlot === acc.id ? '2px solid #0369A1' : '1px solid #CBD5E1',
+                          background: saveUpiSlot === acc.id ? '#0284C7' : '#FFFFFF',
+                          color: saveUpiSlot === acc.id ? '#FFFFFF' : '#0F172A'
+                        }}
+                      >
+                        {acc.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Split Inputs */}
+              {savePayMode === 'SPLIT' ? (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8, marginBottom: 10 }}>
+                  <div>
+                    <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 11.5, textAlign: 'center' }}>Cash (₹)</div>
+                    <input
+                      type="number"
+                      min="0"
+                      className="win-input-classic"
+                      style={{ width: '100%', fontSize: 14, fontWeight: 'bold', height: 24 }}
+                      value={saveSplitCash}
+                      autoFocus
+                      onChange={e => setSaveSplitCash(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') { e.preventDefault(); handleFinalizeSubmit(); }
+                        else if (e.key === 'Escape') { e.preventDefault(); setIsSaveConfirmOpen(false); }
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ color: '#0369A1', fontWeight: 'bold', fontSize: 11.5, textAlign: 'center' }}>UPI (₹)</div>
+                    <input
+                      type="number"
+                      min="0"
+                      className="win-input-classic"
+                      style={{ width: '100%', fontSize: 14, fontWeight: 'bold', height: 24 }}
+                      value={saveSplitUpi}
+                      onChange={e => setSaveSplitUpi(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') { e.preventDefault(); handleFinalizeSubmit(); }
+                        else if (e.key === 'Escape') { e.preventDefault(); setIsSaveConfirmOpen(false); }
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 11.5, textAlign: 'center' }}>Card (₹)</div>
+                    <input
+                      type="number"
+                      min="0"
+                      className="win-input-classic"
+                      style={{ width: '100%', fontSize: 14, fontWeight: 'bold', height: 24 }}
+                      value={saveSplitCard}
+                      onChange={e => setSaveSplitCard(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') { e.preventDefault(); handleFinalizeSubmit(); }
+                        else if (e.key === 'Escape') { e.preventDefault(); setIsSaveConfirmOpen(false); }
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 10 }}>
+                  <div>
+                    <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 13, textAlign: 'center', marginBottom: 2 }}>
+                      {isEnglishOnly ? 'Tot Amt' : 'மொ.தொகை'}
+                    </div>
+                    <input
+                      type="text"
+                      className="win-input-classic"
+                      style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 26, border: 'none', borderTop: '1px solid #C0C0C0' }}
+                      value={billRounded.toFixed(2)}
+                      readOnly
+                    />
+                  </div>
+                  <div>
+                    <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 13, textAlign: 'center', marginBottom: 2 }}>
+                      {isEnglishOnly ? 'Paid Amt' : 'செலுத்தியது'}
+                    </div>
+                    <input
+                      type="text"
+                      className="win-input-classic"
+                      style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 26 }}
+                      value={savePayMode === 'CASH' ? savePaidAmt : effectivePaid.toFixed(2)}
+                      readOnly={savePayMode !== 'CASH'}
+                      autoFocus={savePayMode === 'CASH'}
+                      onChange={e => setSavePaidAmt(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') { e.preventDefault(); handleFinalizeSubmit(); }
+                        else if (e.key === 'Escape') { e.preventDefault(); setIsSaveConfirmOpen(false); }
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <div style={{ color: dueCredit > 0 ? '#B91C1C' : '#000080', fontWeight: 'bold', fontSize: 13, textAlign: 'center', marginBottom: 2 }}>
+                      {dueCredit > 0
+                        ? (isEnglishOnly ? 'Bal Due' : 'நிலுவை')
+                        : (isEnglishOnly ? 'Return Chg' : 'மீதி')}
+                    </div>
+                    <input
+                      type="text"
+                      className="win-input-classic"
+                      style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 26, color: dueCredit > 0 ? '#B91C1C' : '#15803D', border: 'none', borderTop: '1px solid #C0C0C0' }}
+                      value={(dueCredit > 0 ? dueCredit : returnChg).toFixed(2)}
+                      readOnly
+                    />
+                  </div>
+                </div>
+              )}
+
+              {savePayMode === 'SPLIT' && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, fontWeight: 'bold', marginBottom: 8, padding: '4px 6px', background: '#F8FAFC', border: '1px solid #CBD5E1' }}>
+                  <span>Bill Total: ₹{billRounded.toFixed(2)}</span>
+                  <span style={{ color: dueCredit > 0 ? '#B91C1C' : '#15803D' }}>
+                    {dueCredit > 0 ? `Credit Due: ₹${dueCredit.toFixed(2)}` : `Paid: ₹${splitSum.toFixed(2)} (Chg: ₹${returnChg.toFixed(2)})`}
+                  </span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 'bold', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={savePrintReceipt} onChange={e => setSavePrintReceipt(e.target.checked)} />
+                  {isEnglishOnly ? 'Print Receipt after saving' : 'சேமித்த பின் ரசீது அச்சிடு'}
+                </label>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="win-btn-classic"
+                    style={{
+                      padding: '4px 12px',
+                      height: 26,
+                      fontWeight: 'bold',
+                      background: '#DCFCE7',
+                      color: '#14532D',
+                      border: '1px solid #16A34A'
                     }}
-                  />
+                    onClick={handleFinalizeSubmit}
+                  >
+                    {editingBillId
+                      ? (isEnglishOnly ? 'Save Edited Bill (Enter)' : 'திருத்திய பில்லைச் சேமி')
+                      : (isEnglishOnly ? 'Finalize & Save Bill (Enter)' : 'பில்லைச் சேமிக்கவும்')}
+                  </button>
+                  <button
+                    className="win-btn-classic"
+                    style={{ padding: '4px 10px', height: 26, fontWeight: 'bold' }}
+                    onClick={() => {
+                      setIsSaveConfirmOpen(false);
+                      barcodeRef.current?.focus();
+                    }}
+                  >
+                    {isEnglishOnly ? '+ Add More Items (Esc)' : '+ பொருட்கள் சேர்'}
+                  </button>
                 </div>
-                <div>
-                  <div style={{ color: '#000080', fontWeight: 'bold', fontSize: 15, textAlign: 'center', marginBottom: 2 }}>
-                    {isEnglishOnly ? 'Bal Amt' : 'மீதி'}
-                  </div>
-                  <input
-                    type="text"
-                    className="win-input-classic"
-                    style={{ width: '100%', fontSize: 16, fontWeight: 'bold', height: 24, border: 'none', borderTop: '1px solid #C0C0C0' }}
-                    value={balNum.toFixed(2)}
-                    readOnly
-                  />
-                </div>
-              </div>
-
-              <div style={{ textAlign: 'center', color: '#CC0000', fontWeight: 'bold', fontSize: 16, marginBottom: 10 }}>
-                {isEnglishOnly ? 'Do You Want To Save The Records ?' : 'பதிவுகளைச் சேமிக்க வேண்டுமா ?'}
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, position: 'relative' }}>
-                <span style={{ position: 'absolute', left: 6, fontSize: 18 }}>📖</span>
-                <button
-                  className="win-btn-classic"
-                  style={{
-                    width: 82,
-                    height: 23,
-                    fontWeight: 'bold',
-                    background: '#B4B4DC',
-                    border: '1px solid #404080'
-                  }}
-                  onClick={confirmSave}
-                >
-                  {isEnglishOnly ? 'Yes' : 'ஆம்'}
-                </button>
-                <button
-                  className="win-btn-classic"
-                  style={{
-                    width: 82,
-                    height: 23,
-                    fontWeight: 'bold',
-                    background: '#B4B4DC',
-                    border: '1px solid #8080A0'
-                  }}
-                  onClick={() => setIsSaveConfirmOpen(false)}
-                >
-                  {isEnglishOnly ? 'No' : 'இல்லை'}
-                </button>
               </div>
             </div>
           </div>
         );
       })()}
-
-      {/* Image 2: Confirm Print Modal */}
-      {isPrintConfirmOpen && (
-        <div className="win-modal-overlay" style={{ background: 'transparent' }}>
-          <div className="win-modal-window" style={{ width: 280, background: '#FFFFFF' }}>
-            <div className="win-modal-titlebar">
-              <span>{isEnglishOnly ? 'Confirm Print' : 'உறுதி செய்'}</span>
-              <button className="win-control-btn" onClick={() => setIsPrintConfirmOpen(false)}>✕</button>
-            </div>
-            <div style={{ padding: '18px 14px 12px 14px', fontSize: 12, background: '#FFFFFF' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
-                <div style={{
-                  width: 30, height: 30, borderRadius: '50%', background: 'linear-gradient(180deg, #5B9BD5 0%, #1E5B99 100%)',
-                  color: '#FFF', fontWeight: 'bold', fontSize: 20, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  border: '1px solid #164473', flexShrink: 0
-                }}>?</div>
-                <span style={{ fontWeight: 'normal', fontSize: 12 }}>
-                  {isEnglishOnly ? 'Do you want to print?' : 'பில் அச்சிட வேண்டுமா?'}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
-                <button
-                  className="win-btn-classic"
-                  style={{ width: 78, height: 23, fontWeight: 'bold' }}
-                  onClick={() => handleConfirmPrintAction(true)}
-                  autoFocus
-                >
-                  {isEnglishOnly ? 'Yes' : 'சரி'}
-                </button>
-                <button
-                  className="win-btn-classic"
-                  style={{ width: 78, height: 23 }}
-                  onClick={() => handleConfirmPrintAction(false)}
-                >
-                  {isEnglishOnly ? 'No' : 'வேண்டாம்'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Image 3: Hold Data Modal */}
       {isHoldConfirmOpen && (
@@ -2740,11 +3137,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
         netAmount={Math.round(totalNetAmt)}
+        initialPayment={editingOriginalInv?.payment || null}
+        upiAccounts={upiAccounts}
         isEnglish={isEnglishOnly}
         onConfirmPayment={p => {
           setIsPaymentModalOpen(false);
           setChangeReturnedAmt(p.changeAmount.toFixed(2));
-          handleConfirmPrintAction(true, p);
+          finalizeAndSaveInvoice(p, true);
         }}
       />
 

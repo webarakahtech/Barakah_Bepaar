@@ -28,7 +28,8 @@ import {
   formatINR,
   loadAdminStore,
   saveAdminStore,
-  resetAdminStore
+  resetAdminStore,
+  getBillPaymentTotals
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
 import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi } from '../../lib/apiClient';
@@ -258,13 +259,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const lowOrOutCount = store.products.filter(p => p.currentStock <= p.lowStockThreshold).length;
   const udhaarCount = store.bills.filter(b => b.pendingAmount > 0 && b.status !== 'Cancelled').length;
-  const totalAlerts = lowOrOutCount + udhaarCount;
+  const editedBillsCount = store.bills.filter(b => b.isEdited).length;
+  const totalAlerts = lowOrOutCount + udhaarCount + editedBillsCount;
 
   const navItems: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
     { id: 'dashboard', label: isEnglish ? 'Dashboard' : 'முகப்பு', icon: <LayoutDashboard size={17} /> },
     { id: 'inventory', label: isEnglish ? 'Inventory' : 'சரக்கு இருப்பு', icon: <Package size={17} /> },
     { id: 'masters', label: isEnglish ? 'Masters' : 'முதன்மை பட்டியல்', icon: <Database size={17} /> },
-    { id: 'orders', label: isEnglish ? 'Orders' : 'பில்கள் & ஆர்டர்கள்', icon: <Layers size={17} /> },
+    { id: 'orders', label: isEnglish ? (editedBillsCount > 0 ? `Orders (${editedBillsCount} Edited)` : 'Orders') : 'பில்கள் & ஆர்டர்கள்', icon: <Layers size={17} /> },
     { id: 'purchase', label: isEnglish ? 'Purchase' : 'கொள்முதல்', icon: <ShoppingCart size={17} /> },
     { id: 'customers', label: isEnglish ? 'Customers & Udhar' : 'வாடிக்கையாளர்கள் & கடன்', icon: <UsersRound size={17} /> },
     { id: 'reporting', label: isEnglish ? 'Reporting' : 'அறிக்கைகள்', icon: <BarChart2 size={17} /> },
@@ -623,8 +625,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 const sBills = store.bills.filter(b => b.shopId === shop.id && b.status !== 'Cancelled');
                 const tBills = sBills.filter(b => b.date === today);
                 const tSales = tBills.reduce((s, b) => s + b.netAmount, 0);
-                const cashAmt = tBills.filter(b => b.paymentMode === 'CASH').reduce((s, b) => s + b.paidAmount, 0);
-                const upiAmt = tBills.filter(b => b.paymentMode === 'UPI').reduce((s, b) => s + b.paidAmount, 0);
+                const cashAmt = tBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+                const upiAmt = tBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
                 const udharDue = sBills.reduce((s, b) => s + b.pendingAmount, 0);
                 return (
                   <div key={shop.id} style={{ background: '#FFFFFF', borderRadius: 12, padding: 12, border: '1px solid #CBD5E1' }}>
@@ -642,6 +644,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>Alert Snapshot</div>
                 <div>Low / Out Stock SKUs: <strong>{lowOrOutCount}</strong></div>
                 <div>Pending Credit Bills: <strong>{udhaarCount}</strong></div>
+                {editedBillsCount > 0 && (
+                  <div style={{ color: '#B45309', fontWeight: 700, marginTop: 2 }}>
+                    Edited POS Bills: <strong>{editedBillsCount}</strong> (Check Orders)
+                  </div>
+                )}
               </div>
             </div>
           </div>

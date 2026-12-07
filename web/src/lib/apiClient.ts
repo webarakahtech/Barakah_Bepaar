@@ -152,6 +152,7 @@ export async function fetchCatalogFromApi(): Promise<{
     taxSlabs: NonNullable<AdminStoreData['taxSlabs']>;
     products: AdminStoreData['products'];
     customers: AdminStoreData['customers'];
+    company?: AdminStoreData['company'];
   };
 }> {
   return apiRequest('/api/sync.php?action=catalog', { method: 'GET' });

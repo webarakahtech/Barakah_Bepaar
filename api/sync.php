@@ -92,6 +92,9 @@ if ($method === 'GET' && $action === 'catalog') {
         return $c;
     }, $pdo->query('SELECT * FROM customers')->fetchAll());
 
+    $companyRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'company' LIMIT 1")->fetchColumn();
+    $companyCfg = is_string($companyRow) ? json_decode($companyRow, true) : null;
+
     json_ok([
         'serverTime' => gmdate('c'),
         'catalog' => [
@@ -100,11 +103,13 @@ if ($method === 'GET' && $action === 'catalog') {
             'taxSlabs' => $taxSlabs,
             'products' => $products,
             'customers' => $customers,
+            ...(is_array($companyCfg) ? ['company' => $companyCfg] : []),
         ],
     ]);
 }
 
 if ($method === 'POST') {
+    ensure_bill_metadata_table($pdo);
     $body = read_json_body();
     $bills = $body['bills'] ?? [];
     if (!is_array($bills)) {
@@ -114,112 +119,12 @@ if ($method === 'POST') {
     $syncedBillIds = [];
     $pdo->beginTransaction();
     try {
-        $checkExisting = $pdo->prepare('SELECT id FROM bills WHERE id = ? LIMIT 1');
-        $upsertBill = $pdo->prepare(
-            'INSERT INTO bills (
-                id, bill_no, shop_id, shop_name, date, time, customer_code, customer_name,
-                customer_phone, cashier, items_count, total_qty, category_summary,
-                gross_amount, discount_amount, cost_total, net_amount, paid_amount,
-                pending_amount, payment_mode, status, sale_type, sort_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-            ON DUPLICATE KEY UPDATE
-                bill_no = VALUES(bill_no),
-                shop_id = VALUES(shop_id),
-                shop_name = VALUES(shop_name),
-                paid_amount = VALUES(paid_amount),
-                pending_amount = VALUES(pending_amount),
-                payment_mode = VALUES(payment_mode),
-                status = VALUES(status)'
-        );
-        $deleteItems = $pdo->prepare('DELETE FROM bill_items WHERE bill_id = ?');
-        $insertItem = $pdo->prepare(
-            'INSERT INTO bill_items (bill_id, product_id, code, name, qty, rate, cost, total)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-        );
-        $updCust = $pdo->prepare(
-            'UPDATE customers
-             SET balance = balance + ?, total_orders = total_orders + 1, total_spent = total_spent + ?, previous_purchase = ?
-             WHERE code = ?'
-        );
-
         foreach ($bills as $b) {
             if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
                 continue;
             }
-            $billId = (string) $b['id'];
-            // Enforce shop_id for non-admin cashiers
-            $shopId = ($auth['level'] === 'Administrator' && !empty($b['shopId']))
-                ? (string) $b['shopId']
-                : (string) $auth['shopId'];
-
-            $checkExisting->execute([$billId]);
-            $isNewBill = !$checkExisting->fetchColumn();
-
-            if ($isNewBill) {
-                $pdo->exec('UPDATE bills SET sort_order = sort_order + 1');
-            }
-
-            $upsertBill->execute([
-                $billId,
-                (string) $b['billNo'],
-                $shopId,
-                (string) ($b['shopName'] ?? 'Barakah Main Store'),
-                (string) ($b['date'] ?? date('Y-m-d')),
-                (string) ($b['time'] ?? date('h:i A')),
-                (string) ($b['customerCode'] ?? 'F1'),
-                (string) ($b['customerName'] ?? 'CASH'),
-                $b['customerPhone'] ?? null,
-                (string) ($b['cashier'] ?? $auth['username']),
-                (int) ($b['itemsCount'] ?? 0),
-                (float) ($b['totalQty'] ?? 0),
-                (string) ($b['categorySummary'] ?? ''),
-                (float) ($b['grossAmount'] ?? 0),
-                (float) ($b['discountAmount'] ?? 0),
-                (float) ($b['costTotal'] ?? 0),
-                (float) ($b['netAmount'] ?? 0),
-                (float) ($b['paidAmount'] ?? 0),
-                (float) ($b['pendingAmount'] ?? 0),
-                (string) ($b['paymentMode'] ?? 'CASH'),
-                (string) ($b['status'] ?? 'Completed'),
-                (string) ($b['saleType'] ?? 'Retail'),
-            ]);
-
-            $deleteItems->execute([$billId]);
-            foreach ($b['items'] ?? [] as $it) {
-                if (!is_array($it)) {
-                    continue;
-                }
-                $insertItem->execute([
-                    $billId,
-                    (string) ($it['productId'] ?? ''),
-                    (string) ($it['code'] ?? ''),
-                    (string) ($it['name'] ?? ''),
-                    (float) ($it['qty'] ?? 0),
-                    (float) ($it['rate'] ?? 0),
-                    (float) ($it['cost'] ?? 0),
-                    (float) ($it['total'] ?? 0),
-                ]);
-
-                // Deduct stock ONLY on first arrival of this bill ID (supports both master pool & independent variants)
-                if ($isNewBill) {
-                    apply_bill_item_stock_deduction($pdo, $it, $shopId);
-                }
-            }
-
-            if ($isNewBill) {
-                $pendingAmt = (float) ($b['pendingAmount'] ?? 0);
-                $custCode = (string) ($b['customerCode'] ?? 'F1');
-                if ($pendingAmt > 0 && strtoupper($custCode) !== 'F1') {
-                    $updCust->execute([
-                        $pendingAmt,
-                        (float) ($b['netAmount'] ?? 0),
-                        (string) ($b['date'] ?? date('Y-m-d')),
-                        $custCode,
-                    ]);
-                }
-            }
-
-            $syncedBillIds[] = $billId;
+            upsert_pos_bill_record($pdo, $b, $auth);
+            $syncedBillIds[] = (string) $b['id'];
         }
 
         $pdo->commit();

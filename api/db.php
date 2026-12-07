@@ -108,7 +108,97 @@ function decode_product_meta(?string $raw): array
     return ['extraRates' => $decoded, 'variants' => []];
 }
 
-function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId): void
+function ensure_bill_metadata_table(PDO $pdo): void
+{
+    static $ensured = false;
+    if ($ensured) {
+        return;
+    }
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS bill_metadata (
+            bill_id VARCHAR(64) PRIMARY KEY,
+            meta_json LONGTEXT NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
+    $ensured = true;
+}
+
+function load_all_bill_metadata(PDO $pdo): array
+{
+    ensure_bill_metadata_table($pdo);
+    $map = [];
+    foreach ($pdo->query('SELECT bill_id, meta_json FROM bill_metadata')->fetchAll() as $row) {
+        $decoded = json_decode((string) $row['meta_json'], true);
+        if (is_array($decoded)) {
+            $map[$row['bill_id']] = $decoded;
+        }
+    }
+    return $map;
+}
+
+function extract_bill_meta_payload(array $b): array
+{
+    $itemsExtra = [];
+    foreach ($b['items'] ?? [] as $it) {
+        if (!is_array($it)) {
+            $itemsExtra[] = [];
+            continue;
+        }
+        $extra = [];
+        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode'] as $k) {
+            if (isset($it[$k]) && $it[$k] !== '') {
+                $extra[$k] = $it[$k];
+            }
+        }
+        $itemsExtra[] = $extra;
+    }
+
+    $meta = ['itemsExtra' => $itemsExtra];
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+        if (isset($b[$field]) && $b[$field] !== null) {
+            $meta[$field] = $b[$field];
+        }
+    }
+    return $meta;
+}
+
+function save_bill_metadata(PDO $pdo, array $b): void
+{
+    if (empty($b['id'])) {
+        return;
+    }
+    $meta = extract_bill_meta_payload($b);
+    $stmt = $pdo->prepare(
+        'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
+    );
+    $stmt->execute([(string) $b['id'], json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+}
+
+function merge_bill_metadata(array $bill, array $meta): array
+{
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+        if (isset($meta[$field])) {
+            $bill[$field] = $meta[$field];
+        }
+    }
+    if (!empty($meta['itemsExtra']) && is_array($meta['itemsExtra']) && !empty($bill['items'])) {
+        foreach ($bill['items'] as $idx => &$item) {
+            $extra = $meta['itemsExtra'][$idx] ?? null;
+            if (is_array($extra)) {
+                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode'] as $k) {
+                    if (isset($extra[$k])) {
+                        $item[$k] = $extra[$k];
+                    }
+                }
+            }
+        }
+        unset($item);
+    }
+    return $bill;
+}
+
+function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId, int $direction = -1): void
 {
     $prodId = (string) ($it['productId'] ?? '');
     if ($prodId === '') {
@@ -125,6 +215,7 @@ function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId): v
     $stockMode = (string) ($it['stockMode'] ?? 'master');
     $variantId = (string) ($it['variantId'] ?? '');
     $soldQty = (float) ($it['qty'] ?? 0);
+    $signedVarQty = $soldQty * ($direction >= 0 ? 1.0 : -1.0);
 
     if ($stockMode === 'independent' && $variantId !== '') {
         $meta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
@@ -133,7 +224,7 @@ function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId): v
             if (($v['id'] ?? '') === $variantId) {
                 $vShops = is_array($v['shopStocks'] ?? null) ? $v['shopStocks'] : [];
                 $prevVarStock = isset($vShops[$shopId]) ? (float) $vShops[$shopId] : (float) ($v['centralStock'] ?? 0);
-                $vShops[$shopId] = max(0.0, round($prevVarStock - $soldQty, 3));
+                $vShops[$shopId] = max(0.0, round($prevVarStock + $signedVarQty, 3));
                 $v['shopStocks'] = $vShops;
                 $updated = true;
                 break;
@@ -152,19 +243,162 @@ function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId): v
     if ($deductQty <= 0) {
         return;
     }
+    $signedBaseQty = $deductQty * ($direction >= 0 ? 1.0 : -1.0);
 
-    $newStock = max(0.0, round((float) $prodRow['current_stock'] - $deductQty, 3));
+    $newStock = max(0.0, round((float) $prodRow['current_stock'] + $signedBaseQty, 3));
     $shopStocks = json_decode((string) $prodRow['shop_stocks_json'], true);
     if (!is_array($shopStocks)) {
         $shopStocks = [];
     }
     $prevShop = isset($shopStocks[$shopId]) ? (float) $shopStocks[$shopId] : (float) $prodRow['current_stock'];
-    $shopStocks[$shopId] = max(0.0, round($prevShop - $deductQty, 3));
+    $shopStocks[$shopId] = max(0.0, round($prevShop + $signedBaseQty, 3));
 
     $updProd = $pdo->prepare(
         'UPDATE products SET current_stock = ?, shop_stocks_json = ?, last_sold_days_ago = 0 WHERE id = ?'
     );
     $updProd->execute([$newStock, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $prodId]);
+}
+
+/**
+ * Shared atomic insert/edit for POS bills (adjusts stock & customer balances cleanly on both create and edit).
+ */
+function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
+{
+    $billId = (string) $b['id'];
+    $shopId = ($auth['level'] === 'Administrator' && !empty($b['shopId']))
+        ? (string) $b['shopId']
+        : (string) $auth['shopId'];
+
+    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, pending_amount FROM bills WHERE id = ? LIMIT 1');
+    $selExisting->execute([$billId]);
+    $existingRow = $selExisting->fetch();
+    $isNewBill = !$existingRow;
+
+    if ($isNewBill) {
+        $pdo->exec('UPDATE bills SET sort_order = sort_order + 1');
+    } else {
+        // Restore stock previously deducted by the earlier revision of this bill
+        $oldShopId = (string) ($existingRow['shop_id'] ?: $shopId);
+        $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
+        $selOldMeta->execute([$billId]);
+        $oldMetaRaw = $selOldMeta->fetchColumn();
+        $oldMeta = is_string($oldMetaRaw) ? (json_decode($oldMetaRaw, true) ?: []) : [];
+        $oldItemsExtra = is_array($oldMeta['itemsExtra'] ?? null) ? $oldMeta['itemsExtra'] : [];
+
+        $selOldItems = $pdo->prepare('SELECT product_id, qty FROM bill_items WHERE bill_id = ? ORDER BY id ASC');
+        $selOldItems->execute([$billId]);
+        foreach ($selOldItems->fetchAll() as $idx => $oldIt) {
+            $extra = is_array($oldItemsExtra[$idx] ?? null) ? $oldItemsExtra[$idx] : [];
+            $restoreItem = array_merge($extra, [
+                'productId' => $oldIt['product_id'],
+                'qty' => (float) $oldIt['qty'],
+            ]);
+            apply_bill_item_stock_deduction($pdo, $restoreItem, $oldShopId, 1);
+        }
+    }
+
+    $upsertBill = $pdo->prepare(
+        'INSERT INTO bills (
+            id, bill_no, shop_id, shop_name, date, time, customer_code, customer_name,
+            customer_phone, cashier, items_count, total_qty, category_summary,
+            gross_amount, discount_amount, cost_total, net_amount, paid_amount,
+            pending_amount, payment_mode, status, sale_type, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        ON DUPLICATE KEY UPDATE
+            bill_no = VALUES(bill_no),
+            shop_id = VALUES(shop_id),
+            shop_name = VALUES(shop_name),
+            customer_code = VALUES(customer_code),
+            customer_name = VALUES(customer_name),
+            customer_phone = VALUES(customer_phone),
+            items_count = VALUES(items_count),
+            total_qty = VALUES(total_qty),
+            category_summary = VALUES(category_summary),
+            gross_amount = VALUES(gross_amount),
+            discount_amount = VALUES(discount_amount),
+            cost_total = VALUES(cost_total),
+            net_amount = VALUES(net_amount),
+            paid_amount = VALUES(paid_amount),
+            pending_amount = VALUES(pending_amount),
+            payment_mode = VALUES(payment_mode),
+            status = VALUES(status),
+            sale_type = VALUES(sale_type)'
+    );
+    $upsertBill->execute([
+        $billId,
+        (string) $b['billNo'],
+        $shopId,
+        (string) ($b['shopName'] ?? 'Barakah Main Store'),
+        (string) ($b['date'] ?? date('Y-m-d')),
+        (string) ($b['time'] ?? date('h:i A')),
+        (string) ($b['customerCode'] ?? 'F1'),
+        (string) ($b['customerName'] ?? 'CASH'),
+        $b['customerPhone'] ?? null,
+        (string) ($b['cashier'] ?? $auth['username']),
+        (int) ($b['itemsCount'] ?? 0),
+        (float) ($b['totalQty'] ?? 0),
+        (string) ($b['categorySummary'] ?? ''),
+        (float) ($b['grossAmount'] ?? 0),
+        (float) ($b['discountAmount'] ?? 0),
+        (float) ($b['costTotal'] ?? 0),
+        (float) ($b['netAmount'] ?? 0),
+        (float) ($b['paidAmount'] ?? 0),
+        (float) ($b['pendingAmount'] ?? 0),
+        (string) ($b['paymentMode'] ?? 'CASH'),
+        (string) ($b['status'] ?? 'Completed'),
+        (string) ($b['saleType'] ?? 'Retail'),
+    ]);
+
+    $pdo->prepare('DELETE FROM bill_items WHERE bill_id = ?')->execute([$billId]);
+    $insertItem = $pdo->prepare(
+        'INSERT INTO bill_items (bill_id, product_id, code, name, qty, rate, cost, total) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    foreach ($b['items'] ?? [] as $it) {
+        if (!is_array($it)) {
+            continue;
+        }
+        $insertItem->execute([
+            $billId,
+            (string) ($it['productId'] ?? ''),
+            (string) ($it['code'] ?? ''),
+            (string) ($it['name'] ?? ''),
+            (float) ($it['qty'] ?? 0),
+            (float) ($it['rate'] ?? 0),
+            (float) ($it['cost'] ?? 0),
+            (float) ($it['total'] ?? 0),
+        ]);
+        apply_bill_item_stock_deduction($pdo, $it, $shopId, -1);
+    }
+
+    save_bill_metadata($pdo, $b);
+
+    $newPending = (float) ($b['pendingAmount'] ?? 0);
+    $newNet = (float) ($b['netAmount'] ?? 0);
+    $custCode = (string) ($b['customerCode'] ?? 'F1');
+    if (strtoupper($custCode) !== 'F1') {
+        $oldPending = $existingRow ? (float) $existingRow['pending_amount'] : 0.0;
+        $oldNet = $existingRow ? (float) $existingRow['net_amount'] : 0.0;
+        $pendingDelta = round($newPending - $oldPending, 2);
+        $spentDelta = round($newNet - $oldNet, 2);
+        $orderInc = $isNewBill ? 1 : 0;
+        if ($isNewBill && $newPending > 0 || (!$isNewBill && (abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01))) {
+            $updCust = $pdo->prepare(
+                'UPDATE customers
+                 SET balance = GREATEST(0, balance + ?),
+                     total_orders = total_orders + ?,
+                     total_spent = GREATEST(0, total_spent + ?),
+                     previous_purchase = ?
+                 WHERE code = ?'
+            );
+            $updCust->execute([
+                $pendingDelta,
+                $orderInc,
+                $spentDelta,
+                (string) ($b['date'] ?? date('Y-m-d')),
+                $custCode,
+            ]);
+        }
+    }
 }
 
 function default_permission_map(bool $allEnabled): array

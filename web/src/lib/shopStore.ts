@@ -1,5 +1,5 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
-import { Customer, Invoice, Product } from '../types';
+import { BillEditEntry, Customer, Invoice, PaymentSplitBreakdown, Product, UpiSlotId } from '../types';
 import { getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
 import { enqueueAdminDeltaOp, enqueueAdminStoreSync, enqueueBillForSync, syncOfflineData } from './offlineSync';
 
@@ -98,11 +98,19 @@ export interface AdminBill {
   netAmount: number;
   paidAmount: number;
   pendingAmount: number;
-  paymentMode: 'CASH' | 'UPI' | 'CARD' | 'CREDIT';
+  paymentMode: 'CASH' | 'UPI' | 'CARD' | 'SPLIT' | 'CREDIT';
+  upiSlot?: UpiSlotId;
+  upiLabel?: string;
+  paymentBreakdown?: PaymentSplitBreakdown;
   status: 'Completed' | 'Credit Pending' | 'Cancelled';
   saleType: 'Retail' | 'Wholesale';
   syncStatus?: 'pending' | 'synced';
   items?: AdminBillLineItem[];
+  isEdited?: boolean;
+  editCount?: number;
+  lastEditedAt?: string;
+  lastEditedBy?: string;
+  editHistory?: BillEditEntry[];
 }
 
 export interface AdminVendor {
@@ -214,12 +222,25 @@ export interface AdminTaxSlab {
   cess: number;
 }
 
+export interface UpiAccountConfig {
+  id: UpiSlotId;
+  label: string;
+  upiId?: string;
+}
+
+export const DEFAULT_UPI_ACCOUNTS: UpiAccountConfig[] = [
+  { id: 'UPI_1', label: 'UPI 1 (GPay)', upiId: '' },
+  { id: 'UPI_2', label: 'UPI 2 (PhonePe)', upiId: '' },
+  { id: 'UPI_3', label: 'UPI 3 (Paytm / Bank)', upiId: '' }
+];
+
 export interface CompanyProfile {
   name: string;
   address: string;
   phone: string;
   gstin: string;
   receiptFooter: string;
+  upiAccounts?: UpiAccountConfig[];
 }
 
 export interface PurchaseReturnRecord {
@@ -1184,15 +1205,35 @@ export function exportRowsToCSV(filename: string, headers: string[], rows: (stri
   URL.revokeObjectURL(url);
 }
 
+export function getBillPaymentTotals(b: AdminBill): {
+  cash: number;
+  upi: number;
+  card: number;
+  credit: number;
+} {
+  if (b.paymentMode === 'SPLIT' && b.paymentBreakdown) {
+    return {
+      cash: Number(b.paymentBreakdown.cashAmount || 0),
+      upi: Number(b.paymentBreakdown.upiAmount || 0),
+      card: Number(b.paymentBreakdown.cardAmount || 0),
+      credit: Number(b.paymentBreakdown.creditAmount || b.pendingAmount || 0)
+    };
+  }
+  if (b.paymentMode === 'CASH') return { cash: b.paidAmount, upi: 0, card: 0, credit: b.pendingAmount };
+  if (b.paymentMode === 'UPI') return { cash: 0, upi: b.paidAmount, card: 0, credit: b.pendingAmount };
+  if (b.paymentMode === 'CARD') return { cash: 0, upi: 0, card: b.paidAmount, credit: b.pendingAmount };
+  return { cash: 0, upi: 0, card: 0, credit: b.pendingAmount };
+}
+
 export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string {
   const today = todayStr(0);
   const activeBills = store.bills.filter(b => b.status !== 'Cancelled');
   const todayBills = activeBills.filter(b => b.date === today);
   const todaySales = todayBills.reduce((s, b) => s + b.netAmount, 0);
   const todayProfit = todayBills.reduce((s, b) => s + (b.netAmount - b.costTotal), 0);
-  const cashSum = todayBills.filter(b => b.paymentMode === 'CASH').reduce((s, b) => s + b.paidAmount, 0);
-  const upiSum = todayBills.filter(b => b.paymentMode === 'UPI').reduce((s, b) => s + b.paidAmount, 0);
-  const cardSum = todayBills.filter(b => b.paymentMode === 'CARD').reduce((s, b) => s + b.paidAmount, 0);
+  const cashSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+  const upiSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+  const cardSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const creditPending = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
   const todayExp = store.expenses.filter(e => e.date === today).reduce((s, e) => s + e.amount, 0);
   const lowCount = store.products.filter(p => p.currentStock > 0 && p.currentStock <= p.lowStockThreshold).length;
@@ -1218,11 +1259,83 @@ export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string 
   ].join('\n');
 }
 
+export function getConfiguredUpiAccounts(storeOverride?: AdminStoreData): UpiAccountConfig[] {
+  const store = storeOverride || loadAdminStore();
+  const configured = store.company?.upiAccounts;
+  if (Array.isArray(configured) && configured.length > 0) {
+    return DEFAULT_UPI_ACCOUNTS.map(def => {
+      const found = configured.find(c => c.id === def.id);
+      return found ? { id: def.id, label: found.label || def.label, upiId: found.upiId || '' } : def;
+    });
+  }
+  return DEFAULT_UPI_ACCOUNTS;
+}
+
+function buildPaymentSummaryText(bill: {
+  paymentMode: AdminBill['paymentMode'];
+  upiSlot?: UpiSlotId;
+  upiLabel?: string;
+  paymentBreakdown?: PaymentSplitBreakdown;
+  netAmount: number;
+  paidAmount: number;
+}): string {
+  if (bill.paymentMode === 'SPLIT' && bill.paymentBreakdown) {
+    const parts: string[] = [];
+    if (bill.paymentBreakdown.cashAmount > 0) parts.push(`Cash ₹${bill.paymentBreakdown.cashAmount.toFixed(0)}`);
+    if (bill.paymentBreakdown.upiAmount > 0) {
+      parts.push(`${bill.paymentBreakdown.upiLabel || bill.paymentBreakdown.upiSlot || 'UPI'} ₹${bill.paymentBreakdown.upiAmount.toFixed(0)}`);
+    }
+    if (bill.paymentBreakdown.cardAmount > 0) parts.push(`Card ₹${bill.paymentBreakdown.cardAmount.toFixed(0)}`);
+    if (bill.paymentBreakdown.creditAmount > 0) parts.push(`Credit ₹${bill.paymentBreakdown.creditAmount.toFixed(0)}`);
+    return parts.length > 0 ? `SPLIT (${parts.join(' + ')})` : 'SPLIT';
+  }
+  if (bill.paymentMode === 'UPI') {
+    return bill.upiLabel ? `${bill.upiLabel}` : bill.upiSlot || 'UPI';
+  }
+  return bill.paymentMode;
+}
+
+function summarizeBillItemChanges(
+  oldItems: AdminBillLineItem[],
+  newItems: AdminBillLineItem[]
+): string[] {
+  const keyOf = (it: AdminBillLineItem) => `${it.productId}::${it.variantId || ''}::${it.unit || ''}`;
+  const oldMap = new Map<string, { name: string; qty: number }>();
+  const newMap = new Map<string, { name: string; qty: number }>();
+  oldItems.forEach(it => {
+    const k = keyOf(it);
+    const prev = oldMap.get(k);
+    oldMap.set(k, { name: it.name, qty: (prev?.qty || 0) + it.qty });
+  });
+  newItems.forEach(it => {
+    const k = keyOf(it);
+    const prev = newMap.get(k);
+    newMap.set(k, { name: it.name, qty: (prev?.qty || 0) + it.qty });
+  });
+
+  const changes: string[] = [];
+  newMap.forEach((nVal, k) => {
+    const oVal = oldMap.get(k);
+    if (!oVal) {
+      changes.push(`Added ${nVal.qty}x ${nVal.name}`);
+    } else if (Math.abs(oVal.qty - nVal.qty) > 0.0001) {
+      changes.push(`${nVal.name}: ${oVal.qty} → ${nVal.qty}`);
+    }
+  });
+  oldMap.forEach((oVal, k) => {
+    if (!newMap.has(k)) {
+      changes.push(`Removed ${oVal.qty}x ${oVal.name}`);
+    }
+  });
+  return changes;
+}
+
 export function recordPosInvoiceToAdminStore(
   inv: Invoice,
   cashierUsername = 'SHOP1',
-  userShopId?: string
-): void {
+  userShopId?: string,
+  editingBillId?: string
+): AdminBill {
   const store = loadAdminStore();
   const activeShop =
     (userShopId ? store.shops.find(s => s.id === userShopId) : undefined) ||
@@ -1261,27 +1374,92 @@ export function recordPosInvoiceToAdminStore(
   const totalQty = lineItems.reduce((s, x) => s + x.qty, 0);
   const modeRaw = inv.payment.mode;
   const paymentMode: AdminBill['paymentMode'] =
-    modeRaw === 'CARD' ? 'CARD' : modeRaw === 'CREDIT' ? 'CREDIT' : 'CASH';
-  const paidAmount = paymentMode === 'CREDIT' ? 0 : Math.min(inv.netAmount, inv.payment.paidAmount || inv.netAmount);
-  const pendingAmount = Math.max(0, inv.netAmount - paidAmount);
+    modeRaw === 'UPI'
+      ? 'UPI'
+      : modeRaw === 'SPLIT'
+      ? 'SPLIT'
+      : modeRaw === 'CARD'
+      ? 'CARD'
+      : modeRaw === 'CREDIT'
+      ? 'CREDIT'
+      : 'CASH';
+  const paymentBreakdown: PaymentSplitBreakdown | undefined = inv.payment.split
+    ? inv.payment.split
+    : undefined;
 
-  const uniqueBillId = `${shopCode}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  let paidAmount = 0;
+  if (paymentMode === 'CREDIT') {
+    paidAmount = 0;
+  } else if (paymentMode === 'SPLIT' && paymentBreakdown) {
+    paidAmount = Math.min(
+      inv.netAmount,
+      Number((paymentBreakdown.cashAmount + paymentBreakdown.upiAmount + paymentBreakdown.cardAmount).toFixed(2))
+    );
+  } else {
+    paidAmount = Math.min(inv.netAmount, inv.payment.paidAmount || inv.netAmount);
+  }
+  const pendingAmount = Math.max(0, Number((inv.netAmount - paidAmount).toFixed(2)));
+
+  const existingBill = editingBillId
+    ? store.bills.find(b => b.id === editingBillId || b.billNo === inv.invoiceNo)
+    : undefined;
+
+  const uniqueBillId = existingBill ? existingBill.id : `${shopCode}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const dateCompact = todayStr(0).replace(/-/g, '').slice(2);
-  const prefixedBillNo = inv.invoiceNo.startsWith(`${shopCode}-`)
+  const prefixedBillNo = existingBill
+    ? existingBill.billNo
+    : inv.invoiceNo.startsWith(`${shopCode}-`)
     ? inv.invoiceNo
     : `${shopCode}-${dateCompact}-${inv.invoiceNo}`;
+
+  let editMetadata: Partial<AdminBill> = {};
+  if (existingBill) {
+    const prevPayText = buildPaymentSummaryText(existingBill);
+    const nextPayText = buildPaymentSummaryText({
+      paymentMode,
+      upiSlot: inv.payment.upiSlot,
+      upiLabel: inv.payment.upiLabel,
+      paymentBreakdown,
+      netAmount: inv.netAmount,
+      paidAmount
+    });
+    const itemChanges = summarizeBillItemChanges(existingBill.items || [], lineItems);
+    if (prevPayText !== nextPayText) {
+      itemChanges.push(`Payment: ${prevPayText} → ${nextPayText}`);
+    }
+    if (Math.abs(existingBill.netAmount - inv.netAmount) > 0.01) {
+      itemChanges.push(`Net: ₹${existingBill.netAmount} → ₹${inv.netAmount}`);
+    }
+    const nowIso = new Date().toISOString();
+    const entry: BillEditEntry = {
+      editedAt: nowIso,
+      editedBy: cashierUsername,
+      previousNet: existingBill.netAmount,
+      newNet: inv.netAmount,
+      previousPayment: prevPayText,
+      newPayment: nextPayText,
+      summary: itemChanges.length > 0 ? itemChanges.join(' · ') : 'Bill details updated'
+    };
+    editMetadata = {
+      isEdited: true,
+      editCount: (existingBill.editCount || 0) + 1,
+      lastEditedAt: nowIso,
+      lastEditedBy: cashierUsername,
+      editHistory: [entry, ...(existingBill.editHistory || [])]
+    };
+  }
 
   const newBill: AdminBill = {
     id: uniqueBillId,
     billNo: prefixedBillNo,
     shopId,
     shopName: activeShop?.name || 'Barakah Main Store',
-    date: todayStr(0),
-    time: inv.time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+    date: existingBill?.date || todayStr(0),
+    time: existingBill?.time || inv.time || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     customerCode: inv.customer.code,
     customerName: inv.customer.name,
     customerPhone: inv.customer.phone1,
-    cashier: cashierUsername,
+    cashier: existingBill?.cashier || cashierUsername,
     itemsCount: inv.itemsCount,
     totalQty,
     categorySummary: lineItems[0]?.name || 'POS Retail',
@@ -1292,37 +1470,51 @@ export function recordPosInvoiceToAdminStore(
     paidAmount,
     pendingAmount,
     paymentMode,
+    upiSlot: inv.payment.upiSlot,
+    upiLabel: inv.payment.upiLabel,
+    paymentBreakdown,
     status: pendingAmount > 0 ? 'Credit Pending' : 'Completed',
     saleType: inv.rateType.toLowerCase().includes('wholesale') || inv.rateType.includes('3') ? 'Wholesale' : 'Retail',
     syncStatus: 'pending',
-    items: lineItems
+    items: lineItems,
+    ...editMetadata
   };
 
-  // Deduct stock from matching shop & overall inventory (supports both shared master pool & independent variants)
+  // Compute stock deltas: restore existingBill items (if editing), deduct new lineItems
+  const oldItems = existingBill?.items || [];
   const nextProducts = store.products.map(p => {
-    const matching = lineItems.filter(l => l.productId === p.id);
-    if (matching.length === 0) return p;
+    const oldMatching = oldItems.filter(l => l.productId === p.id);
+    const newMatching = lineItems.filter(l => l.productId === p.id);
+    if (oldMatching.length === 0 && newMatching.length === 0) return p;
 
-    let masterDeduct = 0;
-    const indepDeducts: Record<string, number> = {};
-    matching.forEach(l => {
+    let masterDelta = 0; // negative reduces stock, positive restores stock
+    const indepDelta: Record<string, number> = {};
+
+    oldMatching.forEach(l => {
       if (l.stockMode === 'independent' && l.variantId) {
-        indepDeducts[l.variantId] = (indepDeducts[l.variantId] || 0) + l.qty;
+        indepDelta[l.variantId] = (indepDelta[l.variantId] || 0) + l.qty;
       } else {
-        masterDeduct += l.baseQtyDeducted ?? l.qty;
+        masterDelta += l.baseQtyDeducted ?? l.qty;
+      }
+    });
+    newMatching.forEach(l => {
+      if (l.stockMode === 'independent' && l.variantId) {
+        indepDelta[l.variantId] = (indepDelta[l.variantId] || 0) - l.qty;
+      } else {
+        masterDelta -= l.baseQtyDeducted ?? l.qty;
       }
     });
 
     const prevShopQty = p.shopStocks[shopId] ?? p.currentStock;
-    const nextCurrent = Math.max(0, Number((p.currentStock - masterDeduct).toFixed(3)));
-    const nextShopQty = Math.max(0, Number((prevShopQty - masterDeduct).toFixed(3)));
+    const nextCurrent = Math.max(0, Number((p.currentStock + masterDelta).toFixed(3)));
+    const nextShopQty = Math.max(0, Number((prevShopQty + masterDelta).toFixed(3)));
 
     const nextVariants = p.variants?.map(v => {
-      const dec = indepDeducts[v.id] || 0;
-      if (dec <= 0) return v;
+      const delta = indepDelta[v.id] || 0;
+      if (Math.abs(delta) < 0.0001) return v;
       const vShops = { ...(v.shopStocks || {}) };
       const prevV = vShops[shopId] ?? v.centralStock ?? 0;
-      vShops[shopId] = Math.max(0, Number((prevV - dec).toFixed(3)));
+      vShops[shopId] = Math.max(0, Number((prevV + delta).toFixed(3)));
       return { ...v, shopStocks: vShops };
     });
 
@@ -1338,22 +1530,27 @@ export function recordPosInvoiceToAdminStore(
     };
   });
 
-  // Update customer balance if credit bill & non-walk-in
+  // Update customer balance if credit bill & non-walk-in (handling net delta on edits too)
   let nextCustomers = store.customers;
-  if (pendingAmount > 0 && inv.customer.code !== 'F1') {
+  const oldPending = existingBill?.pendingAmount || 0;
+  const oldNet = existingBill?.netAmount || 0;
+  const pendingDelta = Number((pendingAmount - oldPending).toFixed(2));
+  const spentDelta = Number((inv.netAmount - oldNet).toFixed(2));
+
+  if ((Math.abs(pendingDelta) > 0.01 || (existingBill && Math.abs(spentDelta) > 0.01)) && inv.customer.code !== 'F1') {
     const exists = store.customers.some(c => c.code === inv.customer.code);
     if (exists) {
       nextCustomers = store.customers.map(c =>
         c.code === inv.customer.code
           ? {
               ...c,
-              balance: Number((c.balance + pendingAmount).toFixed(2)),
-              totalOrders: (c.totalOrders || 0) + 1,
-              totalSpent: (c.totalSpent || 0) + inv.netAmount
+              balance: Math.max(0, Number((c.balance + pendingDelta).toFixed(2))),
+              totalOrders: existingBill ? (c.totalOrders || 1) : (c.totalOrders || 0) + 1,
+              totalSpent: Math.max(0, Number(((c.totalSpent || 0) + spentDelta).toFixed(2)))
             }
           : c
       );
-    } else {
+    } else if (pendingAmount > 0) {
       nextCustomers = [
         {
           ...inv.customer,
@@ -1368,17 +1565,22 @@ export function recordPosInvoiceToAdminStore(
     }
   }
 
+  const nextBills = existingBill
+    ? store.bills.map(b => (b.id === existingBill.id ? newBill : b))
+    : [newBill, ...store.bills];
+
   saveAdminStore({
     ...store,
     products: nextProducts,
     customers: nextCustomers,
-    bills: [newBill, ...store.bills]
+    bills: nextBills
   });
 
   enqueueBillForSync(newBill);
   if (typeof navigator !== 'undefined' && navigator.onLine && getApiToken()) {
     void syncOfflineData();
   }
+  return newBill;
 }
 
 /* Two-way Sync Helpers: Let Classic Shop POS read Admin-created Products, Variants, Rates, Stock & Customers */
@@ -1482,10 +1684,14 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
       const cust = custMap.get((b.customerCode || '').toUpperCase());
       const items = (b.items || []).map((it, idx) => {
         const prod = prodMap.get(it.productId);
+        const factor =
+          it.baseQtyDeducted && it.qty > 0
+            ? Number((it.baseQtyDeducted / it.qty).toFixed(4))
+            : 1;
         return {
           serialNo: idx + 1,
           product: {
-            id: it.productId || prod?.id || `prod-${idx}`,
+            id: it.variantId ? `${it.productId}__${it.variantId}` : (it.productId || prod?.id || `prod-${idx}`),
             code: it.code,
             name: it.name,
             tamilName: prod?.tamilName || it.name,
@@ -1493,14 +1699,23 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
             rate: it.rate,
             wholesaleRate: prod?.wholesaleRate,
             branchRate: prod?.branchRate,
-            unit: prod?.unit || 'Nos',
-            isDecimal: (prod?.unit || '').toLowerCase() === 'kg',
+            unit: it.unit || prod?.unit || 'Nos',
+            boxSize: prod?.boxSize || 1,
+            baseProductId: prod?.id || it.productId,
+            variantId: it.variantId,
+            variantLabel: it.variantLabel,
+            factorToBase: factor,
+            stockMode: it.stockMode || 'master',
+            isDecimal: (it.unit || prod?.unit || '').toLowerCase() === 'kg',
             isWeighingMachine: (prod?.unit || '').toLowerCase() === 'kg',
             taxSlabId: prod?.taxSlabId || 'TAX-5',
             barcode: prod?.barcode || '',
             currentStock: prod?.shopStocks?.[activeShopId] ?? prod?.currentStock ?? 0
           },
           quantity: it.qty,
+          unit: it.unit || prod?.unit || 'Nos',
+          factorToBase: factor,
+          baseQtyDeducted: it.baseQtyDeducted ?? Number((it.qty * factor).toFixed(4)),
           rate: it.rate,
           lineValue: it.total,
           mrp: prod?.mrp || it.rate,
@@ -1547,13 +1762,30 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
         roundOff: 0,
         netAmount: b.netAmount,
         payment: {
-          mode: b.paymentMode === 'CARD' ? 'CARD' : b.paymentMode === 'CREDIT' ? 'CREDIT' : 'CASH',
+          mode:
+            b.paymentMode === 'UPI'
+              ? 'UPI'
+              : b.paymentMode === 'SPLIT'
+              ? 'SPLIT'
+              : b.paymentMode === 'CARD'
+              ? 'CARD'
+              : b.paymentMode === 'CREDIT'
+              ? 'CREDIT'
+              : 'CASH',
           amount: b.netAmount,
           paidAmount: b.paidAmount,
-          changeAmount: 0
+          changeAmount: 0,
+          upiSlot: b.upiSlot,
+          upiLabel: b.upiLabel,
+          split: b.paymentBreakdown
         },
         isEstimate: false,
-        createdAt: `${b.date}T00:00:00Z`
+        createdAt: `${b.date}T00:00:00Z`,
+        isEdited: b.isEdited,
+        editCount: b.editCount,
+        lastEditedAt: b.lastEditedAt,
+        lastEditedBy: b.lastEditedBy,
+        editHistory: b.editHistory
       };
     });
 }

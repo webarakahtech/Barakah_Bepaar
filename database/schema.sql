@@ -157,6 +157,11 @@ CREATE TABLE IF NOT EXISTS bill_items (
   INDEX idx_bill_items_bill (bill_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS bill_metadata (
+  bill_id VARCHAR(64) PRIMARY KEY,
+  meta_json LONGTEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS purchases (
   id VARCHAR(64) PRIMARY KEY,
   invoice_no VARCHAR(64) NOT NULL,

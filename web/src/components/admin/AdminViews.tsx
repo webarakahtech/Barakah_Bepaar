@@ -29,7 +29,9 @@ import {
   MAX_STANDARD_SHOPS,
   formatINR,
   exportRowsToCSV,
-  buildDailyClosingWhatsAppMessage
+  buildDailyClosingWhatsAppMessage,
+  getConfiguredUpiAccounts,
+  UpiAccountConfig
 } from '../../lib/shopStore';
 import {
   loadUsers,
@@ -1074,7 +1076,7 @@ export const AdminOrdersView: React.FC<{
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
 }> = ({ store, searchQuery, initialBillLookup, onUpdateStore, onDeltaUpdate, onNotify, onConfirm, isEnglish = true }) => {
-  const [activeTab, setActiveTab] = useState<'all' | 'summary' | 'completed' | 'credit' | 'cancelled'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'edited' | 'summary' | 'completed' | 'credit' | 'cancelled'>('all');
   const [billLookupInput, setBillLookupInput] = useState(initialBillLookup || '');
   const [payAmountInput, setPayAmountInput] = useState('');
   const [fromDate, setFromDate] = useState('');
@@ -1092,6 +1094,7 @@ export const AdminOrdersView: React.FC<{
 
   const filteredBills = useMemo(() => {
     return store.bills.filter(b => {
+      if (activeTab === 'edited' && !b.isEdited) return false;
       if (activeTab === 'completed' && b.status !== 'Completed') return false;
       if (activeTab === 'credit' && b.status !== 'Credit Pending') return false;
       if (activeTab === 'cancelled' && b.status !== 'Cancelled') return false;
@@ -1276,8 +1279,13 @@ export const AdminOrdersView: React.FC<{
             }}
           >
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14 }}>
-                {matchedBill.billNo} — {matchedBill.customerName} ({matchedBill.saleType})
+              <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span>{matchedBill.billNo} — {matchedBill.customerName} ({matchedBill.saleType})</span>
+                {matchedBill.isEdited && (
+                  <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 99, background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', fontWeight: 800 }}>
+                    EDITED{matchedBill.editCount && matchedBill.editCount > 1 ? ` ×${matchedBill.editCount}` : ''}
+                  </span>
+                )}
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--bb-text-secondary)', marginTop: 2 }}>
                 {isEnglish ? 'Bill Total:' : 'மொத்த பில்:'} <strong>{formatINR(matchedBill.netAmount)}</strong> · {isEnglish ? 'Paid:' : 'செலுத்தியது:'}{' '}
@@ -1285,7 +1293,34 @@ export const AdminOrdersView: React.FC<{
                 <strong style={{ color: matchedBill.pendingAmount > 0 ? '#B91C1C' : '#15803D' }}>
                   {formatINR(matchedBill.pendingAmount)}
                 </strong>
+                {' · '}Mode: <strong>{matchedBill.paymentMode}{matchedBill.upiLabel ? ` (${matchedBill.upiLabel})` : ''}</strong>
               </div>
+              {matchedBill.paymentBreakdown && (
+                <div style={{ fontSize: 11.5, color: '#0369A1', marginTop: 3, fontWeight: 600 }}>
+                  Split Breakdown: Cash {formatINR(matchedBill.paymentBreakdown.cashAmount)} ·{' '}
+                  {matchedBill.paymentBreakdown.upiLabel || 'UPI'} {formatINR(matchedBill.paymentBreakdown.upiAmount)} ·{' '}
+                  Card {formatINR(matchedBill.paymentBreakdown.cardAmount)}
+                  {matchedBill.paymentBreakdown.creditAmount > 0 ? ` · Credit ${formatINR(matchedBill.paymentBreakdown.creditAmount)}` : ''}
+                </div>
+              )}
+              {matchedBill.isEdited && matchedBill.editHistory && matchedBill.editHistory.length > 0 && (
+                <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: '#FFFBEB', border: '1px solid #F59E0B', fontSize: 11.5 }}>
+                  <div style={{ fontWeight: 800, color: '#92400E', marginBottom: 4 }}>
+                    {isEnglish ? 'POS Bill Edit Audit Log' : 'பில் திருத்த பதிவுகள்'}
+                  </div>
+                  {matchedBill.editHistory.map((eh, i) => (
+                    <div key={i} style={{ color: '#78350F', marginBottom: 2 }}>
+                      <strong>{eh.editedBy}</strong> ({new Date(eh.editedAt).toLocaleString()}): {eh.summary}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {matchedBill.items && matchedBill.items.length > 0 && (
+                <div style={{ marginTop: 8, fontSize: 11.5, color: '#334155' }}>
+                  <strong>Items ({matchedBill.items.length}):</strong>{' '}
+                  {matchedBill.items.map(it => `${it.qty} ${it.unit || ''} ${it.name} (₹${it.total})`).join(' · ')}
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1349,6 +1384,12 @@ export const AdminOrdersView: React.FC<{
             <div style={{ display: 'flex', gap: 22 }}>
               {[
                 { key: 'all', label: isEnglish ? 'All Orders' : 'அனைத்து ஆர்டர்கள்' },
+                {
+                  key: 'edited',
+                  label: isEnglish
+                    ? `Edited (${store.bills.filter(b => b.isEdited).length})`
+                    : `திருத்தப்பட்டவை (${store.bills.filter(b => b.isEdited).length})`
+                },
                 { key: 'summary', label: isEnglish ? 'Summary' : 'சுருக்கம்' },
                 { key: 'completed', label: isEnglish ? 'Completed' : 'முடிந்தது' },
                 { key: 'credit', label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)' },
@@ -1462,15 +1503,45 @@ export const AdminOrdersView: React.FC<{
               {pagedBills.map((b, idx) => (
                 <tr
                   key={b.id}
-                  style={{ cursor: 'pointer' }}
+                  style={{
+                    cursor: 'pointer',
+                    background: b.isEdited ? '#FFFBEB' : undefined
+                  }}
                   onClick={() => setBillLookupInput(b.billNo)}
-                  title={isEnglish ? 'Click to inspect / settle bill' : 'பில் விவரம் பார்க்க / செலுத்த கிளிக் செய்யவும்'}
+                  title={isEnglish ? 'Click to inspect items, edit log / settle bill' : 'பில் விவரம் பார்க்க / செலுத்த கிளிக் செய்யவும்'}
                 >
                   <td>{(page - 1) * pageSize + idx + 1}</td>
-                  <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{b.billNo}</td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span>{b.billNo}</span>
+                      {b.isEdited && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 6px',
+                            borderRadius: 99,
+                            background: '#FEF3C7',
+                            color: '#92400E',
+                            border: '1px solid #F59E0B',
+                            fontWeight: 800
+                          }}
+                        >
+                          EDITED{b.editCount && b.editCount > 1 ? ` ×${b.editCount}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    {b.isEdited && b.editHistory?.[0] && (
+                      <div style={{ fontSize: 10.5, color: '#B45309', fontWeight: 600, marginTop: 2 }}>
+                        {b.editHistory[0].summary}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     <div>{b.customerName}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>{b.date} · {b.paymentMode} ({b.saleType})</div>
+                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                      {b.date} · {b.paymentMode}
+                      {b.upiLabel ? ` (${b.upiLabel})` : ''} ({b.saleType})
+                    </div>
                   </td>
                   <td style={{ fontWeight: 600 }}>{formatINR(b.netAmount)}</td>
                   <td style={{ fontWeight: 700, color: b.pendingAmount > 0 ? '#B45309' : '#64748B' }}>
@@ -3159,6 +3230,7 @@ export const AdminSettingsView: React.FC<{
   const [companyAddr, setCompanyAddr] = useState(store.company?.address || '');
   const [companyGstin, setCompanyGstin] = useState(store.company?.gstin || '');
   const [companyPhone, setCompanyPhone] = useState(store.company?.phone || '');
+  const [upiAccounts, setUpiAccounts] = useState<UpiAccountConfig[]>(() => getConfiguredUpiAccounts(store));
   const [rbacUser, setRbacUser] = useState<UserAccount | null>(null);
   const [rbacPerms, setRbacPerms] = useState<UserPermissions | null>(null);
   const [editingPassUser, setEditingPassUser] = useState<string | null>(null);
@@ -3346,6 +3418,38 @@ export const AdminSettingsView: React.FC<{
             <input value={companyPhone} onChange={e => setCompanyPhone(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
           </div>
         </div>
+        <div style={{ padding: 10, borderRadius: 10, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)' }}>
+          <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>
+            {isEnglish ? 'POS Payment UPI Accounts (UPI 1 / 2 / 3 stands)' : 'POS UPI கணக்குகள் (UPI 1 / 2 / 3)'}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {upiAccounts.map((acc, idx) => (
+              <div key={acc.id} style={{ display: 'grid', gridTemplateColumns: '64px 1fr 1fr', gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#0369A1' }}>{acc.id.replace('_', ' ')}</span>
+                <input
+                  value={acc.label}
+                  onChange={e => {
+                    const next = [...upiAccounts];
+                    next[idx] = { ...acc, label: e.target.value };
+                    setUpiAccounts(next);
+                  }}
+                  placeholder={`Label (e.g. UPI ${idx + 1} GPay)`}
+                  style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                />
+                <input
+                  value={acc.upiId || ''}
+                  onChange={e => {
+                    const next = [...upiAccounts];
+                    next[idx] = { ...acc, upiId: e.target.value };
+                    setUpiAccounts(next);
+                  }}
+                  placeholder="UPI ID (optional)"
+                  style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
         <button
           className="bb-btn-primary"
           style={{ justifyContent: 'center', marginTop: 4 }}
@@ -3357,13 +3461,14 @@ export const AdminSettingsView: React.FC<{
                 address: companyAddr,
                 gstin: companyGstin,
                 phone: companyPhone,
-                receiptFooter: store.company?.receiptFooter || 'Thank you!'
+                receiptFooter: store.company?.receiptFooter || 'Thank you!',
+                upiAccounts
               }
             });
             onNotify?.({
               type: 'success',
-              title: isEnglish ? 'Company Profile Saved' : 'நிறுவன விவரம் சேமிக்கப்பட்டது',
-              message: isEnglish ? 'Updated A4 Tax Invoice & receipt header details.' : 'A4 வரி ரசீது தலைப்பு விவரங்கள் புதுப்பிக்கப்பட்டன.'
+              title: isEnglish ? 'Company & UPI Settings Saved' : 'நிறுவன & UPI விவரம் சேமிக்கப்பட்டது',
+              message: isEnglish ? 'Updated GST header and POS UPI 1/2/3 payment labels.' : 'A4 ரசீது & POS UPI 1/2/3 கணக்குகள் புதுப்பிக்கப்பட்டன.'
             });
           }}
         >

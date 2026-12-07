@@ -113,7 +113,8 @@ if ($method === 'GET') {
         ];
     }
 
-    $bills = array_map(static function (array $r) use ($itemsByBill): array {
+    $billMetaMap = load_all_bill_metadata($pdo);
+    $bills = array_map(static function (array $r) use ($itemsByBill, $billMetaMap): array {
         $b = [
             'id' => $r['id'],
             'billNo' => $r['bill_no'],
@@ -142,6 +143,9 @@ if ($method === 'GET') {
         }
         if (isset($itemsByBill[$r['id']])) {
             $b['items'] = $itemsByBill[$r['id']];
+        }
+        if (isset($billMetaMap[$r['id']])) {
+            $b = merge_bill_metadata($b, $billMetaMap[$r['id']]);
         }
         return $b;
     }, $pdo->query('SELECT * FROM bills ORDER BY sort_order ASC, date DESC')->fetchAll());
@@ -412,10 +416,11 @@ if ($method === 'POST') {
         json_error('Only Administrator can perform full store sync.', 403);
     }
 
+    ensure_bill_metadata_table($pdo);
     $pdo->beginTransaction();
     try {
         $tablesToReset = [
-            'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
+            'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
             'sales_returns', 'customer_payments', 'expenses', 'stock_allocations',
             'shop_transfers', 'denomination_logs', 'attendance_logs', 'staff_advances',
             'staff', 'shifts', 'products', 'customers', 'vendors', 'categories', 'tax_slabs', 'shops',
@@ -524,6 +529,7 @@ if ($method === 'POST') {
                     $it['qty'] ?? 0, $it['rate'] ?? 0, $it['cost'] ?? 0, $it['total'] ?? 0,
                 ]);
             }
+            save_bill_metadata($pdo, $b);
         }
 
         // Purchases

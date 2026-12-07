@@ -205,7 +205,8 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             categories: catRes.catalog.categories,
             taxSlabs: catRes.catalog.taxSlabs,
             products: catRes.catalog.products,
-            customers: catRes.catalog.customers
+            customers: catRes.catalog.customers,
+            ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
           };
           saveAdminStore(merged);
           window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: merged }));

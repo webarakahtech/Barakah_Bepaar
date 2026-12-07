@@ -29,7 +29,8 @@ if ($method === 'GET' && $action === 'poll_live') {
         ];
     }
 
-    $bills = array_map(static function (array $r) use ($itemsByBill): array {
+    $billMetaMap = load_all_bill_metadata($pdo);
+    $bills = array_map(static function (array $r) use ($itemsByBill, $billMetaMap): array {
         $b = [
             'id' => $r['id'],
             'billNo' => $r['bill_no'],
@@ -58,6 +59,9 @@ if ($method === 'GET' && $action === 'poll_live') {
         }
         if (isset($itemsByBill[$r['id']])) {
             $b['items'] = $itemsByBill[$r['id']];
+        }
+        if (isset($billMetaMap[$r['id']])) {
+            $b = merge_bill_metadata($b, $billMetaMap[$r['id']]);
         }
         return $b;
     }, $pdo->query('SELECT * FROM bills ORDER BY sort_order ASC, date DESC')->fetchAll());

@@ -16,7 +16,8 @@ import {
   AdminStoreData,
   MAX_STANDARD_SHOPS,
   formatINR,
-  buildDailyClosingWhatsAppMessage
+  buildDailyClosingWhatsAppMessage,
+  getBillPaymentTotals
 } from '../../lib/shopStore';
 import { DonutChart, ExpenseProfitAreaChart } from './AdminCharts';
 import { InsightsChart } from './InsightsChart';
@@ -57,12 +58,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const totalPendingUdhaar = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
   const vendorDuesTotal = store.vendors.reduce((s, v) => s + v.balanceDue, 0);
 
-  // Payment breakdown across recent bills
-  const cashTotal = activeBills.filter(b => b.paymentMode === 'CASH').reduce((s, b) => s + b.paidAmount, 0);
-  const upiTotal = activeBills.filter(b => b.paymentMode === 'UPI').reduce((s, b) => s + b.paidAmount, 0);
-  const cardCreditTotal = activeBills
-    .filter(b => b.paymentMode === 'CARD' || b.paymentMode === 'CREDIT')
-    .reduce((s, b) => s + b.paidAmount, 0);
+  // Payment breakdown across recent bills (including Split Cash + UPI + Card)
+  const cashTotal = activeBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+  const upiTotal = activeBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+  const cardCreditTotal = activeBills.reduce(
+    (s, b) => s + getBillPaymentTotals(b).card + (b.paymentMode === 'CREDIT' ? b.paidAmount : 0),
+    0
+  );
 
   // Top Selling Products (computed from products + demo volume)
   const topProducts = [...store.products]

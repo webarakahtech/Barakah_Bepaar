@@ -140,6 +140,14 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <span>Paid Amt: {invoice.payment.paidAmount.toFixed(2)}</span>
             <span>Returned Amt: {invoice.payment.changeAmount.toFixed(2)}</span>
           </div>
+          <div style={{ fontSize: 11, fontWeight: 'bold', marginTop: 2 }}>
+            Mode: {invoice.payment.mode}
+            {invoice.payment.upiLabel ? ` (${invoice.payment.upiLabel})` : ''}
+            {invoice.payment.split
+              ? ` [Cash ₹${invoice.payment.split.cashAmount.toFixed(0)} + UPI ₹${invoice.payment.split.upiAmount.toFixed(0)}${invoice.payment.split.cardAmount > 0 ? ` + Card ₹${invoice.payment.split.cardAmount.toFixed(0)}` : ''}]`
+              : ''}
+            {invoice.isEdited ? ' · [REVISED BILL]' : ''}
+          </div>
 
           <div style={{ marginTop: 18, fontSize: 12, fontWeight: 'bold', textAlign: 'center' }}>
             {company?.receiptFooter || 'THANK YOU. VISIT AGAIN.'}

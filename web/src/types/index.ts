@@ -66,11 +66,36 @@ export interface Customer {
   points: number;
 }
 
+export type PosPaymentMode = 'CASH' | 'UPI' | 'CARD' | 'SPLIT' | 'SODEXHO' | 'CHQ/DD' | 'CREDIT';
+export type UpiSlotId = 'UPI_1' | 'UPI_2' | 'UPI_3';
+
+export interface PaymentSplitBreakdown {
+  cashAmount: number;
+  upiAmount: number;
+  upiSlot?: UpiSlotId;
+  upiLabel?: string;
+  cardAmount: number;
+  creditAmount: number;
+}
+
+export interface BillEditEntry {
+  editedAt: string;
+  editedBy: string;
+  previousNet: number;
+  newNet: number;
+  previousPayment: string;
+  newPayment: string;
+  summary: string;
+}
+
 export interface PaymentDetails {
-  mode: 'CASH' | 'CARD' | 'SODEXHO' | 'CHQ/DD' | 'CREDIT';
+  mode: PosPaymentMode;
   amount: number;
   paidAmount: number;
   changeAmount: number;
+  upiSlot?: UpiSlotId;
+  upiLabel?: string;
+  split?: PaymentSplitBreakdown;
   cardNumber?: string;
   bankName?: string;
   cardSurchargePercent?: number;
@@ -99,6 +124,11 @@ export interface Invoice {
   isEstimate: boolean;
   estimateCode?: string;
   createdAt: string;
+  isEdited?: boolean;
+  editCount?: number;
+  lastEditedAt?: string;
+  lastEditedBy?: string;
+  editHistory?: BillEditEntry[];
 }
 
 export interface Estimation {
