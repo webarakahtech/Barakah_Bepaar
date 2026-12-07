@@ -64,24 +64,24 @@ export const App: React.FC = () => {
     } catch {}
     return DEFAULT_SETTINGS;
   });
-  const [childMinimized, setChildMinimized] = useState<boolean>(false);
-  const [childMaximized, setChildMaximized] = useState<boolean>(true);
   const [adminPreviewClassicPos, setAdminPreviewClassicPos] = useState<boolean>(false);
 
   const isEnglish = appSettings.language === 'english';
 
-  // Global Ctrl+I shortcut to open Sales Information (as shown in Transactions menu)
+  // Global Ctrl+I returns to Sales Terminal (closes any overlay), Esc closes active overlay back to Sales Terminal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === 'i') {
         e.preventDefault();
         setActiveModule('sales_billing');
-        setChildMinimized(false);
+      } else if (e.key === 'Escape' && activeModule !== 'sales_billing' && activeModule !== 'none' && !isSettingsOpen) {
+        e.preventDefault();
+        setActiveModule(activeModule === 'paid_in_out' ? 'denomination' : 'sales_billing');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [activeModule, isSettingsOpen]);
 
   const handleSaveSettings = (newSettings: AppSettings) => {
     setAppSettings(newSettings);
@@ -100,28 +100,13 @@ export const App: React.FC = () => {
 
   const handleSelectModule = (moduleName: string) => {
     setActiveModule(moduleName);
-    setChildMinimized(false);
   };
 
-  const renderModuleContent = () => {
+  const renderOverlayModule = () => {
     switch (activeModule) {
       case 'none':
-        return null;
-
       case 'sales_billing':
-        return (
-          <PosBillingScreen
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            isEnglishMode={isEnglish}
-            onToggleLanguage={handleToggleLanguage}
-            onMinimize={() => setChildMinimized(true)}
-            isMaximized={childMaximized}
-            onToggleMaximize={() => setChildMaximized(prev => !prev)}
-            onCloseWindow={() => setActiveModule('none')}
-            cashierUsername={currentUser?.username}
-            shopId={currentUser?.shopId}
-          />
-        );
+        return null;
 
       case 'category_master':
         return <CategoryMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
@@ -201,19 +186,7 @@ export const App: React.FC = () => {
         return <GenericMasterUtilityScreen key={activeModule} onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} moduleId={activeModule} />;
 
       default:
-        return (
-          <PosBillingScreen
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            isEnglishMode={isEnglish}
-            onToggleLanguage={handleToggleLanguage}
-            onMinimize={() => setChildMinimized(true)}
-            isMaximized={childMaximized}
-            onToggleMaximize={() => setChildMaximized(prev => !prev)}
-            onCloseWindow={() => setActiveModule('none')}
-            cashierUsername={currentUser?.username}
-            shopId={currentUser?.shopId}
-          />
-        );
+        return null;
     }
   };
 
@@ -276,7 +249,6 @@ export const App: React.FC = () => {
             getStorage().setItem('barakah_user', JSON.stringify(user));
           } catch {}
           setActiveModule('sales_billing');
-          setChildMinimized(false);
         }}
         isEnglish={isEnglish}
         onToggleLanguage={handleToggleLanguage}
@@ -327,16 +299,35 @@ export const App: React.FC = () => {
         activeModule={activeModule}
         onSelectModule={handleSelectModule}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        isChildMinimized={childMinimized}
-        onRestoreChild={() => setChildMinimized(false)}
-        onCloseChild={() => { setChildMinimized(false); setActiveModule('none'); }}
         isEnglish={isEnglish}
         currentUser={currentUser}
         onLogOff={handleLogOff}
       >
-        <Suspense fallback={<div style={{ padding: 20, fontFamily: 'Tahoma, sans-serif', fontSize: 12 }}>Loading module...</div>}>
-          {renderModuleContent()}
+        <Suspense fallback={<div style={{ padding: 20, fontFamily: 'Tahoma, sans-serif', fontSize: 12 }}>Loading Sales Terminal...</div>}>
+          <PosBillingScreen
+            onOpenSettings={() => setIsSettingsOpen(true)}
+            isEnglishMode={isEnglish}
+            onToggleLanguage={handleToggleLanguage}
+            isOverlayOpen={activeModule !== 'sales_billing' && activeModule !== 'none'}
+            cashierUsername={currentUser?.username}
+            shopId={currentUser?.shopId}
+          />
         </Suspense>
+
+        {activeModule !== 'sales_billing' && activeModule !== 'none' && (
+          <div
+            className="win-overlay-backdrop"
+            onClick={e => {
+              if (e.target === e.currentTarget) {
+                setActiveModule(activeModule === 'paid_in_out' ? 'denomination' : 'sales_billing');
+              }
+            }}
+          >
+            <Suspense fallback={<div style={{ padding: 20, background: '#ECE9D8', border: '2px solid #000080', fontFamily: 'Tahoma, sans-serif', fontSize: 12 }}>Loading dialog...</div>}>
+              {renderOverlayModule()}
+            </Suspense>
+          </div>
+        )}
 
         <SettingsModal
           isOpen={isSettingsOpen}

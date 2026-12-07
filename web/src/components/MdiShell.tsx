@@ -3,7 +3,6 @@ import { APP_VERSION_TAG } from '../lib/version';
 import { handleGlobalSpatialKeyboardNav } from '../lib/keyboardNav';
 import { useNetworkStatus } from '../lib/offlineSync';
 import { getPermissionsForUser, UserLevel } from '../lib/userStore';
-import barakahLogo from '../assets/barakah-logo.jpg';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
 
@@ -12,22 +11,47 @@ interface MdiShellProps {
   activeModule: string;
   onSelectModule: (module: string) => void;
   onOpenSettings: () => void;
-  isChildMinimized?: boolean;
-  onRestoreChild?: () => void;
-  onCloseChild?: () => void;
   isEnglish?: boolean;
   currentUser?: { username: string; role: string } | null;
   onLogOff?: () => void;
 }
+
+const MODULE_LABELS: Record<string, string> = {
+  sales_billing: 'Sales Terminal',
+  category_master: 'Product Category',
+  product_master: 'Product Details',
+  customer_master: 'Customer Information',
+  supplier_master: 'Supplier Information',
+  group_master: 'Group Information',
+  ledger_master: 'Ledger Information',
+  tax_master: 'Tax Information',
+  barcode_gen: 'BarCode Generator',
+  purchase_invoice: 'Purchase Invoice',
+  purchase_return: 'Purchase Return',
+  sales_return: 'Sales Return',
+  voucher_entry: 'Voucher Entry',
+  receipt_entry: 'Receipt Details',
+  payment_entry: 'Payment Details',
+  redeem_points: 'Redeem Points',
+  stock_conversion: 'Stock Conversion',
+  stock_update: 'Stock Update',
+  denomination: 'Denomination',
+  paid_in_out: 'Paid In / Out',
+  day_end_report: 'Day End Report',
+  sales_reports: 'Sales Reports',
+  stock_reports: 'Stock Reports',
+  customer_reports: 'Customer Reports',
+  supplier_reports: 'Supplier Reports',
+  profit_reports: 'Profit Reports',
+  user_master: 'User Information',
+  config: 'Configuration'
+};
 
 export const MdiShell: React.FC<MdiShellProps> = ({
   children,
   activeModule,
   onSelectModule,
   onOpenSettings,
-  isChildMinimized,
-  onRestoreChild,
-  onCloseChild,
   isEnglish = true,
   currentUser,
   onLogOff
@@ -128,7 +152,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <img src={barakahIcon} alt="Barakah Bepaar" style={{ width: 14, height: 14, objectFit: 'contain', background: '#FFF', borderRadius: 2 }} />
           <span style={{ fontSize: 11 }}>
-            Barakah Bepaar - Retail Management Software [GST Version] {APP_VERSION_TAG}
+            Barakah Bepaar - Sales Terminal [GST Version] {APP_VERSION_TAG}
+            {activeModule !== 'sales_billing' && MODULE_LABELS[activeModule] && (
+              <span style={{ marginLeft: 8, padding: '1px 6px', background: '#FEF3C7', color: '#92400E', borderRadius: 2, fontSize: 10 }}>
+                {MODULE_LABELS[activeModule]} (Overlay Open · Esc to return)
+              </span>
+            )}
             {currentUser && (
               <span style={{ marginLeft: 8, padding: '1px 6px', background: 'rgba(255,255,255,0.2)', borderRadius: 2, fontSize: 10 }}>
                 {isEnglish ? `User: ${currentUser.username} (${currentUser.role})` : `பயனர்: ${currentUser.username}`}
@@ -273,109 +302,16 @@ export const MdiShell: React.FC<MdiShellProps> = ({
         </div>
       </div>
 
-      {/* MDI Client Workspace Area */}
+      {/* Unified Single-Frame POS Workspace Area (Sales Terminal always mounted + Overlay Dialogs on top) */}
       <div style={{
         flex: 1,
         position: 'relative',
-        background: '#FFFFFF',
+        background: 'var(--win-bg)',
         display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
+        flexDirection: 'column',
         overflow: 'hidden'
       }}>
-        {/* Barakah Bepaar Official Branded MDI Home Screen (Visible when child window is closed or minimized) */}
-        <div style={{
-          position: 'absolute',
-          inset: 0,
-          background: 'radial-gradient(circle at center, #FFFFFF 0%, #F4F6F6 65%, #E6ECEE 100%)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          userSelect: 'none',
-          padding: 20
-        }}>
-          <div style={{ textAlign: 'center', marginBottom: 16, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <img
-              src={barakahLogo}
-              alt="Barakah Bepaar - Retail Management Software"
-              style={{
-                width: 'min(480px, 78vw)',
-                height: 'auto',
-                objectFit: 'contain',
-                mixBlendMode: 'multiply',
-                marginBottom: 4
-              }}
-            />
-            <div style={{
-              fontSize: 13,
-              fontWeight: 'bold',
-              color: '#374151',
-              letterSpacing: 0.6,
-              marginTop: -12
-            }}>
-              Barakah Bepaar — GST Billing &amp; Inventory Suite <span style={{ color: '#00A884' }}>{APP_VERSION_TAG}</span>
-            </div>
-          </div>
-
-          {activeModule === 'none' && (
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button
-                className="win-btn-classic"
-                style={{ height: 32, padding: '0 16px', fontWeight: 'bold', fontSize: 12 }}
-                onClick={() => onSelectModule('sales_billing')}
-              >
-                {isEnglish ? 'Open Sales Info (Ctrl+I)' : 'விற்பனை திரையைத் திற (Ctrl+I)'}
-              </button>
-              <button
-                className="win-btn-classic"
-                style={{ height: 32, padding: '0 14px', fontSize: 12 }}
-                onClick={() => onSelectModule('product_master')}
-              >
-                {isEnglish ? 'Product Master' : 'பொருள் விவரம்'}
-              </button>
-              <button
-                className="win-btn-classic"
-                style={{ height: 32, padding: '0 14px', fontSize: 12 }}
-                onClick={onOpenSettings}
-              >
-                {isEnglish ? 'Settings' : 'அமைப்புகள்'}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Active Child Window Container */}
-        {!isChildMinimized && children}
-
-        {/* Minimized MDI Child Window Taskbar Tile (Bottom-left like Windows MDI) */}
-        {isChildMinimized && activeModule !== 'none' && (
-          <div style={{
-            position: 'absolute',
-            bottom: 4,
-            left: 4,
-            width: 190,
-            height: 24,
-            background: 'linear-gradient(90deg, #1084D0 0%, #B5D2EE 100%)',
-            border: '2px outset #FFF',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 4px',
-            color: '#FFF',
-            fontWeight: 'bold',
-            fontSize: 11,
-            zIndex: 500
-          }}>
-            <span style={{ cursor: 'pointer', flex: 1 }} onClick={onRestoreChild}>
-              {activeModule === 'sales_billing' ? (isEnglish ? 'Sales Info' : 'விற்பனை விபரம்') : activeModule}
-            </span>
-            <div style={{ display: 'flex', gap: 2 }}>
-              <button className="win-control-btn" title="Restore" onClick={onRestoreChild}>□</button>
-              <button className="win-control-btn" style={{ color: '#B91C1C' }} title="Close" onClick={onCloseChild}>✕</button>
-            </div>
-          </div>
-        )}
+        {children}
       </div>
     </div>
   );

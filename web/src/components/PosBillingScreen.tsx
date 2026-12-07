@@ -29,10 +29,7 @@ interface PosBillingScreenProps {
   onOpenSettings: () => void;
   isEnglishMode: boolean;
   onToggleLanguage?: (isEnglish: boolean) => void;
-  onMinimize?: () => void;
-  isMaximized?: boolean;
-  onToggleMaximize?: () => void;
-  onCloseWindow?: () => void;
+  isOverlayOpen?: boolean;
   cashierUsername?: string;
   shopId?: string;
 }
@@ -41,10 +38,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   onOpenSettings,
   isEnglishMode,
   onToggleLanguage,
-  onMinimize,
-  isMaximized = true,
-  onToggleMaximize,
-  onCloseWindow,
+  isOverlayOpen = false,
   cashierUsername = 'SHOP1',
   shopId
 }) => {
@@ -64,6 +58,19 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     window.addEventListener(STORE_SYNCED_EVENT, refreshCatalog);
     return () => window.removeEventListener(STORE_SYNCED_EVENT, refreshCatalog);
   }, [shopId]);
+
+  // Reload catalog whenever a Masters / Transactions overlay closes back to the Sales Terminal
+  const prevOverlayOpen = useRef(isOverlayOpen);
+  useEffect(() => {
+    if (prevOverlayOpen.current && !isOverlayOpen) {
+      setProducts(getSharedProductsForPos(shopId));
+      setCustomers(getSharedCustomersForPos());
+      setInvoicesHistory(getSharedInvoicesForPos(shopId));
+      setUpiAccounts(getConfiguredUpiAccounts());
+      barcodeRef.current?.focus();
+    }
+    prevOverlayOpen.current = isOverlayOpen;
+  }, [isOverlayOpen, shopId]);
 
   // Checkboxes matching reference (Slide 30 / 1000x1000.webp)
   const [isGstEnabled, setIsGstEnabled] = useState(true);
@@ -478,17 +485,25 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     );
   };
 
-  // Close POS child window cleanly
+  // Clear / Reset active bill cleanly when Close icon is clicked inside unified single window
   const handleClosePos = () => {
+    if (editingBillId) {
+      if (window.confirm(isEnglishOnly ? 'Cancel editing this saved bill and start a fresh bill?' : 'பில் திருத்தத்தை ரத்து செய்யவா?')) {
+        cancelEditInvoice();
+      }
+      return;
+    }
     if (cartItems.length > 0 && historyIdx === null) {
       const ok = window.confirm(
         isEnglishOnly
-          ? 'Current bill has unsaved items. Close Sales Info window?'
-          : 'பில் சேமிக்கப்படவில்லை. விற்பனைத் திரையை மூட வேண்டுமா?'
+          ? 'Current bill has unsaved items. Clear and start a new bill?'
+          : 'பில் சேமிக்கப்படவில்லை. புதிய பில் தொடங்கவா?'
       );
       if (!ok) return;
+      handleNewRecord();
+      return;
     }
-    onCloseWindow?.();
+    handleNewRecord();
   };
 
   // Unified customer selection syncing all customer-dependent fields consistently
@@ -918,6 +933,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Keyboard Shortcuts & Row/Column Cell Navigation Hook
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isOverlayOpen) return;
       const targetTag = (e.target as HTMLElement)?.tagName;
       const inInput = targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
 
@@ -1076,19 +1092,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
+  }, [isOverlayOpen, cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
 
   return (
-    <div className={`win-child-window ${isMaximized ? 'maximized' : 'restored'}`}>
-      {/* Child Window Title Bar */}
-      <div className="win-child-titlebar">
-        <span>{isEnglishOnly ? 'Sales Info' : 'விற்பனை விபரம்'}{historyIdx !== null ? ` [${invoiceNo}]` : ''}</span>
-        <div style={{ display: 'flex', alignItems: 'center' }}>
-          <button className="win-control-btn" title="Minimize Sales Info" onClick={onMinimize}>_</button>
-          <button className="win-control-btn" title={isMaximized ? 'Restore Down' : 'Maximize'} onClick={onToggleMaximize}>□</button>
-          <button className="win-control-btn" style={{ color: '#B91C1C' }} title="Close Sales Info (ESC)" onClick={handleClosePos}>✕</button>
-        </div>
-      </div>
+    <div className="win-pos-docked">
 
       {/* Editing Saved Bill Warning Banner */}
       {editingBillId && editingOriginalInv && (
@@ -2862,10 +2869,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             <div
               className="win-modal-window"
               style={{
-                width: 490,
+                width: 'min(560px, 95vw)',
                 background: '#FFFFFF',
                 border: '2px solid #000080',
-                padding: '12px 16px 14px 16px',
+                padding: '14px 18px 16px 18px',
                 boxShadow: '3px 4px 12px rgba(0,0,0,0.4)'
               }}
             >
@@ -2899,8 +2906,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       className="win-btn-classic"
                       onClick={() => setSavePayMode(pm.id)}
                       style={{
-                        flex: 1,
-                        padding: '4px 6px',
+                        flex: '1 1 auto',
+                        height: 'auto',
+                        minHeight: 28,
+                        padding: '5px 10px',
+                        whiteSpace: 'nowrap',
                         fontWeight: 'bold',
                         fontSize: 11,
                         background: savePayMode === pm.id ? '#000080' : '#ECE9D8',
@@ -2926,8 +2936,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                         type="button"
                         onClick={() => setSaveUpiSlot(acc.id)}
                         style={{
-                          flex: 1,
-                          padding: '4px 6px',
+                          flex: '1 1 auto',
+                          minHeight: 26,
+                          padding: '4px 8px',
+                          whiteSpace: 'nowrap',
                           fontSize: 11,
                           fontWeight: 'bold',
                           cursor: 'pointer',
@@ -3051,18 +3063,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 'bold', cursor: 'pointer' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginTop: 8 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                   <input type="checkbox" checked={savePrintReceipt} onChange={e => setSavePrintReceipt(e.target.checked)} />
                   {isEnglishOnly ? 'Print Receipt after saving' : 'சேமித்த பின் ரசீது அச்சிடு'}
                 </label>
 
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
                   <button
                     className="win-btn-classic"
                     style={{
-                      padding: '4px 12px',
-                      height: 26,
+                      padding: '5px 12px',
+                      height: 'auto',
+                      minHeight: 28,
+                      whiteSpace: 'nowrap',
                       fontWeight: 'bold',
                       background: '#DCFCE7',
                       color: '#14532D',
@@ -3076,7 +3090,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                   </button>
                   <button
                     className="win-btn-classic"
-                    style={{ padding: '4px 10px', height: 26, fontWeight: 'bold' }}
+                    style={{
+                      padding: '5px 12px',
+                      height: 'auto',
+                      minHeight: 28,
+                      whiteSpace: 'nowrap',
+                      fontWeight: 'bold'
+                    }}
                     onClick={() => {
                       setIsSaveConfirmOpen(false);
                       barcodeRef.current?.focus();
