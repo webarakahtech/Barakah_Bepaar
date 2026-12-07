@@ -40,7 +40,7 @@ if ($method === 'GET' && $action === 'catalog') {
     ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
 
     $products = array_map(static function (array $r): array {
-        $extra = json_decode((string) ($r['extra_rates_json'] ?? '[]'), true);
+        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
         $shopStocks = json_decode((string) ($r['shop_stocks_json'] ?? '{}'), true);
         $p = [
             'id' => $r['id'],
@@ -55,7 +55,8 @@ if ($method === 'GET' && $action === 'catalog') {
             'rate' => (float) $r['rate'],
             'wholesaleRate' => (float) $r['wholesale_rate'],
             'branchRate' => (float) $r['branch_rate'],
-            'extraRates' => is_array($extra) ? $extra : [],
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
@@ -135,8 +136,6 @@ if ($method === 'POST') {
             'INSERT INTO bill_items (bill_id, product_id, code, name, qty, rate, cost, total)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         );
-        $selProd = $pdo->prepare('SELECT current_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
-        $updProd = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ?, last_sold_days_ago = 0 WHERE id = ?');
         $updCust = $pdo->prepare(
             'UPDATE customers
              SET balance = balance + ?, total_orders = total_orders + 1, total_spent = total_spent + ?, previous_purchase = ?
@@ -201,21 +200,9 @@ if ($method === 'POST') {
                     (float) ($it['total'] ?? 0),
                 ]);
 
-                // Deduct stock ONLY on first arrival of this bill ID
-                $soldQty = (float) ($it['qty'] ?? 0);
-                if ($isNewBill && $soldQty > 0 && !empty($it['productId'])) {
-                    $selProd->execute([(string) $it['productId']]);
-                    $prodRow = $selProd->fetch();
-                    if ($prodRow) {
-                        $newStock = max(0.0, round((float) $prodRow['current_stock'] - $soldQty, 3));
-                        $shopStocks = json_decode((string) $prodRow['shop_stocks_json'], true);
-                        if (!is_array($shopStocks)) {
-                            $shopStocks = [];
-                        }
-                        $prevShop = isset($shopStocks[$shopId]) ? (float) $shopStocks[$shopId] : (float) $prodRow['current_stock'];
-                        $shopStocks[$shopId] = max(0.0, round($prevShop - $soldQty, 3));
-                        $updProd->execute([$newStock, json_encode($shopStocks), (string) $it['productId']]);
-                    }
+                // Deduct stock ONLY on first arrival of this bill ID (supports both master pool & independent variants)
+                if ($isNewBill) {
+                    apply_bill_item_stock_deduction($pdo, $it, $shopId);
                 }
             }
 

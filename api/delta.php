@@ -63,7 +63,7 @@ if ($method === 'GET' && $action === 'poll_live') {
     }, $pdo->query('SELECT * FROM bills ORDER BY sort_order ASC, date DESC')->fetchAll());
 
     $products = array_map(static function (array $r): array {
-        $extra = json_decode((string) ($r['extra_rates_json'] ?? '[]'), true);
+        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
         $shopStocks = json_decode((string) ($r['shop_stocks_json'] ?? '{}'), true);
         $p = [
             'id' => $r['id'],
@@ -78,7 +78,8 @@ if ($method === 'GET' && $action === 'poll_live') {
             'rate' => (float) $r['rate'],
             'wholesaleRate' => (float) $r['wholesale_rate'],
             'branchRate' => (float) $r['branch_rate'],
-            'extraRates' => is_array($extra) ? $extra : [],
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
@@ -284,8 +285,8 @@ if ($method === 'POST' && $action === 'allocate_stock') {
     }
     $body = read_json_body();
     $productId = (string) ($body['productId'] ?? '');
-    $alloc = $body['allocation'] ?? null;
-    if ($productId === '' || !is_array($alloc)) {
+    $allocList = $body['allocations'] ?? (isset($body['allocation']) && is_array($body['allocation']) ? [$body['allocation']] : []);
+    if ($productId === '' || !is_array($allocList) || empty($allocList)) {
         json_error('Invalid allocation payload.', 400);
     }
 
@@ -304,18 +305,21 @@ if ($method === 'POST' && $action === 'allocate_stock') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE qty = VALUES(qty), note = VALUES(note)'
         );
-        $ins->execute([
-            (string) ($alloc['id'] ?? ('alloc-' . time())),
-            (string) ($alloc['date'] ?? date('Y-m-d')),
-            (string) ($alloc['fromLocation'] ?? 'Central Warehouse'),
-            (string) ($alloc['toShopId'] ?? 'shop-1'),
-            (string) ($alloc['toShopName'] ?? ''),
-            $productId,
-            (string) ($alloc['productName'] ?? ''),
-            (float) ($alloc['qty'] ?? 0),
-            (string) ($alloc['unitLabel'] ?? ''),
-            (string) ($alloc['note'] ?? ''),
-        ]);
+        foreach ($allocList as $alloc) {
+            if (!is_array($alloc)) continue;
+            $ins->execute([
+                (string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999))),
+                (string) ($alloc['date'] ?? date('Y-m-d')),
+                (string) ($alloc['fromLocation'] ?? 'Central Warehouse'),
+                (string) ($alloc['toShopId'] ?? 'shop-1'),
+                (string) ($alloc['toShopName'] ?? ''),
+                $productId,
+                (string) ($alloc['productName'] ?? ''),
+                (float) ($alloc['qty'] ?? 0),
+                (string) ($alloc['unitLabel'] ?? ''),
+                (string) ($alloc['note'] ?? ''),
+            ]);
+        }
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
@@ -352,7 +356,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
         (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
         (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
         (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
-        json_encode($p['extraRates'] ?? [], JSON_UNESCAPED_UNICODE),
+        encode_product_meta($p),
         (float) ($p['currentStock'] ?? 0), (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
         json_encode($p['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
         (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),

@@ -81,8 +81,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
           {/* Table Header */}
           <div style={{ display: 'flex', fontWeight: 'bold', fontSize: 11.5 }}>
-            <span style={{ width: '44%' }}>Product</span>
-            <span style={{ width: '12%', textAlign: 'right' }}>Qty</span>
+            <span style={{ width: '40%' }}>Product</span>
+            <span style={{ width: '16%', textAlign: 'right' }}>Qty</span>
             <span style={{ width: '15%', textAlign: 'right' }}>MRP</span>
             <span style={{ width: '14%', textAlign: 'right' }}>Rate</span>
             <span style={{ width: '15%', textAlign: 'right' }}>Amount</span>
@@ -94,11 +94,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           {invoice.items.map((item, idx) => (
             <div key={idx} style={{ marginBottom: 2 }}>
               <div style={{ display: 'flex', fontSize: 11.5 }}>
-                <span style={{ width: '44%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <span style={{ width: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {item.product.name}
                 </span>
-                <span style={{ width: '12%', textAlign: 'right' }}>
-                  {item.quantity % 1 === 0 ? item.quantity : item.quantity.toFixed(2)}
+                <span style={{ width: '16%', textAlign: 'right' }}>
+                  {item.quantity % 1 === 0 ? item.quantity : item.quantity.toFixed(2)}{item.unit ? ` ${item.unit}` : ''}
                 </span>
                 <span style={{ width: '15%', textAlign: 'right' }}>{item.product.mrp.toFixed(2)}</span>
                 <span style={{ width: '14%', textAlign: 'right' }}>{item.rate.toFixed(2)}</span>

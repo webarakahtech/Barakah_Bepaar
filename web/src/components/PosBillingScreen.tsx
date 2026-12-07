@@ -11,6 +11,7 @@ import {
   getSharedInvoicesForPos
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
 import '../styles/classicTheme.css';
 
 const parseDMY = (dmy: string): number | null => {
@@ -102,6 +103,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [entryRate, setEntryRate] = useState('0.00');
   const [entryPRate, setEntryPRate] = useState('');
   const [entryQty, setEntryQty] = useState('1');
+  const [entryUnit, setEntryUnit] = useState('');
   const [entryValue, setEntryValue] = useState('0.00');
   const [entryGst, setEntryGst] = useState('0');
   const [entryCess, setEntryCess] = useState('0');
@@ -228,6 +230,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     qtyRef.current?.focus();
   };
 
+  const getTaxPercentFromSlab = (taxSlabId?: string): number => {
+    switch ((taxSlabId || '').toUpperCase()) {
+      case 'T4':
+      case 'TAX-18':
+        return 18;
+      case 'T2':
+      case 'TAX-12':
+        return 12;
+      case 'T1':
+      case 'TAX-5':
+        return 5;
+      case 'TAX-28':
+        return 28;
+      default:
+        return 0;
+    }
+  };
+
   // Select a product from autocomplete
   const handleSelectProduct = (prod: Product) => {
     setSelectedProduct(prod);
@@ -239,9 +259,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryRate(r.toFixed(2));
     const q = prod.isDecimal ? '1.000' : '1';
     setEntryQty(q);
+    setEntryUnit(prod.variantId ? '__variant__' : prod.unit);
     setEntryValue((parseFloat(q) * r).toFixed(2));
-    const gstPct = prod.taxSlabId === 'T4' ? '18' : prod.taxSlabId === 'T2' ? '12' : prod.taxSlabId === 'T1' ? '5' : '0';
-    setEntryGst(gstPct);
+    setEntryGst(String(getTaxPercentFromSlab(prod.taxSlabId)));
     const slabs = getProductSlabs(prod);
     setEntryPRate(slabs[slabs.length - 1].prate.toFixed(2));
     setIsAutoCompleteOpen(false);
@@ -253,6 +273,64 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     } else {
       qtyRef.current?.focus();
     }
+  };
+
+  // Way B: Change Unit of Measurement on the fly inside POS entry row
+  const handleUnitChange = (newUnit: string) => {
+    setEntryUnit(newUnit);
+    if (!selectedProduct) return;
+
+    const q = parseFloat(entryQty) || 1;
+    if (newUnit === '__variant__' && selectedProduct.variantId) {
+      const r = getProductRate(selectedProduct);
+      setEntryMrp(selectedProduct.mrp.toFixed(2));
+      setEntryRate(r.toFixed(2));
+      setEntryValue((q * r).toFixed(2));
+      setEntryGst(String(getTaxPercentFromSlab(selectedProduct.taxSlabId)));
+      return;
+    }
+
+    const masterProd = selectedProduct.variantId
+      ? products.find(x => x.id === selectedProduct.baseProductId && !x.variantId) || selectedProduct
+      : selectedProduct;
+
+    if (masterProd.id !== selectedProduct.id) {
+      setSelectedProduct(masterProd);
+      setEntryCode(masterProd.code);
+      setEntryBarcode(masterProd.barcode);
+      setEntryName(masterProd.name);
+    }
+
+    const factor = getUnitFactorToBase(newUnit, masterProd.unit, masterProd.boxSize || 1);
+    const matchedVariant = masterProd.variants?.find(
+      v => v.stockMode !== 'independent' && v.unit.toLowerCase() === newUnit.toLowerCase() && Math.abs((v.factorToBase || 1) - factor) < 0.001
+    );
+
+    let nextRate: number;
+    let nextMrp: number;
+    let nextTaxId = masterProd.taxSlabId;
+
+    if (matchedVariant) {
+      if (rateType.includes('3') && matchedVariant.wholesaleRate) {
+        nextRate = matchedVariant.wholesaleRate;
+      } else if (rateType.includes('2') && matchedVariant.branchRate) {
+        nextRate = matchedVariant.branchRate;
+      } else {
+        nextRate = matchedVariant.rate;
+      }
+      nextMrp = matchedVariant.mrp || Number((masterProd.mrp * factor).toFixed(2));
+      nextTaxId = matchedVariant.taxSlabId || masterProd.taxSlabId;
+    } else {
+      nextRate = Number((getProductRate(masterProd) * factor).toFixed(2));
+      nextMrp = Number((masterProd.mrp * factor).toFixed(2));
+    }
+
+    setEntryMrp(nextMrp.toFixed(2));
+    setEntryRate(nextRate.toFixed(2));
+    setEntryValue((q * nextRate).toFixed(2));
+    setEntryGst(String(getTaxPercentFromSlab(nextTaxId)));
+    const slabs = getProductSlabs(masterProd);
+    setEntryPRate((slabs[slabs.length - 1].prate * factor).toFixed(2));
   };
 
   // When Qty or Rate changes, update Value
@@ -285,13 +363,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const q = parseFloat(entryQty) || 1;
     const r = parseFloat(entryRate) || selectedProduct.rate;
     const lineVal = q * r;
-    const taxP = selectedProduct.taxSlabId === 'T1' ? 5 : 0;
+    const taxP = parseFloat(entryGst) || getTaxPercentFromSlab(selectedProduct.taxSlabId);
     const taxAmt = taxP > 0 ? (lineVal - (lineVal / (1 + (taxP / 100)))) : 0;
+    const isPackVariant = Boolean(selectedProduct.variantId && entryUnit === '__variant__');
+    const activeUnitLabel = isPackVariant
+      ? (selectedProduct.variantLabel || selectedProduct.unit)
+      : (entryUnit || selectedProduct.unit);
+    const activeFactor = isPackVariant
+      ? (selectedProduct.factorToBase || 1)
+      : getUnitFactorToBase(activeUnitLabel, selectedProduct.unit, selectedProduct.boxSize || 1);
+    const baseQtyDeducted = Number((q * activeFactor).toFixed(4));
 
     const newItem: CartItem = {
       serialNo: cartItems.length + 1,
       product: selectedProduct,
       quantity: q,
+      unit: activeUnitLabel,
+      factorToBase: activeFactor,
+      baseQtyDeducted,
       rate: r,
       lineValue: lineVal,
       mrp: parseFloat(entryMrp) || selectedProduct.mrp,
@@ -313,6 +402,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryRate('0.00');
     setEntryPRate('');
     setEntryQty('1');
+    setEntryUnit('');
     setEntryValue('0.00');
     setEntryGst('0');
     setEntryCess('0');
@@ -365,6 +455,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         return {
           ...item,
           quantity: nextQty,
+          ...(item.factorToBase !== undefined
+            ? { baseQtyDeducted: Number((nextQty * item.factorToBase).toFixed(4)) }
+            : {}),
           rate: nextRate,
           mrp: nextMrp,
           lineValue: lineVal,
@@ -616,21 +709,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       createdAt: new Date().toISOString()
     };
 
-    // Deduct stock for official invoice
-    setProducts(prev => {
-      const copy = [...prev];
-      cartItems.forEach(item => {
-        const p = copy.find(x => x.id === item.product.id);
-        if (p) {
-          p.currentStock = Math.max(0, p.currentStock - item.quantity);
-        }
-      });
-      return copy;
-    });
-
+    // Deduct stock uniformly across Master pool & independent variants and refresh POS catalog
+    recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId);
+    setProducts(getSharedProductsForPos(shopId));
     setLatestInvoice(newInv);
     setInvoicesHistory(prev => [newInv, ...prev]);
-    recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId);
     window.barakahFs?.appendTransaction({ type: 'INVOICE', ...newInv }).catch(() => {});
     window.barakahFs?.saveSnapshot(`invoice_${newInv.invoiceNo}`, newInv).catch(() => {});
 
@@ -1711,13 +1794,22 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             {entryPRate ? <span style={{ color: '#000', fontWeight: 'bold' }}>{entryPRate}</span> : '0'}
           </span>
           <span style={{ marginLeft: 'auto', fontSize: 13, fontWeight: 'bold', color: '#008000' }}>
-            Stock : {selectedProduct ? selectedProduct.currentStock.toFixed(2) : '0.00'}
+            {(() => {
+              if (!selectedProduct) return 'Stock : 0.00';
+              if (selectedProduct.variantId && entryUnit === '__variant__') {
+                return `Stock : ${selectedProduct.currentStock.toFixed(2)} ${selectedProduct.variantLabel || selectedProduct.unit}`;
+              }
+              const activeU = entryUnit || selectedProduct.unit;
+              const factor = getUnitFactorToBase(activeU, selectedProduct.unit, selectedProduct.boxSize || 1);
+              const converted = selectedProduct.currentStock / Math.max(0.0001, factor);
+              return `Stock : ${converted.toFixed(2)} ${activeU}`;
+            })()}
           </span>
         </div>
 
         {/* Bottom line: Inputs aligned with labels + Full-width Pink Autocomplete Overlay (Images 3 & 4) */}
         <div style={{ position: 'relative' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr 78px 72px 60px 85px 110px', gap: 3, alignItems: 'end' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '106px 1fr 74px 68px 56px 60px 82px 104px', gap: 3, alignItems: 'end' }}>
             <div>
               <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold' }}>
                 {isEnglishOnly ? 'Code' : 'எண்:'}
@@ -1826,6 +1918,38 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
             <div>
               <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold', textAlign: 'center' }}>
+                {isEnglishOnly ? 'Unit' : 'அலகு'}
+              </label>
+              <select
+                className="win-input-classic"
+                style={{ width: '100%', padding: '1px 2px', fontWeight: 'bold', fontSize: 11 }}
+                disabled={!selectedProduct}
+                value={entryUnit || (selectedProduct ? selectedProduct.unit : '')}
+                onChange={e => handleUnitChange(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+              >
+                {!selectedProduct ? (
+                  <option value="">-</option>
+                ) : (
+                  <>
+                    {selectedProduct.variantId && (
+                      <option value="__variant__">{selectedProduct.variantLabel || selectedProduct.unit}</option>
+                    )}
+                    {(() => {
+                      const masterForUnits = selectedProduct.variantId
+                        ? products.find(x => x.id === selectedProduct.baseProductId && !x.variantId) || selectedProduct
+                        : selectedProduct;
+                      return getCompatibleUnits(masterForUnits.unit).map(u => (
+                        <option key={u} value={u}>{u}</option>
+                      ));
+                    })()}
+                  </>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: 10, color: '#000080', fontWeight: 'bold', textAlign: 'center' }}>
                 {isEnglishOnly ? 'Value' : 'தொகை'}
               </label>
               <input
@@ -1857,9 +1981,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                   <tr>
                     <th style={{ width: 70 }}>Code</th>
                     <th style={{ width: 220 }}>Name</th>
+                    <th style={{ width: 58 }}>Unit</th>
                     <th style={{ width: 75, textAlign: 'right' }}>Mrp</th>
                     <th style={{ width: 75, textAlign: 'right' }}>Rate</th>
-                    <th style={{ width: 60, textAlign: 'right' }}>Stock</th>
+                    <th style={{ width: 65, textAlign: 'right' }}>Stock</th>
                     <th>TamilName</th>
                   </tr>
                 </thead>
@@ -1872,6 +1997,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     >
                       <td><b>{p.code}</b></td>
                       <td><b>{p.name}</b></td>
+                      <td>{p.variantLabel || p.unit}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.mrp.toFixed(2)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{getProductRate(p).toFixed(2)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.currentStock.toFixed(p.isDecimal ? 2 : 0)}</td>

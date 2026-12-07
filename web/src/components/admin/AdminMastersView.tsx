@@ -17,8 +17,10 @@ import {
   AdminCategory,
   AdminVendor,
   AdminTaxSlab,
+  ProductVariant,
   formatINR
 } from '../../lib/shopStore';
+import { ALL_BASE_UNITS, getCompatibleUnits, getPresetVariantsForBaseUnit } from '../../lib/uom';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 
@@ -62,6 +64,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pLowThresh, setPLowThresh] = useState('15');
   const [pBarcode, setPBarcode] = useState('');
   const [pTaxSlabId, setPTaxSlabId] = useState('TAX-5');
+  const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
+  const [pVariantStockMode, setPVariantStockMode] = useState<'master' | 'independent'>('master');
 
   // Barcode sticker modal
   const [barcodeProd, setBarcodeProd] = useState<AdminProduct | null>(null);
@@ -116,6 +120,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPLowThresh('12');
     setPBarcode(`890100000${nextNum}`);
     setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || 'TAX-5');
+    setPVariants([]);
+    setPVariantStockMode('master');
     setProdModalOpen(true);
   };
 
@@ -137,6 +143,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPLowThresh(String(p.lowStockThreshold));
     setPBarcode(p.barcode);
     setPTaxSlabId(p.taxSlabId || 'TAX-5');
+    setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
+    setPVariantStockMode(p.variants?.[0]?.stockMode || 'master');
     setProdModalOpen(true);
   };
 
@@ -176,6 +184,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           barcode: pBarcode.trim() || p.barcode,
           taxSlabId: pTaxSlabId,
           shopStocks: { ...p.shopStocks, [shopId]: shopStockVal },
+          variants: pVariants.map(v => ({ ...v, stockMode: v.stockMode || pVariantStockMode })),
           extraRates: [
             { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
             { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
@@ -221,6 +230,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         shopStocks: { [shopId]: shopStockVal },
         barcode: pBarcode.trim() || `89010000${pCode.trim()}`,
         taxSlabId: pTaxSlabId,
+        variants: pVariants.map(v => ({ ...v, stockMode: v.stockMode || pVariantStockMode })),
         lastSoldDaysAgo: 0
       };
       const nextStore = { ...store, products: [newProd, ...store.products] };
@@ -808,9 +818,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Base Unit & Box Size' : 'அலகு & பெட்டி அளவு'}</label>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                   <select value={pUnit} onChange={e => setPUnit(e.target.value)} style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }}>
-                    <option value="Kg">Kg</option>
-                    <option value="Nos">Nos</option>
-                    <option value="Box">Box</option>
+                    {ALL_BASE_UNITS.map(u => (
+                      <option key={u} value={u}>{u}</option>
+                    ))}
                   </select>
                   <input type="number" value={pBoxSize} onChange={e => setPBoxSize(e.target.value)} placeholder="Pack" style={{ width: 68, flexShrink: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }} />
                 </div>
@@ -853,6 +863,201 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
                 </select>
+              </div>
+
+              {/* UNIT VARIANTS / PACK DESCRIPTIONS (Master Pool OR Independent Stock) */}
+              <div style={{ gridColumn: '1 / -1', border: '1px solid #CBD5E1', borderRadius: 10, padding: 12, background: 'var(--bb-surface-soft)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      {isEnglish ? 'Quick-Sell Pack Descriptions / Price Variants (Optional)' : 'விரைவு விற்பனை வகைகள் / பேக் விவரங்கள்'}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                      {isEnglish
+                        ? 'Create pack weights (250g, 500g, 1Kg) sharing Master Stock OR independent price batches (₹10, ₹20, ₹30).'
+                        : 'முதன்மை இருப்பில் இருந்து கழியும் பேக்குகள் அல்லது தனித்தனி இருப்பு வகைகளை உருவாக்கவும்.'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <select
+                      value={pVariantStockMode}
+                      onChange={e => {
+                        const mode = e.target.value as 'master' | 'independent';
+                        setPVariantStockMode(mode);
+                        setPVariants(prev => prev.map(v => ({ ...v, stockMode: mode })));
+                      }}
+                      style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 11.5, fontWeight: 600 }}
+                    >
+                      <option value="master">{isEnglish ? 'Shared Master Pool (Wheat/Loose)' : 'பகிர்ந்த முதன்மை இருப்பு'}</option>
+                      <option value="independent">{isEnglish ? 'Independent Variant Stock (₹10/₹20)' : 'தனித்தனி வகை இருப்பு'}</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="bb-btn-outline"
+                      style={{ padding: '5px 9px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const baseR = Number(pRate) || 100;
+                        const baseM = Number(pMrp) || baseR;
+                        const baseW = Number(pWholesaleRate) || baseR;
+                        const baseB = Number(pBranchRate) || baseR;
+                        const box = Number(pBoxSize) || 25;
+                        const presets = getPresetVariantsForBaseUnit(pUnit, box).map((pr, idx) => ({
+                          id: `var-${Date.now()}-${idx}`,
+                          label: pr.label,
+                          tamilLabel: pr.tamilLabel,
+                          unit: pr.unit,
+                          factorToBase: pr.factorToBase,
+                          stockMode: pVariantStockMode,
+                          mrp: Number((baseM * pr.rateMultiplier).toFixed(2)),
+                          rate: Number((baseR * pr.rateMultiplier).toFixed(2)),
+                          wholesaleRate: Number((baseW * pr.rateMultiplier).toFixed(2)),
+                          branchRate: Number((baseB * pr.rateMultiplier).toFixed(2)),
+                          taxSlabId: pTaxSlabId,
+                          centralStock: pVariantStockMode === 'independent' ? 20 : undefined,
+                          shopStocks: pVariantStockMode === 'independent' ? { [store.shops[0]?.id || 'shop-1']: 20 } : undefined
+                        }));
+                        setPVariants(presets);
+                      }}
+                    >
+                      + {isEnglish ? 'Quick Presets' : 'விரைவு வகைகள்'}
+                    </button>
+                    <button
+                      type="button"
+                      className="bb-btn-primary"
+                      style={{ padding: '5px 9px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const baseR = Number(pRate) || 0;
+                        setPVariants(prev => [
+                          ...prev,
+                          {
+                            id: `var-${Date.now()}-${prev.length}`,
+                            label: pVariantStockMode === 'independent' ? `₹${baseR || 10} Pack` : `1 ${pUnit}`,
+                            tamilLabel: '',
+                            barcode: '',
+                            unit: pUnit,
+                            factorToBase: 1,
+                            stockMode: pVariantStockMode,
+                            mrp: Number(pMrp) || baseR,
+                            rate: baseR,
+                            wholesaleRate: Number(pWholesaleRate) || baseR,
+                            branchRate: Number(pBranchRate) || baseR,
+                            taxSlabId: pTaxSlabId,
+                            centralStock: pVariantStockMode === 'independent' ? 10 : undefined,
+                            shopStocks: pVariantStockMode === 'independent' ? { [store.shops[0]?.id || 'shop-1']: 10 } : undefined
+                          }
+                        ]);
+                      }}
+                    >
+                      <Plus size={12} /> {isEnglish ? 'Add Variant' : 'வகை சேர்'}
+                    </button>
+                  </div>
+                </div>
+
+                {pVariants.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {pVariants.map((v, idx) => (
+                      <div
+                        key={v.id}
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1.2fr 0.8fr 0.7fr 0.75fr 0.75fr 0.75fr 0.9fr auto',
+                          gap: 6,
+                          alignItems: 'center',
+                          background: '#FFFFFF',
+                          padding: 6,
+                          borderRadius: 6,
+                          border: '1px solid #E2E8F0'
+                        }}
+                      >
+                        <input
+                          value={v.label}
+                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))}
+                          placeholder={isEnglish ? 'Label (e.g. 250g)' : 'பெயர்'}
+                          title="Variant / Pack Description"
+                          style={{ padding: '5px 7px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                        />
+                        <select
+                          value={v.unit}
+                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
+                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                        >
+                          {Array.from(new Set([...getCompatibleUnits(pUnit), ...ALL_BASE_UNITS])).map(u => (
+                            <option key={u} value={u}>{u}</option>
+                          ))}
+                        </select>
+                        {v.stockMode === 'master' ? (
+                          <input
+                            type="number"
+                            step="0.001"
+                            value={v.factorToBase}
+                            onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: Number(e.target.value) || 0 } : x))}
+                            title={`Deduct factor in ${pUnit} (e.g. 0.25 for 250g)`}
+                            placeholder={`× ${pUnit}`}
+                            style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                          />
+                        ) : (
+                          <input
+                            type="number"
+                            value={v.shopStocks?.[store.shops[0]?.id || 'shop-1'] ?? 0}
+                            onChange={e => {
+                              const qty = Number(e.target.value) || 0;
+                              const sId = store.shops[0]?.id || 'shop-1';
+                              setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, centralStock: qty, shopStocks: { ...(x.shopStocks || {}), [sId]: qty } } : x));
+                            }}
+                            title="Independent Stock Qty"
+                            placeholder="Stock"
+                            style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                          />
+                        )}
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={v.mrp}
+                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, mrp: Number(e.target.value) || 0 } : x))}
+                          title="Variant MRP (₹)"
+                          placeholder="MRP"
+                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                        />
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={v.rate}
+                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, rate: Number(e.target.value) || 0 } : x))}
+                          title="Retail Selling Rate (₹)"
+                          placeholder="Retail"
+                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                        />
+                        <input
+                          type="number"
+                          step="0.5"
+                          value={v.wholesaleRate ?? v.rate}
+                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, wholesaleRate: Number(e.target.value) || 0 } : x))}
+                          title="Wholesale Rate (₹)"
+                          placeholder="WS Rate"
+                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                        />
+                        <select
+                          value={v.taxSlabId || pTaxSlabId}
+                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, taxSlabId: e.target.value } : x))}
+                          title="GST Slab for Variant"
+                          style={{ padding: '5px 4px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11 }}
+                        >
+                          {taxSlabs.map(t => (
+                            <option key={t.id} value={t.id}>{t.name.split(' ')[0]} {t.cgst + t.sgst}%</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setPVariants(prev => prev.filter((_, i) => i !== idx))}
+                          style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer', padding: 4 }}
+                          title="Remove variant"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>

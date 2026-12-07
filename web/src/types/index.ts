@@ -1,3 +1,19 @@
+export interface PosPackVariant {
+  id: string;
+  label: string;
+  tamilLabel?: string;
+  barcode?: string;
+  unit: string;
+  factorToBase: number;
+  stockMode: 'master' | 'independent';
+  mrp: number;
+  rate: number;
+  wholesaleRate?: number;
+  branchRate?: number;
+  taxSlabId?: string;
+  currentStock?: number;
+}
+
 export interface Product {
   id: string;
   code: string;
@@ -8,17 +24,28 @@ export interface Product {
   wholesaleRate?: number;
   branchRate?: number;
   unit: string;
+  boxSize?: number;
   isDecimal: boolean;
   isWeighingMachine: boolean;
   taxSlabId: string;
   barcode: string;
   currentStock: number;
+  // Variant / Master link metadata for POS billing & unified stock deduction
+  baseProductId?: string;
+  variantId?: string;
+  variantLabel?: string;
+  factorToBase?: number;
+  stockMode?: 'master' | 'independent';
+  variants?: PosPackVariant[];
 }
 
 export interface CartItem {
   serialNo: number;
   product: Product;
   quantity: number;
+  unit?: string;
+  factorToBase?: number;
+  baseQtyDeducted?: number;
   rate: number;
   lineValue: number;
   mrp: number;

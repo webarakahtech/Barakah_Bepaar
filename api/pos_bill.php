@@ -60,25 +60,8 @@ try {
             $it['qty'] ?? 0, $it['rate'] ?? 0, $it['cost'] ?? 0, $it['total'] ?? 0,
         ]);
 
-        $soldQty = (float) ($it['qty'] ?? 0);
-        if ($isNewBill && $soldQty > 0 && !empty($it['productId'])) {
-            $selProd = $pdo->prepare('SELECT current_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
-            $selProd->execute([$it['productId']]);
-            $prodRow = $selProd->fetch();
-            if ($prodRow) {
-                $newStock = max(0.0, round((float) $prodRow['current_stock'] - $soldQty, 3));
-                $shopStocks = json_decode((string) $prodRow['shop_stocks_json'], true);
-                if (!is_array($shopStocks)) {
-                    $shopStocks = [];
-                }
-                $prevShop = isset($shopStocks[$shopId]) ? (float) $shopStocks[$shopId] : (float) $prodRow['current_stock'];
-                $shopStocks[$shopId] = max(0.0, round($prevShop - $soldQty, 3));
-
-                $updProd = $pdo->prepare(
-                    'UPDATE products SET current_stock = ?, shop_stocks_json = ?, last_sold_days_ago = 0 WHERE id = ?'
-                );
-                $updProd->execute([$newStock, json_encode($shopStocks), $it['productId']]);
-            }
+        if ($isNewBill && is_array($it)) {
+            apply_bill_item_stock_deduction($pdo, $it, $shopId);
         }
     }
 

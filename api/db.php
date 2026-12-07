@@ -80,6 +80,93 @@ function get_pdo(): PDO
     return $pdo;
 }
 
+function encode_product_meta(array $p): string
+{
+    $extraRates = is_array($p['extraRates'] ?? null) ? $p['extraRates'] : [];
+    $variants = is_array($p['variants'] ?? null) ? $p['variants'] : [];
+    if (!empty($variants)) {
+        return json_encode(['extraRates' => $extraRates, 'variants' => $variants], JSON_UNESCAPED_UNICODE);
+    }
+    return json_encode($extraRates, JSON_UNESCAPED_UNICODE);
+}
+
+function decode_product_meta(?string $raw): array
+{
+    if (!is_string($raw) || $raw === '') {
+        return ['extraRates' => [], 'variants' => []];
+    }
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        return ['extraRates' => [], 'variants' => []];
+    }
+    if (array_key_exists('extraRates', $decoded) || array_key_exists('variants', $decoded)) {
+        return [
+            'extraRates' => is_array($decoded['extraRates'] ?? null) ? $decoded['extraRates'] : [],
+            'variants' => is_array($decoded['variants'] ?? null) ? $decoded['variants'] : [],
+        ];
+    }
+    return ['extraRates' => $decoded, 'variants' => []];
+}
+
+function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId): void
+{
+    $prodId = (string) ($it['productId'] ?? '');
+    if ($prodId === '') {
+        return;
+    }
+
+    $selProd = $pdo->prepare('SELECT current_stock, shop_stocks_json, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
+    $selProd->execute([$prodId]);
+    $prodRow = $selProd->fetch();
+    if (!$prodRow) {
+        return;
+    }
+
+    $stockMode = (string) ($it['stockMode'] ?? 'master');
+    $variantId = (string) ($it['variantId'] ?? '');
+    $soldQty = (float) ($it['qty'] ?? 0);
+
+    if ($stockMode === 'independent' && $variantId !== '') {
+        $meta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
+        $updated = false;
+        foreach ($meta['variants'] as &$v) {
+            if (($v['id'] ?? '') === $variantId) {
+                $vShops = is_array($v['shopStocks'] ?? null) ? $v['shopStocks'] : [];
+                $prevVarStock = isset($vShops[$shopId]) ? (float) $vShops[$shopId] : (float) ($v['centralStock'] ?? 0);
+                $vShops[$shopId] = max(0.0, round($prevVarStock - $soldQty, 3));
+                $v['shopStocks'] = $vShops;
+                $updated = true;
+                break;
+            }
+        }
+        unset($v);
+
+        if ($updated) {
+            $updMeta = $pdo->prepare('UPDATE products SET extra_rates_json = ?, last_sold_days_ago = 0 WHERE id = ?');
+            $updMeta->execute([json_encode($meta, JSON_UNESCAPED_UNICODE), $prodId]);
+        }
+        return;
+    }
+
+    $deductQty = isset($it['baseQtyDeducted']) ? (float) $it['baseQtyDeducted'] : $soldQty;
+    if ($deductQty <= 0) {
+        return;
+    }
+
+    $newStock = max(0.0, round((float) $prodRow['current_stock'] - $deductQty, 3));
+    $shopStocks = json_decode((string) $prodRow['shop_stocks_json'], true);
+    if (!is_array($shopStocks)) {
+        $shopStocks = [];
+    }
+    $prevShop = isset($shopStocks[$shopId]) ? (float) $shopStocks[$shopId] : (float) $prodRow['current_stock'];
+    $shopStocks[$shopId] = max(0.0, round($prevShop - $deductQty, 3));
+
+    $updProd = $pdo->prepare(
+        'UPDATE products SET current_stock = ?, shop_stocks_json = ?, last_sold_days_ago = 0 WHERE id = ?'
+    );
+    $updProd->execute([$newStock, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $prodId]);
+}
+
 function default_permission_map(bool $allEnabled): array
 {
     $keys = [

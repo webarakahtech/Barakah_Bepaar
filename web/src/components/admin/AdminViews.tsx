@@ -110,6 +110,77 @@ export const AdminShopsView: React.FC<{
     setEditingId(null);
   };
 
+  const handleSplitEqually = () => {
+    const activeShops = store.shops.filter(s => s.status === 'Active');
+    const targetShops = activeShops.length > 0 ? activeShops : store.shops;
+    const totalQty = Number(allocQty);
+    if (!totalQty || totalQty <= 0 || targetShops.length === 0) return;
+
+    const prod = store.products.find(p => p.id === allocProductId);
+    if (!prod) return;
+    if (totalQty > prod.centralStock) {
+      onNotify?.({
+        type: 'error',
+        title: isEnglish ? 'Insufficient Central Stock' : 'கிடங்கு இருப்பு போதாது',
+        message: `Requested ${totalQty} ${prod.unit}, available: ${prod.centralStock} ${prod.unit}.`
+      });
+      return;
+    }
+
+    const baseEach = Math.floor((totalQty / targetShops.length) * 100) / 100;
+    const today = new Date().toISOString().slice(0, 10);
+    const nextShopStocks = { ...prod.shopStocks };
+    const newAllocations = targetShops.map((sh, idx) => {
+      const share = idx === 0
+        ? Number((totalQty - baseEach * (targetShops.length - 1)).toFixed(2))
+        : baseEach;
+      nextShopStocks[sh.id] = Number(((nextShopStocks[sh.id] || 0) + share).toFixed(2));
+      return {
+        id: `alloc-${Date.now()}-${idx}`,
+        date: today,
+        fromLocation: 'Central Warehouse',
+        toShopId: sh.id,
+        toShopName: sh.name,
+        productId: prod.id,
+        productName: prod.name,
+        qty: share,
+        unitLabel: prod.unit,
+        note: `Equal split (${totalQty} ${prod.unit} ÷ ${targetShops.length} shops)`
+      };
+    });
+
+    const updatedProduct: AdminProduct = {
+      ...prod,
+      centralStock: Number((prod.centralStock - totalQty).toFixed(2)),
+      currentStock: Number((prod.currentStock + totalQty).toFixed(2)),
+      shopStocks: nextShopStocks
+    };
+
+    const nextStore: AdminStoreData = {
+      ...store,
+      products: store.products.map(p => (p.id === prod.id ? updatedProduct : p)),
+      allocations: [...newAllocations, ...store.allocations]
+    };
+
+    if (onDeltaUpdate) {
+      onDeltaUpdate(nextStore, 'allocate_stock', {
+        productId: prod.id,
+        centralStock: updatedProduct.centralStock,
+        currentStock: updatedProduct.currentStock,
+        shopStocks: updatedProduct.shopStocks,
+        allocations: newAllocations
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
+
+    onNotify?.({
+      type: 'success',
+      title: isEnglish ? 'Equal Split Completed' : 'சமமாகப் பிரிக்கப்பட்டது',
+      message: `${totalQty} ${prod.unit} of ${prod.name} distributed across ${targetShops.length} shop(s).`
+    });
+  };
+
   const handleAllocateStock = (e: React.FormEvent) => {
     e.preventDefault();
     const qty = Number(allocQty);
@@ -482,6 +553,9 @@ export const AdminShopsView: React.FC<{
           />
           <button type="submit" className="bb-btn-primary">
             <ArrowRightLeft size={14} /> {isEnglish ? 'Allocate to Shop' : 'கடைக்கு ஒதுக்கு'}
+          </button>
+          <button type="button" className="bb-btn-outline" onClick={handleSplitEqually} title="Split entered total Qty equally across all active shops">
+            <ArrowRightLeft size={14} /> {isEnglish ? 'Equal Split All Shops' : 'அனைத்து கடைகளுக்கும் சம பங்கு'}
           </button>
         </form>
 

@@ -42,28 +42,32 @@ if ($method === 'GET') {
         'createdAt' => $r['created_at'],
     ], $pdo->query('SELECT * FROM shops ORDER BY code ASC')->fetchAll());
 
-    $products = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'code' => $r['code'],
-        'name' => $r['name'],
-        'tamilName' => $r['tamil_name'],
-        'category' => $r['category'],
-        'unit' => $r['unit'],
-        'boxSize' => (float) $r['box_size'],
-        'purchasePrice' => (float) $r['purchase_price'],
-        'mrp' => (float) $r['mrp'],
-        'rate' => (float) $r['rate'],
-        'wholesaleRate' => (float) $r['wholesale_rate'],
-        'branchRate' => (float) $r['branch_rate'],
-        'extraRates' => decode_json_col($r['extra_rates_json'], []),
-        'currentStock' => (float) $r['current_stock'],
-        'lowStockThreshold' => (float) $r['low_stock_threshold'],
-        'centralStock' => (float) $r['central_stock'],
-        'shopStocks' => decode_json_col($r['shop_stocks_json'], []),
-        'barcode' => $r['barcode'],
-        'taxSlabId' => $r['tax_slab_id'] ?: undefined_to_null(),
-        'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
-    ], $pdo->query('SELECT * FROM products')->fetchAll());
+    $products = array_map(static function (array $r): array {
+        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
+        return [
+            'id' => $r['id'],
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'tamilName' => $r['tamil_name'],
+            'category' => $r['category'],
+            'unit' => $r['unit'],
+            'boxSize' => (float) $r['box_size'],
+            'purchasePrice' => (float) $r['purchase_price'],
+            'mrp' => (float) $r['mrp'],
+            'rate' => (float) $r['rate'],
+            'wholesaleRate' => (float) $r['wholesale_rate'],
+            'branchRate' => (float) $r['branch_rate'],
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
+            'currentStock' => (float) $r['current_stock'],
+            'lowStockThreshold' => (float) $r['low_stock_threshold'],
+            'centralStock' => (float) $r['central_stock'],
+            'shopStocks' => decode_json_col($r['shop_stocks_json'], []),
+            'barcode' => $r['barcode'],
+            'taxSlabId' => $r['tax_slab_id'] ?: undefined_to_null(),
+            'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
+        ];
+    }, $pdo->query('SELECT * FROM products')->fetchAll());
 
     // Remove null taxSlabId cleanly
     foreach ($products as &$prodRef) {
@@ -464,7 +468,7 @@ if ($method === 'POST') {
                 $p['id'], $p['code'], $p['name'], $p['tamilName'] ?? '', $p['category'] ?? 'Groceries',
                 $p['unit'] ?? 'Nos', $p['boxSize'] ?? 1, $p['purchasePrice'] ?? 0, $p['mrp'] ?? 0,
                 $p['rate'] ?? 0, $p['wholesaleRate'] ?? 0, $p['branchRate'] ?? 0,
-                json_encode($p['extraRates'] ?? [], JSON_UNESCAPED_UNICODE),
+                encode_product_meta($p),
                 $p['currentStock'] ?? 0, $p['lowStockThreshold'] ?? 10, $p['centralStock'] ?? 0,
                 json_encode($p['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
                 $p['barcode'] ?? '', $p['taxSlabId'] ?? null, $p['lastSoldDaysAgo'] ?? 0,

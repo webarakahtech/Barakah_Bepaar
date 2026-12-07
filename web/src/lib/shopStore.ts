@@ -22,20 +22,38 @@ export interface ProductRateTier {
   unitNote?: string;
 }
 
+export interface ProductVariant {
+  id: string;
+  label: string;          // e.g. '250g', '500g', '₹10 Pack'
+  tamilLabel?: string;    // e.g. '250கிராம்'
+  barcode?: string;
+  unit: string;           // 'Kg' | 'g' | 'L' | 'ml' | 'Nos' | 'Pack' | 'Box' | 'Bag' | 'Dozen'
+  factorToBase: number;   // Deduction multiplier in parent base unit (e.g. 0.25 for 250g when base is Kg)
+  stockMode: 'master' | 'independent';
+  mrp: number;
+  rate: number;
+  wholesaleRate?: number;
+  branchRate?: number;
+  taxSlabId?: string;
+  centralStock?: number;
+  shopStocks?: Record<string, number>;
+}
+
 export interface AdminProduct {
   id: string;
   code: string;
   name: string;
   tamilName: string;
   category: string;
-  unit: string; // 'Kg' | 'Nos' | 'Box'
-  boxSize: number; // e.g., 40 pcs per box, 1 for loose
+  unit: string; // 'Kg' | 'g' | 'L' | 'ml' | 'Nos' | 'Box' | 'Bag' | 'Pack' | 'Dozen'
+  boxSize: number; // e.g., 25 Kg per bag, 40 pcs per box, 1 for loose
   purchasePrice: number;
   mrp: number;
   rate: number; // Retail
   wholesaleRate: number;
   branchRate: number;
   extraRates: ProductRateTier[];
+  variants?: ProductVariant[];
   currentStock: number;
   lowStockThreshold: number;
   centralStock: number;
@@ -47,6 +65,11 @@ export interface AdminProduct {
 
 export interface AdminBillLineItem {
   productId: string;
+  variantId?: string;
+  variantLabel?: string;
+  unit?: string;
+  baseQtyDeducted?: number;
+  stockMode?: 'master' | 'independent';
   code: string;
   name: string;
   qty: number;
@@ -1209,15 +1232,27 @@ export function recordPosInvoiceToAdminStore(
   const shopCode = activeShop?.code || 'SH1';
 
   const lineItems: AdminBillLineItem[] = inv.items.map(it => {
-    const prod = store.products.find(p => p.id === it.product.id || p.code === it.product.code);
-    const cost = prod ? prod.purchasePrice : Number((it.rate * 0.78).toFixed(2));
+    const baseProdId = it.product.baseProductId || it.product.id;
+    const prod = store.products.find(p => p.id === baseProdId || p.code === it.product.code);
+    const factor = it.factorToBase ?? it.product.factorToBase ?? 1;
+    const baseQtyDeducted = it.baseQtyDeducted ?? Number((it.quantity * factor).toFixed(4));
+    const unitCost = prod ? prod.purchasePrice : Number((it.rate * 0.78).toFixed(2));
+    const stockMode = it.product.stockMode || 'master';
+    const unitTag = it.unit && it.unit !== prod?.unit ? ` [${it.unit}]` : '';
     return {
-      productId: prod?.id || it.product.id,
+      productId: prod?.id || baseProdId,
+      variantId: it.product.variantId,
+      variantLabel: it.product.variantLabel,
+      unit: it.unit || it.product.unit,
+      baseQtyDeducted,
+      stockMode,
       code: it.product.code,
-      name: it.product.name,
+      name: it.product.variantLabel
+        ? `${it.product.name}`
+        : `${it.product.name}${unitTag}`,
       qty: it.quantity,
       rate: it.rate,
-      cost,
+      cost: Number((unitCost * factor).toFixed(2)),
       total: it.lineValue
     };
   });
@@ -1263,19 +1298,43 @@ export function recordPosInvoiceToAdminStore(
     items: lineItems
   };
 
-  // Deduct stock from matching shop & overall inventory
+  // Deduct stock from matching shop & overall inventory (supports both shared master pool & independent variants)
   const nextProducts = store.products.map(p => {
-    const soldQty = lineItems.filter(l => l.productId === p.id).reduce((s, l) => s + l.qty, 0);
-    if (soldQty <= 0) return p;
+    const matching = lineItems.filter(l => l.productId === p.id);
+    if (matching.length === 0) return p;
+
+    let masterDeduct = 0;
+    const indepDeducts: Record<string, number> = {};
+    matching.forEach(l => {
+      if (l.stockMode === 'independent' && l.variantId) {
+        indepDeducts[l.variantId] = (indepDeducts[l.variantId] || 0) + l.qty;
+      } else {
+        masterDeduct += l.baseQtyDeducted ?? l.qty;
+      }
+    });
+
     const prevShopQty = p.shopStocks[shopId] ?? p.currentStock;
+    const nextCurrent = Math.max(0, Number((p.currentStock - masterDeduct).toFixed(3)));
+    const nextShopQty = Math.max(0, Number((prevShopQty - masterDeduct).toFixed(3)));
+
+    const nextVariants = p.variants?.map(v => {
+      const dec = indepDeducts[v.id] || 0;
+      if (dec <= 0) return v;
+      const vShops = { ...(v.shopStocks || {}) };
+      const prevV = vShops[shopId] ?? v.centralStock ?? 0;
+      vShops[shopId] = Math.max(0, Number((prevV - dec).toFixed(3)));
+      return { ...v, shopStocks: vShops };
+    });
+
     return {
       ...p,
-      currentStock: Math.max(0, Number((p.currentStock - soldQty).toFixed(2))),
+      currentStock: nextCurrent,
       lastSoldDaysAgo: 0,
       shopStocks: {
         ...p.shopStocks,
-        [shopId]: Math.max(0, Number((prevShopQty - soldQty).toFixed(2)))
-      }
+        [shopId]: nextShopQty
+      },
+      ...(nextVariants ? { variants: nextVariants } : {})
     };
   });
 
@@ -1322,16 +1381,36 @@ export function recordPosInvoiceToAdminStore(
   }
 }
 
-/* Two-way Sync Helpers: Let Classic Shop POS read Admin-created Products, Rates, Stock & Customers */
+/* Two-way Sync Helpers: Let Classic Shop POS read Admin-created Products, Variants, Rates, Stock & Customers */
 export function getSharedProductsForPos(shopId?: string): Product[] {
   const store = loadAdminStore();
   const activeShopId = shopId || store.shops[0]?.id || 'shop-1';
   const seedMap = new Map(SEED_PRODUCTS.map(p => [p.id, p]));
+  const result: Product[] = [];
 
-  return store.products.map(p => {
+  for (const p of store.products) {
     const seed = seedMap.get(p.id);
     const shopQty = p.shopStocks?.[activeShopId] ?? p.currentStock;
-    return {
+    const mappedVariants = (p.variants || []).map(v => ({
+      id: v.id,
+      label: v.label,
+      tamilLabel: v.tamilLabel,
+      barcode: v.barcode,
+      unit: v.unit,
+      factorToBase: v.factorToBase,
+      stockMode: v.stockMode,
+      mrp: v.mrp,
+      rate: v.rate,
+      wholesaleRate: v.wholesaleRate,
+      branchRate: v.branchRate,
+      taxSlabId: v.taxSlabId,
+      currentStock:
+        v.stockMode === 'independent'
+          ? (v.shopStocks?.[activeShopId] ?? v.centralStock ?? 0)
+          : Number((shopQty / Math.max(0.0001, v.factorToBase)).toFixed(2))
+    }));
+
+    result.push({
       id: p.id,
       code: p.code,
       name: p.name,
@@ -1341,13 +1420,53 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
       wholesaleRate: p.wholesaleRate,
       branchRate: p.branchRate,
       unit: p.unit,
-      isDecimal: seed ? seed.isDecimal : p.unit.toLowerCase() === 'kg',
+      boxSize: p.boxSize || 1,
+      isDecimal: seed ? seed.isDecimal : p.unit.toLowerCase() === 'kg' || p.unit.toLowerCase() === 'l',
       isWeighingMachine: seed ? seed.isWeighingMachine : p.unit.toLowerCase() === 'kg',
       taxSlabId: p.taxSlabId || (seed ? seed.taxSlabId : 'TAX-5'),
       barcode: p.barcode || `89010000${p.code}`,
-      currentStock: shopQty
-    };
-  });
+      currentStock: shopQty,
+      baseProductId: p.id,
+      factorToBase: 1,
+      stockMode: 'master',
+      variants: mappedVariants
+    });
+
+    // Also emit each configured variant / pack description so cashier can search & select in 1 keypress
+    for (let idx = 0; idx < (p.variants || []).length; idx++) {
+      const v = p.variants![idx];
+      const vStock =
+        v.stockMode === 'independent'
+          ? (v.shopStocks?.[activeShopId] ?? v.centralStock ?? 0)
+          : Math.max(0, Number((shopQty / Math.max(0.0001, v.factorToBase)).toFixed(2)));
+
+      result.push({
+        id: `${p.id}__${v.id}`,
+        code: `${p.code}-${idx + 1}`,
+        name: `${p.name} (${v.label})`,
+        tamilName: v.tamilLabel ? `${p.tamilName || p.name} (${v.tamilLabel})` : `${p.tamilName || p.name} (${v.label})`,
+        mrp: v.mrp || Number((p.mrp * v.factorToBase).toFixed(2)),
+        rate: v.rate,
+        wholesaleRate: v.wholesaleRate ?? Number((p.wholesaleRate * v.factorToBase).toFixed(2)),
+        branchRate: v.branchRate ?? Number((p.branchRate * v.factorToBase).toFixed(2)),
+        unit: v.unit || p.unit,
+        boxSize: p.boxSize || 1,
+        isDecimal: false,
+        isWeighingMachine: false,
+        taxSlabId: v.taxSlabId || p.taxSlabId || 'TAX-5',
+        barcode: v.barcode || `${p.barcode || p.code}-${idx + 1}`,
+        currentStock: vStock,
+        baseProductId: p.id,
+        variantId: v.id,
+        variantLabel: v.label,
+        factorToBase: v.factorToBase || 1,
+        stockMode: v.stockMode || 'master',
+        variants: mappedVariants
+      });
+    }
+  }
+
+  return result;
 }
 
 export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
