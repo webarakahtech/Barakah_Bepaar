@@ -152,6 +152,7 @@ export async function fetchCatalogFromApi(): Promise<{
     taxSlabs: NonNullable<AdminStoreData['taxSlabs']>;
     products: AdminStoreData['products'];
     customers: AdminStoreData['customers'];
+    shopTransfers?: AdminStoreData['shopTransfers'];
     company?: AdminStoreData['company'];
   };
 }> {
@@ -268,6 +269,7 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     salesReturns: NonNullable<AdminStoreData['salesReturns']>;
     customerPayments: NonNullable<AdminStoreData['customerPayments']>;
     denominationLogs: NonNullable<AdminStoreData['denominationLogs']>;
+    shopTransfers?: AdminStoreData['shopTransfers'];
   };
 }> {
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });

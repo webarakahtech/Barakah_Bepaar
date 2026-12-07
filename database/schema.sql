@@ -269,6 +269,11 @@ CREATE TABLE IF NOT EXISTS shop_transfers (
   reason VARCHAR(255) NOT NULL DEFAULT ''
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS shop_transfer_meta (
+  transfer_id VARCHAR(64) PRIMARY KEY,
+  meta_json LONGTEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS denomination_logs (
   id VARCHAR(64) PRIMARY KEY,
   date VARCHAR(32) NOT NULL,

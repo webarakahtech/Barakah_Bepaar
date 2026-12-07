@@ -94,6 +94,7 @@ if ($method === 'GET' && $action === 'catalog') {
 
     $companyRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'company' LIMIT 1")->fetchColumn();
     $companyCfg = is_string($companyRow) ? json_decode($companyRow, true) : null;
+    $shopTransfers = fetch_all_shop_transfers($pdo);
 
     json_ok([
         'serverTime' => gmdate('c'),
@@ -103,6 +104,7 @@ if ($method === 'GET' && $action === 'catalog') {
             'taxSlabs' => $taxSlabs,
             'products' => $products,
             'customers' => $customers,
+            'shopTransfers' => $shopTransfers,
             ...(is_array($companyCfg) ? ['company' => $companyCfg] : []),
         ],
     ]);

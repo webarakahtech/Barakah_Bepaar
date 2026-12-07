@@ -164,6 +164,17 @@ export interface StockAllocationRecord {
   note: string;
 }
 
+export interface ShopTransferItem {
+  productId: string;
+  code: string;
+  productName: string;
+  qty: number;
+  receivedQty?: number;
+  unitLabel: string;
+  unitRate: number;
+  lineValue: number;
+}
+
 export interface ShopTransferRecord {
   id: string;
   transferNo: string;
@@ -176,8 +187,19 @@ export interface ShopTransferRecord {
   productName: string;
   qty: number;
   unitLabel: string;
+  items?: ShopTransferItem[];
   status: 'Dispatched' | 'Received';
   reason: string;
+  dispatchedBy?: string;
+  dispatchedAt?: string;
+  receivedBy?: string;
+  receivedAt?: string;
+  totalValue?: number;
+  paidAmount?: number;
+  creditStatus?: 'Credit (Due)' | 'Part-Paid' | 'Settled';
+  settlementMode?: 'CASH' | 'UPI' | 'BANK';
+  settlementNote?: string;
+  settledAt?: string;
 }
 
 export interface SalesReturnRecord {
@@ -1576,11 +1598,257 @@ export function recordPosInvoiceToAdminStore(
     bills: nextBills
   });
 
-  enqueueBillForSync(newBill);
+    enqueueBillForSync(newBill);
   if (typeof navigator !== 'undefined' && navigator.onLine && getApiToken()) {
     void syncOfflineData();
   }
   return newBill;
+}
+
+function syncShopTransferOp(
+  transfer: ShopTransferRecord,
+  productUpdates: { productId: string; shopStocks: Record<string, number> }[]
+): void {
+  if (!getApiToken()) return;
+  const payload = {
+    operation: transfer.status === 'Received' ? 'receive' : 'dispatch',
+    transfer,
+    productUpdates,
+    ...(productUpdates[0]
+      ? { productId: productUpdates[0].productId, shopStocks: productUpdates[0].shopStocks }
+      : {})
+  };
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    void sendAdminDeltaToApi('shop_transfer', payload).catch(() => {
+      enqueueAdminDeltaOp('shop_transfer', payload);
+    });
+  } else {
+    enqueueAdminDeltaOp('shop_transfer', payload);
+  }
+}
+
+export function dispatchShopTransferTicket(params: {
+  fromShopId: string;
+  toShopId: string;
+  items: { productId: string; qty: number; unitRate?: number }[];
+  reason?: string;
+  dispatchedBy?: string;
+}): { ok: true; transfer: ShopTransferRecord; store: AdminStoreData } | { ok: false; error: string } {
+  const store = loadAdminStore();
+  if (params.fromShopId === params.toShopId) {
+    return { ok: false, error: 'Source and destination shops must be different.' };
+  }
+  const fromShop = store.shops.find(s => s.id === params.fromShopId);
+  const toShop = store.shops.find(s => s.id === params.toShopId);
+  if (!fromShop || !toShop) {
+    return { ok: false, error: 'Selected shop not found.' };
+  }
+  if (!params.items || params.items.length === 0) {
+    return { ok: false, error: 'Add at least one product to the transfer ticket.' };
+  }
+
+  const lineItems: ShopTransferItem[] = [];
+  const qtyByProduct: Record<string, number> = {};
+
+  for (const row of params.items) {
+    const prod = store.products.find(p => p.id === row.productId);
+    const qty = Number(row.qty || 0);
+    if (!prod || qty <= 0) continue;
+    qtyByProduct[prod.id] = (qtyByProduct[prod.id] || 0) + qty;
+    const avail = prod.shopStocks[fromShop.id] ?? prod.currentStock;
+    if (qtyByProduct[prod.id] > avail) {
+      return {
+        ok: false,
+        error: `Insufficient stock for ${prod.name} at ${fromShop.code} (Available: ${avail} ${prod.unit}).`
+      };
+    }
+    const unitRate = Number(row.unitRate ?? (prod.branchRate || prod.purchasePrice || prod.rate) ?? 0);
+    lineItems.push({
+      productId: prod.id,
+      code: prod.code,
+      productName: prod.name,
+      qty,
+      unitLabel: prod.unit,
+      unitRate,
+      lineValue: Number((qty * unitRate).toFixed(2))
+    });
+  }
+
+  if (lineItems.length === 0) {
+    return { ok: false, error: 'Enter valid quantities (> 0).' };
+  }
+
+  // Deduct ONLY from source shop on dispatch (stock is In-Transit until destination shop confirms receipt)
+  const productUpdates: { productId: string; shopStocks: Record<string, number> }[] = [];
+  const nextProducts = store.products.map(p => {
+    const deduct = qtyByProduct[p.id];
+    if (!deduct) return p;
+    const prevSrc = p.shopStocks[fromShop.id] ?? p.currentStock;
+    const nextShopStocks = {
+      ...p.shopStocks,
+      [fromShop.id]: Math.max(0, Number((prevSrc - deduct).toFixed(3)))
+    };
+    productUpdates.push({ productId: p.id, shopStocks: nextShopStocks });
+    return { ...p, shopStocks: nextShopStocks };
+  });
+
+  const totalQty = Number(lineItems.reduce((s, it) => s + it.qty, 0).toFixed(3));
+  const totalValue = Number(lineItems.reduce((s, it) => s + it.lineValue, 0).toFixed(2));
+  const newTransfer: ShopTransferRecord = {
+    id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    transferNo: `IST-${String((store.shopTransfers?.length || 0) + 1).padStart(3, '0')}`,
+    date: todayStr(0),
+    fromShopId: fromShop.id,
+    fromShopName: fromShop.name,
+    toShopId: toShop.id,
+    toShopName: toShop.name,
+    productId: lineItems[0].productId,
+    productName: lineItems.length > 1 ? `${lineItems[0].productName} (+${lineItems.length - 1} more)` : lineItems[0].productName,
+    qty: totalQty,
+    unitLabel: lineItems.length > 1 ? 'Items' : lineItems[0].unitLabel,
+    items: lineItems,
+    status: 'Dispatched',
+    reason: (params.reason || '').trim() || 'Shop-to-shop stock transfer',
+    dispatchedBy: params.dispatchedBy || fromShop.cashierUsername,
+    dispatchedAt: new Date().toISOString(),
+    totalValue,
+    paidAmount: 0,
+    creditStatus: totalValue > 0 ? 'Credit (Due)' : 'Settled'
+  };
+
+  const nextStore: AdminStoreData = {
+    ...store,
+    products: nextProducts,
+    shopTransfers: [newTransfer, ...(store.shopTransfers || [])]
+  };
+  saveAdminStore(nextStore);
+  syncShopTransferOp(newTransfer, productUpdates);
+  return { ok: true, transfer: newTransfer, store: nextStore };
+}
+
+export function receiveShopTransferTicket(params: {
+  transferId: string;
+  receivedBy?: string;
+  receivedQuantities?: Record<string, number>;
+}): { ok: true; transfer: ShopTransferRecord; store: AdminStoreData } | { ok: false; error: string } {
+  const store = loadAdminStore();
+  const target = (store.shopTransfers || []).find(t => t.id === params.transferId);
+  if (!target) {
+    return { ok: false, error: 'Transfer ticket not found.' };
+  }
+  if (target.status === 'Received') {
+    return { ok: false, error: `Ticket ${target.transferNo} has already been received.` };
+  }
+
+  const baseItems: ShopTransferItem[] =
+    target.items && target.items.length > 0
+      ? target.items
+      : [
+          {
+            productId: target.productId,
+            code: '',
+            productName: target.productName,
+            qty: target.qty,
+            unitLabel: target.unitLabel,
+            unitRate: 0,
+            lineValue: target.totalValue || 0
+          }
+        ];
+
+  const receiveDeltaByProd: Record<string, { toAdd: number; toReturnSrc: number }> = {};
+  const receivedItems: ShopTransferItem[] = baseItems.map(it => {
+    const requested = params.receivedQuantities?.[it.productId];
+    const recQty = requested !== undefined ? Math.max(0, Math.min(it.qty, Number(requested))) : it.qty;
+    const unreceived = Math.max(0, Number((it.qty - recQty).toFixed(3)));
+    const prev = receiveDeltaByProd[it.productId] || { toAdd: 0, toReturnSrc: 0 };
+    receiveDeltaByProd[it.productId] = {
+      toAdd: prev.toAdd + recQty,
+      toReturnSrc: prev.toReturnSrc + unreceived
+    };
+    return {
+      ...it,
+      receivedQty: recQty,
+      lineValue: Number((recQty * (it.unitRate || 0)).toFixed(2))
+    };
+  });
+
+  const productUpdates: { productId: string; shopStocks: Record<string, number> }[] = [];
+  const nextProducts = store.products.map(p => {
+    const delta = receiveDeltaByProd[p.id];
+    if (!delta) return p;
+    const prevDst = p.shopStocks[target.toShopId] ?? 0;
+    const prevSrc = p.shopStocks[target.fromShopId] ?? p.currentStock;
+    const nextShopStocks = {
+      ...p.shopStocks,
+      [target.toShopId]: Number((prevDst + delta.toAdd).toFixed(3)),
+      ...(delta.toReturnSrc > 0
+        ? { [target.fromShopId]: Number((prevSrc + delta.toReturnSrc).toFixed(3)) }
+        : {})
+    };
+    productUpdates.push({ productId: p.id, shopStocks: nextShopStocks });
+    return { ...p, shopStocks: nextShopStocks };
+  });
+
+  const totalReceivedValue = Number(receivedItems.reduce((s, it) => s + it.lineValue, 0).toFixed(2));
+  const updatedTransfer: ShopTransferRecord = {
+    ...target,
+    items: receivedItems,
+    status: 'Received',
+    receivedBy: params.receivedBy || target.toShopName,
+    receivedAt: new Date().toISOString(),
+    totalValue: totalReceivedValue > 0 ? totalReceivedValue : target.totalValue,
+    creditStatus:
+      (target.paidAmount || 0) >= (totalReceivedValue || target.totalValue || 0)
+        ? 'Settled'
+        : (target.paidAmount || 0) > 0
+        ? 'Part-Paid'
+        : 'Credit (Due)'
+  };
+
+  const nextStore: AdminStoreData = {
+    ...store,
+    products: nextProducts,
+    shopTransfers: (store.shopTransfers || []).map(t => (t.id === target.id ? updatedTransfer : t))
+  };
+  saveAdminStore(nextStore);
+  syncShopTransferOp(updatedTransfer, productUpdates);
+  return { ok: true, transfer: updatedTransfer, store: nextStore };
+}
+
+export function settleShopTransferCredit(params: {
+  transferId: string;
+  amount: number;
+  mode: 'CASH' | 'UPI' | 'BANK';
+  note?: string;
+}): { ok: true; transfer: ShopTransferRecord; store: AdminStoreData } | { ok: false; error: string } {
+  const store = loadAdminStore();
+  const target = (store.shopTransfers || []).find(t => t.id === params.transferId);
+  if (!target) return { ok: false, error: 'Transfer ticket not found.' };
+
+  const totalVal = Number(target.totalValue || 0);
+  const addAmt = Math.max(0, Number(params.amount || 0));
+  if (addAmt <= 0) return { ok: false, error: 'Enter a valid settlement amount (> 0).' };
+
+  const nextPaid = Math.min(totalVal > 0 ? totalVal : (target.paidAmount || 0) + addAmt, Number(((target.paidAmount || 0) + addAmt).toFixed(2)));
+  const nextCreditStatus: ShopTransferRecord['creditStatus'] =
+    totalVal > 0 && nextPaid >= totalVal ? 'Settled' : 'Part-Paid';
+
+  const updatedTransfer: ShopTransferRecord = {
+    ...target,
+    paidAmount: nextPaid,
+    creditStatus: nextCreditStatus,
+    settlementMode: params.mode,
+    settlementNote: params.note?.trim() || target.settlementNote || 'Inter-shop settlement recorded',
+    settledAt: new Date().toISOString()
+  };
+
+  const nextStore: AdminStoreData = {
+    ...store,
+    shopTransfers: (store.shopTransfers || []).map(t => (t.id === target.id ? updatedTransfer : t))
+  };
+  saveAdminStore(nextStore);
+  syncShopTransferOp(updatedTransfer, []);
+  return { ok: true, transfer: updatedTransfer, store: nextStore };
 }
 
 /* Two-way Sync Helpers: Let Classic Shop POS read Admin-created Products, Variants, Rates, Stock & Customers */

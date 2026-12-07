@@ -165,6 +165,8 @@ if ($method === 'GET' && $action === 'poll_live') {
         'note' => $r['note'],
     ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
+    $shopTransfers = fetch_all_shop_transfers($pdo);
+
     json_ok([
         'live' => [
             'bills' => $bills,
@@ -173,6 +175,10 @@ if ($method === 'GET' && $action === 'poll_live') {
             'expenses' => $expenses,
             'salesReturns' => $salesReturns,
             'customerPayments' => $customerPayments,
+            'denominationLogs' => $denominationLogs,
+            'shopTransfers' => $shopTransfers,
+        ],
+    ]);
             'denominationLogs' => $denominationLogs,
         ],
     ]);
@@ -470,27 +476,47 @@ if ($method === 'POST' && $action === 'collect_udhar') {
 }
 
 if ($method === 'POST' && $action === 'shop_transfer') {
-    if ($auth['level'] !== 'Administrator') {
-        json_error('Administrator permission required', 403);
-    }
+    ensure_shop_transfer_meta_table($pdo);
     $body = read_json_body();
     $tr = $body['transfer'] ?? null;
     if (!is_array($tr) || empty($tr['id'])) {
         json_error('Invalid transfer payload.', 400);
     }
 
+    $op = (string) ($body['operation'] ?? (($tr['status'] ?? '') === 'Received' ? 'receive' : 'dispatch'));
+    if ($auth['level'] !== 'Administrator') {
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($op === 'dispatch' && (string) ($tr['fromShopId'] ?? '') !== $userShop) {
+            json_error('Shop cashier can only dispatch transfers from their own shop.', 403);
+        }
+        if ($op === 'receive' && (string) ($tr['toShopId'] ?? '') !== $userShop) {
+            json_error('Shop cashier can only receive transfers destined to their own shop.', 403);
+        }
+    }
+
     $pdo->beginTransaction();
     try {
-        if (!empty($body['productId']) && isset($body['shopStocks'])) {
-            $pdo->prepare('UPDATE products SET shop_stocks_json = ? WHERE id = ?')->execute([
-                json_encode($body['shopStocks'], JSON_UNESCAPED_UNICODE),
-                (string) $body['productId'],
-            ]);
+        $prodUpdates = is_array($body['productUpdates'] ?? null) ? $body['productUpdates'] : [];
+        if (empty($prodUpdates) && !empty($body['productId']) && isset($body['shopStocks'])) {
+            $prodUpdates[] = ['productId' => $body['productId'], 'shopStocks' => $body['shopStocks']];
         }
+        $updProdStmt = $pdo->prepare('UPDATE products SET shop_stocks_json = ? WHERE id = ?');
+        foreach ($prodUpdates as $pu) {
+            if (!empty($pu['productId']) && isset($pu['shopStocks'])) {
+                $updProdStmt->execute([
+                    json_encode($pu['shopStocks'], JSON_UNESCAPED_UNICODE),
+                    (string) $pu['productId'],
+                ]);
+            }
+        }
+
         $pdo->prepare(
             'INSERT INTO shop_transfers (id, transfer_no, date, from_shop_id, from_shop_name, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, status, reason)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE status = VALUES(status)'
+             ON DUPLICATE KEY UPDATE
+                status = VALUES(status),
+                qty = VALUES(qty),
+                reason = VALUES(reason)'
         )->execute([
             (string) $tr['id'], (string) ($tr['transferNo'] ?? ''), (string) ($tr['date'] ?? date('Y-m-d')),
             (string) ($tr['fromShopId'] ?? ''), (string) ($tr['fromShopName'] ?? ''),
@@ -499,6 +525,7 @@ if ($method === 'POST' && $action === 'shop_transfer') {
             (float) ($tr['qty'] ?? 0), (string) ($tr['unitLabel'] ?? ''),
             (string) ($tr['status'] ?? 'Dispatched'), (string) ($tr['reason'] ?? ''),
         ]);
+        save_shop_transfer_meta($pdo, $tr);
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();

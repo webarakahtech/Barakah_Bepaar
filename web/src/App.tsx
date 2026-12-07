@@ -28,6 +28,7 @@ const VoucherEntryScreen = lazy(() => import('./components/TransactionScreens').
 const RedeemPointsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.RedeemPointsScreen })));
 const ReceiptPaymentScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReceiptPaymentScreen })));
 const StockUtilityScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.StockUtilityScreen })));
+const ShopTransferScreen = lazy(() => import('./components/ShopTransferScreen').then(m => ({ default: m.ShopTransferScreen })));
 const ReportsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReportsScreen })));
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -155,6 +156,17 @@ export const App: React.FC = () => {
 
       case 'stock_update':
         return <StockUtilityScreen key="stock_update" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="update" />;
+
+      case 'shop_transfer':
+        return (
+          <ShopTransferScreen
+            onClose={() => setActiveModule('sales_billing')}
+            isEnglish={isEnglish}
+            cashierUsername={currentUser?.username}
+            shopId={currentUser?.shopId}
+            isAdmin={currentUser?.role === 'Administrator'}
+          />
+        );
 
       case 'sales_reports':
       case 'stock_reports':

@@ -226,7 +226,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 expenses: res.live.expenses,
                 salesReturns: res.live.salesReturns,
                 customerPayments: res.live.customerPayments,
-                denominationLogs: res.live.denominationLogs
+                denominationLogs: res.live.denominationLogs,
+                ...(res.live.shopTransfers ? { shopTransfers: res.live.shopTransfers } : {})
               };
               saveAdminStore(merged);
               return merged;

@@ -201,21 +201,7 @@ if ($method === 'GET') {
         'note' => $r['note'],
     ], $pdo->query('SELECT * FROM stock_allocations ORDER BY date DESC')->fetchAll());
 
-    $shopTransfers = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'transferNo' => $r['transfer_no'],
-        'date' => $r['date'],
-        'fromShopId' => $r['from_shop_id'],
-        'fromShopName' => $r['from_shop_name'],
-        'toShopId' => $r['to_shop_id'],
-        'toShopName' => $r['to_shop_name'],
-        'productId' => $r['product_id'],
-        'productName' => $r['product_name'],
-        'qty' => (float) $r['qty'],
-        'unitLabel' => $r['unit_label'],
-        'status' => $r['status'],
-        'reason' => $r['reason'],
-    ], $pdo->query('SELECT * FROM shop_transfers ORDER BY date DESC')->fetchAll());
+    $shopTransfers = fetch_all_shop_transfers($pdo);
 
     $salesReturns = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -417,12 +403,13 @@ if ($method === 'POST') {
     }
 
     ensure_bill_metadata_table($pdo);
+    ensure_shop_transfer_meta_table($pdo);
     $pdo->beginTransaction();
     try {
         $tablesToReset = [
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
             'sales_returns', 'customer_payments', 'expenses', 'stock_allocations',
-            'shop_transfers', 'denomination_logs', 'attendance_logs', 'staff_advances',
+            'shop_transfer_meta', 'shop_transfers', 'denomination_logs', 'attendance_logs', 'staff_advances',
             'staff', 'shifts', 'products', 'customers', 'vendors', 'categories', 'tax_slabs', 'shops',
         ];
         foreach ($tablesToReset as $tbl) {
@@ -574,6 +561,7 @@ if ($method === 'POST') {
                 $t['toShopId'], $t['toShopName'], $t['productId'], $t['productName'],
                 $t['qty'] ?? 0, $t['unitLabel'] ?? '', $t['status'] ?? 'Dispatched', $t['reason'] ?? '',
             ]);
+            save_shop_transfer_meta($pdo, $t);
         }
 
         // Sales Returns

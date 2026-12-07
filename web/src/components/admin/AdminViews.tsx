@@ -31,7 +31,10 @@ import {
   exportRowsToCSV,
   buildDailyClosingWhatsAppMessage,
   getConfiguredUpiAccounts,
-  UpiAccountConfig
+  UpiAccountConfig,
+  dispatchShopTransferTicket,
+  receiveShopTransferTicket,
+  settleShopTransferCredit
 } from '../../lib/shopStore';
 import {
   loadUsers,
@@ -80,6 +83,10 @@ export const AdminShopsView: React.FC<{
   const [trToShopId, setTrToShopId] = useState(store.shops[1]?.id || store.shops[0]?.id || 'shop-1');
   const [trQty, setTrQty] = useState('10');
   const [trReason, setTrReason] = useState('Inter-branch stock balancing');
+  const [settleTargetId, setSettleTargetId] = useState<string | null>(null);
+  const [settleAmt, setSettleAmt] = useState('');
+  const [settleMode, setSettleMode] = useState<'CASH' | 'UPI' | 'BANK'>('UPI');
+  const [settleNote, setSettleNote] = useState('');
 
   const canAddMore = store.shops.length < MAX_STANDARD_SHOPS;
 
@@ -287,99 +294,39 @@ export const AdminShopsView: React.FC<{
   const handleShopToShopTransfer = (e: React.FormEvent) => {
     e.preventDefault();
     const qty = Number(trQty);
-    if (!qty || qty <= 0) return;
-    if (trFromShopId === trToShopId) {
-      onNotify?.({
-        type: 'warning',
-        title: 'Same Source & Destination',
-        message: 'Add a 2nd branch above first, or choose two different shops for inter-branch transfer.'
-      });
-      return;
-    }
-    const prod = store.products.find(p => p.id === trProductId);
-    const fromShop = store.shops.find(s => s.id === trFromShopId);
-    const toShop = store.shops.find(s => s.id === trToShopId);
-    if (!prod || !fromShop || !toShop) return;
-    const avail = prod.shopStocks[fromShop.id] ?? prod.currentStock;
-    if (qty > avail) {
+    const res = dispatchShopTransferTicket({
+      fromShopId: trFromShopId,
+      toShopId: trToShopId,
+      items: [{ productId: trProductId, qty }],
+      reason: trReason,
+      dispatchedBy: 'ADMIN'
+    });
+    if (!res.ok) {
       onNotify?.({
         type: 'error',
-        title: `Insufficient Stock at ${fromShop.code}`,
-        message: `Available at ${fromShop.name}: ${avail} ${prod.unit}.`
+        title: 'Transfer Dispatch Failed',
+        message: res.error
       });
       return;
     }
-
-    const srcPrev = prod.shopStocks[fromShop.id] ?? prod.currentStock;
-    const dstPrev = prod.shopStocks[toShop.id] ?? 0;
-    const srcAfter = Math.max(0, srcPrev - qty);
-    const dstAfter = dstPrev + qty;
-
-    let updatedProd: AdminProduct | undefined;
-    const updatedProducts = store.products.map(p => {
-      if (p.id !== prod.id) return p;
-      updatedProd = {
-        ...p,
-        shopStocks: {
-          ...p.shopStocks,
-          [fromShop.id]: srcAfter,
-          [toShop.id]: dstAfter
-        }
-      };
-      return updatedProd;
-    });
-
-    const newTransfer = {
-      id: `tr-${Date.now()}`,
-      transferNo: `IST-${String((store.shopTransfers?.length || 0) + 1).padStart(3, '0')}`,
-      date: new Date().toISOString().slice(0, 10),
-      fromShopId: fromShop.id,
-      fromShopName: fromShop.name,
-      toShopId: toShop.id,
-      toShopName: toShop.name,
-      productId: prod.id,
-      productName: prod.name,
-      qty,
-      unitLabel: prod.unit,
-      status: 'Dispatched' as const,
-      reason: trReason.trim() || 'Branch stock balancing'
-    };
-
-    const nextStore: AdminStoreData = {
-      ...store,
-      products: updatedProducts,
-      shopTransfers: [newTransfer, ...(store.shopTransfers || [])]
-    };
-    if (onDeltaUpdate && updatedProd) {
-      onDeltaUpdate(nextStore, 'shop_transfer', {
-        productId: prod.id,
-        shopStocks: updatedProd.shopStocks,
-        transfer: newTransfer
-      });
-    } else {
-      onUpdateStore(nextStore);
-    }
+    onUpdateStore(res.store);
 
     const slip: DispatchSlipData = {
-      refNo: newTransfer.transferNo,
-      date: newTransfer.date,
-      fromLocation: `${fromShop.code} · ${fromShop.name}`,
-      toLocation: `${toShop.code} · ${toShop.name}`,
-      productName: prod.name,
-      qty,
-      unit: prod.unit,
-      beforeFrom: srcPrev,
-      afterFrom: srcAfter,
-      beforeTo: dstPrev,
-      afterTo: dstAfter,
-      note: newTransfer.reason
+      refNo: res.transfer.transferNo,
+      date: res.transfer.date,
+      fromLocation: res.transfer.fromShopName,
+      toLocation: res.transfer.toShopName,
+      productName: res.transfer.productName,
+      qty: res.transfer.qty,
+      unit: res.transfer.unitLabel,
+      note: res.transfer.reason
     };
 
     onNotify?.({
       type: 'success',
-      title: `Transfer ${newTransfer.transferNo} Dispatched`,
-      message: `${qty} ${prod.unit} ${prod.name}: ${fromShop.code} → ${toShop.code}`,
-      meta: `${fromShop.code}: ${srcPrev} → ${srcAfter} ${prod.unit}  |  ${toShop.code}: ${dstPrev} → ${dstAfter} ${prod.unit}`,
+      title: `Transfer ${res.transfer.transferNo} Dispatched`,
+      message: `${res.transfer.qty} ${res.transfer.unitLabel} ${res.transfer.productName}: ${res.transfer.fromShopName} → ${res.transfer.toShopName}`,
+      meta: `In-Transit until ${res.transfer.toShopName} confirms receipt · Credit Value: ${formatINR(res.transfer.totalValue || 0)}`,
       action: onOpenDispatchSlip
         ? { label: 'Print Transfer Slip', icon: 'print', onClick: () => onOpenDispatchSlip(slip) }
         : undefined
@@ -387,14 +334,39 @@ export const AdminShopsView: React.FC<{
   };
 
   const handleMarkTransferReceived = (trId: string) => {
-    const updatedTransfers = (store.shopTransfers || []).map(t => (t.id === trId ? { ...t, status: 'Received' as const } : t));
-    const targetTr = updatedTransfers.find(t => t.id === trId);
-    const nextStore = { ...store, shopTransfers: updatedTransfers };
-    if (onDeltaUpdate && targetTr) {
-      onDeltaUpdate(nextStore, 'shop_transfer', { transfer: targetTr });
-    } else {
-      onUpdateStore(nextStore);
+    const res = receiveShopTransferTicket({ transferId: trId, receivedBy: 'ADMIN' });
+    if (!res.ok) {
+      onNotify?.({ type: 'error', title: 'Receive Failed', message: res.error });
+      return;
     }
+    onUpdateStore(res.store);
+    onNotify?.({
+      type: 'success',
+      title: `Ticket ${res.transfer.transferNo} Received`,
+      message: `Stock assigned to ${res.transfer.toShopName}.`
+    });
+  };
+
+  const handleSettleCreditSubmit = (trId: string) => {
+    const res = settleShopTransferCredit({
+      transferId: trId,
+      amount: Number(settleAmt) || 0,
+      mode: settleMode,
+      note: settleNote
+    });
+    if (!res.ok) {
+      onNotify?.({ type: 'error', title: 'Settlement Failed', message: res.error });
+      return;
+    }
+    onUpdateStore(res.store);
+    setSettleTargetId(null);
+    setSettleAmt('');
+    setSettleNote('');
+    onNotify?.({
+      type: 'success',
+      title: `Credit Updated · ${res.transfer.transferNo}`,
+      message: `${res.transfer.creditStatus} (${formatINR(res.transfer.paidAmount || 0)} / ${formatINR(res.transfer.totalValue || 0)})`
+    });
   };
 
   return (
@@ -650,42 +622,139 @@ export const AdminShopsView: React.FC<{
           </button>
         </form>
 
+        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', padding: '10px 14px', borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A', marginBottom: 14, fontSize: 12.5 }}>
+          <div>
+            In-Transit Tickets:{' '}
+            <strong style={{ color: '#0369A1' }}>
+              {(store.shopTransfers || []).filter(t => t.status === 'Dispatched').length}
+            </strong>
+          </div>
+          <div>
+            Inter-Shop Credit Outstanding:{' '}
+            <strong style={{ color: '#B45309' }}>
+              {formatINR((store.shopTransfers || []).reduce((s, t) => s + Math.max(0, (t.totalValue || 0) - (t.paidAmount || 0)), 0))}
+            </strong>
+          </div>
+          <div style={{ color: '#64748B' }}>
+            Stock deducts from source on Dispatch and assigns to destination only on Receipt confirmation.
+          </div>
+        </div>
+
         <table className="bb-table">
           <thead>
             <tr>
-              <th>{isEnglish ? 'Transfer No' : 'மாற்ற எண்'}</th>
+              <th>{isEnglish ? 'Ticket No' : 'மாற்ற எண்'}</th>
               <th>{isEnglish ? 'Date' : 'தேதி'}</th>
               <th>{isEnglish ? 'Route (From → To)' : 'பாதை (இருந்து → பெறுபவர்)'}</th>
-              <th>{isEnglish ? 'Product' : 'பொருள்'}</th>
-              <th>{isEnglish ? 'Qty' : 'அளவு'}</th>
-              <th>{isEnglish ? 'Reason' : 'காரணம்'}</th>
-              <th>{isEnglish ? 'Status' : 'நிலை'}</th>
+              <th>{isEnglish ? 'Products' : 'பொருள்'}</th>
+              <th>{isEnglish ? 'Inter-Shop Credit' : 'கடன் மதிப்பு'}</th>
+              <th>{isEnglish ? 'Status & Actions' : 'நிலை'}</th>
             </tr>
           </thead>
           <tbody>
-            {(store.shopTransfers || []).map(tr => (
-              <tr key={tr.id}>
-                <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{tr.transferNo}</td>
-                <td>{tr.date}</td>
-                <td>{tr.fromShopName} → <strong>{tr.toShopName}</strong></td>
-                <td>{tr.productName}</td>
-                <td style={{ fontWeight: 700 }}>{tr.qty} {tr.unitLabel}</td>
-                <td style={{ color: '#64748B' }}>{tr.reason}</td>
-                <td>
-                  {tr.status === 'Received' ? (
-                    <span style={{ color: '#15803D', fontWeight: 700 }}>Received</span>
-                  ) : (
-                    <button
-                      className="bb-btn-outline"
-                      style={{ padding: '3px 9px', fontSize: 11.5 }}
-                      onClick={() => handleMarkTransferReceived(tr.id)}
-                    >
-                      Dispatched · Mark Received
-                    </button>
+            {(store.shopTransfers || []).map(tr => {
+              const totalVal = Number(tr.totalValue || 0);
+              const paidVal = Number(tr.paidAmount || 0);
+              const dueVal = Math.max(0, Number((totalVal - paidVal).toFixed(2)));
+              return (
+                <React.Fragment key={tr.id}>
+                  <tr>
+                    <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{tr.transferNo}</td>
+                    <td>{tr.date}</td>
+                    <td>
+                      <div>{tr.fromShopName} → <strong>{tr.toShopName}</strong></div>
+                      <div style={{ fontSize: 11, color: '#64748B' }}>{tr.reason}</div>
+                    </td>
+                    <td>
+                      {tr.items && tr.items.length > 0 ? (
+                        <div style={{ fontSize: 12 }}>
+                          {tr.items.map((it, idx) => (
+                            <div key={idx}>
+                              <strong>{it.receivedQty ?? it.qty} {it.unitLabel}</strong> {it.productName}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <strong>{tr.qty} {tr.unitLabel} {tr.productName}</strong>
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: 700 }}>{formatINR(totalVal)}</div>
+                      {totalVal > 0 && (
+                        <div style={{ fontSize: 11, color: dueVal > 0 ? '#B45309' : '#15803D', fontWeight: 600 }}>
+                          {dueVal > 0 ? `Due: ${formatINR(dueVal)}` : `Settled (${tr.settlementMode || 'PAID'})`}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        {tr.status === 'Received' ? (
+                          <span style={{ color: '#15803D', fontWeight: 700, fontSize: 12 }}>✓ Received</span>
+                        ) : (
+                          <button
+                            className="bb-btn-outline"
+                            style={{ padding: '3px 9px', fontSize: 11.5, color: '#0369A1', borderColor: '#7DD3FC' }}
+                            onClick={() => handleMarkTransferReceived(tr.id)}
+                          >
+                            In Transit · Mark Received
+                          </button>
+                        )}
+                        {dueVal > 0 && (
+                          <button
+                            className="bb-btn-outline"
+                            style={{ padding: '3px 9px', fontSize: 11.5, color: '#B45309', borderColor: '#FCD34D' }}
+                            onClick={() => {
+                              setSettleTargetId(prev => (prev === tr.id ? null : tr.id));
+                              setSettleAmt(String(dueVal));
+                            }}
+                          >
+                            Settle Credit
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                  {settleTargetId === tr.id && (
+                    <tr>
+                      <td colSpan={6} style={{ background: '#FFFBEB', padding: '8px 12px' }}>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+                          <strong>Collect {tr.toShopName} → {tr.fromShopName}:</strong>
+                          <input
+                            type="number"
+                            min="1"
+                            max={dueVal}
+                            value={settleAmt}
+                            onChange={e => setSettleAmt(e.target.value)}
+                            style={{ width: 100, padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1' }}
+                          />
+                          <select
+                            value={settleMode}
+                            onChange={e => setSettleMode(e.target.value as 'CASH' | 'UPI' | 'BANK')}
+                            style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1' }}
+                          >
+                            <option value="UPI">UPI</option>
+                            <option value="CASH">Cash</option>
+                            <option value="BANK">Bank Transfer</option>
+                          </select>
+                          <input
+                            value={settleNote}
+                            onChange={e => setSettleNote(e.target.value)}
+                            placeholder="Settlement note / ref"
+                            style={{ flex: 1, minWidth: 160, padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1' }}
+                          />
+                          <button className="bb-btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={() => handleSettleCreditSubmit(tr.id)}>
+                            Save Settlement
+                          </button>
+                          <button className="bb-btn-outline" style={{ padding: '5px 10px', fontSize: 12 }} onClick={() => setSettleTargetId(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                </td>
-              </tr>
-            ))}
+                </React.Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>

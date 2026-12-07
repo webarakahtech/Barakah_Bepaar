@@ -108,6 +108,78 @@ function decode_product_meta(?string $raw): array
     return ['extraRates' => $decoded, 'variants' => []];
 }
 
+function ensure_shop_transfer_meta_table(PDO $pdo): void
+{
+    static $ensured = false;
+    if ($ensured) {
+        return;
+    }
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS shop_transfer_meta (
+            transfer_id VARCHAR(64) PRIMARY KEY,
+            meta_json LONGTEXT NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
+    $ensured = true;
+}
+
+function save_shop_transfer_meta(PDO $pdo, array $tr): void
+{
+    if (empty($tr['id'])) {
+        return;
+    }
+    $metaFields = [
+        'items', 'dispatchedBy', 'dispatchedAt', 'receivedBy', 'receivedAt',
+        'totalValue', 'paidAmount', 'creditStatus', 'settlementMode', 'settlementNote', 'settledAt',
+    ];
+    $meta = [];
+    foreach ($metaFields as $f) {
+        if (isset($tr[$f]) && $tr[$f] !== null) {
+            $meta[$f] = $tr[$f];
+        }
+    }
+    $stmt = $pdo->prepare(
+        'INSERT INTO shop_transfer_meta (transfer_id, meta_json) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
+    );
+    $stmt->execute([(string) $tr['id'], json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+}
+
+function fetch_all_shop_transfers(PDO $pdo): array
+{
+    ensure_shop_transfer_meta_table($pdo);
+    $metaMap = [];
+    foreach ($pdo->query('SELECT transfer_id, meta_json FROM shop_transfer_meta')->fetchAll() as $row) {
+        $decoded = json_decode((string) $row['meta_json'], true);
+        if (is_array($decoded)) {
+            $metaMap[$row['transfer_id']] = $decoded;
+        }
+    }
+    return array_map(static function (array $r) use ($metaMap): array {
+        $base = [
+            'id' => $r['id'],
+            'transferNo' => $r['transfer_no'],
+            'date' => $r['date'],
+            'fromShopId' => $r['from_shop_id'],
+            'fromShopName' => $r['from_shop_name'],
+            'toShopId' => $r['to_shop_id'],
+            'toShopName' => $r['to_shop_name'],
+            'productId' => $r['product_id'],
+            'productName' => $r['product_name'],
+            'qty' => (float) $r['qty'],
+            'unitLabel' => $r['unit_label'],
+            'status' => $r['status'],
+            'reason' => $r['reason'],
+        ];
+        if (isset($metaMap[$r['id']])) {
+            foreach ($metaMap[$r['id']] as $k => $v) {
+                $base[$k] = $v;
+            }
+        }
+        return $base;
+    }, $pdo->query('SELECT * FROM shop_transfers ORDER BY date DESC')->fetchAll());
+}
+
 function ensure_bill_metadata_table(PDO $pdo): void
 {
     static $ensured = false;
