@@ -29,6 +29,7 @@ const RedeemPointsScreen = lazy(() => import('./components/TransactionScreens').
 const ReceiptPaymentScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReceiptPaymentScreen })));
 const StockUtilityScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.StockUtilityScreen })));
 const ShopTransferScreen = lazy(() => import('./components/ShopTransferScreen').then(m => ({ default: m.ShopTransferScreen })));
+const PosAttendanceScreen = lazy(() => import('./components/PosAttendanceScreen').then(m => ({ default: m.PosAttendanceScreen })));
 const ReportsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReportsScreen })));
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -160,6 +161,17 @@ export const App: React.FC = () => {
       case 'shop_transfer':
         return (
           <ShopTransferScreen
+            onClose={() => setActiveModule('sales_billing')}
+            isEnglish={isEnglish}
+            cashierUsername={currentUser?.username}
+            shopId={currentUser?.shopId}
+            isAdmin={currentUser?.role === 'Administrator'}
+          />
+        );
+
+      case 'staff_attendance':
+        return (
+          <PosAttendanceScreen
             onClose={() => setActiveModule('sales_billing')}
             isEnglish={isEnglish}
             cashierUsername={currentUser?.username}

@@ -11,17 +11,7 @@ $method = $_SERVER['REQUEST_METHOD'];
 $action = $_GET['action'] ?? '';
 
 if ($method === 'GET' && $action === 'catalog') {
-    $shops = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'code' => $r['code'],
-        'name' => $r['name'],
-        'location' => $r['location'],
-        'phone' => $r['phone'],
-        'gstin' => $r['gstin'],
-        'cashierUsername' => $r['cashier_username'],
-        'status' => $r['status'],
-        'createdAt' => $r['created_at'],
-    ], $pdo->query('SELECT * FROM shops ORDER BY code ASC')->fetchAll());
+    $shops = fetch_all_shops_with_biometrics($pdo);
 
     $categories = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -95,6 +85,9 @@ if ($method === 'GET' && $action === 'catalog') {
     $companyRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'company' LIMIT 1")->fetchColumn();
     $companyCfg = is_string($companyRow) ? json_decode($companyRow, true) : null;
     $shopTransfers = fetch_all_shop_transfers($pdo);
+    $shifts = fetch_all_shifts($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo);
+    $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     json_ok([
         'serverTime' => gmdate('c'),
@@ -105,6 +98,9 @@ if ($method === 'GET' && $action === 'catalog') {
             'products' => $products,
             'customers' => $customers,
             'shopTransfers' => $shopTransfers,
+            'shifts' => $shifts,
+            'staff' => $staff,
+            'attendanceLogs' => $attendanceLogs,
             ...(is_array($companyCfg) ? ['company' => $companyCfg] : []),
         ],
     ]);

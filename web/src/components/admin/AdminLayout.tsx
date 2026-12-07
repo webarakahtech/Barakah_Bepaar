@@ -220,6 +220,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             setStore((prev) => {
               const merged: AdminStoreData = {
                 ...prev,
+                ...(res.live.shops ? { shops: res.live.shops } : {}),
                 bills: res.live.bills,
                 products: res.live.products,
                 customers: res.live.customers,
@@ -227,7 +228,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 salesReturns: res.live.salesReturns,
                 customerPayments: res.live.customerPayments,
                 denominationLogs: res.live.denominationLogs,
-                ...(res.live.shopTransfers ? { shopTransfers: res.live.shopTransfers } : {})
+                ...(res.live.shopTransfers ? { shopTransfers: res.live.shopTransfers } : {}),
+                ...(res.live.shifts ? { shifts: res.live.shifts } : {}),
+                ...(res.live.staff ? { staff: res.live.staff } : {}),
+                ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {})
               };
               saveAdminStore(merged);
               return merged;

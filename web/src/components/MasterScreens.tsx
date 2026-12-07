@@ -1,6 +1,13 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
-import { recordPosDenominationToStore, recordPosExpenseToStore } from '../lib/shopStore';
+import {
+  getSharedCustomersForPos,
+  getSharedProductsForPos,
+  loadAdminStore,
+  recordPosDenominationToStore,
+  recordPosExpenseToStore,
+  saveAdminStore
+} from '../lib/shopStore';
+import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import '../styles/classicTheme.css';
 
 interface MasterScreenProps {
@@ -18,19 +25,10 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
   const [points, setPoints] = useState('0');
   const [filterCode, setFilterCode] = useState('');
   const [filterName, setFilterName] = useState('');
-  const [categories, setCategories] = useState([
-    { code: '1', name: 'APPALAM', points: 50 },
-    { code: '2', name: 'AXESPRAY BODYCENT', points: 0 },
-    { code: '3', name: 'BABY FOODS', points: 0 },
-    { code: '4', name: 'BABY POWDER & SOAPS', points: 0 },
-    { code: '5', name: 'BALMS', points: 0 },
-    { code: '6', name: 'BATHING SOAPS', points: 0 },
-    { code: '7', name: 'BISCUITS & SAVOURIES', points: 0 },
-    { code: '61', name: 'OIL', points: 0 },
-    { code: '12', name: 'SPICES & MASALA', points: 1 },
-    { code: '15', name: 'PULSES & DHAL', points: 1 },
-    { code: '24', name: 'SHAMPOOS', points: 2 }
-  ]);
+  const [categories, setCategories] = useState<{ code: string; name: string; points: number }[]>(() => {
+    const storeCats = loadAdminStore().categories || [];
+    return storeCats.map(c => ({ code: c.code, name: c.name, points: 0 }));
+  });
 
   const handleNew = useCallback(() => {
     setCode('');
@@ -261,13 +259,31 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const [listFilterName, setListFilterName] = useState('');
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
-  const prod = SEED_PRODUCTS[selectedIdx] || SEED_PRODUCTS[0];
+  const liveProducts = React.useMemo(
+    () => getSharedProductsForPos().filter(p => !p.variantId),
+    [selectedIdx, tab]
+  );
+  const prod = liveProducts[selectedIdx] || liveProducts[0] || {
+    id: 'prod-new',
+    code: '1',
+    name: '',
+    tamilName: '',
+    mrp: 0,
+    rate: 0,
+    wholesaleRate: 0,
+    unit: 'Nos',
+    isDecimal: false,
+    isWeighingMachine: false,
+    taxSlabId: 'TAX-5',
+    barcode: '',
+    currentStock: 0
+  };
   const [salesTax, setSalesTax] = useState('T1 - NON TAXABLE ITEMS');
   const [purchaseTax, setPurchaseTax] = useState('T1 - NON TAXABLE ITEMS');
   const [prodCode, setProdCode] = useState(prod.code);
   const [prodName, setProdName] = useState(prod.name);
   const [tamilName, setTamilName] = useState(prod.tamilName);
-  const [category, setCategory] = useState('SHAMPOOS');
+  const [category, setCategory] = useState('Groceries');
   const [unit, setUnit] = useState(prod.unit);
   const [openingStock, setOpeningStock] = useState(String(prod.currentStock));
   const [openingValue, setOpeningValue] = useState('0.00');
@@ -303,7 +319,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   ]);
 
   const loadProduct = useCallback((idx: number) => {
-    const p = SEED_PRODUCTS[idx];
+    const p = liveProducts[idx];
     if (!p) return;
     setSelectedIdx(idx);
     setProdCode(p.code);
@@ -325,10 +341,10 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         rate: p.rate.toFixed(2)
       }
     ]);
-  }, []);
+  }, [liveProducts]);
 
   const handleNewProduct = useCallback(() => {
-    setProdCode(String(10500 + SEED_PRODUCTS.length));
+    setProdCode(String(10500 + liveProducts.length));
     setProdName('');
     setTamilName('');
     setOpeningStock('0');
@@ -350,15 +366,70 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     setNewRate('0.00');
     setBarcodeRows([]);
     setTab('details');
-  }, []);
+  }, [liveProducts.length]);
 
   const handleSaveProduct = useCallback(() => {
     if (!prodCode.trim() || !prodName.trim()) {
       alert(isEnglish ? 'Please enter Product Code and Product Name.' : 'பொருள் குறியீடு மற்றும் பெயரை உள்ளிடவும்.');
       return;
     }
-    alert(isEnglish ? 'Product saved!' : 'பொருள் சேமிக்கப்பட்டது!');
-  }, [prodCode, prodName, isEnglish]);
+    const store = loadAdminStore();
+    const codeStr = prodCode.trim();
+    const existingIdx = store.products.findIndex(p => p.code.toLowerCase() === codeStr.toLowerCase());
+    const primaryBarcode = barcodeRows[0]?.barcode || `89010000${codeStr}`;
+    const rateNum = Number(rate) || 0;
+    const mrpNum = Number(mrp) || rateNum;
+    const prateNum = Number(purchaseRate) || Number((rateNum * 0.8).toFixed(2));
+    const wrateNum = Number(wRate) || rateNum;
+    const stockNum = Number(openingStock) || 0;
+    const activeShopId = store.shops[0]?.id || 'shop-1';
+
+    let nextProducts = [...store.products];
+    if (existingIdx >= 0) {
+      const prev = nextProducts[existingIdx];
+      nextProducts[existingIdx] = {
+        ...prev,
+        name: prodName.trim(),
+        tamilName: tamilName.trim() || prev.tamilName,
+        category,
+        unit,
+        purchasePrice: prateNum,
+        mrp: mrpNum,
+        rate: rateNum,
+        wholesaleRate: wrateNum,
+        barcode: primaryBarcode,
+        currentStock: stockNum,
+        shopStocks: { ...prev.shopStocks, [activeShopId]: stockNum }
+      };
+    } else {
+      nextProducts.unshift({
+        id: `prod-${Date.now()}`,
+        code: codeStr,
+        name: prodName.trim(),
+        tamilName: tamilName.trim() || prodName.trim(),
+        category,
+        unit,
+        boxSize: 1,
+        purchasePrice: prateNum,
+        mrp: mrpNum,
+        rate: rateNum,
+        wholesaleRate: wrateNum,
+        branchRate: rateNum,
+        extraRates: [],
+        currentStock: stockNum,
+        lowStockThreshold: Number(reorderLevel) || 10,
+        centralStock: 0,
+        shopStocks: { [activeShopId]: stockNum },
+        barcode: primaryBarcode,
+        taxSlabId: 'TAX-5',
+        lastSoldDaysAgo: 0
+      });
+    }
+    const nextStore = { ...store, products: nextProducts };
+    saveAdminStore(nextStore);
+    window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
+    alert(isEnglish ? 'Product saved & synced to POS!' : 'பொருள் சேமிக்கப்பட்டது!');
+  }, [prodCode, prodName, tamilName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, barcodeRows, isEnglish]);
 
   const handleAddBarcodeRow = useCallback(() => {
     const codeVal = newBarcode.trim();
@@ -389,7 +460,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         }
       }
       else if (e.key === 'F8') { e.preventDefault(); loadProduct(Math.max(0, selectedIdx - 1)); }
-      else if (e.key === 'F7') { e.preventDefault(); loadProduct(Math.min(SEED_PRODUCTS.length - 1, selectedIdx + 1)); }
+      else if (e.key === 'F7') { e.preventDefault(); loadProduct(Math.min(liveProducts.length - 1, selectedIdx + 1)); }
       else if (e.key === 'F2') {
         e.preventDefault();
         if (newBarcode.trim()) {
@@ -404,7 +475,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleNewProduct, handleSaveProduct, loadProduct, handleAddBarcodeRow, selectedIdx, prodCode, newBarcode, isEnglish, onClose]);
 
-  const filteredProducts = SEED_PRODUCTS.filter(p =>
+  const filteredProducts = liveProducts.filter(p =>
     (!listFilterCode.trim() || p.code.toLowerCase().includes(listFilterCode.trim().toLowerCase())) &&
     (!listFilterName.trim() || p.name.toLowerCase().includes(listFilterName.trim().toLowerCase()))
   );
@@ -540,8 +611,8 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
               <div className="nav-btn-group">
                 <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(0)}>|&lt;</button></div>
                 <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(Math.max(0, selectedIdx - 1))}>&lt;&lt;</button><span className="nav-btn-subtext">F8</span></div>
-                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(Math.min(SEED_PRODUCTS.length - 1, selectedIdx + 1))}>&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
-                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(SEED_PRODUCTS.length - 1)}>&gt;|</button></div>
+                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(Math.min(liveProducts.length - 1, selectedIdx + 1))}>&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
+                <div className="nav-btn-col"><button className="nav-btn" onClick={() => loadProduct(liveProducts.length - 1)}>&gt;|</button></div>
               </div>
             </div>
 
@@ -815,7 +886,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 </thead>
                 <tbody>
                   {filteredProducts.map(p => {
-                    const realIdx = SEED_PRODUCTS.findIndex(sp => sp.id === p.id);
+                    const realIdx = liveProducts.findIndex(sp => sp.id === p.id);
                     return (
                       <tr key={p.id} onClick={() => { loadProduct(realIdx >= 0 ? realIdx : 0); setTab('details'); }} style={{ cursor: 'pointer' }}>
                         <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.code}</td>
@@ -858,9 +929,9 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     balance: number;
   }
 
-  const makeRec = (c: typeof SEED_CUSTOMERS[0]): CustRec => ({
+  const makeRec = (c: ReturnType<typeof getSharedCustomersForPos>[0]): CustRec => ({
     code: c.code, name: c.name, tamilName: c.tamilName || '',
-    address1: '', address2: '', address3: '', area: 'Vadapalani',
+    address1: '', address2: '', address3: '', area: '',
     tamilAddr1: '', tamilAddr2: '', tamilAddr3: '',
     pincode: '', phone1: c.phone1, phone2: '', phone3: '',
     faxNo: '', gstin: '', openingAmount: c.balance.toFixed(2),
@@ -868,8 +939,9 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     balance: c.balance
   });
 
-  const [customerList, setCustomerList] = useState<CustRec[]>(SEED_CUSTOMERS.map(makeRec));
-  const [rec, setRec] = useState<CustRec>(makeRec(SEED_CUSTOMERS[1]));
+  const liveCusts = getSharedCustomersForPos();
+  const [customerList, setCustomerList] = useState<CustRec[]>(() => liveCusts.map(makeRec));
+  const [rec, setRec] = useState<CustRec>(() => makeRec(liveCusts[0] || { code: 'F1', name: 'CASH', phone1: '', balance: 0, points: 0 }));
   const setF = (k: keyof CustRec, v: string) => setRec(p => ({ ...p, [k]: v }));
 
   const handleNew = useCallback(() => {
@@ -889,7 +961,25 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
       return [...prev, { ...rec }];
     });
-    alert(isEnglish ? 'Customer saved!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!');
+    const store = loadAdminStore();
+    const existingIdx = store.customers.findIndex(c => c.code.toLowerCase() === rec.code.trim().toLowerCase());
+    const nextCusts = [...store.customers];
+    const updatedCust = {
+      code: rec.code.trim().toUpperCase(),
+      name: rec.name.trim(),
+      tamilName: rec.tamilName.trim() || undefined,
+      phone1: rec.phone1.trim(),
+      phone2: rec.phone2.trim() || undefined,
+      balance: parseFloat(rec.openingAmount) || 0,
+      points: parseFloat(rec.openingRewards) || 0,
+      customerType: 'Retail' as const
+    };
+    if (existingIdx >= 0) nextCusts[existingIdx] = { ...nextCusts[existingIdx], ...updatedCust };
+    else nextCusts.push(updatedCust);
+    const nextStore = { ...store, customers: nextCusts };
+    saveAdminStore(nextStore);
+    window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
+    alert(isEnglish ? 'Customer saved & synced to POS!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!');
   }, [rec, isEnglish]);
 
   const handleDelete = useCallback(() => {
@@ -2027,7 +2117,7 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
 
   const lookupProductByCode = (val: string) => {
     setCode(val);
-    const match = SEED_PRODUCTS.find(p => p.code.toLowerCase() === val.trim().toLowerCase());
+    const match = getSharedProductsForPos().find(p => p.code.toLowerCase() === val.trim().toLowerCase());
     if (match) {
       setBarcodeVal(match.barcode);
       setName(match.name);

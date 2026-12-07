@@ -30,17 +30,7 @@ if ($method === 'GET') {
         $settingsMap[$r['setting_key']] = $r['setting_value'];
     }
 
-    $shops = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'code' => $r['code'],
-        'name' => $r['name'],
-        'location' => $r['location'],
-        'phone' => $r['phone'],
-        'gstin' => $r['gstin'],
-        'cashierUsername' => $r['cashier_username'],
-        'status' => $r['status'],
-        'createdAt' => $r['created_at'],
-    ], $pdo->query('SELECT * FROM shops ORDER BY code ASC')->fetchAll());
+    $shops = fetch_all_shops_with_biometrics($pdo);
 
     $products = array_map(static function (array $r): array {
         $meta = decode_product_meta($r['extra_rates_json'] ?? null);
@@ -281,66 +271,9 @@ if ($method === 'GET') {
         'note' => $r['note'],
     ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
-    $shifts = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'name' => $r['name'],
-        'startTime' => $r['start_time'],
-        'endTime' => $r['end_time'],
-        'graceMinutes' => (int) $r['grace_minutes'],
-        'halfDayMinutes' => (int) $r['half_day_minutes'],
-        'overtimeMultiplier' => (float) $r['overtime_multiplier'],
-    ], $pdo->query('SELECT * FROM shifts')->fetchAll());
-
-    $staff = array_map(static function (array $r): array {
-        $s = [
-            'id' => $r['id'],
-            'empCode' => $r['emp_code'],
-            'deviceUserId' => $r['device_user_id'],
-            'name' => $r['name'],
-            'phone' => $r['phone'],
-            'shopId' => $r['shop_id'],
-            'role' => $r['role'],
-            'shiftId' => $r['shift_id'],
-            'payType' => $r['pay_type'],
-            'basePay' => (float) $r['base_pay'],
-            'fingerEnrolled' => (int) $r['finger_enrolled'] === 1,
-            'enrolledFingers' => (int) $r['enrolled_fingers'],
-            'status' => $r['status'],
-            'joinedDate' => $r['joined_date'],
-        ];
-        if (!empty($r['rfid_card_no'])) {
-            $s['rfidCardNo'] = $r['rfid_card_no'];
-        }
-        if (!empty($r['pin_fallback'])) {
-            $s['pinFallback'] = $r['pin_fallback'];
-        }
-        return $s;
-    }, $pdo->query('SELECT * FROM staff ORDER BY emp_code ASC')->fetchAll());
-
-    $attendanceLogs = array_map(static function (array $r): array {
-        $a = [
-            'id' => $r['id'],
-            'staffId' => $r['staff_id'],
-            'empCode' => $r['emp_code'],
-            'staffName' => $r['staff_name'],
-            'shopId' => $r['shop_id'],
-            'date' => $r['date'],
-            'method' => $r['method'],
-            'status' => $r['status'],
-            'lateMinutes' => (int) $r['late_minutes'],
-            'overtimeMinutes' => (int) $r['overtime_minutes'],
-        ];
-        if (!empty($r['check_in'])) {
-            $a['checkIn'] = $r['check_in'];
-        }
-        if (!empty($r['check_out'])) {
-            $a['checkOut'] = $r['check_out'];
-        }
-        if (!empty($r['note'])) {
-            $a['note'] = $r['note'];
-        }
-        return $a;
-    }, $pdo->query('SELECT * FROM attendance_logs ORDER BY date DESC')->fetchAll());
+    $shifts = fetch_all_shifts($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo);
+    $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $staffAdvances = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -426,16 +359,26 @@ if ($method === 'POST') {
         }
         $stmtSetting->execute(['ownerWhatsapp', (string) ($store['ownerWhatsapp'] ?? '')]);
 
-        // Shops
+        // Shops + biometric scanner metadata
         $stmtShop = $pdo->prepare(
             'INSERT INTO shops (id, code, name, location, phone, gstin, cashier_username, status, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
+        $shopBioMap = [];
         foreach ($store['shops'] ?? [] as $s) {
             $stmtShop->execute([
                 $s['id'], $s['code'], $s['name'], $s['location'] ?? '', $s['phone'] ?? '',
                 $s['gstin'] ?? '', $s['cashierUsername'] ?? '', $s['status'] ?? 'Active', $s['createdAt'] ?? date('Y-m-d'),
             ]);
+            if (!empty($s['biometricDriver']) || !empty($s['biometricDeviceUrl'])) {
+                $shopBioMap[$s['id']] = array_filter([
+                    'biometricDriver' => $s['biometricDriver'] ?? null,
+                    'biometricDeviceUrl' => $s['biometricDeviceUrl'] ?? null,
+                ]);
+            }
+        }
+        if (!empty($shopBioMap)) {
+            $stmtSetting->execute(['shop_biometrics', json_encode($shopBioMap, JSON_UNESCAPED_UNICODE)]);
         }
 
         // Categories
@@ -637,11 +580,12 @@ if ($method === 'POST') {
             ]);
         }
 
-        // Staff
+        // Staff + biometric template credentials
         $stmtStf = $pdo->prepare(
             'INSERT INTO staff (id, emp_code, device_user_id, name, phone, shop_id, role, shift_id, pay_type, base_pay, finger_enrolled, enrolled_fingers, rfid_card_no, pin_fallback, status, joined_date)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
+        $staffBioMap = [];
         foreach ($store['staff'] ?? [] as $st) {
             $stmtStf->execute([
                 $st['id'], $st['empCode'], $st['deviceUserId'], $st['name'], $st['phone'] ?? '',
@@ -649,6 +593,15 @@ if ($method === 'POST') {
                 !empty($st['fingerEnrolled']) ? 1 : 0, $st['enrolledFingers'] ?? 0,
                 $st['rfidCardNo'] ?? null, $st['pinFallback'] ?? null, $st['status'] ?? 'Active', $st['joinedDate'] ?? date('Y-m-d'),
             ]);
+            if (!empty($st['biometricCredentialId']) || !empty($st['biometricTemplateHash'])) {
+                $staffBioMap[$st['id']] = array_filter([
+                    'biometricCredentialId' => $st['biometricCredentialId'] ?? null,
+                    'biometricTemplateHash' => $st['biometricTemplateHash'] ?? null,
+                ]);
+            }
+        }
+        if (!empty($staffBioMap)) {
+            $stmtSetting->execute(['staff_biometrics', json_encode($staffBioMap, JSON_UNESCAPED_UNICODE)]);
         }
 
         // Attendance Logs

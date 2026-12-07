@@ -25,7 +25,8 @@ import {
   StaffAdvanceRecord,
   AdminExpense,
   formatINR,
-  exportRowsToCSV
+  exportRowsToCSV,
+  recordStaffAttendancePunch
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
@@ -189,95 +190,29 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   const totalNetPayroll = payrollRows.reduce((s, r) => s + r.netPayable, 0);
 
   const handleBiometricPunch = (action: 'IN' | 'OUT') => {
-    const member = staffList.find(s => s.id === simStaffId);
-    if (!member) return;
-    if (simMethod === 'Fingerprint' && !member.fingerEnrolled) {
+    const res = recordStaffAttendancePunch({
+      staffId: simStaffId,
+      action,
+      method: simMethod,
+      date: selectedDate,
+      time: simTime,
+      note: `Admin HQ supervisor entry (${simMethod})`,
+      allowUnenrolledOverride: false
+    });
+    if (!res.ok) {
       onNotify?.({
         type: 'warning',
-        title: 'Fingerprint Not Enrolled',
-        message: `${member.name} has no enrolled fingerprint. Use RFID/PIN fallback or enroll finger in Staff Directory.`
+        title: action === 'IN' ? 'Punch Rejected' : 'Check-Out Rejected',
+        message: res.error
       });
       return;
     }
-
-    const shift = shifts.find(sh => sh.id === member.shiftId) || shifts[0];
-    const punchMin = parseMinutes(simTime) ?? parseMinutes(nowHHMM()) ?? 540;
-    const shiftStartMin = parseMinutes(shift?.startTime) ?? 540;
-    const shiftEndMin = parseMinutes(shift?.endTime) ?? 1080;
-    const grace = shift?.graceMinutes ?? 15;
-
-    const existingIdx = logs.findIndex(l => l.staffId === member.id && l.date === selectedDate);
-
-    if (action === 'IN') {
-      const lateMinutes = punchMin > shiftStartMin + grace ? punchMin - shiftStartMin : 0;
-      const status: AttendancePunchRecord['status'] = lateMinutes > 0 ? 'Late' : 'Present';
-
-      if (existingIdx >= 0 && logs[existingIdx].checkIn) {
-        onNotify?.({
-          type: 'info',
-          title: 'Duplicate Scan Ignored',
-          message: `${member.name} already checked in at ${logs[existingIdx].checkIn} on ${selectedDate}.`
-        });
-        return;
-      }
-
-      const newLog: AttendancePunchRecord = {
-        id: `att-${Date.now()}`,
-        staffId: member.id,
-        empCode: member.empCode,
-        staffName: member.name,
-        shopId: member.shopId,
-        date: selectedDate,
-        checkIn: simTime,
-        method: simMethod,
-        status,
-        lateMinutes,
-        overtimeMinutes: 0,
-        note: `${simMethod} punch recorded`
-      };
-
-      const savedRec = existingIdx >= 0 ? { ...logs[existingIdx], ...newLog, id: logs[existingIdx].id } : newLog;
-      const nextLogs = existingIdx >= 0 ? logs.map((l, i) => (i === existingIdx ? savedRec : l)) : [newLog, ...logs];
-      const nextStore = { ...store, attendanceLogs: nextLogs };
-      if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'staff_attendance', { attendance: savedRec });
-      } else {
-        onUpdateStore(nextStore);
-      }
-      onNotify?.({
-        type: status === 'Late' ? 'warning' : 'success',
-        title: `${simMethod} Check-In Recorded`,
-        message: `${member.name} (${member.empCode}) checked in at ${simTime}${lateMinutes > 0 ? ` (${lateMinutes}m late)` : ''}.`
-      });
-    } else {
-      if (existingIdx < 0 || !logs[existingIdx].checkIn) {
-        onNotify?.({
-          type: 'warning',
-          title: 'No Check-In Found',
-          message: `${member.name} must check in first on ${selectedDate} before checking out.`
-        });
-        return;
-      }
-      const overtimeMinutes = punchMin > shiftEndMin ? punchMin - shiftEndMin : 0;
-      const savedOut = {
-        ...logs[existingIdx],
-        checkOut: simTime,
-        overtimeMinutes,
-        note: `${logs[existingIdx].note ? logs[existingIdx].note + ' · ' : ''}Out via ${simMethod}`
-      };
-      const nextLogs = logs.map((l, i) => (i === existingIdx ? savedOut : l));
-      const nextStore = { ...store, attendanceLogs: nextLogs };
-      if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'staff_attendance', { attendance: savedOut });
-      } else {
-        onUpdateStore(nextStore);
-      }
-      onNotify?.({
-        type: 'success',
-        title: `${simMethod} Check-Out Recorded`,
-        message: `${member.name} checked out at ${simTime}${overtimeMinutes > 0 ? ` (+${overtimeMinutes}m OT)` : ''}.`
-      });
-    }
+    onUpdateStore(res.store);
+    onNotify?.({
+      type: res.record.status === 'Late' ? 'warning' : 'success',
+      title: action === 'IN' ? `${simMethod} Check-In Recorded` : `${simMethod} Check-Out Recorded`,
+      message: res.message
+    });
   };
 
   const handleMarkStatus = (member: StaffMember, status: AttendancePunchRecord['status']) => {
@@ -343,26 +278,32 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
     const payVal = Math.max(0, Number(stfBasePay) || 0);
 
     if (editingStaffId) {
-      const next = staffList.map(s =>
-        s.id === editingStaffId
-          ? {
-              ...s,
-              name: stfName.trim(),
-              phone: stfPhone.trim(),
-              role: stfRole,
-              shopId: stfShopId,
-              shiftId: stfShiftId,
-              payType: stfPayType,
-              basePay: payVal,
-              deviceUserId: stfDeviceId.trim() || s.deviceUserId,
-              fingerEnrolled: stfFingerEnrolled,
-              enrolledFingers: stfFingerEnrolled ? Math.max(1, s.enrolledFingers || 2) : 0,
-              rfidCardNo: stfRfid.trim() || undefined
-            }
-          : s
-      );
-      onUpdateStore({ ...store, staff: next });
-      onNotify?.({ type: 'success', title: 'Staff Updated', message: `${stfName.trim()} details saved.` });
+      let updatedMember: StaffMember | undefined;
+      const next = staffList.map(s => {
+        if (s.id !== editingStaffId) return s;
+        updatedMember = {
+          ...s,
+          name: stfName.trim(),
+          phone: stfPhone.trim(),
+          role: stfRole,
+          shopId: stfShopId,
+          shiftId: stfShiftId,
+          payType: stfPayType,
+          basePay: payVal,
+          deviceUserId: stfDeviceId.trim() || s.deviceUserId,
+          fingerEnrolled: stfFingerEnrolled,
+          enrolledFingers: stfFingerEnrolled ? Math.max(1, s.enrolledFingers || 2) : 0,
+          rfidCardNo: stfRfid.trim() || undefined
+        };
+        return updatedMember;
+      });
+      const nextStore = { ...store, staff: next };
+      if (onDeltaUpdate && updatedMember) {
+        onDeltaUpdate(nextStore, 'upsert_staff', { staff: updatedMember });
+      } else {
+        onUpdateStore(nextStore);
+      }
+      onNotify?.({ type: 'success', title: 'Staff Updated', message: `${stfName.trim()} saved & synced to shop POS.` });
     } else {
       const newMember: StaffMember = {
         id: `stf-${Date.now()}`,
@@ -381,9 +322,14 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         status: 'Active',
         joinedDate: new Date().toISOString().slice(0, 10)
       };
-      onUpdateStore({ ...store, staff: [...staffList, newMember] });
+      const nextStore = { ...store, staff: [...staffList, newMember] };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_staff', { staff: newMember });
+      } else {
+        onUpdateStore(nextStore);
+      }
       setSimStaffId(newMember.id);
-      onNotify?.({ type: 'success', title: 'Staff Enrolled', message: `${newMember.name} (${newMember.empCode}) added.` });
+      onNotify?.({ type: 'success', title: 'Staff Enrolled', message: `${newMember.name} (${newMember.empCode}) added & pushed to shop POS.` });
     }
     setStaffModalOpen(false);
   };
@@ -395,13 +341,19 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
     const otMult = Math.max(1, Number(shfOtMult) || 1.5);
 
     if (editingShiftId) {
-      const next = shifts.map(s =>
-        s.id === editingShiftId
-          ? { ...s, name: shfName.trim(), startTime: shfStart, endTime: shfEnd, graceMinutes: grace, overtimeMultiplier: otMult }
-          : s
-      );
-      onUpdateStore({ ...store, shifts: next });
-      onNotify?.({ type: 'success', title: 'Shift Updated', message: `${shfName.trim()} updated.` });
+      let updatedShift: StaffShift | undefined;
+      const next = shifts.map(s => {
+        if (s.id !== editingShiftId) return s;
+        updatedShift = { ...s, name: shfName.trim(), startTime: shfStart, endTime: shfEnd, graceMinutes: grace, overtimeMultiplier: otMult };
+        return updatedShift;
+      });
+      const nextStore = { ...store, shifts: next };
+      if (onDeltaUpdate && updatedShift) {
+        onDeltaUpdate(nextStore, 'upsert_shift', { shift: updatedShift });
+      } else {
+        onUpdateStore(nextStore);
+      }
+      onNotify?.({ type: 'success', title: 'Shift Updated', message: `${shfName.trim()} updated & synced.` });
     } else {
       const created: StaffShift = {
         id: `shf-${Date.now()}`,
@@ -412,8 +364,13 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         halfDayMinutes: 240,
         overtimeMultiplier: otMult
       };
-      onUpdateStore({ ...store, shifts: [...shifts, created] });
-      onNotify?.({ type: 'success', title: 'Shift Added', message: `${created.name} created.` });
+      const nextStore = { ...store, shifts: [...shifts, created] };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_shift', { shift: created });
+      } else {
+        onUpdateStore(nextStore);
+      }
+      onNotify?.({ type: 'success', title: 'Shift Added', message: `${created.name} created & synced.` });
     }
     setShiftModalOpen(false);
   };
@@ -591,19 +548,21 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
       </div>
 
       {/* ====================================================================
-          SUBTAB 1: LIVE ATTENDANCE & BIOMETRIC PUNCH SIMULATOR
+          SUBTAB 1: LIVE SHOP BIOMETRIC MONITOR & SUPERVISOR REGULARIZATION
           ==================================================================== */}
       {subTab === 'attendance' && (
         <>
-          {/* Biometric Scanner Simulator Card for Client Demo */}
+          {/* Live Shop Counter Fingerprint Hardware Monitor */}
           <div className="bb-card" style={{ borderLeft: '4px solid #0D9488' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 10 }}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 7, color: 'var(--bb-text-primary)' }}>
-                  <Fingerprint size={18} color="#0D9488" /> {isEnglish ? 'Biometric Device / Counter Punch Simulator' : 'பயோமெட்ரிக் வருகை பதிவு'}
+                  <Fingerprint size={18} color="#0D9488" /> {isEnglish ? 'Shop Counter Biometric Feed & Supervisor Punch' : 'கடை பயோமெட்ரிக் நேரடி கண்காணிப்பு'}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
-                  {isEnglish ? 'Simulate a live Fingerprint, RFID Card, or PIN punch from eSSL / ZKTeco / Mantra scanner for demo.' : 'விரல் ரேகை, RFID கார்டு அல்லது PIN மூலம் வருகையைப் பதிவு செய்யுங்கள்.'}
+                  {isEnglish
+                    ? 'Staff clock in directly via Classic POS → Transactions → Staff Attendance & Fingerprint; HQ polls live every 20s.'
+                    : 'கடை POS → பரிவர்த்தனைகள் → ஊழியர் வருகை வழியாக பதிவு செய்யப்படும் வருகை இங்கு நேரடியாகக் காட்டப்படும்.'}
                 </div>
               </div>
 
@@ -631,6 +590,25 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                   <LogOut size={14} /> {isEnglish ? 'Punch Out' : 'வெளியேறு'}
                 </button>
               </div>
+            </div>
+
+            {/* Per-Shop Counter Hardware Overview */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+              {store.shops.map(sh => {
+                const shStaff = staffList.filter(s => s.shopId === sh.id && s.status === 'Active');
+                const shTodayPunches = dateLogs.filter(l => l.shopId === sh.id && l.checkIn);
+                return (
+                  <div key={sh.id} style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)', fontSize: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                      <span>{sh.code} · {sh.name}</span>
+                      <span style={{ color: '#0D9488' }}>{shTodayPunches.length}/{shStaff.length} In</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', marginTop: 2 }}>
+                      Scanner: {sh.biometricDriver || 'RD_SERVICE'}{sh.biometricDeviceUrl ? ` (${sh.biometricDeviceUrl})` : ' (127.0.0.1:11100)'}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -838,7 +816,12 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                               confirmLabel: isEnglish ? 'Remove' : 'நீக்கு',
                               danger: true,
                               onConfirm: () => {
-                                onUpdateStore({ ...store, staff: staffList.filter(s => s.id !== m.id) });
+                                const nextStore = { ...store, staff: staffList.filter(s => s.id !== m.id) };
+                                if (onDeltaUpdate) {
+                                  onDeltaUpdate(nextStore, 'delete_staff', { staffId: m.id });
+                                } else {
+                                  onUpdateStore(nextStore);
+                                }
                                 onNotify?.({
                                   type: 'info',
                                   title: isEnglish ? 'Staff Removed' : 'ஊழியர் நீக்கப்பட்டார்',

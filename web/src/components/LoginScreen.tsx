@@ -64,12 +64,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [loginMode, setLoginMode] = useState<'admin' | 'shop'>('admin');
   const [username, setUsername] = useState<string>(() => {
     try {
-      return localStorage.getItem(REMEMBERED_ADMIN_KEY) || 'admin';
+      return localStorage.getItem(REMEMBERED_ADMIN_KEY) || '';
     } catch {
-      return 'admin';
+      return '';
     }
   });
-  const [password, setPassword] = useState('admin');
+  const [password, setPassword] = useState('');
   const [obscurePassword, setObscurePassword] = useState(true);
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
@@ -99,16 +99,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoginMode(mode);
     setErrorMsg('');
     setInfoNotice('');
+    setPassword('');
     if (mode === 'admin') {
       try {
-        setUsername(localStorage.getItem(REMEMBERED_ADMIN_KEY) || 'admin');
+        setUsername(localStorage.getItem(REMEMBERED_ADMIN_KEY) || '');
       } catch {
-        setUsername('admin');
+        setUsername('');
       }
-      setPassword('admin');
     } else {
-      setUsername('SHOP1');
-      setPassword('shop1');
+      setUsername('');
     }
   };
 
@@ -135,13 +134,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return;
     }
 
-    let trimmedUser = username.trim();
+    const trimmedUser = username.trim();
     const trimmedPass = password.trim();
-
-    // Allow email alias for admin demo convenience
-    if (trimmedUser.toLowerCase() === 'admin@barakahbepaar.in') {
-      trimmedUser = 'ADMIN';
-    }
 
     if (!trimmedUser) {
       setErrorMsg(isEnglish ? 'Please enter your username.' : 'பயனர் பெயரை உள்ளிடவும்.');
@@ -177,8 +171,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         setErrorMsg(
           customMsg ||
             (loginMode === 'admin'
-              ? 'Invalid Admin credentials! (Demo: admin / admin)'
-              : 'Invalid Shop credentials! (Demo: SHOP1 / shop1)')
+              ? 'Invalid Admin username or password.'
+              : 'Invalid Shop Counter ID or password.')
         );
       }
       passwordRef.current?.select();
@@ -452,7 +446,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   type="text"
                   value={username}
                   onChange={e => setUsername(e.target.value)}
-                  placeholder={loginMode === 'admin' ? 'admin' : 'SHOP1'}
+                  placeholder={loginMode === 'admin' ? 'Enter admin username' : 'Enter shop counter ID'}
                   autoComplete="username"
                   autoFocus
                 />
@@ -500,7 +494,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    setInfoNotice('Demo credentials: Admin = admin / admin · Shop Counter = SHOP1 / shop1')
+                    setInfoNotice('Contact your HQ Administrator to reset or create your password in Settings → Users.')
                   }
                   style={{ border: 'none', background: 'transparent', color: '#0284C7', fontWeight: 600, cursor: 'pointer', fontSize: 12.5 }}
                 >
@@ -509,8 +503,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
             ) : (
               <div style={{ fontSize: 12, color: '#475569', display: 'flex', justifyContent: 'space-between' }}>
-                <span>Opens Classic Vanigam POS UI</span>
-                <span style={{ fontWeight: 600, color: '#1F4E63' }}>Demo: SHOP1 / shop1</span>
+                <span>Opens Live Shop Classic POS Terminal</span>
+                <span style={{ fontWeight: 600, color: '#1F4E63' }}>Multi-Shop Biometric &amp; Billing Ready</span>
               </div>
             )}
 

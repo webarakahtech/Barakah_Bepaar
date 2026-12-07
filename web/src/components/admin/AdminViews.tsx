@@ -3666,15 +3666,15 @@ export const AdminSettingsView: React.FC<{
             <RefreshCw size={15} /> {isEnglish ? 'Reset Demo Store Data' : 'டெமோ கடை தரவை மீட்டமை'}
           </button>
           <button className="bb-btn-outline" style={{ justifyContent: 'center', fontSize: 12, color: 'var(--bb-text-muted)' }} onClick={onPreviewClassicPos}>
-            <Monitor size={14} /> {isEnglish ? 'Open Cashier Classic POS Simulator (QA)' : 'காசாளர் கிளாசிக் POS சிமுலேட்டரைத் திற'}
+            <Monitor size={14} /> {isEnglish ? 'Switch to Shop Classic POS Terminal' : 'கடை கிளாசிக் POS திரையைத் திற'}
           </button>
         </div>
 
         <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', background: 'var(--bb-surface-soft)', padding: 10, borderRadius: 8 }}>
-          <strong>{isEnglish ? 'Demo Note:' : 'டெமோ குறிப்பு:'}</strong>{' '}
+          <strong>{isEnglish ? 'Sync Mode:' : 'ஒத்திசைவு நிலை:'}</strong>{' '}
           {isEnglish
-            ? <>Running in local-first demo mode (<code>localStorage</code>). Backend PostgreSQL &amp; multi-terminal server sync will be connected to client hosting post-approval.</>
-            : <>தற்போது உள்ளூர் டெமோ பயன்முறையில் (<code>localStorage</code>) இயங்குகிறது. ஒப்புதலுக்குப் பிறகு PostgreSQL மற்றும் பல-முனைய சேவையக ஒத்திசைவு இணைக்கப்படும்.</>}
+            ? <>All shops, billing, stock transfers, and staff biometrics sync automatically with Hostinger PHP/MySQL with offline queue protection.</>
+            : <>அனைத்து கடைகள், பில்கள், சரக்கு மாற்றம் மற்றும் ஊழியர் வருகை ஆகியவை Hostinger PHP/MySQL உடன் தானாக ஒத்திசைக்கப்படுகின்றன.</>}
         </div>
       </div>
 

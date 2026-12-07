@@ -153,6 +153,9 @@ export async function fetchCatalogFromApi(): Promise<{
     products: AdminStoreData['products'];
     customers: AdminStoreData['customers'];
     shopTransfers?: AdminStoreData['shopTransfers'];
+    shifts?: AdminStoreData['shifts'];
+    staff?: AdminStoreData['staff'];
+    attendanceLogs?: AdminStoreData['attendanceLogs'];
     company?: AdminStoreData['company'];
   };
 }> {
@@ -262,6 +265,7 @@ export async function deleteUserInApi(username: string): Promise<void> {
 
 export async function pollLiveAdminUpdatesFromApi(): Promise<{
   live: {
+    shops?: AdminStoreData['shops'];
     bills: AdminStoreData['bills'];
     products: AdminStoreData['products'];
     customers: AdminStoreData['customers'];
@@ -270,6 +274,9 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     customerPayments: NonNullable<AdminStoreData['customerPayments']>;
     denominationLogs: NonNullable<AdminStoreData['denominationLogs']>;
     shopTransfers?: AdminStoreData['shopTransfers'];
+    shifts?: AdminStoreData['shifts'];
+    staff?: AdminStoreData['staff'];
+    attendanceLogs?: AdminStoreData['attendanceLogs'];
   };
 }> {
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });
@@ -284,6 +291,10 @@ export type AdminDeltaAction =
   | 'cancel_return_bill'
   | 'staff_attendance'
   | 'staff_advance'
+  | 'upsert_staff'
+  | 'delete_staff'
+  | 'upsert_shift'
+  | 'update_shop_biometric'
   | 'stock_adjust';
 
 export async function sendAdminDeltaToApi(

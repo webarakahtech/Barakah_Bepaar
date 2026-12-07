@@ -207,6 +207,9 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             products: catRes.catalog.products,
             customers: catRes.catalog.customers,
             ...(catRes.catalog.shopTransfers ? { shopTransfers: catRes.catalog.shopTransfers } : {}),
+            ...(catRes.catalog.shifts ? { shifts: catRes.catalog.shifts } : {}),
+            ...(catRes.catalog.staff ? { staff: catRes.catalog.staff } : {}),
+            ...(catRes.catalog.attendanceLogs ? { attendanceLogs: catRes.catalog.attendanceLogs } : {}),
             ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
           };
           saveAdminStore(merged);

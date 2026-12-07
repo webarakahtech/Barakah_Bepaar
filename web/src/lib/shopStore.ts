@@ -13,6 +13,8 @@ export interface ShopProfile {
   cashierUsername: string;
   status: 'Active' | 'Inactive';
   createdAt: string;
+  biometricDriver?: 'RD_SERVICE' | 'SECU_GEN' | 'ESSL_AGENT' | 'WEBAUTHN_WINDOWS';
+  biometricDeviceUrl?: string;
 }
 
 export interface ProductRateTier {
@@ -331,6 +333,8 @@ export interface StaffMember {
   basePay: number;
   fingerEnrolled: boolean;
   enrolledFingers: number;
+  biometricCredentialId?: string;
+  biometricTemplateHash?: string;
   rfidCardNo?: string;
   pinFallback?: string;
   status: 'Active' | 'Inactive';
@@ -2245,4 +2249,175 @@ export function getSharedCustomersForPos(): Customer[] {
     });
   });
   return Array.from(byCode.values());
+}
+
+function parseHHMMToMinutes(hhmm?: string): number | null {
+  if (!hhmm || !hhmm.includes(':')) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+  return h * 60 + m;
+}
+
+export function currentHHMM(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function sendOrQueueDelta(
+  action: 'staff_attendance' | 'upsert_staff' | 'delete_staff' | 'upsert_shift' | 'update_shop_biometric',
+  payload: Record<string, unknown>
+): void {
+  if (!getApiToken()) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    void sendAdminDeltaToApi(action, payload).catch(() => enqueueAdminDeltaOp(action, payload));
+  } else {
+    enqueueAdminDeltaOp(action, payload);
+  }
+}
+
+export function recordStaffAttendancePunch(params: {
+  staffId: string;
+  action: 'IN' | 'OUT';
+  method: AttendancePunchRecord['method'];
+  date?: string;
+  time?: string;
+  note?: string;
+  allowUnenrolledOverride?: boolean;
+}): { ok: true; record: AttendancePunchRecord; store: AdminStoreData; message: string } | { ok: false; error: string } {
+  const store = loadAdminStore();
+  const logs = store.attendanceLogs || [];
+  const shifts = store.shifts || [];
+  const member = (store.staff || []).find(s => s.id === params.staffId);
+  if (!member) {
+    return { ok: false, error: 'Staff member not found.' };
+  }
+  if (params.method === 'Fingerprint' && !member.fingerEnrolled && !params.allowUnenrolledOverride) {
+    return {
+      ok: false,
+      error: `${member.name} has no enrolled fingerprint yet. Enroll finger first or use RFID / PIN.`
+    };
+  }
+
+  const date = params.date || todayStr(0);
+  const punchTime = params.time || currentHHMM();
+  const shift = shifts.find(sh => sh.id === member.shiftId) || shifts[0];
+  const punchMin = parseHHMMToMinutes(punchTime) ?? 540;
+  const shiftStartMin = parseHHMMToMinutes(shift?.startTime) ?? 540;
+  const shiftEndMin = parseHHMMToMinutes(shift?.endTime) ?? 1080;
+  const grace = shift?.graceMinutes ?? 15;
+
+  const existingIdx = logs.findIndex(l => l.staffId === member.id && l.date === date);
+
+  if (params.action === 'IN') {
+    if (existingIdx >= 0 && logs[existingIdx].checkIn) {
+      return {
+        ok: false,
+        error: `${member.name} already checked in at ${logs[existingIdx].checkIn} on ${date}.`
+      };
+    }
+    const lateMinutes = punchMin > shiftStartMin + grace ? punchMin - shiftStartMin : 0;
+    const status: AttendancePunchRecord['status'] = lateMinutes > 0 ? 'Late' : 'Present';
+    const baseRec: AttendancePunchRecord = {
+      id: existingIdx >= 0 ? logs[existingIdx].id : `att-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      staffId: member.id,
+      empCode: member.empCode,
+      staffName: member.name,
+      shopId: member.shopId,
+      date,
+      checkIn: punchTime,
+      method: params.method,
+      status,
+      lateMinutes,
+      overtimeMinutes: 0,
+      note: params.note || `${params.method} check-in`
+    };
+    const nextLogs = existingIdx >= 0 ? logs.map((l, i) => (i === existingIdx ? baseRec : l)) : [baseRec, ...logs];
+    const nextStore = { ...store, attendanceLogs: nextLogs };
+    saveAdminStore(nextStore);
+    sendOrQueueDelta('staff_attendance', { attendance: baseRec });
+    return {
+      ok: true,
+      record: baseRec,
+      store: nextStore,
+      message: `${member.name} (${member.empCode}) checked in at ${punchTime}${lateMinutes > 0 ? ` (${lateMinutes}m late)` : ''}.`
+    };
+  }
+
+  if (existingIdx < 0 || !logs[existingIdx].checkIn) {
+    return {
+      ok: false,
+      error: `${member.name} must check in first on ${date} before checking out.`
+    };
+  }
+
+  const overtimeMinutes = punchMin > shiftEndMin ? punchMin - shiftEndMin : 0;
+  const outRec: AttendancePunchRecord = {
+    ...logs[existingIdx],
+    checkOut: punchTime,
+    overtimeMinutes,
+    note: params.note
+      ? `${logs[existingIdx].note ? logs[existingIdx].note + ' · ' : ''}${params.note}`
+      : `${logs[existingIdx].note ? logs[existingIdx].note + ' · ' : ''}Out via ${params.method}`
+  };
+  const nextLogs = logs.map((l, i) => (i === existingIdx ? outRec : l));
+  const nextStore = { ...store, attendanceLogs: nextLogs };
+  saveAdminStore(nextStore);
+  sendOrQueueDelta('staff_attendance', { attendance: outRec });
+  return {
+    ok: true,
+    record: outRec,
+    store: nextStore,
+    message: `${member.name} checked out at ${punchTime}${overtimeMinutes > 0 ? ` (+${overtimeMinutes}m OT)` : ''}.`
+  };
+}
+
+export function saveStaffBiometricEnrollment(params: {
+  staffId: string;
+  credentialId?: string;
+  templateHash?: string;
+}): { store: AdminStoreData; member?: StaffMember } {
+  const store = loadAdminStore();
+  let updatedMember: StaffMember | undefined;
+  const nextStaff = (store.staff || []).map(s => {
+    if (s.id !== params.staffId) return s;
+    updatedMember = {
+      ...s,
+      fingerEnrolled: true,
+      enrolledFingers: Math.max(1, s.enrolledFingers || 1),
+      ...(params.credentialId ? { biometricCredentialId: params.credentialId } : {}),
+      ...(params.templateHash ? { biometricTemplateHash: params.templateHash } : {})
+    };
+    return updatedMember;
+  });
+  const nextStore = { ...store, staff: nextStaff };
+  saveAdminStore(nextStore);
+  if (updatedMember) {
+    sendOrQueueDelta('upsert_staff', { staff: updatedMember });
+  }
+  return { store: nextStore, member: updatedMember };
+}
+
+export function saveShopBiometricConfig(params: {
+  shopId: string;
+  biometricDriver: ShopProfile['biometricDriver'];
+  biometricDeviceUrl?: string;
+}): AdminStoreData {
+  const store = loadAdminStore();
+  const nextShops = store.shops.map(s =>
+    s.id === params.shopId
+      ? {
+          ...s,
+          biometricDriver: params.biometricDriver,
+          biometricDeviceUrl: params.biometricDeviceUrl?.trim() || undefined
+        }
+      : s
+  );
+  const nextStore = { ...store, shops: nextShops };
+  saveAdminStore(nextStore);
+  sendOrQueueDelta('update_shop_biometric', {
+    shopId: params.shopId,
+    biometricDriver: params.biometricDriver,
+    biometricDeviceUrl: params.biometricDeviceUrl?.trim() || ''
+  });
+  return nextStore;
 }

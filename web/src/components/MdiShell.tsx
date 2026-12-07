@@ -36,6 +36,7 @@ const MODULE_LABELS: Record<string, string> = {
   stock_conversion: 'Stock Conversion',
   stock_update: 'Stock Update',
   shop_transfer: 'Shop-to-Shop Transfer',
+  staff_attendance: 'Staff Attendance & Biometrics',
   denomination: 'Denomination',
   paid_in_out: 'Paid In / Out',
   day_end_report: 'Day End Report',
@@ -235,6 +236,9 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               {perms.stockUpdate && <div className="win-dropdown-item" onClick={() => handleSelect('stock_update')}>{isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு'}</div>}
               <div className="win-dropdown-item" style={{ borderTop: '1px solid #C0C0C0', fontWeight: 'bold', color: '#000080' }} onClick={() => handleSelect('shop_transfer')}>
                 {isEnglish ? 'Shop-to-Shop Transfer (Send / Receive)' : 'கடைக்கு கடை சரக்கு மாற்றம்'}
+              </div>
+              <div className="win-dropdown-item" style={{ fontWeight: 'bold', color: '#0F766E' }} onClick={() => handleSelect('staff_attendance')}>
+                {isEnglish ? 'Staff Attendance & Fingerprint' : 'ஊழியர் வருகை & பயோமெட்ரிக்'}
               </div>
             </div>
           )}

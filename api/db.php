@@ -145,6 +145,135 @@ function save_shop_transfer_meta(PDO $pdo, array $tr): void
     $stmt->execute([(string) $tr['id'], json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
 }
 
+function load_app_setting_json(PDO $pdo, string $key): array
+{
+    $stmt = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1');
+    $stmt->execute([$key]);
+    $raw = $stmt->fetchColumn();
+    if (!is_string($raw) || $raw === '') {
+        return [];
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : [];
+}
+
+function save_app_setting_json(PDO $pdo, string $key, array $value): void
+{
+    $stmt = $pdo->prepare(
+        'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+    );
+    $stmt->execute([$key, json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+}
+
+function fetch_all_shops_with_biometrics(PDO $pdo): array
+{
+    $shopBioMap = load_app_setting_json($pdo, 'shop_biometrics');
+    return array_map(static function (array $r) use ($shopBioMap): array {
+        $s = [
+            'id' => $r['id'],
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'location' => $r['location'],
+            'phone' => $r['phone'],
+            'gstin' => $r['gstin'],
+            'cashierUsername' => $r['cashier_username'],
+            'status' => $r['status'],
+            'createdAt' => $r['created_at'],
+        ];
+        $bio = $shopBioMap[$r['id']] ?? null;
+        if (is_array($bio)) {
+            if (!empty($bio['biometricDriver'])) {
+                $s['biometricDriver'] = $bio['biometricDriver'];
+            }
+            if (!empty($bio['biometricDeviceUrl'])) {
+                $s['biometricDeviceUrl'] = $bio['biometricDeviceUrl'];
+            }
+        }
+        return $s;
+    }, $pdo->query('SELECT * FROM shops ORDER BY code ASC')->fetchAll());
+}
+
+function fetch_all_shifts(PDO $pdo): array
+{
+    return array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'name' => $r['name'],
+        'startTime' => $r['start_time'],
+        'endTime' => $r['end_time'],
+        'graceMinutes' => (int) $r['grace_minutes'],
+        'halfDayMinutes' => (int) $r['half_day_minutes'],
+        'overtimeMultiplier' => (float) $r['overtime_multiplier'],
+    ], $pdo->query('SELECT * FROM shifts')->fetchAll());
+}
+
+function fetch_all_staff_with_biometrics(PDO $pdo): array
+{
+    $staffBioMap = load_app_setting_json($pdo, 'staff_biometrics');
+    return array_map(static function (array $r) use ($staffBioMap): array {
+        $s = [
+            'id' => $r['id'],
+            'empCode' => $r['emp_code'],
+            'deviceUserId' => $r['device_user_id'],
+            'name' => $r['name'],
+            'phone' => $r['phone'],
+            'shopId' => $r['shop_id'],
+            'role' => $r['role'],
+            'shiftId' => $r['shift_id'],
+            'payType' => $r['pay_type'],
+            'basePay' => (float) $r['base_pay'],
+            'fingerEnrolled' => (int) $r['finger_enrolled'] === 1,
+            'enrolledFingers' => (int) $r['enrolled_fingers'],
+            'status' => $r['status'],
+            'joinedDate' => $r['joined_date'],
+        ];
+        if (!empty($r['rfid_card_no'])) {
+            $s['rfidCardNo'] = $r['rfid_card_no'];
+        }
+        if (!empty($r['pin_fallback'])) {
+            $s['pinFallback'] = $r['pin_fallback'];
+        }
+        $bio = $staffBioMap[$r['id']] ?? null;
+        if (is_array($bio)) {
+            if (!empty($bio['biometricCredentialId'])) {
+                $s['biometricCredentialId'] = $bio['biometricCredentialId'];
+            }
+            if (!empty($bio['biometricTemplateHash'])) {
+                $s['biometricTemplateHash'] = $bio['biometricTemplateHash'];
+            }
+        }
+        return $s;
+    }, $pdo->query('SELECT * FROM staff ORDER BY emp_code ASC')->fetchAll());
+}
+
+function fetch_all_attendance_logs(PDO $pdo): array
+{
+    return array_map(static function (array $r): array {
+        $a = [
+            'id' => $r['id'],
+            'staffId' => $r['staff_id'],
+            'empCode' => $r['emp_code'],
+            'staffName' => $r['staff_name'],
+            'shopId' => $r['shop_id'],
+            'date' => $r['date'],
+            'method' => $r['method'],
+            'status' => $r['status'],
+            'lateMinutes' => (int) $r['late_minutes'],
+            'overtimeMinutes' => (int) $r['overtime_minutes'],
+        ];
+        if (!empty($r['check_in'])) {
+            $a['checkIn'] = $r['check_in'];
+        }
+        if (!empty($r['check_out'])) {
+            $a['checkOut'] = $r['check_out'];
+        }
+        if (!empty($r['note'])) {
+            $a['note'] = $r['note'];
+        }
+        return $a;
+    }, $pdo->query('SELECT * FROM attendance_logs ORDER BY date DESC')->fetchAll());
+}
+
 function fetch_all_shop_transfers(PDO $pdo): array
 {
     ensure_shop_transfer_meta_table($pdo);

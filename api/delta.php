@@ -166,9 +166,14 @@ if ($method === 'GET' && $action === 'poll_live') {
     ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
     $shopTransfers = fetch_all_shop_transfers($pdo);
+    $shops = fetch_all_shops_with_biometrics($pdo);
+    $shifts = fetch_all_shifts($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo);
+    $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     json_ok([
         'live' => [
+            'shops' => $shops,
             'bills' => $bills,
             'products' => $products,
             'customers' => $customers,
@@ -177,6 +182,9 @@ if ($method === 'GET' && $action === 'poll_live') {
             'customerPayments' => $customerPayments,
             'denominationLogs' => $denominationLogs,
             'shopTransfers' => $shopTransfers,
+            'shifts' => $shifts,
+            'staff' => $staff,
+            'attendanceLogs' => $attendanceLogs,
         ],
     ]);
             'denominationLogs' => $denominationLogs,
@@ -584,13 +592,18 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
 }
 
 if ($method === 'POST' && $action === 'staff_attendance') {
-    if ($auth['level'] !== 'Administrator') {
-        json_error('Administrator permission required', 403);
-    }
     $body = read_json_body();
     $a = $body['attendance'] ?? null;
-    if (!is_array($a) || empty($a['id'])) {
+    if (!is_array($a) || empty($a['id']) || empty($a['staffId'])) {
         json_error('Invalid attendance payload.', 400);
+    }
+
+    $shopId = (string) ($a['shopId'] ?? ($auth['shopId'] ?? 'shop-1'));
+    if ($auth['level'] !== 'Administrator') {
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($userShop !== '' && $shopId !== $userShop) {
+            json_error('Shop counter can only record attendance for staff assigned to this shop.', 403);
+        }
     }
 
     $pdo->prepare(
@@ -602,12 +615,117 @@ if ($method === 'POST' && $action === 'staff_attendance') {
             late_minutes = VALUES(late_minutes), overtime_minutes = VALUES(overtime_minutes),
             note = VALUES(note)'
     )->execute([
-        (string) $a['id'], (string) $a['staffId'], (string) $a['empCode'], (string) $a['staffName'],
-        (string) $a['shopId'], (string) $a['date'], $a['checkIn'] ?? null, $a['checkOut'] ?? null,
-        (string) ($a['method'] ?? 'Manual Regularized'), (string) ($a['status'] ?? 'Present'),
+        (string) $a['id'], (string) $a['staffId'], (string) ($a['empCode'] ?? ''), (string) ($a['staffName'] ?? ''),
+        $shopId, (string) ($a['date'] ?? date('Y-m-d')), $a['checkIn'] ?? null, $a['checkOut'] ?? null,
+        (string) ($a['method'] ?? 'Fingerprint'), (string) ($a['status'] ?? 'Present'),
         (int) ($a['lateMinutes'] ?? 0), (int) ($a['overtimeMinutes'] ?? 0), $a['note'] ?? null,
     ]);
     json_ok(['action' => 'staff_attendance']);
+}
+
+if ($method === 'POST' && $action === 'upsert_staff') {
+    $body = read_json_body();
+    $st = $body['staff'] ?? null;
+    if (!is_array($st) || empty($st['id']) || empty($st['name'])) {
+        json_error('Invalid staff payload.', 400);
+    }
+    if ($auth['level'] !== 'Administrator') {
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($userShop !== '' && (string) ($st['shopId'] ?? '') !== $userShop) {
+            json_error('Permission denied for another shop staff member.', 403);
+        }
+    }
+
+    $pdo->prepare(
+        'INSERT INTO staff (id, emp_code, device_user_id, name, phone, shop_id, role, shift_id, pay_type, base_pay, finger_enrolled, enrolled_fingers, rfid_card_no, pin_fallback, status, joined_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            emp_code = VALUES(emp_code), device_user_id = VALUES(device_user_id),
+            name = VALUES(name), phone = VALUES(phone), shop_id = VALUES(shop_id),
+            role = VALUES(role), shift_id = VALUES(shift_id), pay_type = VALUES(pay_type),
+            base_pay = VALUES(base_pay), finger_enrolled = VALUES(finger_enrolled),
+            enrolled_fingers = VALUES(enrolled_fingers), rfid_card_no = VALUES(rfid_card_no),
+            pin_fallback = VALUES(pin_fallback), status = VALUES(status)'
+    )->execute([
+        (string) $st['id'], (string) ($st['empCode'] ?? ''), (string) ($st['deviceUserId'] ?? ''),
+        (string) $st['name'], (string) ($st['phone'] ?? ''), (string) ($st['shopId'] ?? 'shop-1'),
+        (string) ($st['role'] ?? 'Cashier'), (string) ($st['shiftId'] ?? 'shf-1'),
+        (string) ($st['payType'] ?? 'Monthly'), (float) ($st['basePay'] ?? 0),
+        !empty($st['fingerEnrolled']) ? 1 : 0, (int) ($st['enrolledFingers'] ?? 0),
+        $st['rfidCardNo'] ?? null, $st['pinFallback'] ?? null,
+        (string) ($st['status'] ?? 'Active'), (string) ($st['joinedDate'] ?? date('Y-m-d')),
+    ]);
+
+    if (!empty($st['biometricCredentialId']) || !empty($st['biometricTemplateHash'])) {
+        $bioMap = load_app_setting_json($pdo, 'staff_biometrics');
+        $existingBio = is_array($bioMap[$st['id']] ?? null) ? $bioMap[$st['id']] : [];
+        $bioMap[$st['id']] = array_merge($existingBio, array_filter([
+            'biometricCredentialId' => $st['biometricCredentialId'] ?? null,
+            'biometricTemplateHash' => $st['biometricTemplateHash'] ?? null,
+        ]));
+        save_app_setting_json($pdo, 'staff_biometrics', $bioMap);
+    }
+    json_ok(['action' => 'upsert_staff']);
+}
+
+if ($method === 'POST' && $action === 'delete_staff') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $staffId = (string) ($body['staffId'] ?? '');
+    if ($staffId === '') {
+        json_error('Missing staffId', 400);
+    }
+    $pdo->prepare('DELETE FROM staff WHERE id = ?')->execute([$staffId]);
+    $bioMap = load_app_setting_json($pdo, 'staff_biometrics');
+    if (isset($bioMap[$staffId])) {
+        unset($bioMap[$staffId]);
+        save_app_setting_json($pdo, 'staff_biometrics', $bioMap);
+    }
+    json_ok(['action' => 'delete_staff']);
+}
+
+if ($method === 'POST' && $action === 'upsert_shift') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $sh = $body['shift'] ?? null;
+    if (!is_array($sh) || empty($sh['id']) || empty($sh['name'])) {
+        json_error('Invalid shift payload.', 400);
+    }
+    $pdo->prepare(
+        'INSERT INTO shifts (id, name, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            name = VALUES(name), start_time = VALUES(start_time), end_time = VALUES(end_time),
+            grace_minutes = VALUES(grace_minutes), half_day_minutes = VALUES(half_day_minutes),
+            overtime_multiplier = VALUES(overtime_multiplier)'
+    )->execute([
+        (string) $sh['id'], (string) $sh['name'], (string) ($sh['startTime'] ?? '09:00'),
+        (string) ($sh['endTime'] ?? '18:00'), (int) ($sh['graceMinutes'] ?? 15),
+        (int) ($sh['halfDayMinutes'] ?? 240), (float) ($sh['overtimeMultiplier'] ?? 1.5),
+    ]);
+    json_ok(['action' => 'upsert_shift']);
+}
+
+if ($method === 'POST' && $action === 'update_shop_biometric') {
+    $body = read_json_body();
+    $shopId = (string) ($body['shopId'] ?? ($auth['shopId'] ?? ''));
+    if ($shopId === '') {
+        json_error('Missing shopId', 400);
+    }
+    if ($auth['level'] !== 'Administrator' && $shopId !== (string) ($auth['shopId'] ?? '')) {
+        json_error('Cannot modify another shop biometric scanner settings.', 403);
+    }
+    $bioMap = load_app_setting_json($pdo, 'shop_biometrics');
+    $bioMap[$shopId] = [
+        'biometricDriver' => (string) ($body['biometricDriver'] ?? 'RD_SERVICE'),
+        'biometricDeviceUrl' => (string) ($body['biometricDeviceUrl'] ?? ''),
+    ];
+    save_app_setting_json($pdo, 'shop_biometrics', $bioMap);
+    json_ok(['action' => 'update_shop_biometric']);
 }
 
 if ($method === 'POST' && $action === 'staff_advance') {
