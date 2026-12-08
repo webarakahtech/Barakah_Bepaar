@@ -367,6 +367,129 @@ export interface StaffAdvanceRecord {
   note: string;
 }
 
+export interface PurchaseOrderRecord {
+  id: string;
+  poNumber: string;
+  date: string;
+  expectedDate: string;
+  vendorId: string;
+  vendorName: string;
+  productId: string;
+  productName: string;
+  orderedQty: number;
+  receivedQty: number;
+  unit: string;
+  unitCost: number;
+  taxRatePct: number;
+  totalAmount: number;
+  targetLocation: 'Central' | string;
+  costCenterCode: string;
+  status: 'Ordered' | 'Partial GRN' | 'GRN Completed' | 'Invoiced' | 'Cancelled';
+  grnNumber?: string;
+  invoiceRef?: string;
+  note?: string;
+}
+
+export interface WarehouseBin {
+  id: string;
+  binCode: string;
+  zone: 'Receiving' | 'Bulk Rack' | 'Chiller/Cold' | 'Picking Shelf' | 'Dispatch Dock';
+  locationId: 'Central' | string;
+  capacityUnits: number;
+  description: string;
+}
+
+export interface StockBatchRecord {
+  id: string;
+  batchNo: string;
+  productId: string;
+  productName: string;
+  locationId: 'Central' | string;
+  binCode: string;
+  qty: number;
+  unit: string;
+  mfgDate?: string;
+  expiryDate?: string;
+  unitCost: number;
+  sourceGrnNo?: string;
+  status: 'Active' | 'Expiring Soon' | 'Written Off';
+}
+
+export interface WarehouseTaskRecord {
+  id: string;
+  taskNo: string;
+  type: 'Putaway' | 'Picking' | 'Replenishment' | 'Cycle Count' | 'Wastage Write-Off';
+  date: string;
+  productId: string;
+  productName: string;
+  qty: number;
+  unit: string;
+  fromBin: string;
+  toBin: string;
+  locationId: 'Central' | string;
+  referenceDoc?: string;
+  varianceQty?: number;
+  varianceValue?: number;
+  status: 'Pending' | 'Completed';
+  completedAt?: string;
+  note?: string;
+}
+
+export interface SalesOrderRecord {
+  id: string;
+  orderNo: string;
+  date: string;
+  shopId: string;
+  shopName: string;
+  customerCode: string;
+  customerName: string;
+  items: {
+    productId: string;
+    code: string;
+    name: string;
+    qty: number;
+    unit: string;
+    rate: number;
+    cost: number;
+    total: number;
+  }[];
+  totalAmount: number;
+  paymentMode: 'CASH' | 'UPI' | 'CARD' | 'CREDIT';
+  status: 'Open' | 'Picked (EWM)' | 'Invoiced (PGI)' | 'Cancelled';
+  invoiceNo?: string;
+  profitCenterCode: string;
+  note?: string;
+}
+
+export interface CostCenterRecord {
+  id: string;
+  code: string;
+  name: string;
+  department: 'Procurement (MM)' | 'Warehouse (EWM)' | 'Retail Store (SD)' | 'Head Office (FI/CO)';
+  shopId?: string;
+  profitCenterCode: string;
+  budgetMonthly: number;
+}
+
+export interface FiJournalEntry {
+  id: string;
+  docNo: string;
+  date: string;
+  module: 'MM' | 'EWM' | 'SD' | 'FI' | 'CO';
+  postingType: string;
+  referenceDoc: string;
+  debitAccountCode: string;
+  debitAccountName: string;
+  creditAccountCode: string;
+  creditAccountName: string;
+  amount: number;
+  taxAmount?: number;
+  costCenterCode: string;
+  profitCenterCode: string;
+  narration: string;
+  isAuto?: boolean;
+}
+
 export interface AdminStoreData {
   shops: ShopProfile[];
   products: AdminProduct[];
@@ -389,6 +512,13 @@ export interface AdminStoreData {
   staff?: StaffMember[];
   attendanceLogs?: AttendancePunchRecord[];
   staffAdvances?: StaffAdvanceRecord[];
+  purchaseOrders?: PurchaseOrderRecord[];
+  ewmBins?: WarehouseBin[];
+  stockBatches?: StockBatchRecord[];
+  warehouseTasks?: WarehouseTaskRecord[];
+  salesOrders?: SalesOrderRecord[];
+  costCenters?: CostCenterRecord[];
+  journalEntries?: FiJournalEntry[];
   ownerWhatsapp: string;
 }
 
@@ -1072,8 +1202,159 @@ function buildInitialSeedData(): AdminStoreData {
       { id: 'adv-1', date: todayStr(-5), staffId: 'stf-2', staffName: 'S. Murugan', amount: 2000, method: 'CASH', note: 'Mid-month festival advance' },
       { id: 'adv-2', date: todayStr(-2), staffId: 'stf-3', staffName: 'M. Yusuf', amount: 500, method: 'UPI', note: 'Medical advance' }
     ],
+    purchaseOrders: [
+      {
+        id: 'po-demo-1',
+        poNumber: `PO-${new Date().getFullYear()}-001`,
+        date: todayStr(-2),
+        expectedDate: todayStr(1),
+        vendorId: vendors[0]?.id || 'ven-1',
+        vendorName: vendors[0]?.name || 'Primary Supplier',
+        productId: products[0]?.id || 'prod-1',
+        productName: products[0]?.name || 'RICE / MASALA',
+        orderedQty: 100,
+        receivedQty: 0,
+        unit: products[0]?.unit || 'Kg',
+        unitCost: products[0]?.purchasePrice || 85,
+        taxRatePct: 5,
+        totalAmount: Number(((products[0]?.purchasePrice || 85) * 100).toFixed(2)),
+        targetLocation: 'Central',
+        costCenterCode: 'CC-HQ-MM',
+        status: 'Ordered',
+        note: 'Monthly supermarket staple replenishment PO'
+      }
+    ],
+    ewmBins: [
+      { id: 'bin-rcv', binCode: 'RCV-DOCK', zone: 'Receiving', locationId: 'Central', capacityUnits: 2500, description: 'HQ Inbound Goods Receipt Staging' },
+      { id: 'bin-a1', binCode: 'A1-SPICE', zone: 'Bulk Rack', locationId: 'Central', capacityUnits: 1200, description: 'Spices, Masala & Condiment Racks' },
+      { id: 'bin-a2', binCode: 'A2-GRAIN', zone: 'Bulk Rack', locationId: 'Central', capacityUnits: 2000, description: 'Grains, Dal & Oil Bulk Pallets' },
+      { id: 'bin-b1', binCode: 'B1-PACKED', zone: 'Picking Shelf', locationId: 'Central', capacityUnits: 900, description: 'Fast-Moving Packaged Goods' },
+      { id: 'bin-dsp', binCode: 'DSP-DOCK', zone: 'Dispatch Dock', locationId: 'Central', capacityUnits: 1000, description: 'Outbound Branch Dispatch Staging' },
+      { id: 'bin-sh1', binCode: 'SH1-FLOOR', zone: 'Picking Shelf', locationId: demoShop.id, capacityUnits: 1500, description: `${demoShop.name} Retail Floor Shelves` }
+    ],
+    stockBatches: products.slice(0, 4).map((p, idx) => ({
+      id: `batch-init-${idx + 1}`,
+      batchNo: `LOT-${todayStr(-10).replace(/-/g, '')}-${String(idx + 1).padStart(2, '0')}`,
+      productId: p.id,
+      productName: p.name,
+      locationId: 'Central',
+      binCode: idx === 0 ? 'A1-SPICE' : idx === 1 ? 'A2-GRAIN' : 'B1-PACKED',
+      qty: p.centralStock,
+      unit: p.unit,
+      mfgDate: todayStr(-25),
+      expiryDate: idx === 2 ? todayStr(18) : todayStr(180 + idx * 45),
+      unitCost: p.purchasePrice,
+      sourceGrnNo: `GRN-SEED-0${idx + 1}`,
+      status: idx === 2 ? 'Expiring Soon' : 'Active'
+    })),
+    warehouseTasks: [
+      {
+        id: 'wt-seed-1',
+        taskNo: 'WT-101',
+        type: 'Replenishment',
+        date: todayStr(0),
+        productId: products[3]?.id || products[0]?.id || '',
+        productName: products[3]?.name || products[0]?.name || '',
+        qty: 25,
+        unit: products[3]?.unit || products[0]?.unit || 'Kg',
+        fromBin: 'A2-GRAIN',
+        toBin: 'SH1-FLOOR',
+        locationId: 'Central',
+        referenceDoc: 'AUTO-REORDER',
+        status: 'Pending',
+        note: 'Replenish low-stock store shelf from HQ rack'
+      }
+    ],
+    salesOrders: [
+      {
+        id: 'so-seed-1',
+        orderNo: 'SO-2026-001',
+        date: todayStr(0),
+        shopId: demoShop.id,
+        shopName: demoShop.name,
+        customerCode: adminCustomers[1]?.code || adminCustomers[0]?.code || 'CUST1',
+        customerName: adminCustomers[1]?.name || 'Wholesale Kitchen Supply',
+        items: [
+          {
+            productId: products[0]?.id || 'p1',
+            code: products[0]?.code || '1',
+            name: products[0]?.name || 'Item',
+            qty: 10,
+            unit: products[0]?.unit || 'Kg',
+            rate: products[0]?.wholesaleRate || products[0]?.rate || 100,
+            cost: products[0]?.purchasePrice || 75,
+            total: Number(((products[0]?.wholesaleRate || products[0]?.rate || 100) * 10).toFixed(2))
+          }
+        ],
+        totalAmount: Number(((products[0]?.wholesaleRate || products[0]?.rate || 100) * 10).toFixed(2)),
+        paymentMode: 'CREDIT',
+        status: 'Open',
+        profitCenterCode: `PC-${demoShop.code}`,
+        note: 'Wholesale standing hotel delivery order'
+      }
+    ],
+    costCenters: [
+      { id: 'cc-mm', code: 'CC-HQ-MM', name: 'Procurement & Purchasing (MM)', department: 'Procurement (MM)', profitCenterCode: 'PC-HQ', budgetMonthly: 15000 },
+      { id: 'cc-ewm', code: 'CC-HQ-EWM', name: 'Central Warehouse Ops (EWM)', department: 'Warehouse (EWM)', profitCenterCode: 'PC-HQ', budgetMonthly: 25000 },
+      { id: 'cc-ho', code: 'CC-HQ-ADM', name: 'Head Office Finance & Admin', department: 'Head Office (FI/CO)', profitCenterCode: 'PC-HQ', budgetMonthly: 20000 },
+      { id: `cc-${demoShop.id}`, code: `CC-${demoShop.code}`, name: `${demoShop.name} Store Ops`, department: 'Retail Store (SD)', shopId: demoShop.id, profitCenterCode: `PC-${demoShop.code}`, budgetMonthly: 45000 }
+    ],
+    journalEntries: [],
     ownerWhatsapp: '9840048123'
   };
+}
+
+export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreData {
+  const fresh = buildInitialSeedData();
+  if (!Array.isArray(parsed.customerPayments)) {
+    parsed.customerPayments = fresh.customerPayments;
+    parsed.customers = fresh.customers;
+  }
+  if (!Array.isArray(parsed.shopTransfers)) parsed.shopTransfers = fresh.shopTransfers;
+  if (!Array.isArray(parsed.salesReturns)) parsed.salesReturns = fresh.salesReturns;
+  if (!Array.isArray(parsed.categories)) parsed.categories = fresh.categories;
+  if (!Array.isArray(parsed.taxSlabs)) parsed.taxSlabs = fresh.taxSlabs;
+  if (!parsed.company) parsed.company = fresh.company;
+  if (!Array.isArray(parsed.purchaseReturns)) parsed.purchaseReturns = fresh.purchaseReturns;
+  if (!Array.isArray(parsed.vendorPayments)) parsed.vendorPayments = fresh.vendorPayments;
+  if (!Array.isArray(parsed.denominationLogs)) parsed.denominationLogs = fresh.denominationLogs;
+  if (!Array.isArray(parsed.shifts)) parsed.shifts = fresh.shifts;
+  if (!Array.isArray(parsed.staff)) parsed.staff = fresh.staff;
+  if (!Array.isArray(parsed.attendanceLogs)) parsed.attendanceLogs = fresh.attendanceLogs;
+  if (!Array.isArray(parsed.staffAdvances)) parsed.staffAdvances = fresh.staffAdvances;
+  if (!Array.isArray(parsed.purchaseOrders)) parsed.purchaseOrders = fresh.purchaseOrders;
+  if (!Array.isArray(parsed.ewmBins)) parsed.ewmBins = fresh.ewmBins;
+  if (!Array.isArray(parsed.stockBatches)) parsed.stockBatches = fresh.stockBatches;
+  if (!Array.isArray(parsed.warehouseTasks)) parsed.warehouseTasks = fresh.warehouseTasks;
+  if (!Array.isArray(parsed.salesOrders)) parsed.salesOrders = fresh.salesOrders;
+  if (!Array.isArray(parsed.costCenters)) parsed.costCenters = fresh.costCenters;
+  if (!Array.isArray(parsed.journalEntries)) parsed.journalEntries = [];
+  // Ensure every active shop has a Cost Center & floor bin
+  const existingCcShops = new Set((parsed.costCenters || []).map(c => c.shopId).filter(Boolean));
+  for (const s of parsed.shops || []) {
+    if (!existingCcShops.has(s.id)) {
+      parsed.costCenters!.push({
+        id: `cc-${s.id}`,
+        code: `CC-${s.code}`,
+        name: `${s.name} Store Ops`,
+        department: 'Retail Store (SD)',
+        shopId: s.id,
+        profitCenterCode: `PC-${s.code}`,
+        budgetMonthly: 35000
+      });
+    }
+    if (!(parsed.ewmBins || []).some(b => b.locationId === s.id)) {
+      parsed.ewmBins!.push({
+        id: `bin-${s.id}`,
+        binCode: `${s.code}-FLOOR`,
+        zone: 'Picking Shelf',
+        locationId: s.id,
+        capacityUnits: 1200,
+        description: `${s.name} Retail Floor Shelves`
+      });
+    }
+  }
+  return parsed;
 }
 
 export function loadAdminStore(): AdminStoreData {
@@ -1082,24 +1363,7 @@ export function loadAdminStore(): AdminStoreData {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.shops) && parsed.shops.length > 0) {
-        const fresh = buildInitialSeedData();
-        if (!Array.isArray(parsed.customerPayments)) {
-          parsed.customerPayments = fresh.customerPayments;
-          parsed.customers = fresh.customers;
-        }
-        if (!Array.isArray(parsed.shopTransfers)) parsed.shopTransfers = fresh.shopTransfers;
-        if (!Array.isArray(parsed.salesReturns)) parsed.salesReturns = fresh.salesReturns;
-        if (!Array.isArray(parsed.categories)) parsed.categories = fresh.categories;
-        if (!Array.isArray(parsed.taxSlabs)) parsed.taxSlabs = fresh.taxSlabs;
-        if (!parsed.company) parsed.company = fresh.company;
-        if (!Array.isArray(parsed.purchaseReturns)) parsed.purchaseReturns = fresh.purchaseReturns;
-        if (!Array.isArray(parsed.vendorPayments)) parsed.vendorPayments = fresh.vendorPayments;
-        if (!Array.isArray(parsed.denominationLogs)) parsed.denominationLogs = fresh.denominationLogs;
-        if (!Array.isArray(parsed.shifts)) parsed.shifts = fresh.shifts;
-        if (!Array.isArray(parsed.staff)) parsed.staff = fresh.staff;
-        if (!Array.isArray(parsed.attendanceLogs)) parsed.attendanceLogs = fresh.attendanceLogs;
-        if (!Array.isArray(parsed.staffAdvances)) parsed.staffAdvances = fresh.staffAdvances;
-        return parsed;
+        return hydrateAdminStoreDefaults(parsed as AdminStoreData);
       }
     }
   } catch {}

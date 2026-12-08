@@ -122,6 +122,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
 
+        {/* Supermarket ERP Standardization Pipeline Strip (MM -> EWM -> SD -> FI -> CO) */}
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            flexWrap: 'wrap',
+            marginBottom: 14,
+            padding: '8px 10px',
+            borderRadius: 10,
+            background: 'var(--bb-surface-soft)',
+            border: '1px solid var(--bb-border-soft)',
+            alignItems: 'center'
+          }}
+        >
+          <span style={{ fontSize: 11, fontWeight: 800, color: '#1F4E63', marginRight: 4 }}>
+            {isEnglish ? 'ERP STANDARD:' : 'ERP தரம்:'}
+          </span>
+          {[
+            { code: 'MM · Purchase', sub: `${(store.purchaseOrders || []).length} PO / ${store.purchases.length} GRN`, tab: 'purchase' },
+            { code: 'EWM · Warehouse', sub: `${(store.ewmBins || []).length} Bins / ${(store.stockBatches || []).length} Lots`, tab: 'inventory' },
+            { code: 'SD · POS & Orders', sub: `${activeBills.length} Bills / ${(store.salesOrders || []).length} SO`, tab: 'orders' },
+            { code: 'FI · GL & GST', sub: 'Balanced Dr=Cr', tab: 'finance' },
+            { code: 'CO · Profit & Cost', sub: `${(store.costCenters || []).length} Cost Centers`, tab: 'finance' }
+          ].map(m => (
+            <button
+              key={m.code}
+              type="button"
+              onClick={() => onNavigate(m.tab)}
+              style={{
+                border: '1px solid #CBD5E1',
+                background: '#FFFFFF',
+                borderRadius: 8,
+                padding: '4px 10px',
+                cursor: 'pointer',
+                fontSize: 11.5,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6
+              }}
+            >
+              <strong style={{ color: '#0369A1' }}>{m.code}</strong>
+              <span style={{ color: '#64748B' }}>{m.sub}</span>
+            </button>
+          ))}
+        </div>
+
         {/* Skywalk Executive 7-KPI Responsive Grid inside Screenshot 1 Tile Style */}
         <div
           style={{

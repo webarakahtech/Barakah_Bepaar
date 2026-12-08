@@ -45,6 +45,11 @@ import {
   UserPermissions
 } from '../../lib/userStore';
 import {
+  MmProcurementPanel,
+  EwmWarehousePanel,
+  SdSalesOrdersPanel
+} from './ErpModulePanels';
+import {
   createUserInApi,
   deleteUserInApi,
   fetchUsersFromApi,
@@ -1060,6 +1065,14 @@ export const AdminInventoryView: React.FC<{
         </div>
       )}
 
+      {/* EWM Warehouse Bins, FEFO Batches, Putaway Tasks & Physical Cycle Count */}
+      <EwmWarehousePanel
+        store={store}
+        onUpdateStore={onUpdateStore}
+        onNotify={onNotify}
+        isEnglish={isEnglish}
+      />
+
       {/* Multi-Rate Modal */}
       {editingRatesProd && (
         <div
@@ -1145,7 +1158,7 @@ export const AdminOrdersView: React.FC<{
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
 }> = ({ store, searchQuery, initialBillLookup, onUpdateStore, onDeltaUpdate, onNotify, onConfirm, isEnglish = true }) => {
-  const [activeTab, setActiveTab] = useState<'all' | 'edited' | 'summary' | 'completed' | 'credit' | 'cancelled'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'edited' | 'sales_orders' | 'summary' | 'completed' | 'credit' | 'cancelled'>('all');
   const [billLookupInput, setBillLookupInput] = useState(initialBillLookup || '');
   const [payAmountInput, setPayAmountInput] = useState('');
   const [fromDate, setFromDate] = useState('');
@@ -1459,6 +1472,12 @@ export const AdminOrdersView: React.FC<{
                     ? `Edited (${store.bills.filter(b => b.isEdited).length})`
                     : `திருத்தப்பட்டவை (${store.bills.filter(b => b.isEdited).length})`
                 },
+                {
+                  key: 'sales_orders',
+                  label: isEnglish
+                    ? `SD Orders (${(store.salesOrders || []).length})`
+                    : `SD விற்பனை ஆணைகள் (${(store.salesOrders || []).length})`
+                },
                 { key: 'summary', label: isEnglish ? 'Summary' : 'சுருக்கம்' },
                 { key: 'completed', label: isEnglish ? 'Completed' : 'முடிந்தது' },
                 { key: 'credit', label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)' },
@@ -1522,7 +1541,14 @@ export const AdminOrdersView: React.FC<{
           </div>
         </div>
 
-        {activeTab === 'summary' ? (
+        {activeTab === 'sales_orders' ? (
+          <SdSalesOrdersPanel
+            store={store}
+            onUpdateStore={onUpdateStore}
+            onNotify={onNotify}
+            isEnglish={isEnglish}
+          />
+        ) : activeTab === 'summary' ? (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, padding: '10px 0' }}>
             <div className="bb-kpi-tile">
               <div>
@@ -1583,6 +1609,20 @@ export const AdminOrdersView: React.FC<{
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span>{b.billNo}</span>
+                      {b.status !== 'Cancelled' && (
+                        <span
+                          style={{
+                            fontSize: 9.5,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            background: '#E0F2FE',
+                            color: '#0369A1',
+                            fontWeight: 700
+                          }}
+                        >
+                          FI-SD
+                        </span>
+                      )}
                       {b.isEdited && (
                         <span
                           style={{
@@ -2137,6 +2177,13 @@ export const AdminPurchaseView: React.FC<{
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <MmProcurementPanel
+        store={store}
+        onUpdateStore={onUpdateStore}
+        onNotify={onNotify}
+        isEnglish={isEnglish}
+      />
+
       <div className="bb-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
           <h2 style={{ margin: 0, fontSize: 16.5, fontWeight: 700 }}>

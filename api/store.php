@@ -293,32 +293,41 @@ if ($method === 'GET') {
         'receiptFooter' => 'Thank you!',
     ]);
 
+    $erpState = decode_json_col($settingsMap['erp_state'] ?? null, []);
+
+    $storePayload = [
+        'shops' => $shops,
+        'products' => $products,
+        'customers' => $customers,
+        'bills' => $bills,
+        'vendors' => $vendors,
+        'purchases' => $purchases,
+        'expenses' => $expenses,
+        'allocations' => $allocations,
+        'shopTransfers' => $shopTransfers,
+        'salesReturns' => $salesReturns,
+        'customerPayments' => $customerPayments,
+        'categories' => $categories,
+        'taxSlabs' => $taxSlabs,
+        'company' => $company,
+        'purchaseReturns' => $purchaseReturns,
+        'vendorPayments' => $vendorPayments,
+        'denominationLogs' => $denominationLogs,
+        'shifts' => $shifts,
+        'staff' => $staff,
+        'attendanceLogs' => $attendanceLogs,
+        'staffAdvances' => $staffAdvances,
+        'ownerWhatsapp' => $settingsMap['ownerWhatsapp'] ?? '',
+    ];
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries'] as $erpKey) {
+        if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
+            $storePayload[$erpKey] = $erpState[$erpKey];
+        }
+    }
+
     json_ok([
         'empty' => false,
-        'store' => [
-            'shops' => $shops,
-            'products' => $products,
-            'customers' => $customers,
-            'bills' => $bills,
-            'vendors' => $vendors,
-            'purchases' => $purchases,
-            'expenses' => $expenses,
-            'allocations' => $allocations,
-            'shopTransfers' => $shopTransfers,
-            'salesReturns' => $salesReturns,
-            'customerPayments' => $customerPayments,
-            'categories' => $categories,
-            'taxSlabs' => $taxSlabs,
-            'company' => $company,
-            'purchaseReturns' => $purchaseReturns,
-            'vendorPayments' => $vendorPayments,
-            'denominationLogs' => $denominationLogs,
-            'shifts' => $shifts,
-            'staff' => $staff,
-            'attendanceLogs' => $attendanceLogs,
-            'staffAdvances' => $staffAdvances,
-            'ownerWhatsapp' => $settingsMap['ownerWhatsapp'] ?? '',
-        ],
+        'store' => $storePayload,
     ]);
 }
 
@@ -358,6 +367,16 @@ if ($method === 'POST') {
             $stmtSetting->execute(['company', json_encode($store['company'], JSON_UNESCAPED_UNICODE)]);
         }
         $stmtSetting->execute(['ownerWhatsapp', (string) ($store['ownerWhatsapp'] ?? '')]);
+
+        $erpStateToSave = [];
+        foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries'] as $erpKey) {
+            if (isset($store[$erpKey]) && is_array($store[$erpKey])) {
+                $erpStateToSave[$erpKey] = $store[$erpKey];
+            }
+        }
+        if (!empty($erpStateToSave)) {
+            $stmtSetting->execute(['erp_state', json_encode($erpStateToSave, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+        }
 
         // Shops + biometric scanner metadata
         $stmtShop = $pdo->prepare(
