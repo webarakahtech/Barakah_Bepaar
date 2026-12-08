@@ -19,8 +19,7 @@ import {
   Fingerprint,
   Wifi,
   WifiOff,
-  RefreshCw,
-  Landmark
+  RefreshCw
 } from 'lucide-react';
 import barakahIcon from '../../assets/barakah-icon.png';
 import {
@@ -56,7 +55,6 @@ import {
 import { AdminCustomersView } from './AdminCustomersView';
 import { AdminMastersView } from './AdminMastersView';
 import { AdminStaffView } from './AdminStaffView';
-import { AdminFinanceCoView } from './AdminFinanceCoView';
 import { StockAlertDrawer } from './StockAlertDrawer';
 import {
   AdminToastItem,
@@ -76,7 +74,7 @@ interface AdminLayoutProps {
   onToggleLanguage?: (isEnglish: boolean) => void;
 }
 
-type AdminTab = 'dashboard' | 'inventory' | 'masters' | 'orders' | 'purchase' | 'customers' | 'reporting' | 'finance' | 'shops' | 'staff' | 'settings';
+type AdminTab = 'dashboard' | 'inventory' | 'masters' | 'orders' | 'purchase' | 'customers' | 'reporting' | 'shops' | 'staff' | 'settings';
 
 export const AdminLayout: React.FC<AdminLayoutProps> = ({
   currentUser,
@@ -279,7 +277,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     { id: 'purchase', label: isEnglish ? 'Purchase' : 'கொள்முதல்', icon: <ShoppingCart size={17} /> },
     { id: 'customers', label: isEnglish ? 'Customers & Udhar' : 'வாடிக்கையாளர்கள் & கடன்', icon: <UsersRound size={17} /> },
     { id: 'reporting', label: isEnglish ? 'Reporting' : 'அறிக்கைகள்', icon: <BarChart2 size={17} /> },
-    { id: 'finance', label: isEnglish ? 'FI & CO Ledger' : 'FI & CO கணக்கியல்', icon: <Landmark size={17} /> },
     { id: 'shops', label: isEnglish ? 'Shops' : 'கடைகள்', icon: <Store size={17} /> },
     { id: 'staff', label: isEnglish ? 'Staff & Attendance' : 'ஊழியர்கள் & வருகை', icon: <Fingerprint size={17} /> },
     { id: 'settings', label: isEnglish ? 'Settings' : 'அமைப்புகள்', icon: <Settings size={17} /> }
@@ -553,17 +550,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           )}
 
           {activeTab === 'reporting' && <AdminReportingView store={store} isEnglish={isEnglish} />}
-
-          {activeTab === 'finance' && (
-            <AdminFinanceCoView
-              store={store}
-              searchQuery={searchQuery}
-              onUpdateStore={handleUpdateStore}
-              onNavigate={handleNavigate}
-              onNotify={handleNotify}
-              isEnglish={isEnglish}
-            />
-          )}
 
           {activeTab === 'staff' && (
             <AdminStaffView

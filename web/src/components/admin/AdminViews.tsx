@@ -50,6 +50,10 @@ import {
   SdSalesOrdersPanel
 } from './ErpModulePanels';
 import {
+  computeFinancialStatements,
+  getAllJournalEntries
+} from '../../lib/erpEngine';
+import {
   createUserInApi,
   deleteUserInApi,
   fetchUsersFromApi,
@@ -1475,8 +1479,8 @@ export const AdminOrdersView: React.FC<{
                 {
                   key: 'sales_orders',
                   label: isEnglish
-                    ? `SD Orders (${(store.salesOrders || []).length})`
-                    : `SD விற்பனை ஆணைகள் (${(store.salesOrders || []).length})`
+                    ? `Wholesale / Delivery (${(store.salesOrders || []).length})`
+                    : `மொத்த / டெலிவரி (${(store.salesOrders || []).length})`
                 },
                 { key: 'summary', label: isEnglish ? 'Summary' : 'சுருக்கம்' },
                 { key: 'completed', label: isEnglish ? 'Completed' : 'முடிந்தது' },
@@ -1609,20 +1613,6 @@ export const AdminOrdersView: React.FC<{
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span>{b.billNo}</span>
-                      {b.status !== 'Cancelled' && (
-                        <span
-                          style={{
-                            fontSize: 9.5,
-                            padding: '1px 5px',
-                            borderRadius: 4,
-                            background: '#E0F2FE',
-                            color: '#0369A1',
-                            fontWeight: 700
-                          }}
-                        >
-                          FI-SD
-                        </span>
-                      )}
                       {b.isEdited && (
                         <span
                           style={{
@@ -3087,6 +3077,41 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                     <span style={{ color: col }}>{val}</span>
                   </div>
                 ))}
+                {(() => {
+                  const entries = getAllJournalEntries(store);
+                  const fin = computeFinancialStatements(store, entries);
+                  return (
+                    <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--bb-border-soft)', fontSize: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span style={{ color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Output GST (Sales) vs Input GST (Purchases)' : 'விற்பனை vs கொள்முதல் GST'}</span>
+                        <strong>{formatINR(fin.gst.outputGst)} / -{formatINR(fin.gst.inputGst)}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <span style={{ color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Net GST Payable · Expiry/Audit Loss' : 'நிகர GST · கழிவு/காலாவதி நஷ்டம்'}</span>
+                        <strong>{formatINR(fin.gst.netGstPayable)} · {formatINR(fin.pnl.shrinkageLoss)}</strong>
+                      </div>
+                      <button
+                        type="button"
+                        className="bb-btn-outline"
+                        style={{ width: '100%', justifyContent: 'center', fontSize: 11.5 }}
+                        onClick={() => {
+                          exportRowsToCSV(
+                            `Barakah_CA_Accounting_Ledger_${new Date().toISOString().slice(0, 10)}.csv`,
+                            ['Doc No', 'Date', 'Source', 'Ref', 'Debit Account', 'Credit Account', 'Amount', 'Shop/Branch', 'Details'],
+                            entries.map(j => [
+                              j.docNo, j.date, j.module, j.referenceDoc,
+                              `${j.debitAccountCode} ${j.debitAccountName}`,
+                              `${j.creditAccountCode} ${j.creditAccountName}`,
+                              j.amount, j.profitCenterCode, j.narration
+                            ])
+                          );
+                        }}
+                      >
+                        <Download size={12} /> {isEnglish ? 'Download Accounting CSV (for CA / Auditor)' : 'CA / தணிக்கை கணக்கு CSV பதிவிறக்கம்'}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Busiest Hours */}
