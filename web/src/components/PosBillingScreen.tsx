@@ -9,7 +9,10 @@ import {
   getSharedProductsForPos,
   getSharedCustomersForPos,
   getSharedInvoicesForPos,
+  getNextInvoiceSeqForShop,
   getConfiguredUpiAccounts,
+  loadAdminStore,
+  upsertCustomerInStore,
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
@@ -85,7 +88,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [activeTab, setActiveTab] = useState<'info' | 'list'>('info');
 
   // Invoice & Customer Fields
-  const [invoiceNo, setInvoiceNo] = useState('SI18');
+  const [invoiceNo, setInvoiceNo] = useState(() => `SI${getNextInvoiceSeqForShop(shopId)}`);
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toLocaleDateString('en-GB'));
   const [currentTime, setCurrentTime] = useState(() => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
   const [rateType, setRateType] = useState('1 RRate');
@@ -158,17 +161,36 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [isCustomerSearchOpen, setIsCustomerSearchOpen] = useState(false);
 
   // Parked Bills Queue (Slide 35 F12 banner) & Sales List History (Slide 39)
-  const [heldBills, setHeldBills] = useState<{ id: string; ticket: string; customer: string; count: number; total: number; items: CartItem[] }[]>([]);
-  const [savedEstimates, setSavedEstimates] = useState<Estimation[]>([]);
+  const holdStorageKey = `barakah_pos_holds_${shopId || 'default'}`;
+  const estStorageKey = `barakah_pos_estimates_${shopId || 'default'}`;
+  const [heldBills, setHeldBills] = useState<{ id: string; ticket: string; customer: string; count: number; total: number; items: CartItem[] }[]>(() => {
+    try {
+      const raw = localStorage.getItem(holdStorageKey);
+      return raw ? JSON.parse(raw) : [];
+    } catch { return []; }
+  });
+  const [savedEstimates, setSavedEstimates] = useState<Estimation[]>(() => {
+    try {
+      const raw = localStorage.getItem(estStorageKey);
+      return raw ? JSON.parse(raw) : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(holdStorageKey, JSON.stringify(heldBills)); } catch {}
+  }, [holdStorageKey, heldBills]);
+  useEffect(() => {
+    try { localStorage.setItem(estStorageKey, JSON.stringify(savedEstimates)); } catch {}
+  }, [estStorageKey, savedEstimates]);
+
   const [invoicesHistory, setInvoicesHistory] = useState<Invoice[]>(() => getSharedInvoicesForPos(shopId));
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
-  const [nextInvoiceSeq, setNextInvoiceSeq] = useState<number>(() => Math.max(18, getSharedInvoicesForPos(shopId).length + 1));
+  const [nextInvoiceSeq, setNextInvoiceSeq] = useState<number>(() => getNextInvoiceSeqForShop(shopId));
   const [listFilterInv, setListFilterInv] = useState('');
   const [listFilterAmt, setListFilterAmt] = useState('');
   const [listFilterCust, setListFilterCust] = useState('');
   const [isDateFilterOpen, setIsDateFilterOpen] = useState(false);
-  const [dateFilterFrom, setDateFilterFrom] = useState('10/08/2018');
-  const [dateFilterTo, setDateFilterTo] = useState('14/08/2018');
+  const [dateFilterFrom, setDateFilterFrom] = useState(() => new Date().toLocaleDateString('en-GB'));
+  const [dateFilterTo, setDateFilterTo] = useState(() => new Date().toLocaleDateString('en-GB'));
   const [appliedFromDate, setAppliedFromDate] = useState('');
   const [appliedToDate, setAppliedToDate] = useState('');
   const [listSelectedRow, setListSelectedRow] = useState(0);
@@ -223,20 +245,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   });
 
   const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
-    if (prod.code === '4991' || prod.barcode === '8901571001873') {
-      return [
-        { mrp: 105.00, rate: 102.00, prate: 82.00 },
-        { mrp: 110.00, rate: 108.00, prate: 88.00 }
-      ];
-    }
-    const baseRate = getProductRate(prod);
-    if (prod.wholesaleRate && prod.wholesaleRate !== prod.rate) {
-      return [
-        { mrp: prod.mrp, rate: prod.wholesaleRate, prate: Number((prod.wholesaleRate * 0.85).toFixed(2)) },
-        { mrp: prod.mrp, rate: prod.rate, prate: Number((prod.rate * 0.85).toFixed(2)) }
-      ];
-    }
-    return [{ mrp: prod.mrp, rate: baseRate, prate: Number((baseRate * 0.85).toFixed(2)) }];
+    const adminProd = loadAdminStore().products.find(p => p.id === (prod.baseProductId || prod.id) || p.code === prod.code);
+    const pCost = adminProd?.purchasePrice || Number((prod.rate * 0.85).toFixed(2));
+    const slabs: { mrp: number; rate: number; prate: number }[] = [];
+    const pushUnique = (mrp: number, rate: number) => {
+      if (rate > 0 && !slabs.some(s => Math.abs(s.rate - rate) < 0.01)) {
+        slabs.push({ mrp: mrp || rate, rate, prate: pCost });
+      }
+    };
+    pushUnique(prod.mrp, getProductRate(prod));
+    if (prod.rate !== getProductRate(prod)) pushUnique(prod.mrp, prod.rate);
+    if (prod.wholesaleRate) pushUnique(prod.mrp, prod.wholesaleRate);
+    if (prod.branchRate) pushUnique(prod.mrp, prod.branchRate);
+    (adminProd?.extraRates || []).forEach(tier => pushUnique(prod.mrp, tier.rate));
+    return slabs.length > 0 ? slabs : [{ mrp: prod.mrp, rate: prod.rate, prate: pCost }];
   };
 
   const applyRateSlab = (slab: { mrp: number; rate: number; prate: number }) => {
@@ -828,7 +850,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     };
 
     const savedBill = recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId, editingBillId || undefined);
+    if (!isEdit && (parseFloat(pointsUsed) || 0) > 0 && activeCustomer.code.toUpperCase() !== 'F1') {
+      const storeCust = loadAdminStore().customers.find(c => c.code.toUpperCase() === activeCustomer.code.toUpperCase());
+      if (storeCust) {
+        const nextPts = Math.max(0, Number(((storeCust.points || 0) - redeemedPtsNum).toFixed(2)));
+        upsertCustomerInStore({ ...storeCust, points: nextPts });
+      }
+    }
     setProducts(getSharedProductsForPos(shopId));
+    setCustomers(getSharedCustomersForPos());
     setInvoicesHistory(getSharedInvoicesForPos(shopId));
     const enrichedInv: Invoice = {
       ...newInv,
@@ -904,10 +934,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const totalQtySum = cartItems.reduce((sum, item) => sum + item.quantity, 0);
   const totalGrossAmt = cartItems.reduce((sum, item) => sum + item.lineValue, 0);
   const billDiscNum = parseFloat(billDiscAmt) || 0;
+  const redeemedPtsNum = Math.max(0, Math.min(parseFloat(pointsUsed) || 0, activeCustomer.points || 0));
   const deliveryNum = parseFloat(deliveryCharge) || 0;
   const miscNum = parseFloat(miscAmt) || 0;
   const otherNum = parseFloat(otherAmt) || 0;
-  const rawNetTotal = Math.max(0, totalGrossAmt - billDiscNum + deliveryNum + miscNum + otherNum);
+  const rawNetTotal = Math.max(0, totalGrossAmt - billDiscNum - redeemedPtsNum + deliveryNum + miscNum + otherNum);
   const totalNetAmt = Math.round(rawNetTotal * 100) / 100;
   const totalTaxAmt = cartItems.reduce((sum, item) => sum + item.taxAmount, 0);
 
@@ -1188,7 +1219,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         {/* Center: Red Stock Balance & Admin/Time */}
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ fontSize: 15, fontWeight: 'bold', color: '#CC0000' }}>
-            {isEnglishOnly ? 'Stock - 0.0' : 'இருப்பு : -74'}
+            {selectedProduct
+              ? `${isEnglishOnly ? 'Stock' : 'இருப்பு'} - ${selectedProduct.currentStock} ${selectedProduct.unit}`
+              : `${isEnglishOnly ? 'Catalog' : 'பொருட்கள்'} - ${products.length}`}
           </div>
           <div style={{ display: 'flex', gap: 10, fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
             <span>{currentTime}</span>
@@ -2354,9 +2387,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       >
                         <td style={cStyle(0)}>{c.code}</td>
                         <td style={cStyle(1)}>{c.name}</td>
-                        <td style={cStyle(2)}>Vadapalani</td>
-                        <td style={cStyle(3)}>Chennai</td>
-                        <td style={cStyle(4)}>Chennai</td>
+                        <td style={cStyle(2)}>{c.phone1 || '—'}</td>
+                        <td style={cStyle(3)}>₹{c.balance.toFixed(2)}</td>
+                        <td style={cStyle(4)}>{(c.points || 0).toFixed(0)} pts</td>
                         <td style={{ ...cStyle(5), textAlign: 'right' }}>{c.phone1}</td>
                         <td style={{ ...cStyle(6), textAlign: 'right' }}>{c.phone2 || '0'}</td>
                         <td style={{ ...cStyle(7), textAlign: 'right' }}>{c.phone2 || '0'}</td>

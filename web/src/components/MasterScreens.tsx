@@ -1,11 +1,16 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
+  getBillPaymentTotals,
   getSharedCustomersForPos,
   getSharedProductsForPos,
   loadAdminStore,
+  localTodayStr,
   recordPosDenominationToStore,
   recordPosExpenseToStore,
-  saveAdminStore
+  upsertCategoryInStore,
+  upsertCustomerInStore,
+  upsertProductInStore,
+  upsertVendorInStore
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { posAlert, posConfirm } from '../lib/posDialog';
@@ -43,9 +48,11 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       void posAlert(isEnglish ? 'Please enter Category Code and Name.' : 'பிரிவு எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Category Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
+    const cleanCode = code.trim();
+    const cleanName = name.trim();
     setCategories(prev => {
-      const idx = prev.findIndex(c => c.code === code.trim());
-      const item = { code: code.trim(), name: name.trim(), points: parseInt(points) || 0 };
+      const idx = prev.findIndex(c => c.code === cleanCode);
+      const item = { code: cleanCode, name: cleanName, points: parseInt(points) || 0 };
       if (idx >= 0) {
         const next = [...prev];
         next[idx] = item;
@@ -53,7 +60,14 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       }
       return [...prev, item];
     });
-    void posAlert(isEnglish ? 'Category saved!' : 'பிரிவு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    upsertCategoryInStore({
+      id: `cat-${cleanCode.toLowerCase()}`,
+      code: cleanCode,
+      name: cleanName,
+      tamilName: cleanName,
+      description: `${cleanName} category`
+    });
+    void posAlert(isEnglish ? 'Category saved & synced!' : 'பிரிவு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [code, name, points, isEnglish]);
 
   const handleDelete = useCallback(async () => {
@@ -384,52 +398,46 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     const wrateNum = Number(wRate) || rateNum;
     const stockNum = Number(openingStock) || 0;
     const activeShopId = store.shops[0]?.id || 'shop-1';
-
-    let nextProducts = [...store.products];
-    if (existingIdx >= 0) {
-      const prev = nextProducts[existingIdx];
-      nextProducts[existingIdx] = {
-        ...prev,
-        name: prodName.trim(),
-        tamilName: tamilName.trim() || prev.tamilName,
-        category,
-        unit,
-        purchasePrice: prateNum,
-        mrp: mrpNum,
-        rate: rateNum,
-        wholesaleRate: wrateNum,
-        barcode: primaryBarcode,
-        currentStock: stockNum,
-        shopStocks: { ...prev.shopStocks, [activeShopId]: stockNum }
-      };
-    } else {
-      nextProducts.unshift({
-        id: `prod-${Date.now()}`,
-        code: codeStr,
-        name: prodName.trim(),
-        tamilName: tamilName.trim() || prodName.trim(),
-        category,
-        unit,
-        boxSize: 1,
-        purchasePrice: prateNum,
-        mrp: mrpNum,
-        rate: rateNum,
-        wholesaleRate: wrateNum,
-        branchRate: rateNum,
-        extraRates: [],
-        currentStock: stockNum,
-        lowStockThreshold: Number(reorderLevel) || 10,
-        centralStock: 0,
-        shopStocks: { [activeShopId]: stockNum },
-        barcode: primaryBarcode,
-        taxSlabId: 'TAX-5',
-        lastSoldDaysAgo: 0
-      });
-    }
-    const nextStore = { ...store, products: nextProducts };
-    saveAdminStore(nextStore);
-    window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
-    void posAlert(isEnglish ? 'Product saved & synced to POS!' : 'பொருள் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    const existing = existingIdx >= 0 ? store.products[existingIdx] : undefined;
+    const productToSave = existing
+      ? {
+          ...existing,
+          name: prodName.trim(),
+          tamilName: tamilName.trim() || existing.tamilName,
+          category,
+          unit,
+          purchasePrice: prateNum,
+          mrp: mrpNum,
+          rate: rateNum,
+          wholesaleRate: wrateNum,
+          barcode: primaryBarcode,
+          currentStock: stockNum,
+          shopStocks: { ...existing.shopStocks, [activeShopId]: stockNum }
+        }
+      : {
+          id: `prod-${Date.now()}`,
+          code: codeStr,
+          name: prodName.trim(),
+          tamilName: tamilName.trim() || prodName.trim(),
+          category,
+          unit,
+          boxSize: 1,
+          purchasePrice: prateNum,
+          mrp: mrpNum,
+          rate: rateNum,
+          wholesaleRate: wrateNum,
+          branchRate: rateNum,
+          extraRates: [],
+          currentStock: stockNum,
+          lowStockThreshold: Number(reorderLevel) || 10,
+          centralStock: 0,
+          shopStocks: { [activeShopId]: stockNum },
+          barcode: primaryBarcode,
+          taxSlabId: 'TAX-5',
+          lastSoldDaysAgo: 0
+        };
+    upsertProductInStore(productToSave);
+    void posAlert(isEnglish ? 'Product saved & synced to cloud!' : 'பொருள் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [prodCode, prodName, tamilName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, barcodeRows, isEnglish]);
 
   const handleAddBarcodeRow = useCallback(() => {
@@ -963,9 +971,9 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       return [...prev, { ...rec }];
     });
     const store = loadAdminStore();
-    const existingIdx = store.customers.findIndex(c => c.code.toLowerCase() === rec.code.trim().toLowerCase());
-    const nextCusts = [...store.customers];
-    const updatedCust = {
+    const existingCust = store.customers.find(c => c.code.toLowerCase() === rec.code.trim().toLowerCase());
+    upsertCustomerInStore({
+      ...(existingCust || {}),
       code: rec.code.trim().toUpperCase(),
       name: rec.name.trim(),
       tamilName: rec.tamilName.trim() || undefined,
@@ -973,14 +981,9 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       phone2: rec.phone2.trim() || undefined,
       balance: parseFloat(rec.openingAmount) || 0,
       points: parseFloat(rec.openingRewards) || 0,
-      customerType: 'Retail' as const
-    };
-    if (existingIdx >= 0) nextCusts[existingIdx] = { ...nextCusts[existingIdx], ...updatedCust };
-    else nextCusts.push(updatedCust);
-    const nextStore = { ...store, customers: nextCusts };
-    saveAdminStore(nextStore);
-    window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
-    void posAlert(isEnglish ? 'Customer saved & synced to POS!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+      customerType: 'Retail'
+    });
+    void posAlert(isEnglish ? 'Customer saved & synced to cloud!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
 
   const handleDelete = useCallback(async () => {
@@ -1172,12 +1175,20 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     gstin:'', regNo2:'', openingAmount:'', supplierType:'Credit', dueDays:''
   });
 
-  const [supplierList, setSupplierList] = useState<SupplierRecord[]>([
-    { code:'S1', name:'VANIGAM', address1:'', address2:'', address3:'',
-      pincode:'', phoneNo:'', phoneNo2:'', cellNo:'', faxNo:'', email:'',
-      gstin:'', regNo2:'', openingAmount:'', supplierType:'Credit', dueDays:'' }
-  ]);
-  const [rec, setRec] = useState<SupplierRecord>({ ...supplierList[0] });
+  const [supplierList, setSupplierList] = useState<SupplierRecord[]>(() => {
+    const vendors = loadAdminStore().vendors || [];
+    if (vendors.length > 0) {
+      return vendors.map(v => ({
+        ...blankRec(),
+        code: v.code,
+        name: v.name,
+        phoneNo: v.phone,
+        openingAmount: v.balanceDue.toFixed(2)
+      }));
+    }
+    return [blankRec()];
+  });
+  const [rec, setRec] = useState<SupplierRecord>(() => ({ ...supplierList[0] }));
   const setF = (k: keyof SupplierRecord, v: string) => setRec(p => ({ ...p, [k]: v }));
 
   const handleNew = useCallback(() => { setRec(blankRec()); setTab('info'); }, []);
@@ -1191,7 +1202,18 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
       return [...prev, { ...rec }];
     });
-    void posAlert(isEnglish ? 'Supplier saved!' : 'விநியோகஸ்தர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    const existing = (loadAdminStore().vendors || []).find(v => v.code.toLowerCase() === rec.code.trim().toLowerCase());
+    upsertVendorInStore({
+      id: existing?.id || `ven-${rec.code.trim().toLowerCase()}-${Date.now()}`,
+      code: rec.code.trim().toUpperCase(),
+      name: rec.name.trim(),
+      phone: rec.phoneNo.trim() || rec.cellNo.trim() || '',
+      category: existing?.category || 'General',
+      totalPurchased: existing?.totalPurchased || 0,
+      totalPaid: existing?.totalPaid || 0,
+      balanceDue: existing ? existing.balanceDue : (parseFloat(rec.openingAmount) || 0)
+    });
+    void posAlert(isEnglish ? 'Supplier saved & synced!' : 'விநியோகஸ்தர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
 
   const handleDelete = useCallback(async () => {
@@ -1821,53 +1843,84 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
    5. DAY-END CASH REPORT RECEIPT (Slide 9)
    ============================================================================ */
 export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+  const store = loadAdminStore();
+  const today = localTodayStr(0);
+  const todayBills = store.bills.filter(b => b.status !== 'Cancelled' && b.date === today);
+  const creditBills = todayBills.filter(b => b.paymentMode === 'CREDIT' || b.pendingAmount > 0);
+  const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillPaymentTotals(b).card > 0);
+  const cashSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+  const upiSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+  const cardSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
+  const creditSales = todayBills.reduce((s, b) => s + b.pendingAmount, 0);
+  const totalSales = todayBills.reduce((s, b) => s + b.netAmount, 0);
+  const cashReturns = (store.salesReturns || []).filter(r => r.date === today).reduce((s, r) => s + r.amount, 0);
+  const todayExpenses = store.expenses.filter(e => e.date === today).reduce((s, e) => s + e.amount, 0);
+  const latestTally = (store.denominationLogs || []).find(d => d.date === today) || (store.denominationLogs || [])[0];
+  const cashOnHand = latestTally?.closingNet ?? 0;
+  const expectedNetCash = cashSales - cashReturns - todayExpenses + (latestTally ? latestTally.paidIn - latestTally.paidOut : 0);
+  const variance = cashOnHand - expectedNetCash;
+
   return (
-    <div className="win-child-window" style={{ width: 380, height: '90%', margin: 'auto' }}>
+    <div className="win-child-window" style={{ width: 410, height: '90%', margin: 'auto' }}>
       <div className="win-child-titlebar">
         <span>{isEnglish ? 'DAY END CASH REPORT' : 'நாள் இறுதி பண அறிக்கை'}</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
-      <div style={{ flex: 1, overflowY: 'auto', background: '#FFF', margin: 8, padding: 12, border: '1px solid #808080', fontFamily: "'Courier New', monospace", fontSize: 11.5, lineHeight: 1.3 }}>
-        <div style={{ fontWeight: 'bold', fontSize: 14 }}>DAYEND REPORT &nbsp; 2</div>
-        <div style={{ fontWeight: 'bold' }}>ADMIN &nbsp;&nbsp; {new Date().toLocaleDateString('en-GB')}</div>
-        <div style={{ textAlign: 'center', marginTop: 4 }}>Credit Bills</div>
+      <div style={{ flex: 1, overflowY: 'auto', background: '#FFF', margin: 8, padding: 12, border: '1px solid #808080', fontFamily: "'Courier New', monospace", fontSize: 11.5, lineHeight: 1.35 }}>
+        <div style={{ fontWeight: 'bold', fontSize: 14 }}>DAYEND Z-REPORT · {store.shops[0]?.code || 'SH1'}</div>
+        <div style={{ fontWeight: 'bold' }}>{store.shops[0]?.name || 'Barakah Store'} &nbsp; {new Date().toLocaleDateString('en-GB')}</div>
+
+        <div style={{ textAlign: 'center', marginTop: 6, fontWeight: 'bold' }}>Credit Bills ({creditBills.length})</div>
         <div>--------------------------------------</div>
-        <div>Bill No Customer Name &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; Amount</div>
+        {creditBills.length === 0 ? (
+          <div>No credit bills today.</div>
+        ) : (
+          creditBills.map(b => (
+            <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>{b.billNo} {b.customerName.slice(0, 14)}</span>
+              <span>{b.pendingAmount.toFixed(2)}</span>
+            </div>
+          ))
+        )}
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', borderTop: '1px dashed #000', marginTop: 2 }}>
+          <span>Total Credit Pending</span>
+          <span>{creditSales.toFixed(2)}</span>
+        </div>
+
+        <div style={{ textAlign: 'center', marginTop: 6, fontWeight: 'bold' }}>Card Bills ({cardBills.length})</div>
         <div>--------------------------------------</div>
-        <div>SI13 &nbsp;&nbsp;&nbsp; Barakah &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 150.00</div>
+        {cardBills.length === 0 ? (
+          <div>No card bills today.</div>
+        ) : (
+          cardBills.map(b => (
+            <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>{b.billNo} {b.customerName.slice(0, 14)}</span>
+              <span>{getBillPaymentTotals(b).card.toFixed(2)}</span>
+            </div>
+          ))
+        )}
+
+        <div style={{ marginTop: 8, fontWeight: 'bold' }}>S A L E S &nbsp; S U M M A R Y ({todayBills.length} Bills)</div>
         <div>--------------------------------------</div>
-        <div>Total Credit Sales - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 150.00</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Sales (+)</span><span>{cashSales.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>UPI / QR Sales</span><span>{upiSales.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Card Sales</span><span>{cardSales.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Credit Pending</span><span>{creditSales.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', borderTop: '1px dashed #000', paddingTop: 2 }}>
+          <span>Total Sales</span>
+          <span>{totalSales.toFixed(2)}</span>
+        </div>
+
+        <div style={{ marginTop: 8, fontWeight: 'bold' }}>CASH RECONCILIATION</div>
         <div>--------------------------------------</div>
-        <div style={{ textAlign: 'center', marginTop: 6 }}>Credit Card Bills</div>
-        <div>--------------------------------------</div>
-        <div>SI14 &nbsp;&nbsp;&nbsp; CASH &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 23.00</div>
-        <div>--------------------------------------</div>
-        <div>Total Card Sales &nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 23.00</div>
-        <div style={{ marginTop: 8, fontWeight: 'bold' }}>DAY END CASH REPORT</div>
-        <div>--------------------------------------</div>
-        <div>S A L E S &nbsp;&nbsp; S U M M A R Y</div>
-        <div>--------------------------------------</div>
-        <div>Cash Sales &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 5.00</div>
-        <div>Credit Sales &nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 150.00</div>
-        <div>Card Sales &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 23.00</div>
-        <div>--------------------------------------</div>
-        <div><b>Total Sales &nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 178.00</b></div>
-        <div style={{ marginTop: 8, fontWeight: 'bold' }}>CASH ON HAND</div>
-        <div>Rs.2000 &nbsp;&nbsp;&nbsp; 1 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 2000.00</div>
-        <div>Rs. 500 &nbsp;&nbsp;&nbsp; 2 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 1000.00</div>
-        <div>Rs. 100 &nbsp;&nbsp; 20 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 2000.00</div>
-        <div>Rs. &nbsp;50 &nbsp; 110 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 5500.00</div>
-        <div>Rs. &nbsp;10 &nbsp;&nbsp; 50 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 500.00</div>
-        <div>--------------------------------------</div>
-        <div><b>C A S H &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 11000.00</b></div>
-        <div style={{ marginTop: 8, fontWeight: 'bold' }}>D A Y &nbsp; E N D &nbsp; S U M M A R Y</div>
-        <div>**************************************</div>
-        <div>Cash Sales(+) &nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 5.00</div>
-        <div>Cash Returns(-) &nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 25.00</div>
-        <div>Total Amount &nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp;&nbsp;&nbsp; -20.00</div>
-        <div>Cash on Hand &nbsp;&nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp; 11000.00</div>
-        <div><b>Excess Amount &nbsp;&nbsp;&nbsp; - &nbsp;&nbsp;&nbsp; 11020.00</b></div>
-        <div>**************************************</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Returns (-)</span><span>{cashReturns.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Today Expenses (-)</span><span>{todayExpenses.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}><span>Expected Cash in Till</span><span>{expectedNetCash.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Last Tally Counted</span><span>{cashOnHand.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', borderTop: '1px dashed #000', paddingTop: 2 }}>
+          <span>{variance >= 0 ? 'Excess Amount' : 'Shortage Amount'}</span>
+          <span>{variance.toFixed(2)}</span>
+        </div>
       </div>
       <div style={{ padding: 6, background: '#ECE9D8', display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
         <button className="win-btn-classic" style={{ width: 80, fontWeight: 'bold' }} onClick={() => window.print()}>

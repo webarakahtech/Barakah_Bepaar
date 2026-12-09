@@ -525,11 +525,16 @@ export interface AdminStoreData {
 const ADMIN_STORE_KEY = 'barakah_admin_store_v1';
 export const MAX_STANDARD_SHOPS = 5;
 
-function todayStr(offsetDays = 0): string {
+export function localTodayStr(offsetDays = 0): string {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 }
+
+const todayStr = localTodayStr;
 
 function buildInitialSeedData(): AdminStoreData {
   const demoShop: ShopProfile = {
@@ -2207,6 +2212,21 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
   return result;
 }
 
+export function getNextInvoiceSeqForShop(shopId?: string): number {
+  const store = loadAdminStore();
+  const activeShopId = shopId || store.shops[0]?.id || 'shop-1';
+  let maxSeq = 17;
+  for (const b of store.bills) {
+    if (b.shopId !== activeShopId) continue;
+    const match = (b.billNo || '').match(/(?:^|-)SI(\d+)$/i);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return Math.max(18, maxSeq + 1);
+}
+
 export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
   const store = loadAdminStore();
   const activeShopId = shopId || store.shops[0]?.id || 'shop-1';
@@ -2349,9 +2369,11 @@ export function recordPosSalesReturnToStore(params: {
   };
   saveAdminStore({ ...store, salesReturns: [rec, ...(store.salesReturns || [])] });
   if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('sales_return', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+    void recordPosEventToApi('sales_return', rec as unknown as Record<string, unknown>).catch(() =>
+      enqueueAdminDeltaOp('record_pos_event', { type: 'sales_return', data: rec })
+    );
   } else if (getApiToken()) {
-    enqueueAdminStoreSync();
+    enqueueAdminDeltaOp('record_pos_event', { type: 'sales_return', data: rec });
   }
 }
 
@@ -2373,9 +2395,11 @@ export function recordPosExpenseToStore(params: {
   };
   saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
   if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+    void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() =>
+      enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec })
+    );
   } else if (getApiToken()) {
-    enqueueAdminStoreSync();
+    enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec });
   }
 }
 
@@ -2400,9 +2424,11 @@ export function recordPosDenominationToStore(params: {
   };
   saveAdminStore({ ...store, denominationLogs: [rec, ...(store.denominationLogs || [])] });
   if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('denomination', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+    void recordPosEventToApi('denomination', rec as unknown as Record<string, unknown>).catch(() =>
+      enqueueAdminDeltaOp('record_pos_event', { type: 'denomination', data: rec })
+    );
   } else if (getApiToken()) {
-    enqueueAdminStoreSync();
+    enqueueAdminDeltaOp('record_pos_event', { type: 'denomination', data: rec });
   }
 }
 
@@ -2420,18 +2446,21 @@ export function recordPosReceiptToStore(params: {
     note: params.note || 'POS Receipt Entry'
   });
   saveAdminStore(updated);
+  const receiptPayload = {
+    id: `cpay-${Date.now()}`,
+    date: todayStr(0),
+    time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+    customerCode: params.customerCode,
+    amount: params.amount,
+    method: params.method,
+    note: params.note || 'POS Receipt Entry'
+  };
   if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('customer_receipt', {
-      id: `cpay-${Date.now()}`,
-      date: todayStr(0),
-      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-      customerCode: params.customerCode,
-      amount: params.amount,
-      method: params.method,
-      note: params.note || 'POS Receipt Entry'
-    }).catch(() => enqueueAdminStoreSync());
+    void recordPosEventToApi('customer_receipt', receiptPayload).catch(() =>
+      enqueueAdminDeltaOp('record_pos_event', { type: 'customer_receipt', data: receiptPayload })
+    );
   } else if (getApiToken()) {
-    enqueueAdminStoreSync();
+    enqueueAdminDeltaOp('record_pos_event', { type: 'customer_receipt', data: receiptPayload });
   }
 }
 
@@ -2489,11 +2518,100 @@ export function recordPosPurchaseToStore(params: {
   if (rec.amount > 0) {
     saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
     if (getApiToken() && navigator.onLine) {
-      void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() => enqueueAdminStoreSync());
+      void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() =>
+        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec })
+      );
     } else if (getApiToken()) {
-      enqueueAdminStoreSync();
+      enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec });
     }
   }
+}
+
+export function upsertProductInStore(product: AdminProduct): AdminStoreData {
+  const store = loadAdminStore();
+  const idx = store.products.findIndex(
+    p => p.id === product.id || p.code.toLowerCase() === product.code.toLowerCase()
+  );
+  const nextProducts = [...store.products];
+  if (idx >= 0) nextProducts[idx] = product;
+  else nextProducts.unshift(product);
+  const nextStore = { ...store, products: nextProducts };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken()) {
+    const payload = { product };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('upsert_product', payload).catch(() => enqueueAdminDeltaOp('upsert_product', payload));
+    } else {
+      enqueueAdminDeltaOp('upsert_product', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
+  const store = loadAdminStore();
+  const cleanCode = customer.code.trim().toUpperCase();
+  const normalized: AdminCustomer = { ...customer, code: cleanCode };
+  const idx = store.customers.findIndex(c => c.code.toUpperCase() === cleanCode);
+  const nextCusts = [...store.customers];
+  if (idx >= 0) nextCusts[idx] = { ...nextCusts[idx], ...normalized };
+  else nextCusts.push(normalized);
+  const nextStore = { ...store, customers: nextCusts };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken()) {
+    const payload = { customer: normalized };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('upsert_customer', payload).catch(() => enqueueAdminDeltaOp('upsert_customer', payload));
+    } else {
+      enqueueAdminDeltaOp('upsert_customer', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function upsertCategoryInStore(cat: AdminCategory): AdminStoreData {
+  const store = loadAdminStore();
+  const existing = store.categories || [];
+  const idx = existing.findIndex(c => c.id === cat.id || c.code.toLowerCase() === cat.code.toLowerCase());
+  const nextCats = [...existing];
+  if (idx >= 0) nextCats[idx] = cat;
+  else nextCats.push(cat);
+  const nextStore = { ...store, categories: nextCats };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken()) {
+    const payload = { category: cat };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('upsert_category', payload).catch(() => enqueueAdminDeltaOp('upsert_category', payload));
+    } else {
+      enqueueAdminDeltaOp('upsert_category', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function upsertVendorInStore(vendor: AdminVendor): AdminStoreData {
+  const store = loadAdminStore();
+  const idx = store.vendors.findIndex(
+    v => v.id === vendor.id || v.code.toLowerCase() === vendor.code.toLowerCase()
+  );
+  const nextVendors = [...store.vendors];
+  if (idx >= 0) nextVendors[idx] = vendor;
+  else nextVendors.push(vendor);
+  const nextStore = { ...store, vendors: nextVendors };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken()) {
+    const payload = { vendor };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('upsert_vendor', payload).catch(() => enqueueAdminDeltaOp('upsert_vendor', payload));
+    } else {
+      enqueueAdminDeltaOp('upsert_vendor', payload);
+    }
+  }
+  return nextStore;
 }
 
 export function getSharedCustomersForPos(): Customer[] {

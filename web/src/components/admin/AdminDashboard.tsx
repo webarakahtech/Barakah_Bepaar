@@ -17,7 +17,8 @@ import {
   MAX_STANDARD_SHOPS,
   formatINR,
   buildDailyClosingWhatsAppMessage,
-  getBillPaymentTotals
+  getBillPaymentTotals,
+  localTodayStr
 } from '../../lib/shopStore';
 import { DonutChart, ExpenseProfitAreaChart } from './AdminCharts';
 import { InsightsChart } from './InsightsChart';
@@ -37,8 +38,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onOpenAlertDrawer,
   isEnglish = true
 }) => {
-  const today = new Date().toISOString().slice(0, 10);
-  const weekAgo = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+  const today = localTodayStr(0);
+  const weekAgo = localTodayStr(-6);
 
   const activeBills = store.bills.filter(b => b.status !== 'Cancelled');
   const todayBills = activeBills.filter(b => b.date === today);
@@ -66,28 +67,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     0
   );
 
-  // Top Selling Products (computed from products + demo volume)
+  // Top Selling Products (computed strictly from actual bills line items)
+  const productRevenueMap = new Map<string, number>();
+  activeBills.forEach(bill => {
+    (bill.items || []).forEach(it => {
+      const prev = productRevenueMap.get(it.productId) || 0;
+      productRevenueMap.set(it.productId, prev + (Number(it.total) || 0));
+    });
+  });
+
   const topProducts = [...store.products]
     .filter(p => !searchQuery || p.name.toLowerCase().includes(searchQuery.toLowerCase()))
-    .map((p, idx) => ({
+    .map(p => ({
       name: p.name,
-      amount: Math.round((p.rate * (38 - idx * 2.4)) + (idx === 0 ? 1200 : 400))
+      amount: Math.round(productRevenueMap.get(p.id) || 0)
     }))
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 10);
   const maxProductSale = Math.max(...topProducts.map(x => x.amount), 1);
 
-  // 6-Month Expense vs Profit trend (realistic supermarket baseline + current month live profit/expense)
-  const monthExpense = store.expenses.reduce((s, e) => s + e.amount, 0);
-  const monthProfit = activeBills.reduce((s, b) => s + (b.netAmount - b.costTotal), 0);
-  const expenseProfitTrend = [
-    { month: 'Jun', profit: 24500, expense: 19200 },
-    { month: 'Jul', profit: 21000, expense: 23800 },
-    { month: 'Aug', profit: 28400, expense: 20500 },
-    { month: 'Sep', profit: 26200, expense: 31400 },
-    { month: 'Oct', profit: 33900, expense: 22100 },
-    { month: 'Nov', profit: Math.max(36500, monthProfit), expense: Math.max(18500, monthExpense) }
-  ];
+  // 6-Month Expense vs Profit trend (strictly computed from recorded bills & expenses)
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const expenseProfitTrend = Array.from({ length: 6 }, (_, idx) => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - (5 - idx));
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const profit = Math.round(
+      activeBills
+        .filter(b => (b.date || '').startsWith(ym))
+        .reduce((s, b) => s + (b.netAmount - b.costTotal), 0)
+    );
+    const expense = Math.round(
+      store.expenses
+        .filter(e => (e.date || '').startsWith(ym))
+        .reduce((s, e) => s + e.amount, 0)
+    );
+    return {
+      month: monthNames[d.getMonth()],
+      profit,
+      expense
+    };
+  });
 
   const handleWhatsAppClosingReport = () => {
     const text = encodeURIComponent(buildDailyClosingWhatsAppMessage(store));
@@ -391,7 +412,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             }}
           >
             <div>
-              <div style={{ color: '#64748B' }}>{isEnglish ? 'Demo Shop Active' : 'டெமோ கடை செயலில்'}</div>
+              <div style={{ color: '#64748B' }}>{isEnglish ? 'Primary Store Active' : 'முதன்மை கடை செயலில்'}</div>
               <div style={{ fontWeight: 700 }}>{store.shops[0]?.name}</div>
             </div>
             <div style={{ textAlign: 'right' }}>

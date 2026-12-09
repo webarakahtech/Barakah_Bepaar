@@ -152,10 +152,12 @@ export async function fetchCatalogFromApi(): Promise<{
     taxSlabs: NonNullable<AdminStoreData['taxSlabs']>;
     products: AdminStoreData['products'];
     customers: AdminStoreData['customers'];
+    vendors?: AdminStoreData['vendors'];
     shopTransfers?: AdminStoreData['shopTransfers'];
     shifts?: AdminStoreData['shifts'];
     staff?: AdminStoreData['staff'];
     attendanceLogs?: AdminStoreData['attendanceLogs'];
+    stockBatches?: AdminStoreData['stockBatches'];
     company?: AdminStoreData['company'];
   };
 }> {
@@ -269,22 +271,44 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     bills: AdminStoreData['bills'];
     products: AdminStoreData['products'];
     customers: AdminStoreData['customers'];
+    vendors?: AdminStoreData['vendors'];
+    purchases?: AdminStoreData['purchases'];
     expenses: AdminStoreData['expenses'];
+    allocations?: AdminStoreData['allocations'];
+    categories?: AdminStoreData['categories'];
+    taxSlabs?: AdminStoreData['taxSlabs'];
     salesReturns: NonNullable<AdminStoreData['salesReturns']>;
+    purchaseReturns?: AdminStoreData['purchaseReturns'];
     customerPayments: NonNullable<AdminStoreData['customerPayments']>;
+    vendorPayments?: AdminStoreData['vendorPayments'];
     denominationLogs: NonNullable<AdminStoreData['denominationLogs']>;
     shopTransfers?: AdminStoreData['shopTransfers'];
     shifts?: AdminStoreData['shifts'];
     staff?: AdminStoreData['staff'];
     attendanceLogs?: AdminStoreData['attendanceLogs'];
+    staffAdvances?: AdminStoreData['staffAdvances'];
+    company?: AdminStoreData['company'];
+    purchaseOrders?: AdminStoreData['purchaseOrders'];
+    ewmBins?: AdminStoreData['ewmBins'];
+    stockBatches?: AdminStoreData['stockBatches'];
+    warehouseTasks?: AdminStoreData['warehouseTasks'];
+    salesOrders?: AdminStoreData['salesOrders'];
+    costCenters?: AdminStoreData['costCenters'];
+    journalEntries?: AdminStoreData['journalEntries'];
   };
 }> {
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });
 }
 
 export type AdminDeltaAction =
+  | 'record_pos_event'
   | 'allocate_stock'
   | 'upsert_product'
+  | 'upsert_customer'
+  | 'delete_customer'
+  | 'upsert_category'
+  | 'upsert_vendor'
+  | 'vendor_payment'
   | 'purchase_inward'
   | 'collect_udhar'
   | 'shop_transfer'
@@ -295,7 +319,8 @@ export type AdminDeltaAction =
   | 'delete_staff'
   | 'upsert_shift'
   | 'update_shop_biometric'
-  | 'stock_adjust';
+  | 'stock_adjust'
+  | 'save_erp_state';
 
 export async function sendAdminDeltaToApi(
   action: AdminDeltaAction,

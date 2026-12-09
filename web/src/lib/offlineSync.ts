@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AdminDeltaAction,
+  ApiError,
   fetchCatalogFromApi,
   getApiToken,
   saveStoreToApi,
@@ -24,6 +25,7 @@ let isSyncInProgress = false;
 export interface QueuedDeltaOp {
   action: AdminDeltaAction;
   data: Record<string, unknown>;
+  attempts?: number;
 }
 
 export interface OfflineOutbox {
@@ -148,24 +150,44 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
 
   let syncedCount = 0;
   try {
-    // 1. Push pending Admin HQ edits FIRST so stale Cloud data never overwrites offline Admin changes
+    // 1. Push pending Admin HQ edits / queued delta ops FIRST so stale Cloud data never overwrites offline changes
     let outbox = readOutbox();
     if (outbox.pendingAdminStore) {
+      const snapshotDeltaCount = outbox.deltaOps?.length || 0;
       const localStore = loadAdminStore();
       await saveStoreToApi(localStore);
       outbox = readOutbox();
       outbox.pendingAdminStore = false;
-      outbox.deltaOps = [];
+      // Preserve any new deltaOps queued concurrently while saveStoreToApi was in flight
+      outbox.deltaOps = (outbox.deltaOps || []).slice(snapshotDeltaCount);
       writeOutbox(outbox);
       syncedCount += 1;
-    } else if (outbox.deltaOps && outbox.deltaOps.length > 0) {
+    }
+
+    outbox = readOutbox();
+    if (outbox.deltaOps && outbox.deltaOps.length > 0) {
       const remainingOps: QueuedDeltaOp[] = [...outbox.deltaOps];
+      const failedRetryable: QueuedDeltaOp[] = [];
       while (remainingOps.length > 0) {
-        const nextOp = remainingOps[0];
-        await sendAdminDeltaToApi(nextOp.action, nextOp.data);
-        remainingOps.shift();
-        syncedCount += 1;
-        writeOutbox({ ...readOutbox(), deltaOps: remainingOps });
+        const nextOp = remainingOps.shift()!;
+        try {
+          await sendAdminDeltaToApi(nextOp.action, nextOp.data);
+          syncedCount += 1;
+        } catch (err) {
+          const isPermanentClientError =
+            err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401;
+          const nextAttempts = (nextOp.attempts || 0) + 1;
+          // Drop malformed 4xx poison-pills after logging; retry network/5xx up to 5 times without blocking later ops
+          if (!isPermanentClientError && nextAttempts < 5) {
+            failedRetryable.push({ ...nextOp, attempts: nextAttempts });
+          }
+          if (err instanceof ApiError && err.status === 401) {
+            failedRetryable.push(nextOp, ...remainingOps);
+            writeOutbox({ ...readOutbox(), deltaOps: failedRetryable });
+            throw err;
+          }
+        }
+        writeOutbox({ ...readOutbox(), deltaOps: [...failedRetryable, ...remainingOps] });
       }
     }
 
@@ -206,10 +228,12 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             taxSlabs: catRes.catalog.taxSlabs,
             products: catRes.catalog.products,
             customers: catRes.catalog.customers,
+            ...(catRes.catalog.vendors ? { vendors: catRes.catalog.vendors } : {}),
             ...(catRes.catalog.shopTransfers ? { shopTransfers: catRes.catalog.shopTransfers } : {}),
             ...(catRes.catalog.shifts ? { shifts: catRes.catalog.shifts } : {}),
             ...(catRes.catalog.staff ? { staff: catRes.catalog.staff } : {}),
             ...(catRes.catalog.attendanceLogs ? { attendanceLogs: catRes.catalog.attendanceLogs } : {}),
+            ...(catRes.catalog.stockBatches ? { stockBatches: catRes.catalog.stockBatches } : {}),
             ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
           };
           saveAdminStore(merged);

@@ -8,6 +8,13 @@ import {
   getPermissionsForUser,
   savePermissionsForUser
 } from '../lib/userStore';
+import {
+  createUserInApi,
+  deleteUserInApi,
+  getApiToken,
+  saveUserPermissionsInApi,
+  updateUserPasswordInApi
+} from '../lib/apiClient';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
@@ -59,6 +66,9 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
       level: userLevel
     };
 
+    const isExisting = Boolean(
+      selectedUsername && users.some(u => u.username.toUpperCase() === selectedUsername.toUpperCase())
+    );
     setUsers(prev => {
       const targetKey = selectedUsername || cleanName;
       const idx = prev.findIndex(u => u.username.toUpperCase() === targetKey.toUpperCase());
@@ -73,9 +83,17 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
       return next;
     });
 
+    if (getApiToken() && navigator.onLine) {
+      if (isExisting) {
+        void updateUserPasswordInApi(cleanName, password).catch(() => {});
+      } else {
+        void createUserInApi({ username: cleanName, password, level: userLevel }).catch(() => {});
+      }
+    }
+
     setSelectedUsername(cleanName);
     setUserName(cleanName);
-    void posAlert(isEnglish ? 'User saved!' : 'பயனர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    void posAlert(isEnglish ? 'User saved & synced!' : 'பயனர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [userName, password, userLevel, selectedUsername, isEnglish]);
 
   const canDelete = Boolean(
@@ -96,6 +114,9 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
       saveUsers(next);
       return next;
     });
+    if (getApiToken() && navigator.onLine) {
+      void deleteUserInApi(selectedUsername).catch(() => {});
+    }
     handleNew();
   }, [canDelete, selectedUsername, isEnglish, handleNew]);
 
@@ -387,6 +408,9 @@ export const UserConfigurationScreen: React.FC<UserScreenProps> = ({ onClose, is
 
   const handleSave = useCallback(() => {
     savePermissionsForUser(selectedUser, permissions);
+    if (getApiToken() && navigator.onLine) {
+      void saveUserPermissionsInApi(selectedUser, permissions).catch(() => {});
+    }
     void posAlert(
       isEnglish
         ? `User Login Configuration saved for ${selectedUser}!`

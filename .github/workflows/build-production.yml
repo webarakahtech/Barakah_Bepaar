@@ -29,6 +29,13 @@ jobs:
           npm ci
           npm run build
 
+      - name: Lint PHP APIs
+        run: |
+          if ! command -v php >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq php-cli
+          fi
+          for f in api/*.php; do php -l "$f"; done
+
       - name: Assemble clean production payload
         run: |
           rm -rf /tmp/prod_pkg

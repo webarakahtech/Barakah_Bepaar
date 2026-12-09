@@ -226,14 +226,30 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 bills: res.live.bills,
                 products: res.live.products,
                 customers: res.live.customers,
+                ...(res.live.vendors ? { vendors: res.live.vendors } : {}),
+                ...(res.live.purchases ? { purchases: res.live.purchases } : {}),
                 expenses: res.live.expenses,
+                ...(res.live.allocations ? { allocations: res.live.allocations } : {}),
+                ...(res.live.categories ? { categories: res.live.categories } : {}),
+                ...(res.live.taxSlabs ? { taxSlabs: res.live.taxSlabs } : {}),
                 salesReturns: res.live.salesReturns,
+                ...(res.live.purchaseReturns ? { purchaseReturns: res.live.purchaseReturns } : {}),
                 customerPayments: res.live.customerPayments,
+                ...(res.live.vendorPayments ? { vendorPayments: res.live.vendorPayments } : {}),
                 denominationLogs: res.live.denominationLogs,
                 ...(res.live.shopTransfers ? { shopTransfers: res.live.shopTransfers } : {}),
                 ...(res.live.shifts ? { shifts: res.live.shifts } : {}),
                 ...(res.live.staff ? { staff: res.live.staff } : {}),
-                ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {})
+                ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {}),
+                ...(res.live.staffAdvances ? { staffAdvances: res.live.staffAdvances } : {}),
+                ...(res.live.company ? { company: res.live.company } : {}),
+                ...(res.live.purchaseOrders ? { purchaseOrders: res.live.purchaseOrders } : {}),
+                ...(res.live.ewmBins ? { ewmBins: res.live.ewmBins } : {}),
+                ...(res.live.stockBatches ? { stockBatches: res.live.stockBatches } : {}),
+                ...(res.live.warehouseTasks ? { warehouseTasks: res.live.warehouseTasks } : {}),
+                ...(res.live.salesOrders ? { salesOrders: res.live.salesOrders } : {}),
+                ...(res.live.costCenters ? { costCenters: res.live.costCenters } : {}),
+                ...(res.live.journalEntries ? { journalEntries: res.live.journalEntries } : {})
               };
               saveAdminStore(merged);
               return merged;

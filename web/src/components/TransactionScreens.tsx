@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { GridNumericInput } from './GridCellInput';
 import {
+  getSharedCustomersForPos,
+  getSharedProductsForPos,
+  loadAdminStore,
   recordPosExpenseToStore,
   recordPosPurchaseToStore,
   recordPosReceiptToStore,
   recordPosSalesReturnToStore,
-  recordPosStockAdjustToStore
+  recordPosStockAdjustToStore,
+  upsertCustomerInStore
 } from '../lib/shopStore';
 import { posAlert, posConfirm, posPrompt } from '../lib/posDialog';
 import '../styles/classicTheme.css';
@@ -62,14 +65,11 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
   const [tab, setTab] = useState<'info' | 'list'>('info');
   const [returnNo, setReturnNo] = useState('SR1');
   const [returnDate, setReturnDate] = useState(() => new Date().toLocaleDateString('en-GB'));
-  const [custCode, setCustCode] = useState('C3');
-  const [custName, setCustName] = useState('arul');
-  const [balance, setBalance] = useState('-500.00');
+  const [custCode, setCustCode] = useState(() => getSharedCustomersForPos()[1]?.code || getSharedCustomersForPos()[0]?.code || 'F1');
+  const [custName, setCustName] = useState(() => getSharedCustomersForPos()[1]?.name || getSharedCustomersForPos()[0]?.name || 'CASH');
+  const [balance, setBalance] = useState('0.00');
   const [barcode, setBarcode] = useState('');
-  const [rows, setRows] = useState<SalesReturnRow[]>([
-    { code: '6311', name: 'F & L PUMP 50G', rate: 102.82, qty: 5, mrp: 106.00, tamil: 'லவ்லி பம்ப் டியுப்(15)50கி', tax: 0, taxP: 0, val: 514.10 },
-    { code: '5446', name: 'FA ROLLON', rate: 125.00, qty: 1, mrp: 155.00, tamil: 'பா ரோலான்', tax: 0, taxP: 0, val: 125.00 }
-  ]);
+  const [rows, setRows] = useState<SalesReturnRow[]>([]);
   const [savedReturns, setSavedReturns] = useState<SavedSalesReturnRecord[]>([]);
 
   const handleCloseSafe = React.useCallback(async () => {
@@ -148,7 +148,9 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
   };
 
   const addSample = () => {
-    const prod = SEED_PRODUCTS.find(p => p.code === barcode || p.barcode === barcode) || SEED_PRODUCTS[0];
+    const liveProds = getSharedProductsForPos();
+    const prod = liveProds.find(p => p.code === barcode || p.barcode === barcode) || liveProds[0];
+    if (!prod) return;
     setRows(prev => [...prev, {
       code: prod.code, name: prod.name, rate: prod.rate, qty: 1,
       mrp: prod.mrp, tamil: prod.tamilName, tax: 0, taxP: 5, val: prod.rate
@@ -422,14 +424,15 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
   const [listFilterSupplier, setListFilterSupplier] = useState('');
   const [listFilterDate, setListFilterDate] = useState('');
 
+  const livePurchaseProducts = getSharedProductsForPos();
   const matchingProducts = entryName.trim()
-    ? SEED_PRODUCTS.filter(p =>
+    ? livePurchaseProducts.filter(p =>
         p.name.toLowerCase().includes(entryName.trim().toLowerCase()) ||
         p.code.toLowerCase().includes(entryName.trim().toLowerCase())
       )
     : [];
 
-  const selectProductIntoEntry = (p: typeof SEED_PRODUCTS[0]) => {
+  const selectProductIntoEntry = (p: typeof livePurchaseProducts[0]) => {
     const qty = parseFloat(entryQty) || 1;
     const pr = p.wholesaleRate || p.rate;
     setEntryCode(p.code);
@@ -683,7 +686,7 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
                   onChange={e => setBarcode(e.target.value)}
                   onKeyDown={e => {
                     if (e.key === 'Enter') {
-                      const found = SEED_PRODUCTS.find(p => p.barcode === barcode.trim() || p.code === barcode.trim());
+                      const found = livePurchaseProducts.find(p => p.barcode === barcode.trim() || p.code === barcode.trim());
                       if (found) selectProductIntoEntry(found);
                     }
                   }}
@@ -712,7 +715,7 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
                     onChange={e => setEntryCode(e.target.value)}
                     onKeyDown={e => {
                       if (e.key === 'Enter') {
-                        const found = SEED_PRODUCTS.find(p => p.code.toLowerCase() === entryCode.trim().toLowerCase());
+                        const found = livePurchaseProducts.find(p => p.code.toLowerCase() === entryCode.trim().toLowerCase());
                         if (found) selectProductIntoEntry(found);
                       }
                     }}
@@ -1247,11 +1250,13 @@ export const VoucherEntryScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
    2c. REDEEM POINTS (Transactions -> Redeem Points)
    ============================================================================ */
 export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }) => {
+  const liveCustomers = getSharedCustomersForPos();
+  const defaultCust = liveCustomers[1] || liveCustomers[0] || { code: 'F1', name: 'CASH', points: 0, balance: 0, phone1: '' };
   const [redeemNo, setRedeemNo] = useState('RP1');
   const [date, setDate] = useState(() => new Date().toLocaleDateString('en-GB'));
-  const [custCode, setCustCode] = useState(SEED_CUSTOMERS[1].code);
-  const [custName, setCustName] = useState(SEED_CUSTOMERS[1].name);
-  const [availPoints, setAvailPoints] = useState(String(SEED_CUSTOMERS[1].points || 150));
+  const [custCode, setCustCode] = useState(defaultCust.code);
+  const [custName, setCustName] = useState(defaultCust.name);
+  const [availPoints, setAvailPoints] = useState(String(defaultCust.points || 0));
   const [redeemPts, setRedeemPts] = useState('0');
   const [remarks, setRemarks] = useState('');
 
@@ -1269,6 +1274,10 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
     if (rPts <= 0 || rPts > avail) {
       void posAlert(isEnglish ? 'Enter valid points to redeem.' : 'செல்லுபடியாகும் புள்ளிகளை உள்ளிடவும்.', { title: isEnglish ? 'Invalid Points' : 'தவறான புள்ளிகள்', tone: 'warning' });
       return;
+    }
+    const existing = loadAdminStore().customers.find(c => c.code.toUpperCase() === custCode.toUpperCase());
+    if (existing) {
+      upsertCustomerInStore({ ...existing, points: balancePts });
     }
     setAvailPoints(String(balancePts));
     setRedeemPts('0');
@@ -1304,12 +1313,12 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
               style={{ width: 140 }}
               value={custCode}
               onChange={e => {
-                const c = SEED_CUSTOMERS.find(x => x.code === e.target.value);
+                const c = liveCustomers.find(x => x.code === e.target.value);
                 setCustCode(e.target.value);
                 if (c) { setCustName(c.name); setAvailPoints(String(c.points || 0)); }
               }}
             >
-              {SEED_CUSTOMERS.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
+              {liveCustomers.map(c => <option key={c.code} value={c.code}>{c.code}</option>)}
             </select>
             <b style={{ color: '#000080', textAlign: 'right' }}>Customer Name :</b>
             <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={custName} onChange={e => setCustName(e.target.value)} />
@@ -1334,10 +1343,12 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
    ============================================================================ */
 export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'payment' }> = ({ onClose, isEnglish, mode }) => {
   const isRec = mode === 'receipt';
+  const liveCusts = getSharedCustomersForPos();
+  const defCust = liveCusts[1] || liveCusts[0] || { code: 'F1', name: 'CASH' };
   const [docNo, setDocNo] = useState(isRec ? 'R2' : 'P1');
-  const [partyCode, setPartyCode] = useState(isRec ? SEED_CUSTOMERS[1].code : 'S1');
-  const [partyName, setPartyName] = useState(isRec ? SEED_CUSTOMERS[1].name : 'BARAKAH');
-  const [amount, setAmount] = useState(isRec ? '178.00' : '1541.50');
+  const [partyCode, setPartyCode] = useState(isRec ? defCust.code : (loadAdminStore().vendors[0]?.code || 'V1'));
+  const [partyName, setPartyName] = useState(isRec ? defCust.name : (loadAdminStore().vendors[0]?.name || 'Supplier'));
+  const [amount, setAmount] = useState('0.00');
   const [payMode, setPayMode] = useState('CASH');
 
   useEffect(() => {
@@ -1444,9 +1455,10 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
    ============================================================================ */
 export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | 'update' }> = ({ onClose, isEnglish, mode }) => {
   const isConv = mode === 'conversion';
-  const [prod, setProd] = useState(SEED_PRODUCTS[0]);
-  const [stock, setStock] = useState(String(SEED_PRODUCTS[0].currentStock));
-  const [retailRate, setRetailRate] = useState(SEED_PRODUCTS[0].rate.toFixed(2));
+  const liveProducts = getSharedProductsForPos();
+  const [prod, setProd] = useState(() => liveProducts[0]);
+  const [stock, setStock] = useState(() => String(liveProducts[0]?.currentStock ?? 0));
+  const [retailRate, setRetailRate] = useState(() => (liveProducts[0]?.rate ?? 0).toFixed(2));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -1487,11 +1499,12 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
         <div style={{ flex: 1, border: '1px solid #808080', padding: 14, display: 'grid', gridTemplateColumns: '125px 1fr', gap: 6, fontSize: 11.5, alignItems: 'center', alignContent: 'start' }}>
           <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Product Code :' : 'பொருள் எண் :'}</b>
           <div style={{ display: 'flex', gap: 6 }}>
-            <select className="win-input-classic" style={{ width: 90 }} value={prod.code} onChange={e => {
-              const p = SEED_PRODUCTS.find(x => x.code === e.target.value) || SEED_PRODUCTS[0];
+            <select className="win-input-classic" style={{ width: 90 }} value={prod?.code || ''} onChange={e => {
+              const p = liveProducts.find(x => x.code === e.target.value) || liveProducts[0];
+              if (!p) return;
               setProd(p); setStock(String(p.currentStock)); setRetailRate(p.rate.toFixed(2));
             }}>
-              {SEED_PRODUCTS.map(p => <option key={p.id} value={p.code}>{p.code}</option>)}
+              {liveProducts.map(p => <option key={p.id} value={p.code}>{p.code}</option>)}
             </select>
             <input className="win-input-barcode-yellow" style={{ flex: 1 }} readOnly value={prod.barcode} />
           </div>
@@ -1539,9 +1552,52 @@ export const ReportsScreen: React.FC<ScreenProps & { reportType: string }> = ({ 
   };
 
   const title = titles[reportType] || titles.sales_reports;
+  const store = loadAdminStore();
+  const reportRows: { id: string; code: string; name: string; qty: number; rate: number; amount: number }[] = (() => {
+    if (reportType === 'sales_reports' || reportType === 'profit_reports') {
+      return store.bills
+        .filter(b => b.status !== 'Cancelled')
+        .map(b => ({
+          id: b.id,
+          code: b.billNo,
+          name: `${b.date} · ${b.customerName} (${b.paymentMode})`,
+          qty: b.totalQty,
+          rate: b.netAmount,
+          amount: reportType === 'profit_reports' ? Number((b.netAmount - b.costTotal).toFixed(2)) : b.netAmount
+        }));
+    }
+    if (reportType === 'customer_reports') {
+      return store.customers.map(c => ({
+        id: c.code,
+        code: c.code,
+        name: `${c.name}${c.phone1 ? ` (${c.phone1})` : ''}`,
+        qty: c.totalOrders || 0,
+        rate: c.totalSpent || 0,
+        amount: c.balance
+      }));
+    }
+    if (reportType === 'supplier_reports') {
+      return store.vendors.map(v => ({
+        id: v.id,
+        code: v.code,
+        name: v.name,
+        qty: Math.round(v.totalPurchased),
+        rate: v.totalPaid,
+        amount: v.balanceDue
+      }));
+    }
+    return store.products.map(p => ({
+      id: p.id,
+      code: p.code,
+      name: isEnglish ? p.name : (p.tamilName || p.name),
+      qty: p.currentStock,
+      rate: p.rate,
+      amount: Number((p.currentStock * p.rate).toFixed(2))
+    }));
+  })();
 
   const exportCsv = () => {
-    const csv = 'Code,Name,Qty,Rate,Value\n' + SEED_PRODUCTS.map(p => `${p.code},"${p.name}",${p.currentStock},${p.rate},${(p.currentStock * p.rate).toFixed(2)}`).join('\n');
+    const csv = 'Code,Name,Qty,Rate,Amount\n' + reportRows.map(r => `${r.code},"${r.name}",${r.qty},${r.rate},${r.amount.toFixed(2)}`).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1598,13 +1654,13 @@ export const ReportsScreen: React.FC<ScreenProps & { reportType: string }> = ({ 
               </tr>
             </thead>
             <tbody>
-              {SEED_PRODUCTS.map((p, idx) => (
-                <tr key={p.id} className={idx === selectedIdx ? 'selected' : ''} onClick={() => setSelectedIdx(idx)} style={{ cursor: 'pointer' }}>
-                  <td><b>{p.code}</b></td>
-                  <td>{isEnglish ? p.name : p.tamilName}</td>
-                  <td style={{ textAlign: 'right' }}>{p.currentStock.toFixed(2)}</td>
-                  <td style={{ textAlign: 'right' }}>{p.rate.toFixed(2)}</td>
-                  <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{(p.currentStock * p.rate).toFixed(2)}</td>
+              {reportRows.map((r, idx) => (
+                <tr key={r.id} className={idx === selectedIdx ? 'selected' : ''} onClick={() => setSelectedIdx(idx)} style={{ cursor: 'pointer' }}>
+                  <td><b>{r.code}</b></td>
+                  <td>{r.name}</td>
+                  <td style={{ textAlign: 'right' }}>{r.qty.toFixed(2)}</td>
+                  <td style={{ textAlign: 'right' }}>{r.rate.toFixed(2)}</td>
+                  <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{r.amount.toFixed(2)}</td>
                 </tr>
               ))}
               <tr style={{ fontWeight: 'bold', background: '#ECE9D8' }}>
@@ -1613,7 +1669,7 @@ export const ReportsScreen: React.FC<ScreenProps & { reportType: string }> = ({ 
                 <td></td>
                 <td></td>
                 <td style={{ textAlign: 'right' }}>
-                  {SEED_PRODUCTS.reduce((s, p) => s + p.currentStock * p.rate, 0).toFixed(2)}
+                  {reportRows.reduce((s, r) => s + r.amount, 0).toFixed(2)}
                 </td>
               </tr>
             </tbody>

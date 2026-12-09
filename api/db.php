@@ -470,14 +470,16 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         ? (string) $b['shopId']
         : (string) $auth['shopId'];
 
-    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, pending_amount FROM bills WHERE id = ? LIMIT 1');
+    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, pending_amount FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
     $selExisting->execute([$billId]);
     $existingRow = $selExisting->fetch();
     $isNewBill = !$existingRow;
 
-    if ($isNewBill) {
-        $pdo->exec('UPDATE bills SET sort_order = sort_order + 1');
-    } else {
+    if (!$isNewBill && $auth['level'] !== 'Administrator' && (string) ($existingRow['shop_id'] ?? '') !== $shopId) {
+        throw new RuntimeException('Cannot modify a bill belonging to another shop.');
+    }
+
+    if (!$isNewBill) {
         // Restore stock previously deducted by the earlier revision of this bill
         $oldShopId = (string) ($existingRow['shop_id'] ?: $shopId);
         $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
@@ -504,7 +506,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             customer_phone, cashier, items_count, total_qty, category_summary,
             gross_amount, discount_amount, cost_total, net_amount, paid_amount,
             pending_amount, payment_mode, status, sale_type, sort_order
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE
             bill_no = VALUES(bill_no),
             shop_id = VALUES(shop_id),
@@ -548,6 +550,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         (string) ($b['paymentMode'] ?? 'CASH'),
         (string) ($b['status'] ?? 'Completed'),
         (string) ($b['saleType'] ?? 'Retail'),
+        -(int) time(),
     ]);
 
     $pdo->prepare('DELETE FROM bill_items WHERE bill_id = ?')->execute([$billId]);
@@ -575,21 +578,41 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
 
     $newPending = (float) ($b['pendingAmount'] ?? 0);
     $newNet = (float) ($b['netAmount'] ?? 0);
-    $custCode = (string) ($b['customerCode'] ?? 'F1');
-    if (strtoupper($custCode) !== 'F1') {
+    $custCode = strtoupper(trim((string) ($b['customerCode'] ?? 'F1')));
+    if ($custCode !== '' && $custCode !== 'F1') {
         $oldPending = $existingRow ? (float) $existingRow['pending_amount'] : 0.0;
         $oldNet = $existingRow ? (float) $existingRow['net_amount'] : 0.0;
         $pendingDelta = round($newPending - $oldPending, 2);
         $spentDelta = round($newNet - $oldNet, 2);
         $orderInc = $isNewBill ? 1 : 0;
-        if ($isNewBill && $newPending > 0 || (!$isNewBill && (abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01))) {
+
+        $selCust = $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
+        $selCust->execute([$custCode]);
+        $custExists = (bool) $selCust->fetchColumn();
+
+        if (!$custExists) {
+            $insCust = $pdo->prepare(
+                'INSERT INTO customers (code, name, phone1, balance, previous_purchase, points, customer_type, credit_limit, total_orders, total_spent)
+                 VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, ?)'
+            );
+            $insCust->execute([
+                $custCode,
+                (string) ($b['customerName'] ?? $custCode),
+                (string) ($b['customerPhone'] ?? ''),
+                max(0.0, $newPending),
+                (string) ($b['date'] ?? date('Y-m-d')),
+                (string) ($b['saleType'] ?? 'Retail'),
+                $orderInc,
+                max(0.0, $newNet),
+            ]);
+        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01) {
             $updCust = $pdo->prepare(
                 'UPDATE customers
                  SET balance = GREATEST(0, balance + ?),
                      total_orders = total_orders + ?,
                      total_spent = GREATEST(0, total_spent + ?),
                      previous_purchase = ?
-                 WHERE code = ?'
+                 WHERE UPPER(code) = ?'
             );
             $updCust->execute([
                 $pendingDelta,

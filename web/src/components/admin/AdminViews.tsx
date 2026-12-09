@@ -34,7 +34,9 @@ import {
   UpiAccountConfig,
   dispatchShopTransferTicket,
   receiveShopTransferTicket,
-  settleShopTransferCredit
+  settleShopTransferCredit,
+  getBillPaymentTotals,
+  localTodayStr
 } from '../../lib/shopStore';
 import {
   loadUsers,
@@ -791,21 +793,35 @@ export const AdminInventoryView: React.FC<{
   const [adjustReason, setAdjustReason] = useState('Physical Stock Audit / Repack');
 
   const totalStockValue = store.products.reduce((s, p) => s + p.rate * p.currentStock, 0);
-  const totalProfitEstimate = Math.round(totalStockValue * 0.22);
+  const totalProfitEstimate = Math.round(
+    store.products.reduce((s, p) => s + Math.max(0, p.rate - p.purchasePrice) * p.currentStock, 0)
+  );
 
   const healthyCount = store.products.filter(p => p.currentStock > p.lowStockThreshold).length;
   const accuracyPct = Math.round((healthyCount / Math.max(store.products.length, 1)) * 100);
   const centralUsed = store.products.reduce((s, p) => s + p.centralStock, 0);
-  const utilPct = Math.min(96, Math.max(45, Math.round((centralUsed / 2400) * 100)));
+  const centralCapacity = (store.ewmBins || [])
+    .filter(b => b.locationId === 'Central')
+    .reduce((s, b) => s + (b.capacityUnits || 0), 0) || 5000;
+  const utilPct = Math.min(100, Math.max(0, Math.round((centralUsed / centralCapacity) * 100)));
 
-  const turnoverData = [
-    { label: 'Jan', value: 44000 },
-    { label: 'Feb', value: 62000 },
-    { label: 'Mar', value: 51000 },
-    { label: 'Apr', value: 55000 },
-    { label: 'May', value: 68000 },
-    { label: 'Jun', value: Math.max(74839, Math.round(totalStockValue)) }
-  ];
+  const monthNamesShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const turnoverData = Array.from({ length: 6 }, (_, idx) => {
+    const d = new Date();
+    d.setDate(1);
+    d.setMonth(d.getMonth() - (5 - idx));
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const cogsVal = store.bills
+      .filter(b => b.status !== 'Cancelled' && (b.date || '').startsWith(ym))
+      .reduce((s, b) => s + b.costTotal, 0);
+    const purVal = store.purchases
+      .filter(p => (p.date || '').startsWith(ym))
+      .reduce((s, p) => s + p.totalAmount, 0);
+    return {
+      label: monthNamesShort[d.getMonth()],
+      value: Math.round(cogsVal + purVal)
+    };
+  });
 
   const filteredProducts = store.products.filter(p => {
     const qtyForShop = shopFilter === 'all' ? p.currentStock : p.shopStocks[shopFilter] ?? 0;
@@ -2700,13 +2716,13 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   const [reportTab, setReportTab] = useState<ReportTab>('overview');
 
   // Compute date bounds for the selected period
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = localTodayStr(0);
   const periodBounds = useMemo(() => {
     const now = new Date();
     if (periodMode === 'daily')   return { from: todayIso, to: todayIso };
     if (periodMode === 'weekly')  {
-      const mon = new Date(now); mon.setDate(now.getDate() - now.getDay() + 1);
-      return { from: mon.toISOString().slice(0, 10), to: todayIso };
+      const offsetToMon = now.getDay() === 0 ? -6 : 1 - now.getDay();
+      return { from: localTodayStr(offsetToMon), to: todayIso };
     }
     if (periodMode === 'monthly') return { from: `${todayIso.slice(0, 7)}-01`, to: todayIso };
     if (periodMode === 'yearly')  return { from: `${todayIso.slice(0, 4)}-01-01`, to: todayIso };
@@ -2753,33 +2769,55 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   const avgOrderVal = totalOrders > 0 ? Math.round(netSales / totalOrders) : 0;
   const totalCustomers = new Set(periodBills.map(b => b.customerName).filter(n => n && n !== 'Walk-in')).size;
 
-  // Cash in period
-  const cashCollected = periodBills.filter(b => b.paymentMode === 'CASH').reduce((s, b) => s + b.paidAmount, 0);
-  const upiCollected  = periodBills.filter(b => b.paymentMode === 'UPI').reduce((s, b) => s + b.paidAmount, 0);
-  const cardCollected = periodBills.filter(b => b.paymentMode === 'CARD').reduce((s, b) => s + b.paidAmount, 0);
+  // Cash in period (including Split breakdown)
+  const cashCollected = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+  const upiCollected  = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+  const cardCollected = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const creditPending = periodBills.reduce((s, b) => s + b.pendingAmount, 0);
 
-  // ── Revenue trend sparkline (last 7 days or last 7 weeks/months) ──────────
+  const parseHour24 = (timeStr: string): number => {
+    const upper = (timeStr || '').toUpperCase();
+    const m = upper.match(/(\d{1,2})/);
+    if (!m) return 12;
+    let h = parseInt(m[1], 10);
+    if (upper.includes('PM') && h < 12) h += 12;
+    if (upper.includes('AM') && h === 12) h = 0;
+    return Math.max(0, Math.min(23, h));
+  };
+
+  // ── Revenue trend sparkline (actual billed amounts only) ──
   const trendPoints = useMemo(() => {
     if (periodMode === 'daily') {
-      // Last 7 hours (hourly buckets)
-      return ['08-10','10-12','12-14','14-16','16-18','18-21'].map((slot, i) => {
-        const base = [3200, 8900, 7400, 9800, 12400, 18600][i];
-        return { label: slot, value: base };
-      });
+      const slots = [
+        { label: '08-10', min: 8, max: 10 },
+        { label: '10-12', min: 10, max: 12 },
+        { label: '12-14', min: 12, max: 14 },
+        { label: '14-16', min: 14, max: 16 },
+        { label: '16-18', min: 16, max: 18 },
+        { label: '18-22', min: 18, max: 24 }
+      ];
+      return slots.map(slot => ({
+        label: slot.label,
+        value: Math.round(
+          periodBills
+            .filter(b => {
+              const hr = parseHour24(b.time);
+              return hr >= slot.min && hr < slot.max;
+            })
+            .reduce((s, b) => s + b.netAmount, 0)
+        )
+      }));
     }
-    // Last 7 days
     const days: { label: string; value: number }[] = [];
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(); d.setDate(d.getDate() - i);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = localTodayStr(-i);
       const val = store.bills
         .filter(b => b.status !== 'Cancelled' && b.date === iso && (selectedShopId === 'all' || b.shopId === selectedShopId))
         .reduce((s, b) => s + b.netAmount, 0);
-      days.push({ label: iso.slice(5), value: val || Math.round(Math.random() * 15000 + 5000) });
+      days.push({ label: iso.slice(5), value: Math.round(val) });
     }
     return days;
-  }, [periodMode, store.bills, selectedShopId]);
+  }, [periodMode, periodBills, store.bills, selectedShopId]);
 
   const maxTrend = Math.max(...trendPoints.map(p => p.value), 1);
   const sparkW = 560; const sparkH = 110;
@@ -2798,23 +2836,43 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     const cost   = sBills.reduce((s, b) => s + b.costTotal, 0);
     const exp    = store.expenses.filter(e => e.shopId === shop.id && e.date >= periodBounds.from && e.date <= periodBounds.to).reduce((s, e) => s + e.amount, 0);
     const profit = sales - cost - exp;
-    const cash   = sBills.filter(b => b.paymentMode === 'CASH').reduce((s, b) => s + b.paidAmount, 0);
-    const upi    = sBills.filter(b => b.paymentMode === 'UPI').reduce((s, b) => s + b.paidAmount, 0);
+    const cash   = sBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+    const upi    = sBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
     const credit = sBills.reduce((s, b) => s + b.pendingAmount, 0);
     return { shop, billsCount: sBills.length, sales, profit, cash, upi, credit };
   });
 
-  // ── Product analytics ───────────────────────────────────────────────────────
+  // ── Product analytics (real billed items) ───────────────────────────────────
+  const periodDaysCount = Math.max(
+    1,
+    Math.round((new Date(periodBounds.to).getTime() - new Date(periodBounds.from).getTime()) / 86400000) + 1
+  );
+  const prodStatsMap = new Map<string, { qty: number; rev: number; cost: number; byShop: Map<string, number> }>();
+  periodBills.forEach(b => {
+    (b.items || []).forEach(it => {
+      const cur = prodStatsMap.get(it.productId) || { qty: 0, rev: 0, cost: 0, byShop: new Map<string, number>() };
+      cur.qty += Number(it.qty) || 0;
+      cur.rev += Number(it.total) || 0;
+      cur.cost += (Number(it.cost) || 0) * (Number(it.qty) || 1);
+      cur.byShop.set(b.shopName, (cur.byShop.get(b.shopName) || 0) + (Number(it.total) || 0));
+      prodStatsMap.set(it.productId, cur);
+    });
+  });
+
   const productAnalytics = [...store.products]
-    .map((p, idx) => {
-      const estUnitsSold = Math.max(2, Math.round(42 - idx * 2.5));
-      const revenue  = Math.round(p.rate * estUnitsSold);
-      const totalCost = Math.round(p.purchasePrice * estUnitsSold);
-      const profit   = revenue - totalCost;
-      const margin   = revenue > 0 ? ((profit / revenue) * 100).toFixed(1) : '0.0';
-      const bestShop = store.shops[idx % store.shops.length]?.name || 'Barakah Main Store';
-      const dailyVelocity = Math.max(0.5, Number((estUnitsSold / 14).toFixed(1)));
-      const daysLeft = Math.round(p.currentStock / dailyVelocity);
+    .map(p => {
+      const st = prodStatsMap.get(p.id);
+      const estUnitsSold = st ? Number(st.qty.toFixed(2)) : 0;
+      const revenue = st ? Math.round(st.rev) : 0;
+      const totalCost = st ? Math.round(st.cost) : 0;
+      const profit = revenue - totalCost;
+      const margin = revenue > 0 ? ((profit / revenue) * 100).toFixed(1) : '0.0';
+      let bestShop = store.shops[0]?.name || '—';
+      if (st && st.byShop.size > 0) {
+        bestShop = Array.from(st.byShop.entries()).sort((a, b) => b[1] - a[1])[0][0];
+      }
+      const dailyVelocity = estUnitsSold > 0 ? Number((estUnitsSold / periodDaysCount).toFixed(2)) : 0;
+      const daysLeft = dailyVelocity > 0 ? Math.round(p.currentStock / dailyVelocity) : 999;
       const reorderSuggestedQty = p.currentStock <= p.lowStockThreshold ? Math.max(p.boxSize, p.lowStockThreshold * 2) : 0;
       return { product: p, estUnitsSold, revenue, profit, margin, bestShop, daysLeft, reorderSuggestedQty };
     })
@@ -2824,23 +2882,33 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     x => x.product.lastSoldDaysAgo >= 7 || x.product.currentStock <= x.product.lowStockThreshold
   );
 
-  // ── Busiest hours ────────────────────────────────────────────────────────────
+  // ── Busiest hours (strictly from real bills) ────────────────────────────────
   const hourlyBuckets = [
-    { hour: '08-10 AM', bills: 4,  sales: 3200 },
-    { hour: '10-12 PM', bills: 9  + activeBills.filter(b => b.time.includes('10:') || b.time.includes('11:')).length, sales: 8900 },
-    { hour: '12-02 PM', bills: 7  + activeBills.filter(b => b.time.includes('12:') || b.time.includes('01:')).length, sales: 7400 },
-    { hour: '02-04 PM', bills: 5  + activeBills.filter(b => b.time.includes('02:') || b.time.includes('03:')).length, sales: 9800 },
-    { hour: '04-06 PM', bills: 11 + activeBills.filter(b => b.time.includes('04:') || b.time.includes('05:')).length, sales: 12400 },
-    { hour: '06-09 PM', bills: 16 + activeBills.filter(b => b.time.includes('06:') || b.time.includes('07:') || b.time.includes('08:')).length, sales: 18600 }
-  ];
+    { hour: '08-10 AM', min: 8, max: 10 },
+    { hour: '10-12 PM', min: 10, max: 12 },
+    { hour: '12-02 PM', min: 12, max: 14 },
+    { hour: '02-04 PM', min: 14, max: 16 },
+    { hour: '04-06 PM', min: 16, max: 18 },
+    { hour: '06-09 PM', min: 18, max: 24 }
+  ].map(slot => {
+    const matched = activeBills.filter(b => {
+      const hr = parseHour24(b.time);
+      return hr >= slot.min && hr < slot.max;
+    });
+    return {
+      hour: slot.hour,
+      bills: matched.length,
+      sales: Math.round(matched.reduce((s, b) => s + b.netAmount, 0))
+    };
+  });
   const maxHourlyBills = Math.max(...hourlyBuckets.map(h => h.bills), 1);
 
   // ── Z-Report numbers ────────────────────────────────────────────────────────
   const todayBills         = activeBills.filter(b => b.date === todayIso);
   const todayTotalSales    = todayBills.reduce((s, b) => s + b.netAmount,    0);
-  const todayCashIn        = todayBills.filter(b => b.paymentMode === 'CASH').reduce((s, b) => s + b.paidAmount, 0);
-  const todayUpiIn         = todayBills.filter(b => b.paymentMode === 'UPI').reduce((s, b) => s + b.paidAmount, 0);
-  const todayCardIn        = todayBills.filter(b => b.paymentMode === 'CARD').reduce((s, b) => s + b.paidAmount, 0);
+  const todayCashIn        = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+  const todayUpiIn         = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+  const todayCardIn        = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const todayCreditPending = todayBills.reduce((s, b) => s + b.pendingAmount, 0);
   const todayExpensesTotal = store.expenses
     .filter(e => e.date === todayIso && (selectedShopId === 'all' || e.shopId === selectedShopId))
