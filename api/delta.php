@@ -84,6 +84,7 @@ if ($method === 'GET' && $action === 'poll_live') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
+            'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
@@ -291,10 +292,13 @@ if ($method === 'GET' && $action === 'poll_live') {
     if (!empty($companyCfg)) {
         $livePayload['company'] = $companyCfg;
     }
-    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries'] as $erpKey) {
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes'] as $erpKey) {
         if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
             $livePayload[$erpKey] = $erpState[$erpKey];
         }
+    }
+    if (isset($erpState['loyaltyEarnPer100'])) {
+        $livePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
 
     json_ok(['live' => $livePayload]);

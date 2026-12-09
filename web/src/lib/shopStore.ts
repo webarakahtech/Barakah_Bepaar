@@ -62,6 +62,7 @@ export interface AdminProduct {
   shopStocks: Record<string, number>; // shopId -> qty
   barcode: string;
   taxSlabId?: string;
+  hsnCode?: string;
   lastSoldDaysAgo: number;
 }
 
@@ -490,6 +491,20 @@ export interface FiJournalEntry {
   isAuto?: boolean;
 }
 
+export interface RetailSchemeRule {
+  id: string;
+  name: string;
+  type: 'BUY_X_GET_Y' | 'CATEGORY_PCT' | 'MIN_QTY_DISCOUNT';
+  productCode?: string;
+  category?: string;
+  buyQty?: number;
+  freeQty?: number;
+  discountPct?: number;
+  validFrom?: string;
+  validTo?: string;
+  active: boolean;
+}
+
 export interface AdminStoreData {
   shops: ShopProfile[];
   products: AdminProduct[];
@@ -519,6 +534,8 @@ export interface AdminStoreData {
   salesOrders?: SalesOrderRecord[];
   costCenters?: CostCenterRecord[];
   journalEntries?: FiJournalEntry[];
+  schemes?: RetailSchemeRule[];
+  loyaltyEarnPer100?: number;
   ownerWhatsapp: string;
 }
 
@@ -1305,6 +1322,26 @@ function buildInitialSeedData(): AdminStoreData {
       { id: `cc-${demoShop.id}`, code: `CC-${demoShop.code}`, name: `${demoShop.name} Store Ops`, department: 'Retail Store (SD)', shopId: demoShop.id, profitCenterCode: `PC-${demoShop.code}`, budgetMonthly: 45000 }
     ],
     journalEntries: [],
+    schemes: [
+      {
+        id: 'sch-seed-1',
+        name: 'Buy 2 Get 1 Free (Clinic Plus 80ML)',
+        type: 'BUY_X_GET_Y',
+        productCode: '1002',
+        buyQty: 2,
+        freeQty: 1,
+        active: false
+      },
+      {
+        id: 'sch-seed-2',
+        name: 'Weekend Spices 5% Off',
+        type: 'CATEGORY_PCT',
+        category: 'Spices & Masala',
+        discountPct: 5,
+        active: false
+      }
+    ],
+    loyaltyEarnPer100: 1,
     ownerWhatsapp: '9840048123'
   };
 }
@@ -1334,6 +1371,8 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
   if (!Array.isArray(parsed.salesOrders)) parsed.salesOrders = fresh.salesOrders;
   if (!Array.isArray(parsed.costCenters)) parsed.costCenters = fresh.costCenters;
   if (!Array.isArray(parsed.journalEntries)) parsed.journalEntries = [];
+  if (!Array.isArray(parsed.schemes)) parsed.schemes = fresh.schemes;
+  if (typeof parsed.loyaltyEarnPer100 !== 'number') parsed.loyaltyEarnPer100 = 1;
   // Ensure every active shop has a Cost Center & floor bin
   const existingCcShops = new Set((parsed.costCenters || []).map(c => c.shopId).filter(Boolean));
   for (const s of parsed.shops || []) {
@@ -1825,35 +1864,43 @@ export function recordPosInvoiceToAdminStore(
     };
   });
 
-  // Update customer balance if credit bill & non-walk-in (handling net delta on edits too)
+  // Update customer balance, order stats, and earned loyalty points (for all non-walk-in customers)
   let nextCustomers = store.customers;
   const oldPending = existingBill?.pendingAmount || 0;
   const oldNet = existingBill?.netAmount || 0;
   const pendingDelta = Number((pendingAmount - oldPending).toFixed(2));
   const spentDelta = Number((inv.netAmount - oldNet).toFixed(2));
+  const earnRate = typeof store.loyaltyEarnPer100 === 'number' ? store.loyaltyEarnPer100 : 1;
+  const ptsEarned = !existingBill && paymentMode !== 'CREDIT' && earnRate > 0
+    ? Math.floor((inv.netAmount / 100) * earnRate)
+    : 0;
 
-  if ((Math.abs(pendingDelta) > 0.01 || (existingBill && Math.abs(spentDelta) > 0.01)) && inv.customer.code !== 'F1') {
-    const exists = store.customers.some(c => c.code === inv.customer.code);
+  if (inv.customer.code.toUpperCase() !== 'F1') {
+    const exists = store.customers.some(c => c.code.toUpperCase() === inv.customer.code.toUpperCase());
     if (exists) {
       nextCustomers = store.customers.map(c =>
-        c.code === inv.customer.code
+        c.code.toUpperCase() === inv.customer.code.toUpperCase()
           ? {
               ...c,
               balance: Math.max(0, Number((c.balance + pendingDelta).toFixed(2))),
+              points: Math.max(0, Number(((c.points || 0) + ptsEarned).toFixed(2))),
               totalOrders: existingBill ? (c.totalOrders || 1) : (c.totalOrders || 0) + 1,
-              totalSpent: Math.max(0, Number(((c.totalSpent || 0) + spentDelta).toFixed(2)))
+              totalSpent: Math.max(0, Number(((c.totalSpent || 0) + spentDelta).toFixed(2))),
+              previousPurchase: todayStr(0)
             }
           : c
       );
-    } else if (pendingAmount > 0) {
+    } else if (!existingBill) {
       nextCustomers = [
         {
           ...inv.customer,
           balance: pendingAmount,
+          points: Math.max(0, Number(((inv.customer.points || 0) + ptsEarned).toFixed(2))),
           customerType: newBill.saleType,
           creditLimit: 10000,
           totalOrders: 1,
-          totalSpent: inv.netAmount
+          totalSpent: inv.netAmount,
+          previousPurchase: todayStr(0)
         },
         ...store.customers
       ];
@@ -2167,6 +2214,7 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
       isDecimal: seed ? seed.isDecimal : p.unit.toLowerCase() === 'kg' || p.unit.toLowerCase() === 'l',
       isWeighingMachine: seed ? seed.isWeighingMachine : p.unit.toLowerCase() === 'kg',
       taxSlabId: p.taxSlabId || (seed ? seed.taxSlabId : 'TAX-5'),
+      hsnCode: p.hsnCode || '',
       barcode: p.barcode || `89010000${p.code}`,
       currentStock: shopQty,
       baseProductId: p.id,
@@ -2197,6 +2245,7 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         isDecimal: false,
         isWeighingMachine: false,
         taxSlabId: v.taxSlabId || p.taxSlabId || 'TAX-5',
+        hsnCode: p.hsnCode || '',
         barcode: v.barcode || `${p.barcode || p.code}-${idx + 1}`,
         currentStock: vStock,
         baseProductId: p.id,

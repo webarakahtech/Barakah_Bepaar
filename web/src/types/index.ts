@@ -28,6 +28,7 @@ export interface Product {
   isDecimal: boolean;
   isWeighingMachine: boolean;
   taxSlabId: string;
+  hsnCode?: string;
   barcode: string;
   currentStock: number;
   // Variant / Master link metadata for POS billing & unified stock deduction
@@ -51,8 +52,11 @@ export interface CartItem {
   mrp: number;
   taxPercent: number;
   taxAmount: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
   cessAmount: number;
   additionalCess: number;
+  promoNote?: string;
 }
 
 export interface Customer {

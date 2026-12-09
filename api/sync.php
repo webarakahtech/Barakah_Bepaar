@@ -47,6 +47,7 @@ if ($method === 'GET' && $action === 'catalog') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
+            'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
@@ -115,6 +116,12 @@ if ($method === 'GET' && $action === 'catalog') {
     ];
     if (isset($erpState['stockBatches']) && is_array($erpState['stockBatches'])) {
         $catalogPayload['stockBatches'] = $erpState['stockBatches'];
+    }
+    if (isset($erpState['schemes']) && is_array($erpState['schemes'])) {
+        $catalogPayload['schemes'] = $erpState['schemes'];
+    }
+    if (isset($erpState['loyaltyEarnPer100'])) {
+        $catalogPayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
 
     json_ok([

@@ -248,6 +248,68 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
     });
   };
 
+  const openProductIds = new Set(
+    orders.filter(o => o.status === 'Ordered' || o.status === 'Partial GRN').map(o => o.productId)
+  );
+  const lowStockReorderItems = store.products.filter(
+    p => p.currentStock <= p.lowStockThreshold && !openProductIds.has(p.id)
+  );
+
+  const handleAutoReorderLowStock = () => {
+    if (lowStockReorderItems.length === 0) {
+      onNotify?.({
+        type: 'info',
+        title: isEnglish ? 'No New Reorders Needed' : 'புதிய ஆர்டர் தேவையில்லை',
+        message: isEnglish
+          ? 'Every low-stock item already has an open Purchase Order or healthy stock.'
+          : 'குறைந்த இருப்பு பொருட்களுக்கு ஏற்கனவே ஆர்டர் உள்ளது.'
+      });
+      return;
+    }
+
+    const baseSeq = orders.length + 1;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const createdPos: PurchaseOrderRecord[] = lowStockReorderItems.map((prod, idx) => {
+      const matchedVendor =
+        store.vendors.find(v => v.category.toLowerCase() === prod.category.toLowerCase()) || store.vendors[0];
+      const vendorNameVal = matchedVendor?.name || 'Direct Wholesale';
+      const vendorIdVal = matchedVendor?.id || 'v-auto';
+      const qty = Math.max(prod.boxSize || 10, prod.lowStockThreshold * 2 - prod.currentStock);
+      const cost = prod.purchasePrice || Math.round(prod.rate * 0.75);
+      const total = Number((qty * cost * 1.05).toFixed(2));
+      const poNumber = `PO-${new Date().getFullYear()}-${String(baseSeq + idx).padStart(3, '0')}`;
+      return {
+        id: `po-auto-${Date.now()}-${idx}`,
+        poNumber,
+        date: todayIso,
+        expectedDate,
+        vendorId: vendorIdVal,
+        vendorName: vendorNameVal,
+        productId: prod.id,
+        productName: prod.name,
+        orderedQty: qty,
+        receivedQty: 0,
+        unit: prod.unit,
+        unitCost: cost,
+        taxRatePct: 5,
+        totalAmount: total,
+        targetLocation: 'Central',
+        costCenterCode: 'CC-HQ-MM',
+        status: 'Ordered',
+        note: `Auto-reordered (Stock ${prod.currentStock} <= ${prod.lowStockThreshold})`
+      };
+    });
+
+    onUpdateStore({ ...store, purchaseOrders: [...createdPos, ...orders] });
+    onNotify?.({
+      type: 'success',
+      title: isEnglish
+        ? `Created ${createdPos.length} Low-Stock Purchase Order(s)`
+        : `${createdPos.length} குறைந்த இருப்பு ஆர்டர்கள் உருவாக்கப்பட்டன`,
+      message: `Queued ${createdPos.map(p => p.productName).slice(0, 3).join(', ')}${createdPos.length > 3 ? '...' : ''}.`
+    });
+  };
+
   return (
     <div className="bb-card">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
@@ -259,9 +321,22 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
             {isEnglish ? 'Track supplier orders before stock arrives, record batch expiry on receipt, and verify bills.' : 'சரக்கு வருவதற்கு முன் ஆர்டர்களைப் பதிவு செய்து, பேட்ச் மற்றும் காலாவதி தேதியுடன் சரக்கைப் பெறவும்.'}
           </div>
         </div>
-        <span style={{ fontSize: 12, color: '#475569', background: '#F1F5F9', padding: '4px 10px', borderRadius: 99, fontWeight: 600 }}>
-          {orders.filter(o => o.status === 'Ordered' || o.status === 'Partial GRN').length} {isEnglish ? 'Open Orders' : 'திறந்த ஆர்டர்கள்'}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="bb-btn-primary"
+            style={{ fontSize: 12, padding: '6px 12px' }}
+            onClick={handleAutoReorderLowStock}
+          >
+            <Plus size={13} />{' '}
+            {isEnglish
+              ? `Auto-Create Low-Stock Orders (${lowStockReorderItems.length})`
+              : `குறைந்த இருப்பு ஆர்டர் (${lowStockReorderItems.length})`}
+          </button>
+          <span style={{ fontSize: 12, color: '#475569', background: '#F1F5F9', padding: '4px 10px', borderRadius: 99, fontWeight: 600 }}>
+            {orders.filter(o => o.status === 'Ordered' || o.status === 'Partial GRN').length} {isEnglish ? 'Open Orders' : 'திறந்த ஆர்டர்கள்'}
+          </span>
+        </div>
       </div>
 
       {/* Create Purchase Order Form */}

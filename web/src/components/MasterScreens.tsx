@@ -13,6 +13,7 @@ import {
   upsertVendorInStore
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { generateCode39Bars } from '../lib/uom';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
@@ -318,7 +319,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const [isWm, setIsWm] = useState(prod.isWeighingMachine);
   const [freeText, setFreeText] = useState('');
   const [supplier, setSupplier] = useState('CASH - F1');
-  const [hsnCode, setHsnCode] = useState('F1');
+  const [hsnCode, setHsnCode] = useState(prod.hsnCode || '');
 
   const [newBarcode, setNewBarcode] = useState('');
   const [newPrate, setNewPrate] = useState('0.00');
@@ -412,6 +413,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
           wholesaleRate: wrateNum,
           barcode: primaryBarcode,
           currentStock: stockNum,
+          hsnCode: hsnCode.trim() || undefined,
           shopStocks: { ...existing.shopStocks, [activeShopId]: stockNum }
         }
       : {
@@ -434,6 +436,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
           shopStocks: { [activeShopId]: stockNum },
           barcode: primaryBarcode,
           taxSlabId: 'TAX-5',
+          hsnCode: hsnCode.trim() || undefined,
           lastSoldDaysAgo: 0
         };
     upsertProductInStore(productToSave);
@@ -1383,17 +1386,46 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
     DENOMS.reduce((sum, d) => sum + d * (counts[d] || 0), 0) +
     (parseFloat(coins) || 0);
 
+  const today = localTodayStr();
+  const shiftSummary = React.useMemo(() => {
+    const st = loadAdminStore();
+    const todayBills = (st.bills || []).filter(b => b.date === today);
+    let cashSales = 0;
+    let upiSales = 0;
+    let cardSales = 0;
+    todayBills.forEach(b => {
+      const t = getBillPaymentTotals(b);
+      cashSales += t.cash;
+      upiSales += t.upi;
+      cardSales += t.card;
+    });
+    const expenses = (st.expenses || [])
+      .filter(e => e.date === today)
+      .reduce((s, e) => s + (e.amount || 0), 0);
+    const returns = (st.salesReturns || [])
+      .filter(r => r.date === today)
+      .reduce((s, r) => s + (r.amount || 0), 0);
+    const expectedCash = Math.max(0, Number((cashSales - expenses - returns).toFixed(2)));
+    const variance = Number((total - expectedCash).toFixed(2));
+    return { cashSales, upiSales, cardSales, expenses, returns, expectedCash, variance, billCount: todayBills.length };
+  }, [today, total]);
+
   const handleSave = useCallback(() => {
     recordPosDenominationToStore({
       cashier: 'SHOP1',
       notesTotal: total,
       paidIn: 0,
-      paidOut: 0,
+      paidOut: shiftSummary.expenses,
       closingNet: total,
-      note: 'POS Cash Denomination Tally'
+      note: `POS Shift Z-Report (Expected ₹${shiftSummary.expectedCash.toFixed(2)}, Variance ${shiftSummary.variance >= 0 ? '+' : ''}₹${shiftSummary.variance.toFixed(2)})`
     });
-    void posAlert(isEnglish ? 'Denomination Saved!' : 'பண மதிப்பு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [isEnglish, total]);
+    void posAlert(
+      isEnglish
+        ? `Shift Cash Tally Saved!\nCounted: ₹${total.toFixed(2)} | Expected: ₹${shiftSummary.expectedCash.toFixed(2)} | Variance: ${shiftSummary.variance >= 0 ? '+' : ''}₹${shiftSummary.variance.toFixed(2)}`
+        : 'பண மதிப்பு & ஷிப்ட் கணக்கு சேமிக்கப்பட்டது!',
+      { title: isEnglish ? 'Shift Z-Report Saved' : 'சேமிக்கப்பட்டது', tone: 'success' }
+    );
+  }, [isEnglish, total, shiftSummary]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1440,7 +1472,7 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
     <div
       className="win-child-window"
       style={{
-        width: 396,
+        width: 490,
         height: 'auto',
         margin: 'auto',
         display: 'flex',
@@ -1448,7 +1480,7 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
       }}
     >
       <div className="win-child-titlebar">
-        <span>{isEnglish ? 'Denominations' : 'பண மதிப்பு கணக்கு'}</span>
+        <span>{isEnglish ? 'Denominations & Shift Z-Report' : 'பண மதிப்பு & ஷிப்ட் அறிக்கை'}</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
 
@@ -1568,6 +1600,25 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
           >
             Paid<br />In/Outs
           </button>
+          <button
+            className="win-btn-classic"
+            style={{ height: 32, fontWeight: 'bold', width: '100%', background: '#DBEAFE', fontSize: 11.5 }}
+            onClick={() => window.print()}
+          >
+            Print Z
+          </button>
+        </div>
+      </div>
+
+      {/* Live Shift Z-Report Reconciliation Summary */}
+      <div style={{ background: '#F8FAFC', borderTop: '1px solid #94A3B8', padding: '8px 14px', fontSize: 11.5, display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px 12px' }}>
+        <div><b>Today Bills:</b> {shiftSummary.billCount}</div>
+        <div><b>Cash Sales:</b> ₹{shiftSummary.cashSales.toFixed(2)}</div>
+        <div><b>UPI / Card:</b> ₹{(shiftSummary.upiSales + shiftSummary.cardSales).toFixed(2)}</div>
+        <div><b>Exp &amp; Returns:</b> ₹{(shiftSummary.expenses + shiftSummary.returns).toFixed(2)}</div>
+        <div><b>Expected Cash:</b> ₹{shiftSummary.expectedCash.toFixed(2)}</div>
+        <div style={{ fontWeight: 'bold', color: shiftSummary.variance === 0 ? '#15803D' : shiftSummary.variance > 0 ? '#0369A1' : '#B91C1C' }}>
+          Variance: {shiftSummary.variance === 0 ? 'Balanced ₹0.00' : `${shiftSummary.variance > 0 ? '+' : ''}₹${shiftSummary.variance.toFixed(2)}`}
         </div>
       </div>
     </div>
@@ -2147,27 +2198,41 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
    ============================================================================ */
 interface BarcodeLabelItem {
   code: string;
+  barcode?: string;
   name: string;
   rate: string;
   qty: string;
   mrp: string;
+  unit?: string;
 }
 
 export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
   const [printer, setPrinter] = useState('');
+  const [labelMode, setLabelMode] = useState<'sticker' | 'shelf'>('sticker');
   const [code, setCode] = useState('2611');
-  const [barcodeVal, setBarcodeVal] = useState('');
+  const [barcodeVal, setBarcodeVal] = useState('890100002611');
   const [name, setName] = useState('SUGAR 2KG');
   const [mrp, setMrp] = useState('96.00');
   const [rate, setRate] = useState('90.00');
   const [labels, setLabels] = useState('4');
   const [expChecked, setExpChecked] = useState(false);
-  const [expDate, setExpDate] = useState('05/05/2018');
+  const [expDate, setExpDate] = useState(localTodayStr(180));
   const [pkdChecked, setPkdChecked] = useState(false);
 
   const [queue, setQueue] = useState<BarcodeLabelItem[]>([
-    { code: '1551', name: 'BADAM 200G', rate: '148.00', qty: '4', mrp: '180.00' }
+    { code: '1551', barcode: '890100001551', name: 'BADAM 200G', rate: '148.00', qty: '4', mrp: '180.00', unit: '200G' }
   ]);
+
+  const handlePrintLabels = () => {
+    if (queue.length === 0) return;
+    document.body.classList.add('bb-printing-labels');
+    const cleanup = () => document.body.classList.remove('bb-printing-labels');
+    window.addEventListener('afterprint', cleanup, { once: true });
+    setTimeout(() => {
+      window.print();
+      setTimeout(cleanup, 1200);
+    }, 40);
+  };
 
   const lookupProductByCode = (val: string) => {
     setCode(val);
@@ -2189,13 +2254,14 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
       ...prev,
       {
         code: code.trim(),
+        barcode: barcodeVal.trim() || code.trim(),
         name: name.trim(),
         rate: (parseFloat(rate) || 0).toFixed(2),
         qty: String(parseInt(labels) || 1),
         mrp: (parseFloat(mrp) || 0).toFixed(2)
       }
     ]);
-  }, [code, name, rate, labels, mrp, isEnglish]);
+  }, [code, barcodeVal, name, rate, labels, mrp, isEnglish]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2358,10 +2424,19 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
                 <input type="checkbox" checked={pkdChecked} onChange={e => setPkdChecked(e.target.checked)} />
                 Pkd
               </label>
+              <select
+                className="win-input-classic"
+                style={{ fontWeight: 'bold', height: 22 }}
+                value={labelMode}
+                onChange={e => setLabelMode(e.target.value as 'sticker' | 'shelf')}
+              >
+                <option value="sticker">50×25mm Sticker</option>
+                <option value="shelf">Shelf Price Tag</option>
+              </select>
               <button
                 className="win-btn-classic"
                 style={{ width: 64, height: 22, fontWeight: 'bold', marginLeft: 4 }}
-                onClick={() => window.print()}
+                onClick={handlePrintLabels}
               >
                 Print
               </button>
@@ -2372,6 +2447,73 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
               >
                 Close
               </button>
+            </div>
+
+            {/* Live Printable 50x25mm SVG Barcode Stickers / Shelf Tags */}
+            <div
+              className="bb-print-labels-area"
+              style={{
+                border: '1px solid #94A3B8',
+                background: '#FFFFFF',
+                padding: 8,
+                maxHeight: 150,
+                overflowY: 'auto',
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 6
+              }}
+            >
+              {queue.flatMap((item, qIdx) => {
+                const count = Math.min(48, Math.max(1, parseInt(item.qty) || 1));
+                const svgData = generateCode39Bars(item.barcode || item.code);
+                return Array.from({ length: count }).map((_, copyIdx) => (
+                  <div
+                    key={`${item.code}-${qIdx}-${copyIdx}`}
+                    style={{
+                      width: labelMode === 'shelf' ? '75mm' : '50mm',
+                      minHeight: labelMode === 'shelf' ? '32mm' : '25mm',
+                      border: '1px dashed #64748B',
+                      padding: '2mm 2.5mm',
+                      boxSizing: 'border-box',
+                      background: '#FFFFFF',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      fontFamily: 'Arial, sans-serif',
+                      color: '#000000',
+                      pageBreakInside: 'avoid'
+                    }}
+                  >
+                    <div style={{ fontSize: labelMode === 'shelf' ? 11 : 9, fontWeight: 'bold', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {item.name}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: labelMode === 'shelf' ? 11 : 8.5 }}>
+                      <span style={{ textDecoration: Number(item.mrp) > Number(item.rate) ? 'line-through' : 'none', color: '#475569' }}>
+                        MRP ₹{item.mrp}
+                      </span>
+                      <span style={{ fontWeight: 'bold', fontSize: labelMode === 'shelf' ? 14 : 10.5 }}>
+                        ₹{item.rate}
+                      </span>
+                    </div>
+                    <svg
+                      viewBox={`0 0 ${svgData.totalWidth} 24`}
+                      style={{ width: '100%', height: labelMode === 'shelf' ? 24 : 18, display: 'block' }}
+                      aria-label={`Barcode ${item.barcode || item.code}`}
+                    >
+                      {svgData.bars.map((b, bi) => (
+                        <rect key={bi} x={b.x} y={0} width={b.w} height={24} fill="#000000" />
+                      ))}
+                    </svg>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 7.5, letterSpacing: 0.4 }}>
+                      <span>{item.barcode || item.code}</span>
+                      <span>
+                        {pkdChecked ? `PKD:${localTodayStr().slice(2)} ` : ''}
+                        {expChecked ? `EXP:${expDate}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                ));
+              })}
             </div>
           </div>
         </div>

@@ -158,6 +158,8 @@ export async function fetchCatalogFromApi(): Promise<{
     staff?: AdminStoreData['staff'];
     attendanceLogs?: AdminStoreData['attendanceLogs'];
     stockBatches?: AdminStoreData['stockBatches'];
+    schemes?: AdminStoreData['schemes'];
+    loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
     company?: AdminStoreData['company'];
   };
 }> {
@@ -295,6 +297,8 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     salesOrders?: AdminStoreData['salesOrders'];
     costCenters?: AdminStoreData['costCenters'];
     journalEntries?: AdminStoreData['journalEntries'];
+    schemes?: AdminStoreData['schemes'];
+    loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
   };
 }> {
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });

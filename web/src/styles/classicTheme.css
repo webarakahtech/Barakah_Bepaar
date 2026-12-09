@@ -657,3 +657,44 @@ select.win-input-classic:focus {
   font-weight: bold;
   font-size: 11.5px;
 }
+
+@media print {
+  body.bb-printing-receipt * {
+    visibility: hidden !important;
+  }
+  body.bb-printing-receipt .bb-print-receipt-area,
+  body.bb-printing-receipt .bb-print-receipt-area * {
+    visibility: visible !important;
+  }
+  body.bb-printing-receipt .bb-print-receipt-area {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 80mm !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 4mm !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    overflow: visible !important;
+  }
+  body.bb-printing-labels * {
+    visibility: hidden !important;
+  }
+  body.bb-printing-labels .bb-print-labels-area,
+  body.bb-printing-labels .bb-print-labels-area * {
+    visibility: visible !important;
+  }
+  body.bb-printing-labels .bb-print-labels-area {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 4mm !important;
+    border: none !important;
+    background: #FFFFFF !important;
+    overflow: visible !important;
+  }
+}

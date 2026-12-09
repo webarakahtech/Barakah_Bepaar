@@ -2945,6 +2945,108 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     );
   };
 
+  const buildGstr1Rows = () => {
+    const slabMap = new Map((store.taxSlabs || []).map(t => [t.id, t]));
+    const prodMap = new Map(store.products.map(p => [p.id, p]));
+    const hsnMap = new Map<string, { hsn: string; desc: string; qty: number; taxable: number; cgst: number; sgst: number; cess: number; total: number }>();
+
+    const billRows = periodBills.map(b => {
+      let taxable = 0;
+      let cgst = 0;
+      let sgst = 0;
+      let cess = 0;
+      const items = b.items || [];
+      if (items.length > 0) {
+        items.forEach(it => {
+          const prod = prodMap.get(it.productId);
+          const slab = slabMap.get(prod?.taxSlabId || '');
+          const cPct = slab?.cgst ?? 2.5;
+          const sPct = slab?.sgst ?? 2.5;
+          const cePct = slab?.cess ?? 0;
+          const pct = cPct + sPct + cePct;
+          const lineTotal = Number(it.total) || 0;
+          const tVal = pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal;
+          const lCgst = tVal * (cPct / 100);
+          const lSgst = tVal * (sPct / 100);
+          const lCess = tVal * (cePct / 100);
+          taxable += tVal;
+          cgst += lCgst;
+          sgst += lSgst;
+          cess += lCess;
+
+          const hsnKey = (prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+          const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
+          hCur.qty += Number(it.qty) || 0;
+          hCur.taxable += tVal;
+          hCur.cgst += lCgst;
+          hCur.sgst += lSgst;
+          hCur.cess += lCess;
+          hCur.total += lineTotal;
+          hsnMap.set(hsnKey, hCur);
+        });
+      } else {
+        taxable = b.netAmount / 1.05;
+        cgst = (b.netAmount - taxable) / 2;
+        sgst = (b.netAmount - taxable) / 2;
+      }
+      return {
+        supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
+        billNo: b.billNo,
+        date: b.date,
+        shopGstin: store.shops.find(s => s.id === b.shopId)?.gstin || store.company?.gstin || '',
+        customerName: b.customerName,
+        taxableValue: Number(taxable.toFixed(2)),
+        cgst: Number(cgst.toFixed(2)),
+        sgst: Number(sgst.toFixed(2)),
+        cess: Number(cess.toFixed(2)),
+        invoiceValue: Number(b.netAmount.toFixed(2))
+      };
+    });
+
+    return { billRows, hsnRows: Array.from(hsnMap.values()) };
+  };
+
+  const handleExportGstr1Csv = () => {
+    const { billRows, hsnRows } = buildGstr1Rows();
+    exportRowsToCSV(
+      `Barakah_GSTR1_${periodBounds.from}_to_${periodBounds.to}.csv`,
+      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
+      [
+        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxableValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
+        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'CGST', 'SGST', 'Total'],
+        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.total.toFixed(2))])
+      ]
+    );
+  };
+
+  const handleExportGstr1Json = () => {
+    const { billRows, hsnRows } = buildGstr1Rows();
+    const payload = {
+      gstin: store.company?.gstin || store.shops[0]?.gstin || '',
+      fp: periodBounds.from.slice(5, 7) + periodBounds.from.slice(0, 4),
+      generatedAt: new Date().toISOString(),
+      b2b: billRows.filter(r => r.supplyType.startsWith('B2B')),
+      b2cs: billRows.filter(r => r.supplyType.startsWith('B2C')),
+      hsn: hsnRows.map(h => ({
+        hsn_sc: h.hsn,
+        desc: h.desc,
+        qty: Number(h.qty.toFixed(2)),
+        txval: Number(h.taxable.toFixed(2)),
+        camt: Number(h.cgst.toFixed(2)),
+        samt: Number(h.sgst.toFixed(2)),
+        csamt: Number(h.cess.toFixed(2)),
+        val: Number(h.total.toFixed(2))
+      }))
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Barakah_GSTR1_${periodBounds.from}_to_${periodBounds.to}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // ── Shared pill style ───────────────────────────────────────────────────────
   const pillActive = { background: '#1F4E63', color: '#FFFFFF', border: 'none', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700 };
   const pillIdle   = { background: 'transparent', color: 'var(--bb-text-secondary)', border: '1px solid var(--bb-border-soft)', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
@@ -2976,6 +3078,12 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             </button>
             <button className="bb-btn-outline" style={{ fontSize: 12 }} onClick={handleExportCSV}>
               <Download size={13} /> CSV
+            </button>
+            <button className="bb-btn-outline" style={{ fontSize: 12 }} onClick={handleExportGstr1Csv}>
+              <Download size={13} /> GSTR-1 CSV
+            </button>
+            <button className="bb-btn-outline" style={{ fontSize: 12 }} onClick={handleExportGstr1Json}>
+              <FileText size={13} /> GSTR-1 JSON
             </button>
             <button className="bb-btn-outline" style={{ fontSize: 12 }} onClick={() => window.print()}>
               <Printer size={13} /> PDF

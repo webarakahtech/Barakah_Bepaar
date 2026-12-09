@@ -84,8 +84,13 @@ function encode_product_meta(array $p): string
 {
     $extraRates = is_array($p['extraRates'] ?? null) ? $p['extraRates'] : [];
     $variants = is_array($p['variants'] ?? null) ? $p['variants'] : [];
-    if (!empty($variants)) {
-        return json_encode(['extraRates' => $extraRates, 'variants' => $variants], JSON_UNESCAPED_UNICODE);
+    $hsnCode = trim((string) ($p['hsnCode'] ?? ''));
+    if (!empty($variants) || $hsnCode !== '') {
+        $payload = ['extraRates' => $extraRates, 'variants' => $variants];
+        if ($hsnCode !== '') {
+            $payload['hsnCode'] = $hsnCode;
+        }
+        return json_encode($payload, JSON_UNESCAPED_UNICODE);
     }
     return json_encode($extraRates, JSON_UNESCAPED_UNICODE);
 }
@@ -93,19 +98,20 @@ function encode_product_meta(array $p): string
 function decode_product_meta(?string $raw): array
 {
     if (!is_string($raw) || $raw === '') {
-        return ['extraRates' => [], 'variants' => []];
+        return ['extraRates' => [], 'variants' => [], 'hsnCode' => ''];
     }
     $decoded = json_decode($raw, true);
     if (!is_array($decoded)) {
-        return ['extraRates' => [], 'variants' => []];
+        return ['extraRates' => [], 'variants' => [], 'hsnCode' => ''];
     }
-    if (array_key_exists('extraRates', $decoded) || array_key_exists('variants', $decoded)) {
+    if (array_key_exists('extraRates', $decoded) || array_key_exists('variants', $decoded) || array_key_exists('hsnCode', $decoded)) {
         return [
             'extraRates' => is_array($decoded['extraRates'] ?? null) ? $decoded['extraRates'] : [],
             'variants' => is_array($decoded['variants'] ?? null) ? $decoded['variants'] : [],
+            'hsnCode' => (string) ($decoded['hsnCode'] ?? ''),
         ];
     }
-    return ['extraRates' => $decoded, 'variants' => []];
+    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => ''];
 }
 
 function ensure_shop_transfer_meta_table(PDO $pdo): void

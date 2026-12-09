@@ -16,7 +16,7 @@ import {
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
-import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
+import { getCompatibleUnits, getUnitFactorToBase, decodeScaleBarcode } from '../lib/uom';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
@@ -124,6 +124,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [entryCess, setEntryCess] = useState('0');
   const [entryAcess, setEntryAcess] = useState('0.00');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [expiryAlertMsg, setExpiryAlertMsg] = useState('');
 
   // Image 1: Multi-MRP Rate Slab Selector Popup (MRP | RATE | PRATE)
   const [isRateSlabOpen, setIsRateSlabOpen] = useState(false);
@@ -306,6 +307,30 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const slabs = getProductSlabs(prod);
     setEntryPRate(slabs[slabs.length - 1].prate.toFixed(2));
     setIsAutoCompleteOpen(false);
+    // Check near-expiry or expired batches for this product
+    try {
+      const adminBatches = loadAdminStore().stockBatches || [];
+      const matchingBatches = adminBatches
+        .filter((b): b is typeof b & { expiryDate: string } =>
+          b.qty > 0 && Boolean(b.expiryDate) && (b.productId === prod.id || b.productName === prod.name)
+        )
+        .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+      if (matchingBatches.length > 0) {
+        const soonest = matchingBatches[0];
+        const daysLeft = Math.ceil((new Date(soonest.expiryDate).getTime() - Date.now()) / 86400000);
+        if (daysLeft <= 0) {
+          setExpiryAlertMsg(`EXPIRED LOT ${soonest.batchNo} (${soonest.expiryDate})`);
+        } else if (daysLeft <= 30) {
+          setExpiryAlertMsg(`Near Expiry: ${daysLeft}d left (${soonest.batchNo})`);
+        } else {
+          setExpiryAlertMsg('');
+        }
+      } else {
+        setExpiryAlertMsg('');
+      }
+    } catch {
+      setExpiryAlertMsg('');
+    }
     if (prod.code === '4991' || prod.barcode === '8901571001873') {
       setRateSlabs(slabs);
       setSlabRowIdx(0);
@@ -389,49 +414,84 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryValue((q * r).toFixed(2));
   };
 
-  // Add Item to Table
-  const handleAddItem = () => {
-    if (!selectedProduct) {
-      const found = products.find(p => p.code === entryBarcode || p.barcode === entryBarcode || p.name.toLowerCase() === entryName.toLowerCase());
-      if (found) {
-        handleSelectProduct(found);
-        return;
+  // Apply active supermarket offer / scheme rules
+  const applyActiveOfferToLine = (prod: Product, q: number, r: number): { lineVal: number; promoNote?: string } => {
+    let lineVal = Number((q * r).toFixed(2));
+    let promoNote: string | undefined;
+    try {
+      const adminStore = loadAdminStore();
+      const schemes = (adminStore.schemes || []).filter(s => s.active);
+      const prodCategory =
+        adminStore.products.find(ap => ap.id === prod.id || ap.code === prod.code)?.category || '';
+      for (const s of schemes) {
+        if (s.type === 'BUY_X_GET_Y' && s.productCode === prod.code) {
+          const buy = Math.max(1, s.buyQty || 2);
+          const free = Math.max(1, s.freeQty || 1);
+          const freeCount = Math.floor(q / (buy + free)) * free;
+          if (freeCount > 0) {
+            lineVal = Math.max(0, Number(((q - freeCount) * r).toFixed(2)));
+            promoNote = `${s.name} (-${freeCount} free)`;
+            break;
+          }
+        } else if (s.type === 'MIN_QTY_DISCOUNT' && s.productCode === prod.code && q >= (s.buyQty || 2)) {
+          const pct = Math.max(0, s.discountPct || 0);
+          if (pct > 0) {
+            lineVal = Number((lineVal * (1 - pct / 100)).toFixed(2));
+            promoNote = `${s.name} (-${pct}%)`;
+            break;
+          }
+        } else if (s.type === 'CATEGORY_PCT' && s.category && prodCategory && s.category.toLowerCase() === prodCategory.toLowerCase()) {
+          const pct = Math.max(0, s.discountPct || 0);
+          if (pct > 0) {
+            lineVal = Number((lineVal * (1 - pct / 100)).toFixed(2));
+            promoNote = `${s.name} (-${pct}%)`;
+            break;
+          }
+        }
       }
-      void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.', {
-        title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
-        tone: 'warning'
-      });
-      return;
+    } catch {
+      // ignore offer read failure
     }
+    return { lineVal, promoNote };
+  };
 
-    const q = parseFloat(entryQty) || 1;
-    const r = parseFloat(entryRate) || selectedProduct.rate;
-    const lineVal = q * r;
-    const taxP = parseFloat(entryGst) || getTaxPercentFromSlab(selectedProduct.taxSlabId);
+  const addProductLineToCart = (
+    prod: Product,
+    q: number,
+    r: number,
+    unitSelection: string,
+    mrpVal: number,
+    gstOverride?: number
+  ) => {
+    const { lineVal, promoNote } = applyActiveOfferToLine(prod, q, r);
+    const taxP = gstOverride !== undefined ? gstOverride : getTaxPercentFromSlab(prod.taxSlabId);
     const taxAmt = taxP > 0 ? (lineVal - (lineVal / (1 + (taxP / 100)))) : 0;
-    const isPackVariant = Boolean(selectedProduct.variantId && entryUnit === '__variant__');
+    const isPackVariant = Boolean(prod.variantId && unitSelection === '__variant__');
     const activeUnitLabel = isPackVariant
-      ? (selectedProduct.variantLabel || selectedProduct.unit)
-      : (entryUnit || selectedProduct.unit);
+      ? (prod.variantLabel || prod.unit)
+      : (unitSelection || prod.unit);
     const activeFactor = isPackVariant
-      ? (selectedProduct.factorToBase || 1)
-      : getUnitFactorToBase(activeUnitLabel, selectedProduct.unit, selectedProduct.boxSize || 1);
+      ? (prod.factorToBase || 1)
+      : getUnitFactorToBase(activeUnitLabel, prod.unit, prod.boxSize || 1);
     const baseQtyDeducted = Number((q * activeFactor).toFixed(4));
 
     const newItem: CartItem = {
       serialNo: cartItems.length + 1,
-      product: selectedProduct,
+      product: prod,
       quantity: q,
       unit: activeUnitLabel,
       factorToBase: activeFactor,
       baseQtyDeducted,
       rate: r,
       lineValue: lineVal,
-      mrp: parseFloat(entryMrp) || selectedProduct.mrp,
+      mrp: mrpVal,
       taxPercent: taxP,
       taxAmount: taxAmt,
+      cgstAmount: Number((taxAmt / 2).toFixed(2)),
+      sgstAmount: Number((taxAmt / 2).toFixed(2)),
       cessAmount: 0,
-      additionalCess: 0
+      additionalCess: 0,
+      ...(promoNote ? { promoNote } : {})
     };
 
     setCartItems(prev => [...prev, newItem]);
@@ -439,6 +499,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     // Reset entry fields
     setSelectedProduct(null);
+    setExpiryAlertMsg('');
     setEntryBarcode('');
     setEntryCode('');
     setEntryName('');
@@ -453,6 +514,119 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryAcess('0.00');
     setIsAutoCompleteOpen(false);
     barcodeRef.current?.focus();
+  };
+
+  // Read live weight from USB/Serial weighing scale (Chrome/Edge WebSerial API)
+  const handleReadSerialScale = async () => {
+    const navSerial = (navigator as unknown as {
+      serial?: { requestPort: () => Promise<{ open: (o: { baudRate: number }) => Promise<void>; close: () => Promise<void>; readable?: ReadableStream<Uint8Array> }> };
+    }).serial;
+    if (!navSerial) {
+      await posAlert(
+        isEnglishOnly
+          ? 'Direct USB scale capture requires Chrome or Edge desktop over HTTPS. For regular scales, scan the printed 20/21/22 weight barcode sticker directly into the Barcode box.'
+          : 'நேரடி தராசு இணைப்புக்கு Chrome/Edge தேவை. சாதாரண தராசுக்கு பார்கோடு ஸ்டிக்கரை ஸ்கேன் செய்யவும்.',
+        { title: 'Weighing Scale', tone: 'info' }
+      );
+      return;
+    }
+    try {
+      const port = await navSerial.requestPort();
+      await port.open({ baudRate: 9600 });
+      const reader = port.readable?.getReader();
+      let decodedWeight: number | null = null;
+      if (reader) {
+        try {
+          const td = new TextDecoder();
+          let buffer = '';
+          for (let tries = 0; tries < 5; tries++) {
+            const { value, done } = await reader.read();
+            if (done || !value) break;
+            buffer += td.decode(value, { stream: true });
+            const match = buffer.match(/(\d+(?:\.\d{1,3})?)/);
+            if (match) {
+              decodedWeight = parseFloat(match[1]);
+              break;
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      await port.close();
+      if (decodedWeight !== null && decodedWeight > 0) {
+        const wStr = decodedWeight.toFixed(3);
+        setEntryQty(wStr);
+        const r = parseFloat(entryRate) || (selectedProduct ? getProductRate(selectedProduct) : 0);
+        if (r > 0) setEntryValue((decodedWeight * r).toFixed(2));
+        qtyRef.current?.focus();
+      } else {
+        await posAlert('Scale port opened, but no weight reading was received. Place item on scale and try again.', {
+          title: 'No Weight Reading',
+          tone: 'warning'
+        });
+      }
+    } catch {
+      // User cancelled port chooser or scale not attached
+    }
+  };
+
+  // Add Item to Table
+  const handleAddItem = () => {
+    if (!selectedProduct) {
+      const rawScan = entryBarcode.trim();
+      const directFound = products.find(
+        p => p.code === rawScan || p.barcode === rawScan || (entryName && p.name.toLowerCase() === entryName.toLowerCase())
+      );
+      if (directFound) {
+        handleSelectProduct(directFound);
+        return;
+      }
+      const scaleData = decodeScaleBarcode(rawScan);
+      if (scaleData) {
+        const scaleProd = products.find(
+          p =>
+            p.code === scaleData.itemCode ||
+            p.code === String(Number(scaleData.itemCode)) ||
+            p.barcode.endsWith(scaleData.itemCode)
+        );
+        if (scaleProd) {
+          const baseRate = getProductRate(scaleProd);
+          const qtyFromScale =
+            scaleData.weightKg !== undefined
+              ? scaleData.weightKg
+              : scaleData.embeddedPrice !== undefined && baseRate > 0
+                ? Number((scaleData.embeddedPrice / baseRate).toFixed(3))
+                : 1;
+          addProductLineToCart(
+            scaleProd,
+            qtyFromScale,
+            baseRate,
+            scaleProd.unit,
+            scaleProd.mrp,
+            getTaxPercentFromSlab(scaleProd.taxSlabId)
+          );
+          return;
+        }
+      }
+      void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.', {
+        title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
+        tone: 'warning'
+      });
+      return;
+    }
+
+    const q = parseFloat(entryQty) || 1;
+    const r = parseFloat(entryRate) || selectedProduct.rate;
+    const taxP = parseFloat(entryGst) || getTaxPercentFromSlab(selectedProduct.taxSlabId);
+    addProductLineToCart(
+      selectedProduct,
+      q,
+      r,
+      entryUnit || selectedProduct.unit,
+      parseFloat(entryMrp) || selectedProduct.mrp,
+      taxP
+    );
   };
 
   // Delete line item (CTRL+X or F7)
@@ -2086,6 +2260,30 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               }
             }}
           />
+          <button
+            type="button"
+            className="win-btn"
+            style={{ fontSize: 10.5, padding: '1px 6px', height: 21 }}
+            title={isEnglishOnly ? 'Read weight from USB Serial weighing scale' : 'தராசு எடையை படி'}
+            onClick={handleReadSerialScale}
+          >
+            ⚖ Scale
+          </button>
+          {expiryAlertMsg && (
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 'bold',
+                padding: '1px 6px',
+                borderRadius: 3,
+                background: expiryAlertMsg.startsWith('EXPIRED') ? '#FEE2E2' : '#FEF3C7',
+                color: expiryAlertMsg.startsWith('EXPIRED') ? '#991B1B' : '#92400E',
+                border: `1px solid ${expiryAlertMsg.startsWith('EXPIRED') ? '#FCA5A5' : '#FCD34D'}`
+              }}
+            >
+              {expiryAlertMsg}
+            </span>
+          )}
           <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>
             {entryPRate ? <span style={{ color: '#000', fontWeight: 'bold' }}>{entryPRate}</span> : '0'}
           </span>

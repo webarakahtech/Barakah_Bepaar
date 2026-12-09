@@ -19,7 +19,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   if (!isOpen || !invoice) return null;
 
   const handlePrint = () => {
+    document.body.classList.add('bb-printing-receipt');
     window.print();
+    window.setTimeout(() => {
+      document.body.classList.remove('bb-printing-receipt');
+    }, 500);
   };
 
   const totalSavings = invoice.items.reduce((sum, item) => {
@@ -50,8 +54,36 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           const storeAddr = company?.address || 'No. 42, Broadway Main Road, Chennai - 600108';
           const storePhone = company?.phone || '98400 48123';
           const storeGstin = company?.gstin || '33AAACB1234F1Z5';
+          const taxSlabsById = new Map((store.taxSlabs || []).map(t => [t.id, t]));
+          const prodsById = new Map(store.products.map(p => [p.id, p]));
+          let totalTaxable = 0;
+          let totalCgst = 0;
+          let totalSgst = 0;
+          let totalCess = 0;
+          let nonTaxable = 0;
+
+          invoice.items.forEach(item => {
+            const masterProd = prodsById.get(item.product.baseProductId || item.product.id);
+            const slab = taxSlabsById.get(item.product.taxSlabId || masterProd?.taxSlabId || '');
+            const cgstPct = slab ? slab.cgst : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
+            const sgstPct = slab ? slab.sgst : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
+            const cessPct = slab ? slab.cess : 0;
+            const totalPct = cgstPct + sgstPct + cessPct;
+            const lineVal = Number(item.lineValue) || 0;
+            if (totalPct > 0 && !invoice.isEstimate) {
+              const taxable = lineVal / (1 + totalPct / 100);
+              totalTaxable += taxable;
+              totalCgst += taxable * (cgstPct / 100);
+              totalSgst += taxable * (sgstPct / 100);
+              totalCess += taxable * (cessPct / 100);
+            } else {
+              nonTaxable += lineVal;
+            }
+          });
+          const totalGstAmt = totalCgst + totalSgst + totalCess;
+
           return (
-        <div style={{
+        <div className="bb-print-receipt-area" style={{
           flex: 1,
           overflowY: 'auto',
           background: '#FFFFFF',
@@ -107,6 +139,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               {item.product.tamilName && (
                 <div style={{ fontSize: 10, color: '#222', fontFamily: "'Noto Sans Tamil', sans-serif" }}>
                   {item.product.tamilName}
+                  {item.product.hsnCode ? ` · HSN:${item.product.hsnCode}` : ''}
                 </div>
               )}
             </div>
@@ -130,9 +163,31 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           <div style={{ fontSize: 11.5, fontWeight: 'bold' }}>
             Your Savings In this Bill: {totalSavings.toFixed(2)}
           </div>
-          <div style={{ fontSize: 11.5, fontWeight: 'bold' }}>
-            Non Taxable Sales :{invoice.netAmount.toFixed(2)}
-          </div>
+          {totalGstAmt > 0 ? (
+            <div style={{ fontSize: 11, fontWeight: 'bold', marginTop: 3, borderTop: '1px dotted #444', paddingTop: 3 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>Taxable Value:</span>
+                <span>{totalTaxable.toFixed(2)}</span>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>CGST + SGST{totalCess > 0 ? ' + CESS' : ''}:</span>
+                <span>
+                  {totalCgst.toFixed(2)} + {totalSgst.toFixed(2)}
+                  {totalCess > 0 ? ` + ${totalCess.toFixed(2)}` : ''}
+                </span>
+              </div>
+              {nonTaxable > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Non-Taxable Sales:</span>
+                  <span>{nonTaxable.toFixed(2)}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div style={{ fontSize: 11.5, fontWeight: 'bold' }}>
+              Non Taxable Sales : {invoice.netAmount.toFixed(2)}
+            </div>
+          )}
 
           <div style={{ borderTop: '1px dashed #000', margin: '6px 0' }}></div>
 

@@ -49,6 +49,7 @@ if ($method === 'GET') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
+            'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
@@ -319,10 +320,13 @@ if ($method === 'GET') {
         'staffAdvances' => $staffAdvances,
         'ownerWhatsapp' => $settingsMap['ownerWhatsapp'] ?? '',
     ];
-    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries'] as $erpKey) {
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes'] as $erpKey) {
         if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
             $storePayload[$erpKey] = $erpState[$erpKey];
         }
+    }
+    if (isset($erpState['loyaltyEarnPer100'])) {
+        $storePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
 
     json_ok([
@@ -369,10 +373,13 @@ if ($method === 'POST') {
         $stmtSetting->execute(['ownerWhatsapp', (string) ($store['ownerWhatsapp'] ?? '')]);
 
         $erpStateToSave = [];
-        foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries'] as $erpKey) {
+        foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes'] as $erpKey) {
             if (isset($store[$erpKey]) && is_array($store[$erpKey])) {
                 $erpStateToSave[$erpKey] = $store[$erpKey];
             }
+        }
+        if (isset($store['loyaltyEarnPer100'])) {
+            $erpStateToSave['loyaltyEarnPer100'] = (float) $store['loyaltyEarnPer100'];
         }
         if (!empty($erpStateToSave)) {
             $stmtSetting->execute(['erp_state', json_encode($erpStateToSave, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);

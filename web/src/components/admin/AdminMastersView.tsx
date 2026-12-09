@@ -9,7 +9,8 @@ import {
   Printer,
   Trash2,
   X,
-  Barcode
+  Barcode,
+  Gift
 } from 'lucide-react';
 import {
   AdminStoreData,
@@ -18,6 +19,7 @@ import {
   AdminVendor,
   AdminTaxSlab,
   ProductVariant,
+  RetailSchemeRule,
   formatINR
 } from '../../lib/shopStore';
 import { ALL_BASE_UNITS, getCompatibleUnits, getPresetVariantsForBaseUnit } from '../../lib/uom';
@@ -43,7 +45,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   onConfirm,
   isEnglish = true
 }) => {
-  const [subTab, setSubTab] = useState<'products' | 'categories' | 'suppliers' | 'taxes'>('products');
+  const [subTab, setSubTab] = useState<'products' | 'categories' | 'suppliers' | 'taxes' | 'schemes'>('products');
 
   // Product CRUD modal state
   const [prodModalOpen, setProdModalOpen] = useState(false);
@@ -63,9 +65,20 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pShopStock, setPShopStock] = useState('40');
   const [pLowThresh, setPLowThresh] = useState('15');
   const [pBarcode, setPBarcode] = useState('');
+  const [pHsnCode, setPHsnCode] = useState('');
   const [pTaxSlabId, setPTaxSlabId] = useState('TAX-5');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
   const [pVariantStockMode, setPVariantStockMode] = useState<'master' | 'independent'>('master');
+
+  // Offers, Schemes & Loyalty state
+  const [schemeName, setSchemeName] = useState('');
+  const [schemeType, setSchemeType] = useState<RetailSchemeRule['type']>('BUY_X_GET_Y');
+  const [schemeProductCode, setSchemeProductCode] = useState(store.products?.[0]?.code || '');
+  const [schemeCategory, setSchemeCategory] = useState(store.categories?.[0]?.name || 'Spices & Masala');
+  const [schemeBuyQty, setSchemeBuyQty] = useState('2');
+  const [schemeFreeQty, setSchemeFreeQty] = useState('1');
+  const [schemeDiscountPct, setSchemeDiscountPct] = useState('5');
+  const [loyaltyEarnInput, setLoyaltyEarnInput] = useState(String(store.loyaltyEarnPer100 ?? 1));
 
   // Barcode sticker modal
   const [barcodeProd, setBarcodeProd] = useState<AdminProduct | null>(null);
@@ -119,6 +132,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPShopStock('25');
     setPLowThresh('12');
     setPBarcode(`890100000${nextNum}`);
+    setPHsnCode('');
     setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || 'TAX-5');
     setPVariants([]);
     setPVariantStockMode('master');
@@ -142,6 +156,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPShopStock(String(p.currentStock));
     setPLowThresh(String(p.lowStockThreshold));
     setPBarcode(p.barcode);
+    setPHsnCode(p.hsnCode || '');
     setPTaxSlabId(p.taxSlabId || 'TAX-5');
     setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
     setPVariantStockMode(p.variants?.[0]?.stockMode || 'master');
@@ -182,6 +197,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           currentStock: shopStockVal,
           lowStockThreshold: Number(pLowThresh) || 10,
           barcode: pBarcode.trim() || p.barcode,
+          hsnCode: pHsnCode.trim() || undefined,
           taxSlabId: pTaxSlabId,
           shopStocks: { ...p.shopStocks, [shopId]: shopStockVal },
           variants: pVariants.map(v => ({ ...v, stockMode: v.stockMode || pVariantStockMode })),
@@ -229,6 +245,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         centralStock: Number(pCentralStock) || 0,
         shopStocks: { [shopId]: shopStockVal },
         barcode: pBarcode.trim() || `89010000${pCode.trim()}`,
+        hsnCode: pHsnCode.trim() || undefined,
         taxSlabId: pTaxSlabId,
         variants: pVariants.map(v => ({ ...v, stockMode: v.stockMode || pVariantStockMode })),
         lastSoldDaysAgo: 0
@@ -341,6 +358,37 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setTaxName('');
   };
 
+  const handleAddScheme = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!schemeName.trim()) {
+      onNotify({ type: 'error', title: 'Offer Name Required', message: 'Enter a clear name for this supermarket offer.' });
+      return;
+    }
+    const created: RetailSchemeRule = {
+      id: `sch-${Date.now()}`,
+      name: schemeName.trim(),
+      type: schemeType,
+      productCode: schemeType !== 'CATEGORY_PCT' ? schemeProductCode.trim() : undefined,
+      category: schemeType === 'CATEGORY_PCT' ? schemeCategory : undefined,
+      buyQty: schemeType === 'CATEGORY_PCT' ? undefined : Math.max(1, Number(schemeBuyQty) || 2),
+      freeQty: schemeType === 'BUY_X_GET_Y' ? Math.max(1, Number(schemeFreeQty) || 1) : undefined,
+      discountPct: schemeType !== 'BUY_X_GET_Y' ? Math.max(0.5, Number(schemeDiscountPct) || 5) : undefined,
+      active: true
+    };
+    onUpdateStore({
+      ...store,
+      schemes: [created, ...(store.schemes || [])]
+    });
+    setSchemeName('');
+    onNotify({ type: 'success', title: 'Offer Activated', message: `"${created.name}" is now live on Shop POS counters.` });
+  };
+
+  const handleSaveLoyaltySetting = () => {
+    const rate = Math.max(0, Number(loyaltyEarnInput) || 0);
+    onUpdateStore({ ...store, loyaltyEarnPer100: rate });
+    onNotify({ type: 'success', title: 'Loyalty Rule Updated', message: `Customers will earn ${rate} point(s) per ₹100 spent.` });
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {/* Sub-Navigation Card */}
@@ -365,6 +413,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             { id: 'categories', label: isEnglish ? `Categories (${categories.length})` : `பிரிவுகள் (${categories.length})`, icon: <Tags size={14} /> },
             { id: 'suppliers', label: isEnglish ? `Suppliers (${store.vendors.length})` : `சப்ளையர்கள் (${store.vendors.length})`, icon: <Truck size={14} /> },
             { id: 'taxes', label: isEnglish ? `GST Tax Slabs (${taxSlabs.length})` : `GST வரி பிரிவுகள் (${taxSlabs.length})`, icon: <Percent size={14} /> },
+            { id: 'schemes', label: isEnglish ? `Offers & Loyalty (${(store.schemes || []).length})` : `சலுகைகள் & புள்ளிகள் (${(store.schemes || []).length})`, icon: <Gift size={14} /> }
           ].map(t => (
             <button
               key={t.id}
@@ -776,7 +825,143 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         </div>
       )}
 
+      {/* TAB 5: OFFERS, SCHEMES & LOYALTY POINTS */}
+      {subTab === 'schemes' && (
+        <div className="bb-card">
+          <h3 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 700 }}>
+            {isEnglish ? 'Supermarket Offers & Customer Loyalty Points' : 'சூப்பர்மார்க்கெட் சலுகைகள் & வாடிக்கையாளர் புள்ளிகள்'}
+          </h3>
+          <div style={{ fontSize: 12.5, color: '#64748B', marginBottom: 14 }}>
+            {isEnglish
+              ? 'Active offers apply automatically when cashiers add matching items on POS billing counters.'
+              : 'செயலில் உள்ள சலுகைகள் POS பில்லிங்கில் தானாகவே பொருந்தும்.'}
+          </div>
 
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, padding: 12, borderRadius: 10, background: '#F8FAFC', border: '1px solid #E2E8F0', marginBottom: 16 }}>
+            <span style={{ fontSize: 13, fontWeight: 700 }}>{isEnglish ? 'Customer Loyalty Rate:' : 'புள்ளிகள் விகிதம்:'}</span>
+            <input
+              type="number"
+              min="0"
+              step="0.5"
+              value={loyaltyEarnInput}
+              onChange={e => setLoyaltyEarnInput(e.target.value)}
+              style={{ width: 80, padding: '6px 8px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+            />
+            <span style={{ fontSize: 12.5, color: '#475569' }}>{isEnglish ? 'point(s) earned per ₹100 billed (Cash / UPI / Card)' : 'புள்ளி(கள்) ₹100 பில்லுக்கு'}</span>
+            <button type="button" className="bb-btn-primary" onClick={handleSaveLoyaltySetting}>
+              {isEnglish ? 'Save Loyalty Rule' : 'சேமி'}
+            </button>
+          </div>
+
+          <form onSubmit={handleAddScheme} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 16, padding: 12, borderRadius: 10, border: '1px solid #E2E8F0' }}>
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Offer Title *' : 'சலுகை பெயர் *'}</label>
+              <input value={schemeName} onChange={e => setSchemeName(e.target.value)} placeholder="e.g. Buy 2 Get 1 Free" style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Offer Type' : 'வகை'}</label>
+              <select value={schemeType} onChange={e => setSchemeType(e.target.value as RetailSchemeRule['type'])} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                <option value="BUY_X_GET_Y">Buy X Get Y Free</option>
+                <option value="MIN_QTY_DISCOUNT">Bulk Qty % Discount</option>
+                <option value="CATEGORY_PCT">Category % Discount</option>
+              </select>
+            </div>
+            {schemeType === 'CATEGORY_PCT' ? (
+              <div>
+                <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Category' : 'பிரிவு'}</label>
+                <select value={schemeCategory} onChange={e => setSchemeCategory(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                  {categories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+                </select>
+              </div>
+            ) : (
+              <div>
+                <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Product Code' : 'பொருள் குறியீடு'}</label>
+                <select value={schemeProductCode} onChange={e => setSchemeProductCode(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                  {store.products.map(p => <option key={p.id} value={p.code}>{p.code} - {p.name}</option>)}
+                </select>
+              </div>
+            )}
+            {schemeType !== 'CATEGORY_PCT' && (
+              <div>
+                <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Min / Buy Qty' : 'வாங்கும் அளவு'}</label>
+                <input type="number" min="1" value={schemeBuyQty} onChange={e => setSchemeBuyQty(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+              </div>
+            )}
+            {schemeType === 'BUY_X_GET_Y' ? (
+              <div>
+                <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Free Qty' : 'இலவச அளவு'}</label>
+                <input type="number" min="1" value={schemeFreeQty} onChange={e => setSchemeFreeQty(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+              </div>
+            ) : (
+              <div>
+                <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Discount %' : 'தள்ளுபடி %'}</label>
+                <input type="number" min="0.5" step="0.5" value={schemeDiscountPct} onChange={e => setSchemeDiscountPct(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+              </div>
+            )}
+            <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+              <button type="submit" className="bb-btn-primary" style={{ width: '100%' }}>
+                <Plus size={14} /> {isEnglish ? 'Add Offer' : 'சலுகை சேர்'}
+              </button>
+            </div>
+          </form>
+
+          <table className="bb-table">
+            <thead>
+              <tr>
+                <th>{isEnglish ? 'Offer Name' : 'சலுகை'}</th>
+                <th>{isEnglish ? 'Rule' : 'விதி'}</th>
+                <th>{isEnglish ? 'Applies To' : 'பொருந்துவது'}</th>
+                <th>{isEnglish ? 'Status' : 'நிலை'}</th>
+                <th>{isEnglish ? 'Actions' : 'செயல்'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(store.schemes || []).map(s => (
+                <tr key={s.id}>
+                  <td style={{ fontWeight: 700 }}>{s.name}</td>
+                  <td>
+                    {s.type === 'BUY_X_GET_Y' && `Buy ${s.buyQty || 2} Get ${s.freeQty || 1} Free`}
+                    {s.type === 'MIN_QTY_DISCOUNT' && `Qty ≥ ${s.buyQty || 2}: ${s.discountPct || 5}% Off`}
+                    {s.type === 'CATEGORY_PCT' && `${s.discountPct || 5}% Off Category`}
+                  </td>
+                  <td>{s.type === 'CATEGORY_PCT' ? s.category : `Code #${s.productCode}`}</td>
+                  <td>
+                    <span className={`bb-badge ${s.active ? 'bb-badge-green' : 'bb-badge-amber'}`}>
+                      {s.active ? 'ACTIVE' : 'PAUSED'}
+                    </span>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="bb-btn-outline"
+                        style={{ padding: '4px 9px', fontSize: 11.5 }}
+                        onClick={() => onUpdateStore({
+                          ...store,
+                          schemes: (store.schemes || []).map(x => x.id === s.id ? { ...x, active: !x.active } : x)
+                        })}
+                      >
+                        {s.active ? (isEnglish ? 'Pause' : 'நிறுத்து') : (isEnglish ? 'Enable' : 'இயக்கு')}
+                      </button>
+                      <button
+                        type="button"
+                        className="bb-btn-outline"
+                        style={{ padding: '4px 8px', fontSize: 11.5, color: '#B91C1C', borderColor: '#FCA5A5' }}
+                        onClick={() => onUpdateStore({
+                          ...store,
+                          schemes: (store.schemes || []).filter(x => x.id !== s.id)
+                        })}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* ADD / EDIT PRODUCT MODAL */}
       {prodModalOpen && (
@@ -799,6 +984,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Barcode *' : 'பார்கோடு *'}</label>
                 <input value={pBarcode} onChange={e => setPBarcode(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'HSN / SAC Code (GST)' : 'HSN / SAC குறியீடு'}</label>
+                <input value={pHsnCode} onChange={e => setPHsnCode(e.target.value)} placeholder="e.g. 0904 / 2106" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
               </div>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'English Name *' : 'ஆங்கிலப் பெயர் *'}</label>

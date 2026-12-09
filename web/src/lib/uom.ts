@@ -105,3 +105,76 @@ export function getPresetVariantsForBaseUnit(baseUnit: string, boxSize = 25): Ge
     { label: `1 Box (${pack})`, tamilLabel: `1 பெட்டி (${pack})`, unit: 'Box', factorToBase: pack, rateMultiplier: pack }
   ];
 }
+
+export interface DecodedScaleBarcode {
+  prefix: string;
+  itemCode: string;
+  weightKg?: number;
+  embeddedPrice?: number;
+}
+
+/**
+ * Decodes 12-13 digit Indian supermarket EAN-13 scale barcodes:
+ * - Prefixes 20, 21, 27, 29 -> 5-digit item code + 5-digit weight in grams (e.g. 2000461007505 = code 461, 0.750 Kg)
+ * - Prefixes 22, 28 -> 5-digit item code + 5-digit price in paise (e.g. 2200461012500 = code 461, Rs 125.00)
+ */
+export function decodeScaleBarcode(raw: string): DecodedScaleBarcode | null {
+  const digits = (raw || '').trim().replace(/\D/g, '');
+  if (digits.length !== 12 && digits.length !== 13) return null;
+  const prefix = digits.slice(0, 2);
+  if (!['20', '21', '22', '27', '28', '29'].includes(prefix)) return null;
+
+  const rawCode = digits.slice(2, 7);
+  const itemCode = rawCode.replace(/^0+/, '') || rawCode;
+  const valDigits = parseInt(digits.slice(7, 12), 10);
+  if (Number.isNaN(valDigits) || valDigits <= 0) return null;
+
+  if (prefix === '22' || prefix === '28') {
+    return {
+      prefix,
+      itemCode,
+      embeddedPrice: Number((valDigits / 100).toFixed(2))
+    };
+  }
+  return {
+    prefix,
+    itemCode,
+    weightKg: Number((valDigits / 1000).toFixed(3))
+  };
+}
+
+const CODE39_PATTERNS: Record<string, string> = {
+  '0': 'nnnwwnwnn', '1': 'wnnwnnnnw', '2': 'nnwwnnnnw', '3': 'wnwwnnnnn',
+  '4': 'nnnwwnnnw', '5': 'wnnwwnnnn', '6': 'nnwwwnnnn', '7': 'nnnwnnwnw',
+  '8': 'wnnwnnwnn', '9': 'nnwwnnwnn', A: 'wnnnnwnnw', B: 'nnwnnwnnw',
+  C: 'wnwnnwnnn', D: 'nnnnwwnnw', E: 'wnnnwwnnn', F: 'nnwnwwnnn',
+  G: 'nnnnnwwnw', H: 'wnnnnwwnn', I: 'nnwnnwwnn', J: 'nnnnwwwnn',
+  K: 'wnnnnnnww', L: 'nnwnnnnww', M: 'wnwnnnnwn', N: 'nnnnwnnww',
+  O: 'wnnnwnnwn', P: 'nnwnwnnwn', Q: 'nnnnnnwww', R: 'wnnnnnwwn',
+  S: 'nnwnnnwwn', T: 'nnnnwnwwn', U: 'wwnnnnnnw', V: 'nwwnnnnnw',
+  W: 'wwwnnnnnn', X: 'nwnnwnnnw', Y: 'wwnnwnnnn', Z: 'nwwnwnnnn',
+  '-': 'nwnnnnwnw', '.': 'wwnnnnwnn', ' ': 'nwwnnnwnn', '*': 'nwnnwnwnn',
+  '$': 'nwnwnwnnn', '/': 'nwnwnnnwn', '+': 'nwnnnwnwn', '%': 'nnnwnwnwn'
+};
+
+export function generateCode39Bars(value: string): { bars: { x: number; w: number }[]; totalWidth: number } {
+  const safe = `*${(value || '0').toUpperCase().replace(/[^0-9A-Z\-. $/+%]/g, '')}*`;
+  const narrow = 1.4;
+  const wide = 3.2;
+  const gap = 1.5;
+  const bars: { x: number; w: number }[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < safe.length; i++) {
+    const pattern = CODE39_PATTERNS[safe[i]] || CODE39_PATTERNS['-'];
+    for (let j = 0; j < 9; j++) {
+      const w = pattern[j] === 'w' ? wide : narrow;
+      if (j % 2 === 0) {
+        bars.push({ x: cursor, w });
+      }
+      cursor += w;
+    }
+    cursor += gap;
+  }
+  return { bars, totalWidth: Math.max(40, cursor) };
+}

@@ -32,6 +32,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [scaleModel, setScaleModel] = useState(settings.scaleModel);
   const [cardTerminal, setCardTerminal] = useState(settings.cardTerminal);
   const [diag, setDiag] = useState<BarakahBridgeDiagnostic | null>(null);
+  const [scaleProbeMsg, setScaleProbeMsg] = useState<string | null>(null);
+
+  const supportsWebSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
 
   useEffect(() => {
     if (isOpen) {
@@ -160,10 +163,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </select>
 
               <div>{isEng ? 'Status:' : 'நிலை:'}</div>
-              <div style={{ color: scaleEnabled ? '#008000' : '#808080', fontWeight: 'bold' }}>
-                {scaleEnabled
-                  ? (isEng ? '● Scale Port Open & Listening' : '● எடை இயந்திரம் இணைக்கப்பட்டது')
-                  : (isEng ? '○ Disabled (Manual Entry)' : '○ முடக்கப்பட்டது (கைமுறை உள்ளீடு)')}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ color: scaleEnabled ? '#008000' : '#808080', fontWeight: 'bold' }}>
+                  {scaleEnabled
+                    ? (supportsWebSerial
+                        ? (isEng ? '● EAN-13 Scale + WebSerial Ready' : '● எடை பார்கோடு + WebSerial தயார்')
+                        : (isEng ? '● EAN-13 Scale Barcodes Enabled' : '● எடை பார்கோடு செயலில்'))
+                    : (isEng ? '○ Disabled (Manual Entry)' : '○ முடக்கப்பட்டது (கைமுறை உள்ளீடு)')}
+                </span>
+                {scaleEnabled && supportsWebSerial && (
+                  <button
+                    type="button"
+                    className="win-btn-classic"
+                    style={{ height: 20, fontSize: 10.5 }}
+                    onClick={async () => {
+                      try {
+                        const nav = navigator as Navigator & { serial?: { requestPort: () => Promise<any> } };
+                        const port = await nav.serial?.requestPort();
+                        setScaleProbeMsg(port ? '✓ Scale paired' : 'No port selected');
+                      } catch {
+                        setScaleProbeMsg('Cancelled / No device paired');
+                      }
+                    }}
+                  >
+                    {isEng ? 'Pair USB Scale' : 'USB எடை இணை'}
+                  </button>
+                )}
+                {scaleProbeMsg && <span style={{ fontSize: 10.5, color: '#0369A1' }}>{scaleProbeMsg}</span>}
               </div>
             </div>
           </fieldset>

@@ -234,6 +234,8 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             ...(catRes.catalog.staff ? { staff: catRes.catalog.staff } : {}),
             ...(catRes.catalog.attendanceLogs ? { attendanceLogs: catRes.catalog.attendanceLogs } : {}),
             ...(catRes.catalog.stockBatches ? { stockBatches: catRes.catalog.stockBatches } : {}),
+            ...(catRes.catalog.schemes ? { schemes: catRes.catalog.schemes } : {}),
+            ...(typeof catRes.catalog.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: catRes.catalog.loyaltyEarnPer100 } : {}),
             ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
           };
           saveAdminStore(merged);
