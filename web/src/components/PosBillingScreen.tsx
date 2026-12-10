@@ -17,6 +17,7 @@ import {
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getCompatibleUnits, getUnitFactorToBase, decodeScaleBarcode } from '../lib/uom';
+import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
@@ -673,7 +674,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           return { ...item, product: { ...item.product, code: rawVal } };
         }
         if (field === 'name') {
-          return { ...item, product: { ...item.product, name: rawVal } };
+          return {
+            ...item,
+            product: {
+              ...item.product,
+              name: rawVal,
+              tamilName: extractTamilSegment(rawVal)
+            }
+          };
         }
         if (field === 'tamilName') {
           return { ...item, product: { ...item.product, tamilName: rawVal } };
@@ -2499,12 +2507,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 <thead>
                   <tr>
                     <th style={{ width: 70 }}>Code</th>
-                    <th style={{ width: 220 }}>Name</th>
+                    <th>Product Name</th>
                     <th style={{ width: 58 }}>Unit</th>
                     <th style={{ width: 75, textAlign: 'right' }}>Mrp</th>
                     <th style={{ width: 75, textAlign: 'right' }}>Rate</th>
                     <th style={{ width: 65, textAlign: 'right' }}>Stock</th>
-                    <th>TamilName</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2515,12 +2522,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       onMouseDown={() => handleSelectProduct(p)}
                     >
                       <td><b>{p.code}</b></td>
-                      <td><b>{p.name}</b></td>
+                      <td style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}><b>{formatUnifiedProductName(p.name, p.tamilName)}</b></td>
                       <td>{p.variantLabel || p.unit}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.mrp.toFixed(2)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{getProductRate(p).toFixed(2)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.currentStock.toFixed(p.isDecimal ? 2 : 0)}</td>
-                      <td style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}>{p.tamilName}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -2627,11 +2633,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             <thead>
               <tr>
                 <th style={{ width: 70, textAlign: 'center' }}>{isEnglishOnly ? 'Code' : 'எண்'}</th>
-                <th style={{ width: 220 }}>{isEnglishOnly ? 'Product Name' : 'பொருள் பெயர்'}</th>
+                <th style={{ width: 340 }}>{isEnglishOnly ? 'Product Name' : 'பொருள் பெயர்'}</th>
                 <th style={{ width: 85, textAlign: 'right' }}>{isEnglishOnly ? 'Rate' : 'விலை'}</th>
                 <th style={{ width: 75, textAlign: 'right' }}>{isEnglishOnly ? 'Qty' : 'அளவு'}</th>
                 <th style={{ width: 85, textAlign: 'right' }}>{isEnglishOnly ? 'Mrp' : 'MRP'}</th>
-                <th style={{ width: 210 }}>{isEnglishOnly ? 'Tamil Name' : 'பொருட்பெயர்'}</th>
                 <th style={{ width: 105, textAlign: 'right' }}>{isEnglishOnly ? 'Value' : 'தொகை'}</th>
               </tr>
             </thead>
@@ -2639,7 +2644,6 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               {cartItems.length === 0 ? (
                 <tr>
                   <td style={{ textAlign: 'center' }}>&nbsp;</td>
-                  <td></td>
                   <td></td>
                   <td></td>
                   <td></td>
@@ -2709,7 +2713,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                           data-row={idx}
                           data-col={1}
                           className="vanigam-grid-cell-input"
-                          value={item.product.name}
+                          style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}
+                          value={formatUnifiedProductName(item.product.name, item.product.tamilName)}
                           onFocus={e => {
                             setSelectedRowIndex(idx);
                             setSelectedColIndex(1);
@@ -2755,33 +2760,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       <td style={{ padding: 0, ...cellCls(5) }}>
                         <input
                           type="text"
+                          readOnly
                           data-grid-cell="true"
                           data-row={idx}
                           data-col={5}
                           className="vanigam-grid-cell-input"
-                          style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}
-                          value={item.product.tamilName}
-                          onFocus={e => {
-                            setSelectedRowIndex(idx);
-                            setSelectedColIndex(5);
-                            const inp = e.currentTarget;
-                            requestAnimationFrame(() => inp.select());
-                          }}
-                          onKeyDown={handleCellEnter(5)}
-                          onChange={e => handleUpdateCartCell(idx, 'tamilName', e.target.value)}
-                        />
-                      </td>
-                      <td style={{ padding: 0, ...cellCls(6) }}>
-                        <input
-                          type="text"
-                          readOnly
-                          data-grid-cell="true"
-                          data-row={idx}
-                          data-col={6}
-                          className="vanigam-grid-cell-input"
                           style={{ textAlign: 'right', color: isSelected ? '#FFF' : '#CC0000' }}
                           value={item.lineValue.toFixed(2)}
-                          onFocus={() => { setSelectedRowIndex(idx); setSelectedColIndex(6); }}
+                          onFocus={() => { setSelectedRowIndex(idx); setSelectedColIndex(5); }}
                         />
                       </td>
                     </tr>

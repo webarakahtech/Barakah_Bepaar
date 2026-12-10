@@ -11,7 +11,8 @@ import {
   X,
   Barcode,
   Gift,
-  Scale
+  Scale,
+  Keyboard
 } from 'lucide-react';
 import {
   AdminStoreData,
@@ -40,6 +41,8 @@ import {
 } from '../../lib/uom';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
+import { TamilKeyboardPopover } from '../TamilKeyboardPopover';
+import { extractTamilSegment, formatUnifiedProductName } from '../../lib/tamilKeyboard';
 
 interface AdminMastersViewProps {
   store: AdminStoreData;
@@ -67,7 +70,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [editingProdId, setEditingProdId] = useState<string | null>(null);
   const [pCode, setPCode] = useState('');
   const [pName, setPName] = useState('');
-  const [pTamilName, setPTamilName] = useState('');
+  const [tamilKbOpen, setTamilKbOpen] = useState(false);
   const [pCategory, setPCategory] = useState(store.categories?.[0]?.name || 'Spices & Masala');
   const [pUnit, setPUnit] = useState('Kg');
   const [pBoxSize, setPBoxSize] = useState('50');
@@ -134,6 +137,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     p =>
       !searchQuery.trim() ||
       p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (p.tamilName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.category.toLowerCase().includes(searchQuery.toLowerCase())
   );
@@ -143,7 +147,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setEditingProdId(null);
     setPCode(String(nextNum));
     setPName('');
-    setPTamilName('');
+    setTamilKbOpen(false);
     setPCategory(categories[0]?.name || 'Groceries');
     setPUnit('Kg');
     setPBoxSize('25');
@@ -166,8 +170,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const openEditProductModal = (p: AdminProduct) => {
     setEditingProdId(p.id);
     setPCode(p.code);
-    setPName(p.name);
-    setPTamilName(p.tamilName);
+    setPName(formatUnifiedProductName(p.name, p.tamilName));
+    setTamilKbOpen(false);
     setPCategory(p.category);
     setPUnit(p.unit);
     setPBoxSize(String(p.boxSize));
@@ -240,6 +244,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       return;
     }
 
+    const cleanName = pName.trim();
+    const derivedTamil = extractTamilSegment(cleanName) || cleanName;
     const rateVal = Number(pRate) || 0;
     const wsVal = Number(pWholesaleRate) || Number((rateVal * 0.94).toFixed(2));
     const brVal = Number(pBranchRate) || Number((rateVal * 0.9).toFixed(2));
@@ -254,8 +260,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         updatedProd = {
           ...p,
           code: pCode.trim(),
-          name: pName.trim().toUpperCase(),
-          tamilName: pTamilName.trim() || pName.trim(),
+          name: cleanName,
+          tamilName: derivedTamil,
           category: pCategory,
           unit: pUnit,
           boxSize: Number(pBoxSize) || 1,
@@ -290,14 +296,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({
         type: 'success',
         title: 'Product Master Updated',
-        message: `${pName.trim().toUpperCase()} (#${pCode.trim()}) HQ Stock & Sub-Masters synced to Shop POS.`
+        message: `${cleanName} (#${pCode.trim()}) HQ Stock & Sub-Masters synced to Shop POS.`
       });
     } else {
       const newProd: AdminProduct = {
         id: `prod-${Date.now()}`,
         code: pCode.trim(),
-        name: pName.trim().toUpperCase(),
-        tamilName: pTamilName.trim() || pName.trim(),
+        name: cleanName,
+        tamilName: derivedTamil,
         category: pCategory,
         unit: pUnit,
         boxSize: Number(pBoxSize) || 1,
@@ -570,7 +576,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             <thead>
               <tr>
                 <th>{isEnglish ? 'Code' : 'எண்'}</th>
-                <th>{isEnglish ? 'Product (English / Tamil)' : 'பொருள் (ஆங்கிலம் / தமிழ்)'}</th>
+                <th>{isEnglish ? 'Product Name' : 'பொருள் பெயர்'}</th>
                 <th>{isEnglish ? 'Category' : 'பிரிவு'}</th>
                 <th>{isEnglish ? 'Purchase Cost' : 'கொள்முதல் விலை'}</th>
                 <th>{isEnglish ? 'MRP / Retail' : 'MRP / சில்லறை'}</th>
@@ -587,15 +593,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <tr key={p.id}>
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>#{p.code}</td>
                   <td>
-                    <div style={{ fontWeight: 700 }}>
-                      {p.name}
+                    <div style={{ fontWeight: 700, fontFamily: "'Noto Sans Tamil', sans-serif" }}>
+                      {formatUnifiedProductName(p.name, p.tamilName)}
                       {activeSubCount > 0 && (
                         <span style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px', borderRadius: 99, background: '#E0F2FE', color: '#0369A1', fontWeight: 600 }}>
                           {activeSubCount} sub
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: 11.5, color: '#64748B' }}>{p.tamilName} · {p.barcode}</div>
+                    <div style={{ fontSize: 11.5, color: '#64748B' }}>{p.barcode}</div>
                   </td>
                   <td>{p.category}</td>
                   <td>{formatINR(p.purchasePrice)}</td>
@@ -1371,13 +1377,42 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'HSN / SAC Code (GST)' : 'HSN / SAC குறியீடு'}</label>
                 <input value={pHsnCode} onChange={e => setPHsnCode(e.target.value)} placeholder="e.g. 0904 / 2106" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
               </div>
-              <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'English Name *' : 'ஆங்கிலப் பெயர் *'}</label>
-                <input value={pName} onChange={e => setPName(e.target.value)} placeholder="e.g. CARDAMOM 100G" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Tamil Name' : 'தமிழ் பெயர்'}</label>
-                <input value={pTamilName} onChange={e => setPTamilName(e.target.value)} placeholder="ஏலக்காய்" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+              <div style={{ gridColumn: '1 / -1', minWidth: 0 }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  {isEnglish ? 'Product Name (English / தமிழ்) *' : 'பொருள் பெயர் (English / தமிழ்) *'}
+                </label>
+                <div style={{ display: 'flex', gap: 8, marginTop: 4, alignItems: 'center' }}>
+                  <input
+                    value={pName}
+                    onChange={e => setPName(e.target.value)}
+                    placeholder="e.g. MANJAL / மஞ்சள்"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      boxSizing: 'border-box',
+                      padding: 8,
+                      borderRadius: 8,
+                      border: '1px solid #CBD5E1',
+                      fontFamily: "'Noto Sans Tamil', sans-serif"
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={tamilKbOpen ? 'bb-btn-primary' : 'bb-btn-outline'}
+                    style={{ padding: '8px 12px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                    onClick={() => setTamilKbOpen(o => !o)}
+                    title={isEnglish ? 'Open On-Screen Tamil Keyboard' : 'தமிழ் விசைப்பலகையைத் திற'}
+                  >
+                    <Keyboard size={15} /> {isEnglish ? 'Tamil Keyboard' : 'தமிழ் விசைப்பலகை'}
+                  </button>
+                </div>
+                {tamilKbOpen && (
+                  <TamilKeyboardPopover
+                    value={pName}
+                    onChange={setPName}
+                    onClose={() => setTamilKbOpen(false)}
+                  />
+                )}
               </div>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Category' : 'பிரிவு'}</label>

@@ -1,0 +1,205 @@
+import React, { useState } from 'react';
+import { Delete, Keyboard, Sparkles, X } from 'lucide-react';
+import {
+  insertTamilKeyAtCursor,
+  TAMIL_CONSONANTS,
+  TAMIL_VOWEL_SIGNS,
+  TAMIL_VOWELS,
+  transliterateTanglishToTamil
+} from '../lib/tamilKeyboard';
+
+interface TamilKeyboardPopoverProps {
+  value: string;
+  onChange: (nextValue: string) => void;
+  onClose: () => void;
+  title?: string;
+}
+
+export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
+  value,
+  onChange,
+  onClose,
+  title = 'Tamil Keyboard (தமிழ் விசைப்பலகை)'
+}) => {
+  const [tanglish, setTanglish] = useState('');
+  const convertedPreview = tanglish.trim() ? transliterateTanglishToTamil(tanglish) : '';
+
+  const handleInsertKey = (key: string) => {
+    const res = insertTamilKeyAtCursor(value, key);
+    onChange(res.value);
+  };
+
+  const handleBackspace = () => {
+    if (!value) return;
+    onChange(value.slice(0, -1));
+  };
+
+  const handleInsertTanglish = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!convertedPreview) return;
+    const prefix = value && !value.endsWith(' ') && !value.endsWith('/') ? ' ' : '';
+    onChange(`${value}${prefix}${convertedPreview}`);
+    setTanglish('');
+  };
+
+  return (
+    <div
+      style={{
+        marginTop: 8,
+        padding: 12,
+        borderRadius: 10,
+        background: '#F8FAFC',
+        border: '1px solid #94B3C4',
+        boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)'
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: '#1F4E63' }}>
+          <Keyboard size={15} />
+          <span>{title}</span>
+        </div>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            type="button"
+            onClick={() => handleInsertKey(' / ')}
+            className="bb-btn-outline"
+            style={{ padding: '3px 8px', fontSize: 11.5 }}
+            title="Insert English / Tamil separator"
+          >
+            + / Separator
+          </button>
+          <button
+            type="button"
+            onClick={() => handleInsertKey(' ')}
+            className="bb-btn-outline"
+            style={{ padding: '3px 10px', fontSize: 11.5 }}
+          >
+            Space
+          </button>
+          <button
+            type="button"
+            onClick={handleBackspace}
+            className="bb-btn-outline"
+            style={{ padding: '3px 8px', fontSize: 11.5, color: '#B91C1C', borderColor: '#FCA5A5' }}
+            title="Backspace"
+          >
+            <Delete size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="bb-btn-primary"
+            style={{ padding: '3px 10px', fontSize: 11.5 }}
+          >
+            <X size={13} /> Done
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Tanglish -> Tamil Phonetic Bar */}
+      <form onSubmit={handleInsertTanglish} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600, color: '#0369A1' }}>
+          <Sparkles size={13} /> Quick Phonetic:
+        </div>
+        <input
+          value={tanglish}
+          onChange={e => setTanglish(e.target.value)}
+          placeholder="Type English e.g. manjal, paruppu, sakkara..."
+          style={{ flex: 1, minWidth: 180, padding: '5px 9px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12, background: '#FFFFFF' }}
+        />
+        {convertedPreview && (
+          <span style={{ padding: '4px 10px', borderRadius: 6, background: '#E0F2FE', color: '#0C4A6E', fontWeight: 700, fontSize: 13 }}>
+            {convertedPreview}
+          </span>
+        )}
+        <button type="submit" disabled={!convertedPreview} className="bb-btn-primary" style={{ padding: '5px 10px', fontSize: 11.5 }}>
+          Insert Tamil
+        </button>
+      </form>
+
+      {/* Vowel Signs (Uyirmei Modifiers) */}
+      <div style={{ marginBottom: 8 }}>
+        <div style={{ fontSize: 10.5, fontWeight: 700, color: '#64748B', marginBottom: 4 }}>
+          VOWEL SIGNS (உயிர்மெய் குறியீடுகள் — click after a consonant)
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {TAMIL_VOWEL_SIGNS.map(vs => (
+            <button
+              key={vs.sign}
+              type="button"
+              onClick={() => handleInsertKey(vs.sign)}
+              style={{
+                minWidth: 40,
+                padding: '5px 7px',
+                borderRadius: 6,
+                border: '1px solid #BAE6FD',
+                background: '#EFF6FF',
+                color: '#0369A1',
+                fontWeight: 700,
+                fontSize: 13,
+                cursor: 'pointer'
+              }}
+              title={`Sign ${vs.sign} (e.g. ${vs.label})`}
+            >
+              {vs.sign} <span style={{ fontSize: 10, opacity: 0.7 }}>({vs.label})</span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Vowels */}
+      <div style={{ marginBottom: 8 }}>
+        <div style={{ fontSize: 10.5, fontWeight: 700, color: '#64748B', marginBottom: 4 }}>VOWELS (உயிரெழுத்துக்கள்)</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {TAMIL_VOWELS.map(ch => (
+            <button
+              key={ch}
+              type="button"
+              onClick={() => handleInsertKey(ch)}
+              style={{
+                minWidth: 34,
+                padding: '5px 8px',
+                borderRadius: 6,
+                border: '1px solid #CBD5E1',
+                background: '#FFFFFF',
+                color: '#1E293B',
+                fontWeight: 700,
+                fontSize: 13.5,
+                cursor: 'pointer'
+              }}
+            >
+              {ch}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Consonants */}
+      <div>
+        <div style={{ fontSize: 10.5, fontWeight: 700, color: '#64748B', marginBottom: 4 }}>CONSONANTS (மெய்யெழுத்துக்கள்)</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {TAMIL_CONSONANTS.map(ch => (
+            <button
+              key={ch}
+              type="button"
+              onClick={() => handleInsertKey(ch)}
+              style={{
+                minWidth: 34,
+                padding: '5px 8px',
+                borderRadius: 6,
+                border: '1px solid #CBD5E1',
+                background: '#FFFFFF',
+                color: '#0F172A',
+                fontWeight: 700,
+                fontSize: 13.5,
+                cursor: 'pointer'
+              }}
+            >
+              {ch}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
