@@ -34,8 +34,7 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
     onChange(value.slice(0, -1));
   };
 
-  const handleInsertTanglish = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleInsertTanglish = () => {
     if (!convertedPreview) return;
     const prefix = value && !value.endsWith(' ') && !value.endsWith('/') ? ' ' : '';
     onChange(`${value}${prefix}${convertedPreview}`);
@@ -96,14 +95,21 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
         </div>
       </div>
 
-      {/* Quick Tanglish -> Tamil Phonetic Bar */}
-      <form onSubmit={handleInsertTanglish} style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+      {/* Quick Tanglish -> Tamil Phonetic Bar (div instead of nested form so outer modal form never submits) */}
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600, color: '#0369A1' }}>
           <Sparkles size={13} /> Quick Phonetic:
         </div>
         <input
           value={tanglish}
           onChange={e => setTanglish(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.stopPropagation();
+              handleInsertTanglish();
+            }
+          }}
           placeholder="Type English e.g. manjal, paruppu, sakkara..."
           style={{ flex: 1, minWidth: 180, padding: '5px 9px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12, background: '#FFFFFF' }}
         />
@@ -112,10 +118,16 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
             {convertedPreview}
           </span>
         )}
-        <button type="submit" disabled={!convertedPreview} className="bb-btn-primary" style={{ padding: '5px 10px', fontSize: 11.5 }}>
+        <button
+          type="button"
+          disabled={!convertedPreview}
+          onClick={handleInsertTanglish}
+          className="bb-btn-primary"
+          style={{ padding: '5px 10px', fontSize: 11.5 }}
+        >
           Insert Tamil
         </button>
-      </form>
+      </div>
 
       {/* Vowel Signs (Uyirmei Modifiers) */}
       <div style={{ marginBottom: 8 }}>
