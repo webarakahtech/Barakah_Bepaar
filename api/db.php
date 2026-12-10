@@ -354,7 +354,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode'] as $k) {
+        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount'] as $k) {
             if (isset($it[$k]) && $it[$k] !== '') {
                 $extra[$k] = $it[$k];
             }
@@ -395,7 +395,7 @@ function merge_bill_metadata(array $bill, array $meta): array
         foreach ($bill['items'] as $idx => &$item) {
             $extra = $meta['itemsExtra'][$idx] ?? null;
             if (is_array($extra)) {
-                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode'] as $k) {
+                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount'] as $k) {
                     if (isset($extra[$k])) {
                         $item[$k] = $extra[$k];
                     }

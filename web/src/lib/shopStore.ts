@@ -73,6 +73,10 @@ export interface AdminBillLineItem {
   unit?: string;
   baseQtyDeducted?: number;
   stockMode?: 'master' | 'independent';
+  hsnCode?: string;
+  taxPercent?: number;
+  cgstAmount?: number;
+  sgstAmount?: number;
   code: string;
   name: string;
   qty: number;
@@ -1694,6 +1698,10 @@ export function recordPosInvoiceToAdminStore(
       unit: it.unit || it.product.unit,
       baseQtyDeducted,
       stockMode,
+      ...(it.product.hsnCode || prod?.hsnCode ? { hsnCode: it.product.hsnCode || prod?.hsnCode } : {}),
+      taxPercent: it.taxPercent,
+      cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
+      sgstAmount: it.sgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
       code: it.product.code,
       name: it.product.variantLabel
         ? `${it.product.name}`

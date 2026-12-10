@@ -358,6 +358,26 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setTaxName('');
   };
 
+  const persistErpSchemesUpdate = (nextStore: AdminStoreData) => {
+    if (onDeltaUpdate) {
+      onDeltaUpdate(nextStore, 'save_erp_state', {
+        erpState: {
+          purchaseOrders: nextStore.purchaseOrders || [],
+          ewmBins: nextStore.ewmBins || [],
+          stockBatches: nextStore.stockBatches || [],
+          warehouseTasks: nextStore.warehouseTasks || [],
+          salesOrders: nextStore.salesOrders || [],
+          costCenters: nextStore.costCenters || [],
+          journalEntries: nextStore.journalEntries || [],
+          schemes: nextStore.schemes || [],
+          loyaltyEarnPer100: nextStore.loyaltyEarnPer100 ?? 1
+        }
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
+  };
+
   const handleAddScheme = (e: React.FormEvent) => {
     e.preventDefault();
     if (!schemeName.trim()) {
@@ -375,7 +395,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       discountPct: schemeType !== 'BUY_X_GET_Y' ? Math.max(0.5, Number(schemeDiscountPct) || 5) : undefined,
       active: true
     };
-    onUpdateStore({
+    persistErpSchemesUpdate({
       ...store,
       schemes: [created, ...(store.schemes || [])]
     });
@@ -385,7 +405,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 
   const handleSaveLoyaltySetting = () => {
     const rate = Math.max(0, Number(loyaltyEarnInput) || 0);
-    onUpdateStore({ ...store, loyaltyEarnPer100: rate });
+    persistErpSchemesUpdate({ ...store, loyaltyEarnPer100: rate });
     onNotify({ type: 'success', title: 'Loyalty Rule Updated', message: `Customers will earn ${rate} point(s) per ₹100 spent.` });
   };
 
@@ -936,7 +956,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         type="button"
                         className="bb-btn-outline"
                         style={{ padding: '4px 9px', fontSize: 11.5 }}
-                        onClick={() => onUpdateStore({
+                        onClick={() => persistErpSchemesUpdate({
                           ...store,
                           schemes: (store.schemes || []).map(x => x.id === s.id ? { ...x, active: !x.active } : x)
                         })}
@@ -947,7 +967,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         type="button"
                         className="bb-btn-outline"
                         style={{ padding: '4px 8px', fontSize: 11.5, color: '#B91C1C', borderColor: '#FCA5A5' }}
-                        onClick={() => onUpdateStore({
+                        onClick={() => persistErpSchemesUpdate({
                           ...store,
                           schemes: (store.schemes || []).filter(x => x.id !== s.id)
                         })}
