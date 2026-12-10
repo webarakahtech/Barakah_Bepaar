@@ -14,7 +14,7 @@ export class ApiError extends Error {
 }
 
 function tokenStorage(): Storage {
-  return (window as any).isElectron ? localStorage : sessionStorage;
+  return localStorage;
 }
 
 export function getApiToken(): string | null {
@@ -160,6 +160,7 @@ export async function fetchCatalogFromApi(): Promise<{
     stockBatches?: AdminStoreData['stockBatches'];
     schemes?: AdminStoreData['schemes'];
     baseUnits?: AdminStoreData['baseUnits'];
+    ownerWhatsapp?: string;
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
     company?: AdminStoreData['company'];
   };
@@ -300,6 +301,7 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     journalEntries?: AdminStoreData['journalEntries'];
     schemes?: AdminStoreData['schemes'];
     baseUnits?: AdminStoreData['baseUnits'];
+    ownerWhatsapp?: string;
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
   };
 }> {

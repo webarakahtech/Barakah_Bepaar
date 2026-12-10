@@ -86,6 +86,7 @@ if ($method === 'GET' && $action === 'catalog') {
 
     $companyRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'company' LIMIT 1")->fetchColumn();
     $companyCfg = is_string($companyRow) ? json_decode($companyRow, true) : null;
+    $ownerWaRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'ownerWhatsapp' LIMIT 1")->fetchColumn();
     $erpState = load_app_setting_json($pdo, 'erp_state');
     $vendors = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -113,6 +114,7 @@ if ($method === 'GET' && $action === 'catalog') {
         'shifts' => $shifts,
         'staff' => $staff,
         'attendanceLogs' => $attendanceLogs,
+        'ownerWhatsapp' => is_string($ownerWaRow) ? $ownerWaRow : '',
         ...(is_array($companyCfg) ? ['company' => $companyCfg] : []),
     ];
     if (isset($erpState['stockBatches']) && is_array($erpState['stockBatches'])) {

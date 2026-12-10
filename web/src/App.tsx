@@ -43,10 +43,8 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export const App: React.FC = () => {
-  /* Platform-aware session persistence:
-   * - Electron desktop app: use localStorage (persist until explicit Log Off)
-   * - Chrome / Vercel web: use sessionStorage (require login every page load) */
-  const getStorage = () => (window as any).isElectron ? localStorage : sessionStorage;
+  /* Persistent session storage (survives browser reloads & new tabs until explicit Log Off or 24h server TTL) */
+  const getStorage = () => localStorage;
 
   const [currentUser, setCurrentUser] = useState<{ username: string; role: string; shopId?: string } | null>(() => {
     try {
@@ -223,6 +221,7 @@ export const App: React.FC = () => {
       getStorage().removeItem('barakah_user');
       /* Also clear the other storage to be safe */
       localStorage.removeItem('barakah_user');
+      localStorage.removeItem('bb_admin_active_tab');
       sessionStorage.removeItem('barakah_user');
     } catch {}
     setActiveModule('sales_billing');

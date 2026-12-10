@@ -267,6 +267,7 @@ if ($method === 'GET' && $action === 'poll_live') {
     $attendanceLogs = fetch_all_attendance_logs($pdo);
     $companyCfg = load_app_setting_json($pdo, 'company');
     $erpState = load_app_setting_json($pdo, 'erp_state');
+    $ownerWaRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'ownerWhatsapp' LIMIT 1")->fetchColumn();
 
     $livePayload = [
         'shops' => $shops,
@@ -289,11 +290,12 @@ if ($method === 'GET' && $action === 'poll_live') {
         'staff' => $staff,
         'attendanceLogs' => $attendanceLogs,
         'staffAdvances' => $staffAdvances,
+        'ownerWhatsapp' => is_string($ownerWaRow) ? $ownerWaRow : '',
     ];
     if (!empty($companyCfg)) {
         $livePayload['company'] = $companyCfg;
     }
-    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes'] as $erpKey) {
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits'] as $erpKey) {
         if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
             $livePayload[$erpKey] = $erpState[$erpKey];
         }

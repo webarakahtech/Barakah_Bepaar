@@ -82,7 +82,20 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   onToggleLanguage
 }) => {
   const [store, setStore] = useState<AdminStoreData>(() => loadAdminStore());
-  const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
+  const [activeTab, setActiveTabState] = useState<AdminTab>(() => {
+    try {
+      const saved = localStorage.getItem('bb_admin_active_tab') as AdminTab | null;
+      const valid: AdminTab[] = ['dashboard', 'inventory', 'masters', 'orders', 'purchase', 'customers', 'reporting', 'shops', 'staff', 'settings'];
+      if (saved && valid.includes(saved)) return saved;
+    } catch {}
+    return 'dashboard';
+  });
+  const setActiveTab = (tab: AdminTab) => {
+    setActiveTabState(tab);
+    try {
+      localStorage.setItem('bb_admin_active_tab', tab);
+    } catch {}
+  };
   const [darkMode, setDarkMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -257,6 +270,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 ...(res.live.journalEntries ? { journalEntries: res.live.journalEntries } : {}),
                 ...(res.live.schemes ? { schemes: res.live.schemes } : {}),
                 ...(res.live.baseUnits ? { baseUnits: res.live.baseUnits } : {}),
+                ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
                 ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
               };
               saveAdminStore(merged);
