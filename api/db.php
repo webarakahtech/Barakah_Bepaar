@@ -402,6 +402,47 @@ function extract_bill_meta_payload(array $b): array
         }
         $extra = [];
         foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote'] as $k) {
+            if (isset($it[$k]) && $it[$k] !== '') {
+                $extra[$k] = $it[$k];
+            }
+        }
+        $itemsExtra[] = $extra;
+    }
+
+    $meta = ['itemsExtra' => $itemsExtra];
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+        if (isset($b[$field]) && $b[$field] !== null) {
+            $meta[$field] = $b[$field];
+        }
+    }
+    return $meta;
+}
+
+function save_bill_metadata(PDO $pdo, array $b): void
+{
+    if (empty($b['id'])) {
+        return;
+    }
+    $meta = extract_bill_meta_payload($b);
+    $stmt = $pdo->prepare(
+        'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
+    );
+    $stmt->execute([(string) $b['id'], json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+}
+
+function merge_bill_metadata(array $bill, array $meta): array
+{
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+        if (isset($meta[$field])) {
+            $bill[$field] = $meta[$field];
+        }
+    }
+    if (!empty($meta['itemsExtra']) && is_array($meta['itemsExtra']) && !empty($bill['items'])) {
+        foreach ($bill['items'] as $idx => &$item) {
+            $extra = $meta['itemsExtra'][$idx] ?? null;
+            if (is_array($extra)) {
+                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote'] as $k) {
                     if (isset($extra[$k])) {
                         $item[$k] = $extra[$k];
                     }
