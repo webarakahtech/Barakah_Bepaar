@@ -144,7 +144,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 0 12px;
+  padding: 0 0 0 16px;
 }
 
 .bb-nav-item {
@@ -152,17 +152,23 @@
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 10px 14px;
+  padding: 10px 16px;
   font-size: 13.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, 0.88);
   cursor: pointer;
   border: none;
+  outline: none;
   background: transparent;
   text-align: left;
   width: 100%;
-  border-radius: 12px;
+  border-top-left-radius: 24px;
+  border-bottom-left-radius: 24px;
   transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.bb-nav-item:focus-visible {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
 }
 
 .bb-nav-item:hover:not(.active) {
@@ -170,17 +176,47 @@
   color: #FFFFFF;
 }
 
-/* Clean pill highlight without clipped pseudo-element box-shadow artifacts */
+/* Signature curved cutout connecting active sidebar tab into #D6E8F0 workspace */
 .bb-nav-item.active {
   background: #D6E8F0;
   color: #1F4E63;
   font-weight: 700;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
 }
 
 .bb-admin-root.dark-mode .bb-nav-item.active {
   background: #0F172A;
   color: #38BDF8;
+}
+
+.bb-sidebar:not(.collapsed) .bb-nav-item.active::before,
+.bb-sidebar:not(.collapsed) .bb-nav-item.active::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  width: 18px;
+  height: 18px;
+  background: transparent;
+  pointer-events: none;
+}
+
+.bb-sidebar:not(.collapsed) .bb-nav-item.active::before {
+  top: -18px;
+  border-bottom-right-radius: 18px;
+  box-shadow: 6px 6px 0 6px #D6E8F0;
+}
+
+.bb-sidebar:not(.collapsed) .bb-nav-item.active::after {
+  bottom: -18px;
+  border-top-right-radius: 18px;
+  box-shadow: 6px -6px 0 6px #D6E8F0;
+}
+
+.bb-admin-root.dark-mode .bb-sidebar:not(.collapsed) .bb-nav-item.active::before {
+  box-shadow: 6px 6px 0 6px #0F172A;
+}
+
+.bb-admin-root.dark-mode .bb-sidebar:not(.collapsed) .bb-nav-item.active::after {
+  box-shadow: 6px -6px 0 6px #0F172A;
 }
 
 .bb-sidebar-footer {
