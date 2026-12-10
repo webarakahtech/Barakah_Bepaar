@@ -788,7 +788,7 @@ if ($method === 'POST' && $action === 'upsert_staff') {
             role = VALUES(role), shift_id = VALUES(shift_id), pay_type = VALUES(pay_type),
             base_pay = VALUES(base_pay), finger_enrolled = VALUES(finger_enrolled),
             enrolled_fingers = VALUES(enrolled_fingers), rfid_card_no = VALUES(rfid_card_no),
-            pin_fallback = COALESCE(NULLIF(VALUES(pin_fallback), ''), pin_fallback), status = VALUES(status)'
+            pin_fallback = COALESCE(NULLIF(VALUES(pin_fallback), \'\'), pin_fallback), status = VALUES(status)'
     )->execute([
         (string) $st['id'], (string) ($st['empCode'] ?? ''), (string) ($st['deviceUserId'] ?? ''),
         (string) $st['name'], (string) ($st['phone'] ?? ''), (string) ($st['shopId'] ?? 'shop-1'),
