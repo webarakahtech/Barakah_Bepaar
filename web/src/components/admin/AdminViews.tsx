@@ -3685,6 +3685,7 @@ export const AdminSettingsView: React.FC<{
   const [companyAddr, setCompanyAddr] = useState(store.company?.address || '');
   const [companyGstin, setCompanyGstin] = useState(store.company?.gstin || '');
   const [companyPhone, setCompanyPhone] = useState(store.company?.phone || '');
+  const [receiptFooter, setReceiptFooter] = useState(store.company?.receiptFooter || 'Thank you! Visit Again.');
   const [upiAccounts, setUpiAccounts] = useState<UpiAccountConfig[]>(() => getConfiguredUpiAccounts(store));
   const [rbacUser, setRbacUser] = useState<UserAccount | null>(null);
   const [rbacPerms, setRbacPerms] = useState<UserPermissions | null>(null);
@@ -3696,6 +3697,16 @@ export const AdminSettingsView: React.FC<{
   const [editShopNameVal, setEditShopNameVal] = useState('');
   const restoreInputRef = React.useRef<HTMLInputElement | null>(null);
   const canAddMoreShops = store.shops.length < MAX_STANDARD_SHOPS;
+
+  React.useEffect(() => {
+    setWhatsappNo(store.ownerWhatsapp || '');
+    setCompanyName(store.company?.name || 'Barakah Bepaar Retail & Wholesale');
+    setCompanyAddr(store.company?.address || '');
+    setCompanyGstin(store.company?.gstin || '');
+    setCompanyPhone(store.company?.phone || '');
+    setReceiptFooter(store.company?.receiptFooter || 'Thank you! Visit Again.');
+    setUpiAccounts(getConfiguredUpiAccounts(store));
+  }, [store.company, store.ownerWhatsapp]);
 
   const handleAddShopInSettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -3924,11 +3935,12 @@ export const AdminSettingsView: React.FC<{
           </button>
         </form>
 
-        <table className="bb-table">
-          <thead>
-            <tr>
-              <th>{isEnglish ? 'Code' : 'எண்'}</th>
-              <th>{isEnglish ? 'Shop Name' : 'கடை பெயர்'}</th>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="bb-table">
+            <thead>
+              <tr>
+                <th>{isEnglish ? 'Code' : 'எண்'}</th>
+                <th>{isEnglish ? 'Shop Name' : 'கடை பெயர்'}</th>
               <th>{isEnglish ? 'Location' : 'இடம்'}</th>
               <th>{isEnglish ? 'POS Login' : 'POS உள்நுழைவு'}</th>
               <th>{isEnglish ? 'Bills' : 'பில்கள்'}</th>
@@ -3981,8 +3993,9 @@ export const AdminSettingsView: React.FC<{
                 </tr>
               );
             })}
-          </tbody>
-        </table>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Company Information & Receipt Header */}
@@ -4002,26 +4015,32 @@ export const AdminSettingsView: React.FC<{
           </label>
           <input value={companyAddr} onChange={e => setCompanyAddr(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 10 }}>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN</label>
-            <input value={companyGstin} onChange={e => setCompanyGstin(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input value={companyGstin} onChange={e => setCompanyGstin(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>
             {isEnglish ? 'Phone' : 'தொலைபேசி'}
           </label>
-            <input value={companyPhone} onChange={e => setCompanyPhone(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input value={companyPhone} onChange={e => setCompanyPhone(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
           </div>
         </div>
-        <div style={{ padding: 10, borderRadius: 10, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)' }}>
+        <div>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>
+            {isEnglish ? 'Thermal / A4 Receipt Footer Note' : 'ரசீது அடிக்குறிப்பு'}
+          </label>
+          <input value={receiptFooter} onChange={e => setReceiptFooter(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+        </div>
+        <div style={{ padding: 10, borderRadius: 10, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)', overflow: 'hidden' }}>
           <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>
             {isEnglish ? 'POS Payment UPI Accounts (UPI 1 / 2 / 3 stands)' : 'POS UPI கணக்குகள் (UPI 1 / 2 / 3)'}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {upiAccounts.map((acc, idx) => (
-              <div key={acc.id} style={{ display: 'grid', gridTemplateColumns: '64px 1fr 1fr', gap: 6, alignItems: 'center' }}>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#0369A1' }}>{acc.id.replace('_', ' ')}</span>
+              <div key={acc.id} style={{ display: 'grid', gridTemplateColumns: '52px minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#0369A1', whiteSpace: 'nowrap' }}>{acc.id.replace('_', ' ')}</span>
                 <input
                   value={acc.label}
                   onChange={e => {
@@ -4030,7 +4049,7 @@ export const AdminSettingsView: React.FC<{
                     setUpiAccounts(next);
                   }}
                   placeholder={`Label (e.g. UPI ${idx + 1} GPay)`}
-                  style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                  style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
                 />
                 <input
                   value={acc.upiId || ''}
@@ -4040,7 +4059,7 @@ export const AdminSettingsView: React.FC<{
                     setUpiAccounts(next);
                   }}
                   placeholder="UPI ID (optional)"
-                  style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                  style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
                 />
               </div>
             ))}
@@ -4057,7 +4076,7 @@ export const AdminSettingsView: React.FC<{
                 address: companyAddr,
                 gstin: companyGstin,
                 phone: companyPhone,
-                receiptFooter: store.company?.receiptFooter || 'Thank you!',
+                receiptFooter: receiptFooter.trim() || 'Thank you! Visit Again.',
                 upiAccounts
               }
             });

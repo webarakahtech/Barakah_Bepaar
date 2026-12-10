@@ -13,24 +13,22 @@ import {
   Sun,
   Moon,
   UsersRound,
-  Smartphone,
-  X,
   Database,
   Fingerprint,
   Wifi,
   WifiOff,
-  RefreshCw
+  RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react';
 import barakahIcon from '../../assets/barakah-icon.png';
 import {
   AdminStoreData,
   AdminProduct,
-  formatINR,
   hydrateAdminStoreDefaults,
   loadAdminStore,
   saveAdminStore,
-  resetAdminStore,
-  getBillPaymentTotals
+  resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
 import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi } from '../../lib/apiClient';
@@ -91,7 +89,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [drawerMode, setDrawerMode] = useState<'low' | 'out' | 'udhaar'>('low');
   const [selectedBillLookup, setSelectedBillLookup] = useState<string | undefined>(undefined);
   const [reorderProductId, setReorderProductId] = useState<string | undefined>(undefined);
-  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('bb_admin_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<AdminConfirmRequest | null>(null);
   const [dispatchSlip, setDispatchSlip] = useState<DispatchSlipData | null>(null);
@@ -302,10 +307,16 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   return (
     <div className={`bb-admin-root ${darkMode ? 'dark-mode' : ''}`}>
+      {/* Mobile/Tablet Sidebar Backdrop */}
+      <div
+        className={`bb-sidebar-backdrop ${mobileSidebarOpen ? 'mobile-open' : ''}`}
+        onClick={() => setMobileSidebarOpen(false)}
+      />
+
       {/* ====================================================================
-          LEFT DEEP SLATE-TEAL SIDEBAR (Exact reference screenshot layout)
+          LEFT DEEP SLATE-TEAL SIDEBAR (Responsive & Collapsible)
           ==================================================================== */}
-      <aside className="bb-sidebar">
+      <aside className={`bb-sidebar ${sidebarCollapsed ? 'collapsed' : ''} ${mobileSidebarOpen ? 'mobile-open' : ''}`}>
         <div>
           {/* Profile Ring & Identity */}
           <div className="bb-sidebar-profile">
@@ -318,23 +329,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 />
               </div>
             </div>
-            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: 0.2 }}>
-              Deen Stores ({currentUser.username})
-            </div>
-            <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.72)', marginTop: 2 }}>
-              admin@barakahbepaar.in · {APP_VERSION_TAG}
+            <div className="bb-sidebar-identity">
+              <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: 0.2 }}>
+                Deen Stores ({currentUser.username})
+              </div>
+              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.72)', marginTop: 2 }}>
+                admin@barakahbepaar.in · {APP_VERSION_TAG}
+              </div>
             </div>
           </div>
 
-          {/* Navigation Items with signature curved pill */}
+          {/* Navigation Items */}
           <nav className="bb-nav-list">
             {navItems.map(item => (
               <button
                 key={item.id}
+                title={item.label}
                 className={`bb-nav-item ${activeTab === item.id ? 'active' : ''}`}
                 onClick={() => {
                   setSelectedBillLookup(undefined);
                   setActiveTab(item.id);
+                  setMobileSidebarOpen(false);
                 }}
               >
                 {item.icon}
@@ -372,9 +387,29 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       <div className="bb-main-area">
         {/* Top Bar */}
         <header className="bb-topbar">
-          <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+            <button
+              type="button"
+              className="bb-sidebar-toggle-btn"
+              title={isEnglish ? 'Toggle Sidebar' : 'பக்கப்பட்டியை மாற்று'}
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+                  setMobileSidebarOpen(o => !o);
+                } else {
+                  setSidebarCollapsed(prev => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem('bb_admin_sidebar_collapsed', next ? '1' : '0');
+                    } catch {}
+                    return next;
+                  });
+                }
+              }}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+            </button>
             {activeTab === 'dashboard' ? (
-              <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600 }}>
+              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 600 }}>
                 {isEnglish ? `Welcome ${currentUser.username} !` : `நல்வரவு ${currentUser.username} !`}
               </h1>
             ) : (
@@ -384,7 +419,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             {/* Search Pill matching Screenshot 1-4 */}
             <div className="bb-search-pill">
               <input
@@ -396,17 +431,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <Search size={16} />
               </button>
             </div>
-
-            {/* Owner Mobile App Live Preview */}
-            <button
-              onClick={() => setMobilePreviewOpen(true)}
-              className="bb-btn-outline"
-              style={{ padding: '5px 11px', fontSize: 12, borderRadius: 999 }}
-              title={isEnglish ? 'Preview Owner Live Mobile View' : 'உரிமையாளர் மொபைல் காட்சி'}
-            >
-              <Smartphone size={14} color="currentColor" />
-              {isEnglish ? 'Owner Mobile' : 'உரிமையாளர் மொபைல்'}
-            </button>
 
             {/* Offline-First Network & Sync Status Pill */}
             <button
@@ -615,80 +639,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         onReorderProduct={handleReorderProduct}
         onGoToOrders={(billNo) => handleNavigate('orders', billNo)}
       />
-
-      {/* Owner Live Mobile App Preview Modal */}
-      {mobilePreviewOpen && (
-        <div
-          className="bb-no-print"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 80
-          }}
-          onClick={() => setMobilePreviewOpen(false)}
-        >
-          <div
-            style={{
-              width: 340,
-              maxHeight: '88vh',
-              borderRadius: 28,
-              border: '8px solid #0F172A',
-              background: 'var(--bb-surface-soft)',
-              overflow: 'hidden',
-              display: 'flex',
-              flexDirection: 'column',
-              boxShadow: '0 20px 50px rgba(0,0,0,0.4)'
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ background: '#1F4E63', color: '#FFFFFF', padding: '14px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 700 }}>Deen Stores Owner Live</div>
-                <div style={{ fontSize: 11, opacity: 0.8 }}>Private Company App · {store.shops.length} Active Shop(s)</div>
-              </div>
-              <button onClick={() => setMobilePreviewOpen(false)} style={{ border: 'none', background: 'rgba(255,255,255,0.18)', color: '#FFF', borderRadius: 99, padding: 5, cursor: 'pointer' }}>
-                <X size={15} />
-              </button>
-            </div>
-            <div style={{ padding: 14, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {store.shops.map(shop => {
-                const today = new Date().toISOString().slice(0, 10);
-                const sBills = store.bills.filter(b => b.shopId === shop.id && b.status !== 'Cancelled');
-                const tBills = sBills.filter(b => b.date === today);
-                const tSales = tBills.reduce((s, b) => s + b.netAmount, 0);
-                const cashAmt = tBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-                const upiAmt = tBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-                const udharDue = sBills.reduce((s, b) => s + b.pendingAmount, 0);
-                return (
-                  <div key={shop.id} style={{ background: '#FFFFFF', borderRadius: 12, padding: 12, border: '1px solid #CBD5E1' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <strong style={{ fontSize: 13.5, color: 'var(--bb-accent-link)' }}>{shop.code} · {shop.name}</strong>
-                      <span className="bb-status-badge-green" style={{ fontSize: 10.5, padding: '2px 7px', borderRadius: 99, fontWeight: 700 }}>LIVE</span>
-                    </div>
-                    <div style={{ fontSize: 20, fontWeight: 800, marginTop: 6 }}>{formatINR(tSales)}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>Today ({tBills.length} bills) · Cash {formatINR(cashAmt)} · UPI {formatINR(upiAmt)}</div>
-                    <div style={{ fontSize: 11.5, marginTop: 6, color: '#B45309', fontWeight: 600 }}>Pending Udhaar: {formatINR(udharDue)}</div>
-                  </div>
-                );
-              })}
-              <div style={{ background: '#FFFFFF', borderRadius: 12, padding: 12, border: '1px solid #CBD5E1', fontSize: 12 }}>
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>Alert Snapshot</div>
-                <div>Low / Out Stock SKUs: <strong>{lowOrOutCount}</strong></div>
-                <div>Pending Credit Bills: <strong>{udhaarCount}</strong></div>
-                {editedBillsCount > 0 && (
-                  <div style={{ color: '#B45309', fontWeight: 700, marginTop: 2 }}>
-                    Edited POS Bills: <strong>{editedBillsCount}</strong> (Check Orders)
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Branded Toast, Confirm Dialog & Dispatch Slip Print Modal */}
       <AdminToastViewport
