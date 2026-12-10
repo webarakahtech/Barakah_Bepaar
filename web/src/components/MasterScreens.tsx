@@ -2298,6 +2298,21 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
             <option value="Zebra GC420t">Zebra GC420t</option>
             <option value="Microsoft Print to PDF">Microsoft Print to PDF</option>
           </select>
+          <select
+            className="win-input-classic"
+            style={{ width: 220, fontWeight: 'bold' }}
+            value=""
+            onChange={e => {
+              if (e.target.value) lookupProductByCode(e.target.value);
+            }}
+          >
+            <option value="">-- Pick Product / Sub-Master --</option>
+            {getSharedProductsForPos().map(item => (
+              <option key={item.id} value={item.code}>
+                #{item.code} - {item.name} (₹{item.rate})
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Main 2-column body: Left Inputs + Right Grid */}

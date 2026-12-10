@@ -49,6 +49,7 @@ if ($method === 'GET') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
+            'shopRates' => $meta['shopRates'] ?? new stdClass(),
             'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
@@ -425,15 +426,20 @@ if ($method === 'POST') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['products'] ?? [] as $p) {
+            validate_shop_rates_against_base($p);
             $stmtProd->execute([
                 $p['id'], $p['code'], $p['name'], $p['tamilName'] ?? '', $p['category'] ?? 'Groceries',
                 $p['unit'] ?? 'Nos', $p['boxSize'] ?? 1, $p['purchasePrice'] ?? 0, $p['mrp'] ?? 0,
                 $p['rate'] ?? 0, $p['wholesaleRate'] ?? 0, $p['branchRate'] ?? 0,
                 encode_product_meta($p),
-                $p['currentStock'] ?? 0, $p['lowStockThreshold'] ?? 10, $p['centralStock'] ?? 0,
+                sum_shop_stocks(is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : []),
+                $p['lowStockThreshold'] ?? 10, $p['centralStock'] ?? 0,
                 json_encode($p['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
                 $p['barcode'] ?? '', $p['taxSlabId'] ?? null, $p['lastSoldDaysAgo'] ?? 0,
             ]);
+            foreach (($p['shopStocks'] ?? []) as $sid => $sqty) {
+                sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
+            }
         }
 
         // Customers
@@ -656,6 +662,9 @@ if ($method === 'POST') {
         }
 
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         $pdo->rollBack();
         error_log('Barakah store save error: ' . $e->getMessage());

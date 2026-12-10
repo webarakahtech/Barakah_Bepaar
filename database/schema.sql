@@ -340,6 +340,31 @@ CREATE TABLE IF NOT EXISTS attendance_logs (
   INDEX idx_att_staff (staff_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS shop_stock_balances (
+  shop_id VARCHAR(64) NOT NULL,
+  product_id VARCHAR(64) NOT NULL,
+  qty DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (shop_id, product_id),
+  INDEX idx_ssb_product (product_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS stock_movements (
+  id VARCHAR(64) PRIMARY KEY,
+  movement_type VARCHAR(32) NOT NULL,
+  product_id VARCHAR(64) NOT NULL,
+  from_location VARCHAR(64) NOT NULL,
+  to_location VARCHAR(64) NOT NULL,
+  qty DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+  reference_id VARCHAR(64) NULL,
+  actor VARCHAR(64) NOT NULL DEFAULT 'SYSTEM',
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  created_at VARCHAR(40) NOT NULL,
+  INDEX idx_sm_product (product_id),
+  INDEX idx_sm_type (movement_type),
+  INDEX idx_sm_ref (reference_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS staff_advances (
   id VARCHAR(64) PRIMARY KEY,
   date VARCHAR(32) NOT NULL,

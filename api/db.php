@@ -5,6 +5,8 @@ declare(strict_types=1);
  * Shared PDO database, JSON response, and Bearer auth helpers.
  */
 
+require_once __DIR__ . '/stock_rules.php';
+
 header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 
@@ -83,36 +85,81 @@ function get_pdo(): PDO
 
 function encode_product_meta(array $p): string
 {
-    $extraRates = is_array($p['extraRates'] ?? null) ? $p['extraRates'] : [];
-    $variants = is_array($p['variants'] ?? null) ? $p['variants'] : [];
-    $hsnCode = trim((string) ($p['hsnCode'] ?? ''));
-    if (!empty($variants) || $hsnCode !== '') {
-        $payload = ['extraRates' => $extraRates, 'variants' => $variants];
-        if ($hsnCode !== '') {
-            $payload['hsnCode'] = $hsnCode;
-        }
-        return json_encode($payload, JSON_UNESCAPED_UNICODE);
-    }
-    return json_encode($extraRates, JSON_UNESCAPED_UNICODE);
+    return encode_product_meta_payload($p);
 }
 
 function decode_product_meta(?string $raw): array
 {
-    if (!is_string($raw) || $raw === '') {
-        return ['extraRates' => [], 'variants' => [], 'hsnCode' => ''];
+    return decode_product_meta_payload($raw);
+}
+
+function ensure_relational_stock_tables(PDO $pdo): void
+{
+    static $ensured = false;
+    if ($ensured) {
+        return;
     }
-    $decoded = json_decode($raw, true);
-    if (!is_array($decoded)) {
-        return ['extraRates' => [], 'variants' => [], 'hsnCode' => ''];
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS shop_stock_balances (
+            shop_id VARCHAR(64) NOT NULL,
+            product_id VARCHAR(64) NOT NULL,
+            qty DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (shop_id, product_id),
+            INDEX idx_ssb_product (product_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS stock_movements (
+            id VARCHAR(64) PRIMARY KEY,
+            movement_type VARCHAR(32) NOT NULL,
+            product_id VARCHAR(64) NOT NULL,
+            from_location VARCHAR(64) NOT NULL,
+            to_location VARCHAR(64) NOT NULL,
+            qty DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+            reference_id VARCHAR(64) NULL,
+            actor VARCHAR(64) NOT NULL DEFAULT 'SYSTEM',
+            note VARCHAR(255) NOT NULL DEFAULT '',
+            created_at VARCHAR(40) NOT NULL,
+            INDEX idx_sm_product (product_id),
+            INDEX idx_sm_type (movement_type),
+            INDEX idx_sm_ref (reference_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
+    $ensured = true;
+}
+
+function sync_relational_shop_balance(PDO $pdo, string $shopId, string $productId, float $qty): void
+{
+    ensure_relational_stock_tables($pdo);
+    $stmt = $pdo->prepare(
+        'INSERT INTO shop_stock_balances (shop_id, product_id, qty) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE qty = VALUES(qty)'
+    );
+    $stmt->execute([$shopId, $productId, from_milli(max(0, to_milli($qty)))]);
+}
+
+function record_stock_movement(
+    PDO $pdo,
+    string $movementType,
+    string $productId,
+    string $fromLoc,
+    string $toLoc,
+    float $qty,
+    ?string $referenceId,
+    string $actor = 'SYSTEM',
+    string $note = ''
+): void {
+    ensure_relational_stock_tables($pdo);
+    $cleanQty = from_milli(max(0, to_milli($qty)));
+    if ($cleanQty <= 0) {
+        return;
     }
-    if (array_key_exists('extraRates', $decoded) || array_key_exists('variants', $decoded) || array_key_exists('hsnCode', $decoded)) {
-        return [
-            'extraRates' => is_array($decoded['extraRates'] ?? null) ? $decoded['extraRates'] : [],
-            'variants' => is_array($decoded['variants'] ?? null) ? $decoded['variants'] : [],
-            'hsnCode' => (string) ($decoded['hsnCode'] ?? ''),
-        ];
-    }
-    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => ''];
+    $id = 'mv-' . bin2hex(random_bytes(8));
+    $pdo->prepare(
+        'INSERT INTO stock_movements (id, movement_type, product_id, from_location, to_location, qty, reference_id, actor, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )->execute([$id, $movementType, $productId, $fromLoc, $toLoc, $cleanQty, $referenceId, $actor, $note, gmdate('c')]);
 }
 
 function ensure_shop_transfer_meta_table(PDO $pdo): void
@@ -354,48 +401,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount'] as $k) {
-            if (isset($it[$k]) && $it[$k] !== '') {
-                $extra[$k] = $it[$k];
-            }
-        }
-        $itemsExtra[] = $extra;
-    }
-
-    $meta = ['itemsExtra' => $itemsExtra];
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
-        if (isset($b[$field]) && $b[$field] !== null) {
-            $meta[$field] = $b[$field];
-        }
-    }
-    return $meta;
-}
-
-function save_bill_metadata(PDO $pdo, array $b): void
-{
-    if (empty($b['id'])) {
-        return;
-    }
-    $meta = extract_bill_meta_payload($b);
-    $stmt = $pdo->prepare(
-        'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?)
-         ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
-    );
-    $stmt->execute([(string) $b['id'], json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
-}
-
-function merge_bill_metadata(array $bill, array $meta): array
-{
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
-        if (isset($meta[$field])) {
-            $bill[$field] = $meta[$field];
-        }
-    }
-    if (!empty($meta['itemsExtra']) && is_array($meta['itemsExtra']) && !empty($bill['items'])) {
-        foreach ($bill['items'] as $idx => &$item) {
-            $extra = $meta['itemsExtra'][$idx] ?? null;
-            if (is_array($extra)) {
-                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount'] as $k) {
+        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote'] as $k) {
                     if (isset($extra[$k])) {
                         $item[$k] = $extra[$k];
                     }
@@ -407,65 +413,58 @@ function merge_bill_metadata(array $bill, array $meta): array
     return $bill;
 }
 
-function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId, int $direction = -1): void
-{
+function apply_bill_item_stock_deduction(
+    PDO $pdo,
+    array $it,
+    string $shopId,
+    int $direction = -1,
+    ?string $refId = null,
+    string $actor = 'POS'
+): void {
     $prodId = (string) ($it['productId'] ?? '');
     if ($prodId === '') {
         return;
     }
 
-    $selProd = $pdo->prepare('SELECT current_stock, shop_stocks_json, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
+    ensure_relational_stock_tables($pdo);
+    $selProd = $pdo->prepare('SELECT current_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
     $selProd->execute([$prodId]);
     $prodRow = $selProd->fetch();
     if (!$prodRow) {
         return;
     }
 
-    $stockMode = (string) ($it['stockMode'] ?? 'master');
-    $variantId = (string) ($it['variantId'] ?? '');
     $soldQty = (float) ($it['qty'] ?? 0);
-    $signedVarQty = $soldQty * ($direction >= 0 ? 1.0 : -1.0);
-
-    if ($stockMode === 'independent' && $variantId !== '') {
-        $meta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
-        $updated = false;
-        foreach ($meta['variants'] as &$v) {
-            if (($v['id'] ?? '') === $variantId) {
-                $vShops = is_array($v['shopStocks'] ?? null) ? $v['shopStocks'] : [];
-                $prevVarStock = isset($vShops[$shopId]) ? (float) $vShops[$shopId] : (float) ($v['centralStock'] ?? 0);
-                $vShops[$shopId] = max(0.0, round($prevVarStock + $signedVarQty, 3));
-                $v['shopStocks'] = $vShops;
-                $updated = true;
-                break;
-            }
-        }
-        unset($v);
-
-        if ($updated) {
-            $updMeta = $pdo->prepare('UPDATE products SET extra_rates_json = ?, last_sold_days_ago = 0 WHERE id = ?');
-            $updMeta->execute([json_encode($meta, JSON_UNESCAPED_UNICODE), $prodId]);
-        }
-        return;
-    }
-
     $deductQty = isset($it['baseQtyDeducted']) ? (float) $it['baseQtyDeducted'] : $soldQty;
-    if ($deductQty <= 0) {
+    $deltaMilli = to_milli($deductQty) * ($direction >= 0 ? 1 : -1);
+    if ($deltaMilli === 0) {
         return;
     }
-    $signedBaseQty = $deductQty * ($direction >= 0 ? 1.0 : -1.0);
 
-    $newStock = max(0.0, round((float) $prodRow['current_stock'] + $signedBaseQty, 3));
-    $shopStocks = json_decode((string) $prodRow['shop_stocks_json'], true);
+    $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
+    $selBal->execute([$shopId, $prodId]);
+    $balRow = $selBal->fetch();
+
+    $shopStocks = json_decode((string) ($prodRow['shop_stocks_json'] ?? '{}'), true);
     if (!is_array($shopStocks)) {
         $shopStocks = [];
     }
-    $prevShop = isset($shopStocks[$shopId]) ? (float) $shopStocks[$shopId] : (float) $prodRow['current_stock'];
-    $shopStocks[$shopId] = max(0.0, round($prevShop + $signedBaseQty, 3));
+    $prevShopFloat = $balRow ? (float) $balRow['qty'] : (isset($shopStocks[$shopId]) ? (float) $shopStocks[$shopId] : 0.0);
+    $nextShopFloat = from_milli(max(0, to_milli($prevShopFloat) + $deltaMilli));
+    $shopStocks[$shopId] = $nextShopFloat;
+
+    sync_relational_shop_balance($pdo, $shopId, $prodId, $nextShopFloat);
+    $totalShopStock = sum_shop_stocks($shopStocks);
 
     $updProd = $pdo->prepare(
         'UPDATE products SET current_stock = ?, shop_stocks_json = ?, last_sold_days_ago = 0 WHERE id = ?'
     );
-    $updProd->execute([$newStock, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $prodId]);
+    $updProd->execute([$totalShopStock, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $prodId]);
+
+    $mvType = $direction >= 0 ? 'BILL_EDIT_RESTORE' : 'SALE';
+    $fromLoc = $direction >= 0 ? 'CUSTOMER_BILL' : $shopId;
+    $toLoc = $direction >= 0 ? $shopId : 'CUSTOMER_BILL';
+    record_stock_movement($pdo, $mvType, $prodId, $fromLoc, $toLoc, abs(from_milli($deltaMilli)), $refId, $actor, 'POS Billing');
 }
 
 /**
@@ -505,7 +504,33 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 'productId' => $oldIt['product_id'],
                 'qty' => (float) $oldIt['qty'],
             ]);
-            apply_bill_item_stock_deduction($pdo, $restoreItem, $oldShopId, 1);
+            apply_bill_item_stock_deduction($pdo, $restoreItem, $oldShopId, 1, $billId, (string) ($auth['username'] ?? 'POS'));
+        }
+    }
+
+    // Server-side POS price floor enforcement (only active Admin offers can sell below HQ base rate)
+    $erpState = load_app_setting_json($pdo, 'erp_state');
+    $activeSchemes = is_array($erpState['schemes'] ?? null) ? $erpState['schemes'] : [];
+    $selProdFloor = $pdo->prepare('SELECT id, code, category, rate, extra_rates_json FROM products WHERE id = ? LIMIT 1');
+    foreach ($b['items'] ?? [] as $it) {
+        if (!is_array($it) || empty($it['productId'])) {
+            continue;
+        }
+        $selProdFloor->execute([(string) $it['productId']]);
+        $pRow = $selProdFloor->fetch();
+        if ($pRow) {
+            $pMeta = decode_product_meta($pRow['extra_rates_json'] ?? null);
+            $subId = (string) ($it['variantId'] ?? '__base__');
+            $hqBase = get_submaster_hq_rate($pRow, $pMeta, $subId);
+            $soldQty = (float) ($it['qty'] ?? 0);
+            $soldRate = (float) ($it['rate'] ?? 0);
+            $effectiveRate = ($soldQty > 0 && isset($it['total'])) ? ((float) $it['total'] / $soldQty) : $soldRate;
+            $hasOffer = has_active_offer_for_line($activeSchemes, $pRow, $it);
+            $checkRate = min($soldRate, $effectiveRate);
+            $floorCheck = validate_pos_line_rate($checkRate, $hqBase, $hasOffer);
+            if (empty($floorCheck['ok'])) {
+                throw new InvalidArgumentException((string) ($floorCheck['error'] ?? 'Selling price below HQ base price is not permitted.'));
+            }
         }
     }
 
@@ -580,7 +605,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             (float) ($it['cost'] ?? 0),
             (float) ($it['total'] ?? 0),
         ]);
-        apply_bill_item_stock_deduction($pdo, $it, $shopId, -1);
+        apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
     }
 
     save_bill_metadata($pdo, $b);

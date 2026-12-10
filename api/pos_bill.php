@@ -21,6 +21,9 @@ $pdo->beginTransaction();
 try {
     upsert_pos_bill_record($pdo, $b, $auth);
     $pdo->commit();
+} catch (InvalidArgumentException $e) {
+    $pdo->rollBack();
+    json_error($e->getMessage(), 422);
 } catch (Throwable $e) {
     $pdo->rollBack();
     error_log('Barakah POS bill error: ' . $e->getMessage());

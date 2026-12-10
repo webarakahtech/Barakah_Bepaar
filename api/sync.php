@@ -47,6 +47,7 @@ if ($method === 'GET' && $action === 'catalog') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
+            'shopRates' => $meta['shopRates'] ?? new stdClass(),
             'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
@@ -150,6 +151,9 @@ if ($method === 'POST') {
         }
 
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         $pdo->rollBack();
         error_log('Barakah sync error: ' . $e->getMessage());

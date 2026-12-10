@@ -5,6 +5,71 @@
 
 export const ALL_BASE_UNITS = ['Kg', 'g', 'L', 'ml', 'Nos', 'Box', 'Bag', 'Pack', 'Dozen'] as const;
 
+export function toMilliUnits(qty: number): number {
+  return Math.round((Number(qty) || 0) * 1000);
+}
+
+export function fromMilliUnits(milli: number): number {
+  return Number((milli / 1000).toFixed(3));
+}
+
+export function roundStock3(qty: number): number {
+  return fromMilliUnits(toMilliUnits(qty));
+}
+
+export function addStock3(a: number, b: number): number {
+  return fromMilliUnits(toMilliUnits(a) + toMilliUnits(b));
+}
+
+export function subStock3(a: number, b: number): number {
+  return Math.max(0, fromMilliUnits(toMilliUnits(a) - toMilliUnits(b)));
+}
+
+export function sumShopStocks(shopStocks?: Record<string, number>): number {
+  if (!shopStocks) return 0;
+  let totalMilli = 0;
+  for (const qty of Object.values(shopStocks)) {
+    totalMilli += Math.max(0, toMilliUnits(Number(qty) || 0));
+  }
+  return fromMilliUnits(totalMilli);
+}
+
+export function generateUniqueSubMasterCode(
+  existingCodes: Set<string>,
+  parentCode: string
+): string {
+  const cleanParent = (parentCode || 'SUB').trim().replace(/[^A-Za-z0-9]/g, '') || 'SUB';
+  let seq = 1;
+  while (true) {
+    const candidate = `${cleanParent}-S${seq}`;
+    const key = candidate.toUpperCase();
+    if (!existingCodes.has(key)) {
+      existingCodes.add(key);
+      return candidate;
+    }
+    seq += 1;
+  }
+}
+
+export function generateSubMasterBarcode(
+  existingBarcodes: Set<string>,
+  parentCode: string,
+  subCode: string
+): string {
+  const baseDigits = `${parentCode}${subCode}`.replace(/\D/g, '') || '100';
+  let seq = 1;
+  while (true) {
+    const suffix = String(seq).padStart(2, '0');
+    const core = `${baseDigits}${suffix}`.slice(-9).padStart(9, '0');
+    const candidate = `890${core}`;
+    if (!existingBarcodes.has(candidate)) {
+      existingBarcodes.add(candidate);
+      return candidate;
+    }
+    seq += 1;
+  }
+}
+
 export function getUomFamily(unit: string): 'weight' | 'volume' | 'count' {
   const u = (unit || '').trim().toLowerCase();
   if (u === 'kg' || u === 'g' || u === 'gram' || u === 'grams') return 'weight';

@@ -36,8 +36,13 @@ import {
   receiveShopTransferTicket,
   settleShopTransferCredit,
   getBillPaymentTotals,
-  localTodayStr
+  localTodayStr,
+  applyShopToHqReturn,
+  computeSoldPriceAnalytics,
+  resolveShopSubMasterRate,
+  validateShopRateOverride
 } from '../../lib/shopStore';
+import { addStock3, roundStock3, subStock3, sumShopStocks, toMilliUnits } from '../../lib/uom';
 import {
   loadUsers,
   saveUsers,
@@ -78,15 +83,17 @@ export const AdminShopsView: React.FC<{
   onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
   isEnglish?: boolean;
 }> = ({ store, onUpdateStore, onDeltaUpdate, onNotify, onOpenDispatchSlip, isEnglish = true }) => {
-  const [newName, setNewName] = useState('');
-  const [newLocation, setNewLocation] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editNameVal, setEditNameVal] = useState('');
+  const [inspectShopId, setInspectShopId] = useState(store.shops[0]?.id || 'shop-1');
+  const [inlinePriceDrafts, setInlinePriceDrafts] = useState<Record<string, string>>({});
 
-  // Central Stock Allocation state
+  // Central Stock Allocation & Shop -> HQ Return state
   const [allocProductId, setAllocProductId] = useState(store.products[store.products.length - 1]?.id || store.products[0]?.id || '');
   const [allocShopId, setAllocShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [allocQty, setAllocQty] = useState('25');
+  const [retProductId, setRetProductId] = useState(store.products[0]?.id || '');
+  const [retShopId, setRetShopId] = useState(store.shops[0]?.id || 'shop-1');
+  const [retQty, setRetQty] = useState('5');
+  const [retNote, setRetNote] = useState('Surplus stock returned to HQ Warehouse');
 
   // Shop-to-Shop Transfer (IST) state
   const [trProductId, setTrProductId] = useState(store.products[0]?.id || '');
@@ -99,35 +106,33 @@ export const AdminShopsView: React.FC<{
   const [settleMode, setSettleMode] = useState<'CASH' | 'UPI' | 'BANK'>('UPI');
   const [settleNote, setSettleNote] = useState('');
 
-  const canAddMore = store.shops.length < MAX_STANDARD_SHOPS;
-
-  const handleAddShop = (e: React.FormEvent) => {
+  const handleReturnToHq = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canAddMore || !newName.trim()) return;
-    const seq = store.shops.length + 1;
-    const shop: ShopProfile = {
-      id: `shop-${Date.now()}`,
-      code: `SH${seq}`,
-      name: newName.trim(),
-      location: newLocation.trim() || 'Branch Location',
-      phone: '98400 0000' + seq,
-      gstin: '33AAACB1234F1Z' + seq,
-      cashierUsername: `SHOP${seq}`,
-      status: 'Active',
-      createdAt: new Date().toISOString().slice(0, 10)
-    };
-    onUpdateStore({ ...store, shops: [...store.shops, shop] });
-    setNewName('');
-    setNewLocation('');
-  };
-
-  const handleRenameSave = (id: string) => {
-    if (!editNameVal.trim()) return;
-    onUpdateStore({
-      ...store,
-      shops: store.shops.map(s => (s.id === id ? { ...s, name: editNameVal.trim() } : s))
+    const res = applyShopToHqReturn(store, {
+      productId: retProductId,
+      shopId: retShopId,
+      qty: Number(retQty),
+      note: retNote
     });
-    setEditingId(null);
+    if (!res.ok) {
+      onNotify?.({ type: 'error', title: 'Return Blocked', message: res.error });
+      return;
+    }
+    if (onDeltaUpdate) {
+      onDeltaUpdate(res.store, 'return_to_hq', {
+        productId: retProductId,
+        shopId: retShopId,
+        qty: roundStock3(Number(retQty)),
+        note: retNote
+      });
+    } else {
+      onUpdateStore(res.store);
+    }
+    onNotify?.({
+      type: 'success',
+      title: 'Stock Returned to HQ',
+      message: `${roundStock3(Number(retQty))} ${res.updatedProduct.unit} of ${res.updatedProduct.name} credited back to HQ Warehouse (${res.updatedProduct.centralStock} ${res.updatedProduct.unit}).`
+    });
   };
 
   const handleSplitEqually = () => {
@@ -147,18 +152,18 @@ export const AdminShopsView: React.FC<{
       return;
     }
 
-    const baseEach = Math.floor((totalQty / targetShops.length) * 100) / 100;
+    const baseEach = Math.floor((totalQty / targetShops.length) * 1000) / 1000;
     const today = new Date().toISOString().slice(0, 10);
     const nextShopStocks = { ...prod.shopStocks };
     const newAllocations = targetShops.map((sh, idx) => {
       const share = idx === 0
-        ? Number((totalQty - baseEach * (targetShops.length - 1)).toFixed(2))
+        ? subStock3(totalQty, baseEach * (targetShops.length - 1))
         : baseEach;
-      nextShopStocks[sh.id] = Number(((nextShopStocks[sh.id] || 0) + share).toFixed(2));
+      nextShopStocks[sh.id] = addStock3(nextShopStocks[sh.id] || 0, share);
       return {
         id: `alloc-${Date.now()}-${idx}`,
         date: today,
-        fromLocation: 'Central Warehouse',
+        fromLocation: 'HQ Warehouse',
         toShopId: sh.id,
         toShopName: sh.name,
         productId: prod.id,
@@ -171,8 +176,8 @@ export const AdminShopsView: React.FC<{
 
     const updatedProduct: AdminProduct = {
       ...prod,
-      centralStock: Number((prod.centralStock - totalQty).toFixed(2)),
-      currentStock: Number((prod.currentStock + totalQty).toFixed(2)),
+      centralStock: subStock3(prod.centralStock, totalQty),
+      currentStock: sumShopStocks(nextShopStocks),
       shopStocks: nextShopStocks
     };
 
@@ -203,35 +208,36 @@ export const AdminShopsView: React.FC<{
 
   const handleAllocateStock = (e: React.FormEvent) => {
     e.preventDefault();
-    const qty = Number(allocQty);
+    const qty = roundStock3(Number(allocQty));
     if (!qty || qty <= 0) return;
     const prod = store.products.find(p => p.id === allocProductId);
     const shop = store.shops.find(s => s.id === allocShopId);
     if (!prod || !shop) return;
-    if (qty > prod.centralStock) {
+    if (toMilliUnits(qty) > toMilliUnits(prod.centralStock)) {
       onNotify?.({
         type: 'error',
-        title: 'Insufficient Central Stock',
-        message: `Requested ${qty} ${prod.unit}, but only ${prod.centralStock} ${prod.unit} available in Central Warehouse.`
+        title: 'Insufficient HQ Stock',
+        message: `Requested ${qty} ${prod.unit}, but only ${prod.centralStock} ${prod.unit} available in HQ Warehouse.`
       });
       return;
     }
 
-    const prevCentral = prod.centralStock;
-    const prevShopQty = prod.shopStocks[shop.id] || 0;
-    const nextCentral = prevCentral - qty;
-    const nextShopQty = prevShopQty + qty;
+    const prevCentral = roundStock3(prod.centralStock);
+    const prevShopQty = roundStock3(prod.shopStocks?.[shop.id] ?? 0);
+    const nextCentral = subStock3(prevCentral, qty);
+    const nextShopQty = addStock3(prevShopQty, qty);
     const refNo = `ALLOC-${String(store.allocations.length + 101)}`;
     const today = new Date().toISOString().slice(0, 10);
 
     let updatedProduct: AdminProduct | undefined;
     const updatedProducts = store.products.map(p => {
       if (p.id !== prod.id) return p;
+      const nextShopStocks = { ...p.shopStocks, [shop.id]: nextShopQty };
       updatedProduct = {
         ...p,
         centralStock: nextCentral,
-        currentStock: p.currentStock + qty,
-        shopStocks: { ...p.shopStocks, [shop.id]: nextShopQty }
+        currentStock: sumShopStocks(nextShopStocks),
+        shopStocks: nextShopStocks
       };
       return updatedProduct;
     });
@@ -239,7 +245,7 @@ export const AdminShopsView: React.FC<{
     const newAllocation = {
       id: `alloc-${Date.now()}`,
       date: today,
-      fromLocation: 'Central Warehouse',
+      fromLocation: 'HQ Warehouse',
       toShopId: shop.id,
       toShopName: shop.name,
       productId: prod.id,
@@ -380,126 +386,161 @@ export const AdminShopsView: React.FC<{
     });
   };
 
+  const soldAnalytics = useMemo(() => computeSoldPriceAnalytics(store), [store]);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* Shop Inventory, Custom Pricing (HQ Price vs Shop Price) & Sold Price Audit */}
       <div className="bb-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>{isEnglish ? 'Shop Management (Multi-Branch Control)' : 'கடை நிர்வாகம் (பல கிளை கட்டுப்பாடு)'}</h2>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+              {isEnglish ? 'Shop Stock, Shop Pricing & Sold Price Audit' : 'கடை இருப்பு, விலை & விற்பனை விலை தணிக்கை'}
+            </h2>
             <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 2 }}>
-              {isEnglish ? 'Standard Plan Limit:' : 'திட்ட வரம்பு:'} <strong>{store.shops.length} / {MAX_STANDARD_SHOPS} {isEnglish ? 'Shops' : 'கடைகள்'}</strong> · {isEnglish ? 'Rename or add branches for client demo' : 'கடைகளை மாற்றவும் அல்லது சேர்க்கவும்'}
+              {isEnglish
+                ? 'Inspect branch-assigned stock, override shop prices (>= HQ Base Price), and track avg/min/max sold prices. Manage/add branches under Settings.'
+                : 'கடை வாரியான இருப்பு மற்றும் விலைகளை நிர்வகிக்கவும் (புதிய கடை சேர்க்க Settings-க்கு செல்லவும்).'}
             </div>
           </div>
-          <span
-            style={{
-              padding: '5px 12px',
-              borderRadius: 999,
-              fontSize: 12,
-              fontWeight: 700,
-              background: canAddMore ? '#DCFCE7' : '#FEF3C7',
-              color: canAddMore ? '#166534' : '#92400E'
-            }}
+          <select
+            value={inspectShopId}
+            onChange={e => setInspectShopId(e.target.value)}
+            style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontWeight: 700 }}
           >
-            {canAddMore ? `${MAX_STANDARD_SHOPS - store.shops.length} ${isEnglish ? 'Shop Slots Available' : 'கடை இடங்கள் உள்ளன'}` : (isEnglish ? 'Standard 5-Shop Limit Reached' : '5 கடை வரம்பு நிரம்பியது')}
-          </span>
+            {store.shops.map(sh => (
+              <option key={sh.id} value={sh.id}>{sh.code} — {sh.name}</option>
+            ))}
+          </select>
         </div>
 
-        {/* Add Shop Form */}
-        <form onSubmit={handleAddShop} style={{ display: 'flex', gap: 10, marginBottom: 16, flexWrap: 'wrap' }}>
-          <input
-            value={newName}
-            onChange={e => setNewName(e.target.value)}
-            placeholder={isEnglish ? "New Shop Name (e.g. Barakah Branch 2 - Anna Nagar)" : "புதிய கடை பெயர் (எ.கா. பரகா கிளை 2)"}
-            disabled={!canAddMore}
-            style={{ flex: 2, minWidth: 220, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
-          />
-          <input
-            value={newLocation}
-            onChange={e => setNewLocation(e.target.value)}
-            placeholder={isEnglish ? "Area / Location" : "பகுதி / இடம்"}
-            disabled={!canAddMore}
-            style={{ flex: 1, minWidth: 160, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
-          />
-          <button type="submit" className="bb-btn-primary" disabled={!canAddMore}>
-            <Plus size={15} /> {isEnglish ? 'Add Shop' : '+ கடை சேர்'}
-          </button>
-        </form>
-
-        {/* Shops Table (Screenshot 2 table style) */}
-        <table className="bb-table">
-          <thead>
-            <tr>
-              <th>{isEnglish ? 'Code' : 'எண்'}</th>
-              <th>{isEnglish ? 'Shop Name' : 'கடை பெயர்'}</th>
-              <th>{isEnglish ? 'Location' : 'இடம்'}</th>
-              <th>{isEnglish ? 'Shop POS Login' : 'POS உள்நுழைவு'}</th>
-              <th>{isEnglish ? 'Total Bills' : 'மொத்த பில்கள்'}</th>
-              <th>{isEnglish ? 'Sales Volume' : 'விற்பனை தொகை'}</th>
-              <th>{isEnglish ? 'Status' : 'நிலை'}</th>
-              <th>{isEnglish ? 'Action' : 'நடவடிக்கை'}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {store.shops.map(shop => {
-              const shopBills = store.bills.filter(b => b.shopId === shop.id && b.status !== 'Cancelled');
-              const salesVol = shopBills.reduce((s, b) => s + b.netAmount, 0);
-              return (
-                <tr key={shop.id}>
-                  <td style={{ fontWeight: 700 }}>{shop.code}</td>
-                  <td>
-                    {editingId === shop.id ? (
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <input
-                          value={editNameVal}
-                          onChange={e => setEditNameVal(e.target.value)}
-                          style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #1F4E63', fontSize: 12.5 }}
-                        />
-                        <button className="bb-btn-primary" style={{ padding: '4px 10px' }} onClick={() => handleRenameSave(shop.id)}>
-                          {isEnglish ? 'Save' : 'சேமி'}
-                        </button>
-                      </div>
-                    ) : (
-                      <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <Store size={14} color="var(--bb-accent-link)" />
-                        {shop.name}
-                      </div>
-                    )}
-                  </td>
-                  <td>{shop.location}</td>
-                  <td>
-                    <code style={{ background: 'var(--bb-surface-soft)', padding: '2px 7px', borderRadius: 4, fontSize: 12 }}>
-                      {shop.cashierUsername}
-                    </code>
-                  </td>
-                  <td>{shopBills.length}</td>
-                  <td style={{ fontWeight: 700 }}>{formatINR(salesVol)}</td>
-                  <td>
-                    <span
-                      style={{
-                        color: shop.status === 'Active' ? '#15803D' : '#B91C1C',
-                        fontWeight: 700
-                      }}
-                    >
-                      {shop.status === 'Active' ? (isEnglish ? 'Active' : 'செயலில்') : (isEnglish ? 'Inactive' : 'செயலில் இல்லை')}
-                    </span>
-                  </td>
-                  <td>
-                    <button
-                      className="bb-btn-outline"
-                      style={{ padding: '4px 9px', fontSize: 12 }}
-                      onClick={() => {
-                        setEditingId(shop.id);
-                        setEditNameVal(shop.name);
-                      }}
-                    >
-                      <Edit3 size={12} /> {isEnglish ? 'Rename' : 'மறுபெயர்'}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="bb-table">
+            <thead>
+              <tr>
+                <th>{isEnglish ? 'Product / Sub-Master' : 'பொருள் / துணைப் பெயர்'}</th>
+                <th>{isEnglish ? 'HQ Stock' : 'தலைமை இருப்பு'}</th>
+                <th>{isEnglish ? 'Shop Assigned Stock' : 'கடை இருப்பு'}</th>
+                <th>{isEnglish ? 'HQ Price' : 'தலைமை விலை'}</th>
+                <th>{isEnglish ? 'Shop Price (₹)' : 'கடை விலை (₹)'}</th>
+                <th>{isEnglish ? 'Sold Qty & Price (Avg / Min-Max)' : 'விற்ற அளவு & விலை'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {store.products.flatMap(p => {
+                const shopStock = roundStock3(p.shopStocks?.[inspectShopId] ?? 0);
+                const subRows: { subId: string; code: string; label: string; hqRate: number }[] = [
+                  { subId: '__base__', code: p.code, label: `${p.name} (Base ${p.unit})`, hqRate: p.rate },
+                  ...(p.variants || [])
+                    .filter(v => !v.archived)
+                    .map(v => ({
+                      subId: v.id,
+                      code: v.code || p.code,
+                      label: `${p.name} → ${v.label}`,
+                      hqRate: v.rate
+                    }))
+                ];
+                return subRows.map(sr => {
+                  const key = `${inspectShopId}::${p.id}::${sr.subId}`;
+                  const activeShopPrice = resolveShopSubMasterRate(p, inspectShopId, sr.subId);
+                  const draft = inlinePriceDrafts[key] ?? String(activeShopPrice);
+                  const stat = soldAnalytics.find(
+                    a => a.shopId === inspectShopId && a.productId === p.id && a.subMasterId === sr.subId
+                  );
+                  const isPriceOverridden = activeShopPrice > sr.hqRate;
+                  return (
+                    <tr key={key}>
+                      <td>
+                        <div style={{ fontWeight: sr.subId === '__base__' ? 700 : 500 }}>
+                          <span style={{ color: '#0369A1', fontFamily: 'monospace', marginRight: 6 }}>#{sr.code}</span>
+                          {sr.label}
+                        </div>
+                      </td>
+                      <td style={{ color: '#64748B' }}>
+                        {sr.subId === '__base__' ? `${roundStock3(p.centralStock)} ${p.unit}` : 'Shared HQ'}
+                      </td>
+                      <td style={{ fontWeight: 700, color: shopStock <= 0 ? '#B91C1C' : '#0F766E' }}>
+                        {sr.subId === '__base__' ? `${shopStock} ${p.unit}` : 'From Shop Pool'}
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{formatINR(sr.hqRate)}</td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={sr.hqRate}
+                            value={draft}
+                            onChange={e => setInlinePriceDrafts(prev => ({ ...prev, [key]: e.target.value }))}
+                            style={{ width: 78, padding: '4px 6px', borderRadius: 6, border: '1px solid #CBD5E1', fontWeight: 700 }}
+                          />
+                          <button
+                            type="button"
+                            className="bb-btn-outline"
+                            style={{ padding: '4px 8px', fontSize: 11 }}
+                            onClick={() => {
+                              const chk = validateShopRateOverride(p, inspectShopId, sr.subId, Number(draft));
+                              if (!chk.ok) {
+                                onNotify?.({ type: 'error', title: 'Minimum Price Floor', message: chk.error });
+                                setInlinePriceDrafts(prev => ({ ...prev, [key]: String(sr.hqRate) }));
+                                return;
+                              }
+                              const nextRates = {
+                                ...(p.shopRates || {}),
+                                [inspectShopId]: {
+                                  ...(p.shopRates?.[inspectShopId] || {}),
+                                  [sr.subId]: chk.rate
+                                }
+                              };
+                              const nextStore = {
+                                ...store,
+                                products: store.products.map(pr => (pr.id === p.id ? { ...pr, shopRates: nextRates } : pr))
+                              };
+                              if (onDeltaUpdate) {
+                                onDeltaUpdate(nextStore, 'upsert_shop_rates', {
+                                  productId: p.id,
+                                  shopRates: { [inspectShopId]: { [sr.subId]: chk.rate } }
+                                });
+                              } else {
+                                onUpdateStore(nextStore);
+                              }
+                              onNotify?.({
+                                type: 'success',
+                                title: 'Shop Price Updated',
+                                message: `${sr.label} at ${store.shops.find(s => s.id === inspectShopId)?.code || inspectShopId}: ${formatINR(chk.rate)}`
+                              });
+                            }}
+                          >
+                            Save
+                          </button>
+                          {isPriceOverridden && (
+                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10 }}>
+                              Shop Price ↑
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ fontSize: 12 }}>
+                        {stat ? (
+                          <div>
+                            <strong>{stat.qtySold}</strong> sold · Avg <strong>{formatINR(stat.avgSoldPrice)}</strong>{' '}
+                            <span style={{ color: '#64748B' }}>({formatINR(stat.minSoldPrice)}–{formatINR(stat.maxSoldPrice)})</span>
+                            {stat.soldAboveHq && (
+                              <div style={{ fontSize: 10.5, fontWeight: 700, color: '#B45309' }}>
+                                {stat.shopCode} sold at {formatINR(stat.maxSoldPrice)} vs HQ {formatINR(stat.hqPrice)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span style={{ color: '#94A3B8' }}>No sales yet</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                });
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* Central Warehouse -> Shop Allocation */}
@@ -558,19 +599,63 @@ export const AdminShopsView: React.FC<{
               <th>{isEnglish ? 'Note' : 'குறிப்பு'}</th>
             </tr>
           </thead>
-          <tbody>
-            {store.allocations.slice(0, 5).map(a => (
-              <tr key={a.id}>
-                <td>{a.date}</td>
-                <td>{a.fromLocation}</td>
-                <td style={{ fontWeight: 600 }}>{a.toShopName}</td>
-                <td>{a.productName}</td>
-                <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{a.qty} {a.unitLabel}</td>
-                <td>{a.note}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            <tbody>
+              {store.allocations.slice(0, 5).map(a => (
+                <tr key={a.id}>
+                  <td>{a.date}</td>
+                  <td>{a.fromLocation}</td>
+                  <td style={{ fontWeight: 600 }}>{a.toShopName}</td>
+                  <td>{a.productName}</td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{a.qty} {a.unitLabel}</td>
+                  <td>{a.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          {/* Shop -> HQ Return */}
+          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px dashed var(--bb-border-soft)' }}>
+            <h4 style={{ margin: '0 0 8px', fontSize: 14, fontWeight: 700 }}>
+              {isEnglish ? 'Return Shop Surplus Stock → HQ Warehouse' : 'கடை அதிகப்படியான சரக்கை தலைமை கிடங்கிற்குத் திருப்பு'}
+            </h4>
+            <form onSubmit={handleReturnToHq} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                value={retShopId}
+                onChange={e => setRetShopId(e.target.value)}
+                style={{ minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+              >
+                {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
+              </select>
+              <select
+                value={retProductId}
+                onChange={e => setRetProductId(e.target.value)}
+                style={{ flex: 2, minWidth: 210, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+              >
+                {store.products.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} (Shop: {roundStock3(p.shopStocks?.[retShopId] ?? 0)} {p.unit} | HQ: {roundStock3(p.centralStock)} {p.unit})
+                  </option>
+                ))}
+              </select>
+              <input
+                type="number"
+                step="0.001"
+                min="0.001"
+                value={retQty}
+                onChange={e => setRetQty(e.target.value)}
+                style={{ width: 90, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+              />
+              <input
+                value={retNote}
+                onChange={e => setRetNote(e.target.value)}
+                placeholder="Reason"
+                style={{ flex: 1, minWidth: 150, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+              />
+              <button type="submit" className="bb-btn-outline">
+                <RotateCcw size={13} /> {isEnglish ? 'Return to HQ' : 'தலைமைக்கு திருப்பு'}
+              </button>
+            </form>
+          </div>
       </div>
 
       {/* Shop-to-Shop Stock Transfer (IST) with Dispatch & Receive Records */}
@@ -958,14 +1043,15 @@ export const AdminInventoryView: React.FC<{
               <th>{isEnglish ? 'Product Name' : 'பொருள் பெயர்'}</th>
               <th>{isEnglish ? 'Category' : 'பிரிவு'}</th>
               <th>{isEnglish ? 'Pack / Box Size' : 'பேக் / பெட்டி அளவு'}</th>
-              <th>{isEnglish ? 'Shop Stock' : 'கடை இருப்பு'}</th>
+              <th>{isEnglish ? 'HQ Warehouse Stock' : 'தலைமை கிடங்கு இருப்பு'}</th>
+              <th>{isEnglish ? 'Shop Stock (By Branch)' : 'கடை இருப்பு (கிளை வாரியாக)'}</th>
               <th>{isEnglish ? 'Stock Value' : 'இருப்பு மதிப்பு'}</th>
               <th>{isEnglish ? 'Rates Defined' : 'விலைகள் & நடவடிக்கை'}</th>
             </tr>
           </thead>
           <tbody>
             {filteredProducts.map((p, idx) => {
-              const displayQty = shopFilter === 'all' ? p.currentStock : p.shopStocks[shopFilter] ?? 0;
+              const displayQty = shopFilter === 'all' ? sumShopStocks(p.shopStocks) : roundStock3(p.shopStocks?.[shopFilter] ?? 0);
               return (
               <tr key={p.id}>
                 <td>{idx + 1}</td>
@@ -975,6 +1061,9 @@ export const AdminInventoryView: React.FC<{
                 </td>
                 <td>{p.category}</td>
                 <td>{p.boxSize > 1 ? (isEnglish ? `1 Box/Bag = ${p.boxSize} ${p.unit}` : `1 பெட்டி = ${p.boxSize} ${p.unit}`) : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}</td>
+                <td style={{ fontWeight: 700, color: '#1F4E63' }}>
+                  {roundStock3(p.centralStock)} {p.unit}
+                </td>
                 <td style={{ fontWeight: 700, color: displayQty <= p.lowStockThreshold ? '#B91C1C' : 'var(--bb-text-primary)' }}>
                   {displayQty} {p.unit}
                   {displayQty <= p.lowStockThreshold && (
@@ -982,13 +1071,11 @@ export const AdminInventoryView: React.FC<{
                       {displayQty <= 0 ? (isEnglish ? 'OUT' : 'இல்லை') : (isEnglish ? 'LOW' : 'குறைவு')}
                     </span>
                   )}
-                  {p.centralStock > 0 && (
-                    <div style={{ fontSize: 11, color: '#64748B', fontWeight: 400 }}>
-                      {isEnglish ? 'HQ Central:' : 'தலைமை கிடங்கு:'} {p.centralStock} {p.unit}
-                    </div>
-                  )}
+                  <div style={{ fontSize: 11, color: '#64748B', fontWeight: 400, marginTop: 2 }}>
+                    {store.shops.map(sh => `${sh.code}: ${roundStock3(p.shopStocks?.[sh.id] ?? 0)}`).join(' · ')}
+                  </div>
                 </td>
-                <td style={{ fontWeight: 600 }}>{formatINR(displayQty * p.rate)}</td>
+                <td style={{ fontWeight: 600 }}>{formatINR((displayQty + (shopFilter === 'all' ? p.centralStock : 0)) * p.rate)}</td>
                 <td>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
@@ -3408,6 +3495,57 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                 </div>
               )}
             </div>
+
+            {/* Per-Shop Sold Price vs HQ Price Audit */}
+            <div>
+              <h3 style={{ margin: '0 0 10px 0', fontSize: 15, fontWeight: 700 }}>
+                {isEnglish ? 'Per-Shop Sold Price vs. HQ Price Audit (Products & Sub-Masters)' : 'கடை வாரியான விற்பனை விலை vs தலைமை விலை'}
+              </h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="bb-table">
+                  <thead>
+                    <tr>
+                      <th>{isEnglish ? 'Shop' : 'கடை'}</th>
+                      <th>{isEnglish ? 'Product / Sub-Master' : 'பொருள் / துணைப் பெயர்'}</th>
+                      <th>{isEnglish ? 'HQ Price' : 'தலைமை விலை'}</th>
+                      <th>{isEnglish ? 'Shop Price' : 'கடை விலை'}</th>
+                      <th>{isEnglish ? 'Qty Sold' : 'விற்ற அளவு'}</th>
+                      <th>{isEnglish ? 'Avg Sold Price' : 'சராசரி விலை'}</th>
+                      <th>{isEnglish ? 'Min – Max Sold' : 'குறைந்த – அதிக விலை'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {computeSoldPriceAnalytics(store)
+                      .filter(r => selectedShopId === 'all' || r.shopId === selectedShopId)
+                      .map((r, i) => (
+                        <tr key={`${r.shopId}-${r.productId}-${r.subMasterId}-${i}`}>
+                          <td style={{ fontWeight: 700 }}>{r.shopCode}</td>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{r.productName}</div>
+                            <div style={{ fontSize: 11.5, color: '#64748B' }}>#{r.subMasterCode} · {r.subMasterName}</div>
+                          </td>
+                          <td>{formatINR(r.hqPrice)}</td>
+                          <td style={{ fontWeight: 700, color: r.shopPrice > r.hqPrice ? '#B45309' : 'inherit' }}>
+                            {formatINR(r.shopPrice)}
+                          </td>
+                          <td style={{ fontWeight: 700 }}>{r.qtySold}</td>
+                          <td style={{ fontWeight: 700, color: r.soldAboveHq ? '#B45309' : '#15803D' }}>
+                            {formatINR(r.avgSoldPrice)}
+                            {r.soldAboveHq && (
+                              <span className="bb-badge bb-badge-amber" style={{ marginLeft: 6, fontSize: 10 }}>
+                                {r.shopCode} sold at {formatINR(r.maxSoldPrice)} vs HQ {formatINR(r.hqPrice)}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ fontSize: 12, color: '#475569' }}>
+                            {formatINR(r.minSoldPrice)} – {formatINR(r.maxSoldPrice)}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
 
@@ -3552,7 +3690,42 @@ export const AdminSettingsView: React.FC<{
   const [rbacPerms, setRbacPerms] = useState<UserPermissions | null>(null);
   const [editingPassUser, setEditingPassUser] = useState<string | null>(null);
   const [editingPassVal, setEditingPassVal] = useState('');
+  const [newShopName, setNewShopName] = useState('');
+  const [newShopLocation, setNewShopLocation] = useState('');
+  const [editingShopId, setEditingShopId] = useState<string | null>(null);
+  const [editShopNameVal, setEditShopNameVal] = useState('');
   const restoreInputRef = React.useRef<HTMLInputElement | null>(null);
+  const canAddMoreShops = store.shops.length < MAX_STANDARD_SHOPS;
+
+  const handleAddShopInSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canAddMoreShops || !newShopName.trim()) return;
+    const seq = store.shops.length + 1;
+    const shop: ShopProfile = {
+      id: `shop-${Date.now()}`,
+      code: `SH${seq}`,
+      name: newShopName.trim(),
+      location: newShopLocation.trim() || 'Branch Location',
+      phone: '98400 0000' + seq,
+      gstin: '33AAACB1234F1Z' + seq,
+      cashierUsername: `SHOP${seq}`,
+      status: 'Active',
+      createdAt: new Date().toISOString().slice(0, 10)
+    };
+    onUpdateStore({ ...store, shops: [...store.shops, shop] });
+    setNewShopName('');
+    setNewShopLocation('');
+    onNotify?.({ type: 'success', title: 'New Branch Added', message: `${shop.code} — ${shop.name} added.` });
+  };
+
+  const handleRenameShopInSettings = (id: string) => {
+    if (!editShopNameVal.trim()) return;
+    onUpdateStore({
+      ...store,
+      shops: store.shops.map(s => (s.id === id ? { ...s, name: editShopNameVal.trim() } : s))
+    });
+    setEditingShopId(null);
+  };
 
   useEffect(() => {
     if (!getApiToken()) return;
@@ -3706,6 +3879,112 @@ export const AdminSettingsView: React.FC<{
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 18, alignItems: 'start' }}>
+      {/* Shop Creation & Branch Management (Relocated from Shops tab) */}
+      <div className="bb-card" style={{ gridColumn: '1 / -1' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+              {isEnglish ? 'Shop Management & Branches' : 'கடை நிர்வாகம் & கிளைகள்'}
+            </h3>
+            <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+              {isEnglish ? 'Plan Limit:' : 'வரம்பு:'} <strong>{store.shops.length} / {MAX_STANDARD_SHOPS} {isEnglish ? 'Shops' : 'கடைகள்'}</strong> · {isEnglish ? 'Add or rename shops here' : 'புதிய கடைகளை இங்கே சேர்க்கலாம்'}
+            </div>
+          </div>
+          <span
+            style={{
+              padding: '4px 10px',
+              borderRadius: 999,
+              fontSize: 11.5,
+              fontWeight: 700,
+              background: canAddMoreShops ? '#DCFCE7' : '#FEF3C7',
+              color: canAddMoreShops ? '#166534' : '#92400E'
+            }}
+          >
+            {canAddMoreShops ? `${MAX_STANDARD_SHOPS - store.shops.length} ${isEnglish ? 'Shop Slots Available' : 'கடை இடங்கள் உள்ளன'}` : (isEnglish ? 'Standard 5-Shop Limit Reached' : '5 கடை வரம்பு நிரம்பியது')}
+          </span>
+        </div>
+
+        <form onSubmit={handleAddShopInSettings} style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
+          <input
+            value={newShopName}
+            onChange={e => setNewShopName(e.target.value)}
+            placeholder={isEnglish ? 'New Shop Name (e.g. Barakah Branch 2)' : 'புதிய கடை பெயர்'}
+            disabled={!canAddMoreShops}
+            style={{ flex: 2, minWidth: 220, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+          />
+          <input
+            value={newShopLocation}
+            onChange={e => setNewShopLocation(e.target.value)}
+            placeholder={isEnglish ? 'Area / Location' : 'பகுதி / இடம்'}
+            disabled={!canAddMoreShops}
+            style={{ flex: 1, minWidth: 160, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+          />
+          <button type="submit" className="bb-btn-primary" disabled={!canAddMoreShops}>
+            <Plus size={15} /> {isEnglish ? 'Add Shop' : 'கடை சேர்'}
+          </button>
+        </form>
+
+        <table className="bb-table">
+          <thead>
+            <tr>
+              <th>{isEnglish ? 'Code' : 'எண்'}</th>
+              <th>{isEnglish ? 'Shop Name' : 'கடை பெயர்'}</th>
+              <th>{isEnglish ? 'Location' : 'இடம்'}</th>
+              <th>{isEnglish ? 'POS Login' : 'POS உள்நுழைவு'}</th>
+              <th>{isEnglish ? 'Bills' : 'பில்கள்'}</th>
+              <th>{isEnglish ? 'Sales Volume' : 'விற்பனை'}</th>
+              <th>{isEnglish ? 'Action' : 'செயல்'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {store.shops.map(shop => {
+              const shopBills = store.bills.filter(b => b.shopId === shop.id && b.status !== 'Cancelled');
+              const salesVol = shopBills.reduce((s, b) => s + b.netAmount, 0);
+              return (
+                <tr key={shop.id}>
+                  <td style={{ fontWeight: 700 }}>{shop.code}</td>
+                  <td>
+                    {editingShopId === shop.id ? (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <input
+                          value={editShopNameVal}
+                          onChange={e => setEditShopNameVal(e.target.value)}
+                          style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #1F4E63', fontSize: 12.5 }}
+                        />
+                        <button className="bb-btn-primary" style={{ padding: '4px 10px' }} onClick={() => handleRenameShopInSettings(shop.id)}>
+                          {isEnglish ? 'Save' : 'சேமி'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Store size={14} color="var(--bb-accent-link)" />
+                        {shop.name}
+                      </div>
+                    )}
+                  </td>
+                  <td>{shop.location}</td>
+                  <td><code style={{ background: 'var(--bb-surface-soft)', padding: '2px 7px', borderRadius: 4, fontSize: 12 }}>{shop.cashierUsername}</code></td>
+                  <td>{shopBills.length}</td>
+                  <td style={{ fontWeight: 700 }}>{formatINR(salesVol)}</td>
+                  <td>
+                    <button
+                      className="bb-btn-outline"
+                      style={{ padding: '4px 9px', fontSize: 12 }}
+                      onClick={() => {
+                        setEditingShopId(shop.id);
+                        setEditShopNameVal(shop.name);
+                      }}
+                    >
+                      <Edit3 size={12} /> {isEnglish ? 'Rename' : 'மறுபெயர்'}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
       {/* Company Information & Receipt Header */}
       <div className="bb-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>

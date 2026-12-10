@@ -325,7 +325,9 @@ export type AdminDeltaAction =
   | 'update_shop_biometric'
   | 'stock_adjust'
   | 'save_erp_state'
-  | 'verify_staff_pin';
+  | 'verify_staff_pin'
+  | 'upsert_shop_rates'
+  | 'return_to_hq';
 
 export async function verifyStaffPinFromApi(staffId: string, pin: string): Promise<boolean> {
   try {

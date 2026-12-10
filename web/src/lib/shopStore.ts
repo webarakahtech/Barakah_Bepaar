@@ -1,7 +1,17 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { BillEditEntry, Customer, Invoice, PaymentSplitBreakdown, Product, UpiSlotId } from '../types';
 import { getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
-import { enqueueAdminDeltaOp, enqueueAdminStoreSync, enqueueBillForSync, syncOfflineData } from './offlineSync';
+import { enqueueAdminDeltaOp, enqueueBillForSync, syncOfflineData } from './offlineSync';
+import {
+  addStock3,
+  fromMilliUnits,
+  generateSubMasterBarcode,
+  generateUniqueSubMasterCode,
+  roundStock3,
+  subStock3,
+  sumShopStocks,
+  toMilliUnits
+} from './uom';
 
 export interface ShopProfile {
   id: string;
@@ -26,14 +36,16 @@ export interface ProductRateTier {
 
 export interface ProductVariant {
   id: string;
-  label: string;          // e.g. '250g', '500g', '₹10 Pack'
-  tamilLabel?: string;    // e.g. '250கிராம்'
+  code?: string;          // Globally unique Sub-Master code across products & sub-masters
+  label: string;          // Customizable Sub-Master name (e.g. '250g Manjal', '500g Manjal')
+  tamilLabel?: string;
   barcode?: string;
   unit: string;           // 'Kg' | 'g' | 'L' | 'ml' | 'Nos' | 'Pack' | 'Box' | 'Bag' | 'Dozen'
   factorToBase: number;   // Deduction multiplier in parent base unit (e.g. 0.25 for 250g when base is Kg)
-  stockMode: 'master' | 'independent';
+  stockMode?: 'master' | 'independent';
+  archived?: boolean;     // Soft-archive flag so historical bills/reports remain intact
   mrp: number;
-  rate: number;
+  rate: number;           // HQ Base Retail Rate (floor for Shop prices)
   wholesaleRate?: number;
   branchRate?: number;
   taxSlabId?: string;
@@ -51,15 +63,16 @@ export interface AdminProduct {
   boxSize: number; // e.g., 25 Kg per bag, 40 pcs per box, 1 for loose
   purchasePrice: number;
   mrp: number;
-  rate: number; // Retail
+  rate: number; // HQ Base Retail Selling Price (floor for Shop overrides)
   wholesaleRate: number;
   branchRate: number;
   extraRates: ProductRateTier[];
   variants?: ProductVariant[];
-  currentStock: number;
+  shopRates?: Record<string, Record<string, number>>; // shopRates[shopId][subMasterId | '__base__'] >= HQ rate
+  currentStock: number; // Total distributed All-Shop Stock (sum of shopStocks)
   lowStockThreshold: number;
-  centralStock: number;
-  shopStocks: Record<string, number>; // shopId -> qty
+  centralStock: number; // Strictly HQ Warehouse Stock
+  shopStocks: Record<string, number>; // shopId -> qty (3 decimal precision)
   barcode: string;
   taxSlabId?: string;
   hsnCode?: string;
@@ -68,11 +81,14 @@ export interface AdminProduct {
 
 export interface AdminBillLineItem {
   productId: string;
+  shopId?: string;
   variantId?: string;
   variantLabel?: string;
   unit?: string;
   baseQtyDeducted?: number;
   stockMode?: 'master' | 'independent';
+  hqBaseRate?: number;
+  promoNote?: string;
   hsnCode?: string;
   taxPercent?: number;
   cgstAmount?: number;
@@ -541,6 +557,7 @@ export interface AdminStoreData {
   journalEntries?: FiJournalEntry[];
   schemes?: RetailSchemeRule[];
   loyaltyEarnPer100?: number;
+  schemaVersion?: number;
   ownerWhatsapp: string;
 }
 
@@ -1403,7 +1420,208 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
       });
     }
   }
-  return parsed;
+  return migrateAdminStoreV2(parsed);
+}
+
+/**
+ * Resolves the HQ base retail rate for either the master product ('__base__') or a specific Sub-Master.
+ */
+export function getHqBaseRateForSubMaster(product: AdminProduct, subMasterId = '__base__'): number {
+  if (!subMasterId || subMasterId === '__base__') {
+    return Number(product.rate || 0);
+  }
+  const sub = (product.variants || []).find(v => v.id === subMasterId);
+  return sub ? Number(sub.rate || 0) : Number(product.rate || 0);
+}
+
+/**
+ * Resolves the active shop price for a sub-master, always enforcing shopPrice >= hqBaseRate.
+ */
+export function resolveShopSubMasterRate(
+  product: AdminProduct,
+  shopId: string,
+  subMasterId = '__base__'
+): number {
+  const hqBase = getHqBaseRateForSubMaster(product, subMasterId);
+  const custom = product.shopRates?.[shopId]?.[subMasterId];
+  if (typeof custom === 'number' && !Number.isNaN(custom) && custom > 0) {
+    return Number(Math.max(hqBase, custom).toFixed(2));
+  }
+  return Number(hqBase.toFixed(2));
+}
+
+export function validateShopRateOverride(
+  product: AdminProduct,
+  _shopId: string,
+  subMasterId: string,
+  proposedRate: number
+): { ok: true; rate: number } | { ok: false; error: string; minRate: number } {
+  const minRate = getHqBaseRateForSubMaster(product, subMasterId);
+  const clean = Number(proposedRate);
+  if (Number.isNaN(clean) || clean < minRate) {
+    return {
+      ok: false,
+      minRate,
+      error: `Shop price (₹${Number.isNaN(clean) ? 0 : clean}) cannot be lower than HQ base price (₹${minRate.toFixed(2)}).`
+    };
+  }
+  return { ok: true, rate: Number(clean.toFixed(2)) };
+}
+
+/**
+ * Lossless V2 Migration:
+ * - Old shop stock -> SHOP1 ('shop-1' or primary shop)
+ * - Old centralStock -> HQ ('centralStock')
+ * - Old shared/independent variants -> active Sub-Masters (preserving any legacy independent variant stock into HQ/SHOP1 so total qty stays 100% equal)
+ * - Generates guaranteed-unique codes and barcodes per Sub-Master across the entire catalog
+ */
+export function migrateAdminStoreV2(store: AdminStoreData): AdminStoreData {
+  const primaryShopId = store.shops?.[0]?.id || 'shop-1';
+  const isAlreadyMigrated = (store.schemaVersion || 1) >= 2;
+  const usedCodes = new Set<string>();
+  const usedBarcodes = new Set<string>();
+
+  for (const p of store.products || []) {
+    if (p.code) usedCodes.add(p.code.trim().toUpperCase());
+    if (p.barcode) usedBarcodes.add(p.barcode.trim());
+    for (const v of p.variants || []) {
+      if (v.code) usedCodes.add(v.code.trim().toUpperCase());
+      if (v.barcode) usedBarcodes.add(v.barcode.trim());
+    }
+  }
+
+  const migratedProducts: AdminProduct[] = (store.products || []).map(p => {
+    let nextCentral = roundStock3(p.centralStock || 0);
+    const nextShopStocks: Record<string, number> = {};
+
+    const rawShopEntries = Object.entries(p.shopStocks || {});
+    if (rawShopEntries.length > 0) {
+      for (const [sid, qty] of rawShopEntries) {
+        const cleanQty = Math.max(0, roundStock3(qty || 0));
+        if (cleanQty > 0 || sid === primaryShopId) {
+          nextShopStocks[sid] = cleanQty;
+        }
+      }
+    } else if (!isAlreadyMigrated && (p.currentStock || 0) > 0) {
+      nextShopStocks[primaryShopId] = roundStock3(p.currentStock);
+    }
+
+    const nextShopRates: Record<string, Record<string, number>> = { ...(p.shopRates || {}) };
+
+    const nextVariants: ProductVariant[] = (p.variants || []).map(v => {
+      if (!isAlreadyMigrated && v.stockMode === 'independent') {
+        const factor = Math.max(0.001, Number(v.factorToBase || 1));
+        if (v.shopStocks) {
+          for (const [sid, vQty] of Object.entries(v.shopStocks)) {
+            const added = roundStock3((Number(vQty) || 0) * factor);
+            if (added > 0) {
+              nextShopStocks[sid] = addStock3(nextShopStocks[sid] || 0, added);
+            }
+          }
+        } else if ((v.centralStock || 0) > 0) {
+          nextCentral = addStock3(nextCentral, roundStock3((v.centralStock || 0) * factor));
+        }
+      }
+
+      const subCode = v.code && v.code.trim()
+        ? v.code.trim()
+        : generateUniqueSubMasterCode(usedCodes, p.code);
+      const subBarcode = v.barcode && v.barcode.trim()
+        ? v.barcode.trim()
+        : generateSubMasterBarcode(usedBarcodes, p.code, subCode);
+
+      return {
+        ...v,
+        code: subCode,
+        barcode: subBarcode,
+        stockMode: 'master',
+        archived: Boolean(v.archived)
+      };
+    });
+
+    for (const [sid, subMap] of Object.entries(nextShopRates)) {
+      const cleanedMap: Record<string, number> = {};
+      for (const [subKey, rateVal] of Object.entries(subMap || {})) {
+        const hqFloor =
+          subKey === '__base__'
+            ? Number(p.rate || 0)
+            : Number(nextVariants.find(vx => vx.id === subKey)?.rate ?? p.rate ?? 0);
+        if (typeof rateVal === 'number' && rateVal >= hqFloor) {
+          cleanedMap[subKey] = Number(rateVal.toFixed(2));
+        }
+      }
+      if (Object.keys(cleanedMap).length > 0) {
+        nextShopRates[sid] = cleanedMap;
+      } else {
+        delete nextShopRates[sid];
+      }
+    }
+
+    return {
+      ...p,
+      centralStock: nextCentral,
+      shopStocks: nextShopStocks,
+      currentStock: sumShopStocks(nextShopStocks),
+      variants: nextVariants,
+      shopRates: nextShopRates
+    };
+  });
+
+  return {
+    ...store,
+    schemaVersion: 2,
+    products: migratedProducts
+  };
+}
+
+/**
+ * Pure helper to return allocated shop stock back to HQ Warehouse.
+ */
+export function applyShopToHqReturn(
+  store: AdminStoreData,
+  params: { productId: string; shopId: string; qty: number; note?: string }
+): { ok: true; store: AdminStoreData; updatedProduct: AdminProduct } | { ok: false; error: string } {
+  const prod = store.products.find(p => p.id === params.productId);
+  const shop = store.shops.find(s => s.id === params.shopId);
+  const reqQty = roundStock3(params.qty);
+  if (!prod || !shop || reqQty <= 0) {
+    return { ok: false, error: 'Select a valid product, shop, and return quantity.' };
+  }
+  const avail = roundStock3(prod.shopStocks?.[shop.id] ?? 0);
+  if (toMilliUnits(reqQty) > toMilliUnits(avail)) {
+    return {
+      ok: false,
+      error: `Cannot return ${reqQty} ${prod.unit}; ${shop.code} only has ${avail} ${prod.unit}.`
+    };
+  }
+  const nextShopStocks = {
+    ...prod.shopStocks,
+    [shop.id]: subStock3(avail, reqQty)
+  };
+  const updatedProduct: AdminProduct = {
+    ...prod,
+    centralStock: addStock3(prod.centralStock, reqQty),
+    shopStocks: nextShopStocks,
+    currentStock: sumShopStocks(nextShopStocks)
+  };
+  const rec: StockAllocationRecord = {
+    id: `ret-hq-${Date.now()}`,
+    date: todayStr(0),
+    fromLocation: `${shop.code} (${shop.name})`,
+    toShopId: 'Central',
+    toShopName: 'HQ Warehouse',
+    productId: prod.id,
+    productName: prod.name,
+    qty: reqQty,
+    unitLabel: prod.unit,
+    note: params.note?.trim() || 'Shop → HQ stock return'
+  };
+  const nextStore: AdminStoreData = {
+    ...store,
+    products: store.products.map(p => (p.id === prod.id ? updatedProduct : p)),
+    allocations: [rec, ...store.allocations]
+  };
+  return { ok: true, store: nextStore, updatedProduct };
 }
 
 export function loadAdminStore(): AdminStoreData {
@@ -1693,11 +1911,14 @@ export function recordPosInvoiceToAdminStore(
     const unitTag = it.unit && it.unit !== prod?.unit ? ` [${it.unit}]` : '';
     return {
       productId: prod?.id || baseProdId,
+      shopId,
       variantId: it.product.variantId,
       variantLabel: it.product.variantLabel,
       unit: it.unit || it.product.unit,
       baseQtyDeducted,
-      stockMode,
+      stockMode: 'master',
+      hqBaseRate: Number((it.hqBaseRate ?? it.product.hqBaseRate ?? prod?.rate ?? it.rate).toFixed(2)),
+      ...(it.promoNote ? { promoNote: it.promoNote } : {}),
       ...(it.product.hsnCode || prod?.hsnCode ? { hsnCode: it.product.hsnCode || prod?.hsnCode } : {}),
       taxPercent: it.taxPercent,
       cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
@@ -1823,53 +2044,33 @@ export function recordPosInvoiceToAdminStore(
     ...editMetadata
   };
 
-  // Compute stock deltas: restore existingBill items (if editing), deduct new lineItems
+  // Compute exact 3-decimal stock deltas (always deducted strictly from this Shop's balance, never HQ)
   const oldItems = existingBill?.items || [];
   const nextProducts = store.products.map(p => {
     const oldMatching = oldItems.filter(l => l.productId === p.id);
     const newMatching = lineItems.filter(l => l.productId === p.id);
     if (oldMatching.length === 0 && newMatching.length === 0) return p;
 
-    let masterDelta = 0; // negative reduces stock, positive restores stock
-    const indepDelta: Record<string, number> = {};
-
+    let deltaMilli = 0;
     oldMatching.forEach(l => {
-      if (l.stockMode === 'independent' && l.variantId) {
-        indepDelta[l.variantId] = (indepDelta[l.variantId] || 0) + l.qty;
-      } else {
-        masterDelta += l.baseQtyDeducted ?? l.qty;
-      }
+      deltaMilli += toMilliUnits(l.baseQtyDeducted ?? l.qty);
     });
     newMatching.forEach(l => {
-      if (l.stockMode === 'independent' && l.variantId) {
-        indepDelta[l.variantId] = (indepDelta[l.variantId] || 0) - l.qty;
-      } else {
-        masterDelta -= l.baseQtyDeducted ?? l.qty;
-      }
+      deltaMilli -= toMilliUnits(l.baseQtyDeducted ?? l.qty);
     });
 
-    const prevShopQty = p.shopStocks[shopId] ?? p.currentStock;
-    const nextCurrent = Math.max(0, Number((p.currentStock + masterDelta).toFixed(3)));
-    const nextShopQty = Math.max(0, Number((prevShopQty + masterDelta).toFixed(3)));
-
-    const nextVariants = p.variants?.map(v => {
-      const delta = indepDelta[v.id] || 0;
-      if (Math.abs(delta) < 0.0001) return v;
-      const vShops = { ...(v.shopStocks || {}) };
-      const prevV = vShops[shopId] ?? v.centralStock ?? 0;
-      vShops[shopId] = Math.max(0, Number((prevV + delta).toFixed(3)));
-      return { ...v, shopStocks: vShops };
-    });
+    const prevShopQty = p.shopStocks?.[shopId] ?? 0;
+    const nextShopQty = Math.max(0, fromMilliUnits(toMilliUnits(prevShopQty) + deltaMilli));
+    const nextShopStocks = {
+      ...p.shopStocks,
+      [shopId]: nextShopQty
+    };
 
     return {
       ...p,
-      currentStock: nextCurrent,
+      currentStock: sumShopStocks(nextShopStocks),
       lastSoldDaysAgo: 0,
-      shopStocks: {
-        ...p.shopStocks,
-        [shopId]: nextShopQty
-      },
-      ...(nextVariants ? { variants: nextVariants } : {})
+      shopStocks: nextShopStocks
     };
   });
 
@@ -1984,8 +2185,8 @@ export function dispatchShopTransferTicket(params: {
     const qty = Number(row.qty || 0);
     if (!prod || qty <= 0) continue;
     qtyByProduct[prod.id] = (qtyByProduct[prod.id] || 0) + qty;
-    const avail = prod.shopStocks[fromShop.id] ?? prod.currentStock;
-    if (qtyByProduct[prod.id] > avail) {
+    const avail = roundStock3(prod.shopStocks?.[fromShop.id] ?? 0);
+    if (toMilliUnits(qtyByProduct[prod.id]) > toMilliUnits(avail)) {
       return {
         ok: false,
         error: `Insufficient stock for ${prod.name} at ${fromShop.code} (Available: ${avail} ${prod.unit}).`
@@ -2012,13 +2213,13 @@ export function dispatchShopTransferTicket(params: {
   const nextProducts = store.products.map(p => {
     const deduct = qtyByProduct[p.id];
     if (!deduct) return p;
-    const prevSrc = p.shopStocks[fromShop.id] ?? p.currentStock;
+    const prevSrc = p.shopStocks?.[fromShop.id] ?? 0;
     const nextShopStocks = {
       ...p.shopStocks,
-      [fromShop.id]: Math.max(0, Number((prevSrc - deduct).toFixed(3)))
+      [fromShop.id]: subStock3(prevSrc, deduct)
     };
     productUpdates.push({ productId: p.id, shopStocks: nextShopStocks });
-    return { ...p, shopStocks: nextShopStocks };
+    return { ...p, shopStocks: nextShopStocks, currentStock: sumShopStocks(nextShopStocks) };
   });
 
   const totalQty = Number(lineItems.reduce((s, it) => s + it.qty, 0).toFixed(3));
@@ -2105,17 +2306,17 @@ export function receiveShopTransferTicket(params: {
   const nextProducts = store.products.map(p => {
     const delta = receiveDeltaByProd[p.id];
     if (!delta) return p;
-    const prevDst = p.shopStocks[target.toShopId] ?? 0;
-    const prevSrc = p.shopStocks[target.fromShopId] ?? p.currentStock;
+    const prevDst = p.shopStocks?.[target.toShopId] ?? 0;
+    const prevSrc = p.shopStocks?.[target.fromShopId] ?? 0;
     const nextShopStocks = {
       ...p.shopStocks,
-      [target.toShopId]: Number((prevDst + delta.toAdd).toFixed(3)),
+      [target.toShopId]: addStock3(prevDst, delta.toAdd),
       ...(delta.toReturnSrc > 0
-        ? { [target.fromShopId]: Number((prevSrc + delta.toReturnSrc).toFixed(3)) }
+        ? { [target.fromShopId]: addStock3(prevSrc, delta.toReturnSrc) }
         : {})
     };
     productUpdates.push({ productId: p.id, shopStocks: nextShopStocks });
-    return { ...p, shopStocks: nextShopStocks };
+    return { ...p, shopStocks: nextShopStocks, currentStock: sumShopStocks(nextShopStocks) };
   });
 
   const totalReceivedValue = Number(receivedItems.reduce((s, it) => s + it.lineValue, 0).toFixed(2));
@@ -2189,33 +2390,38 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
 
   for (const p of store.products) {
     const seed = seedMap.get(p.id);
-    const shopQty = p.shopStocks?.[activeShopId] ?? p.currentStock;
-    const mappedVariants = (p.variants || []).map(v => ({
-      id: v.id,
-      label: v.label,
-      tamilLabel: v.tamilLabel,
-      barcode: v.barcode,
-      unit: v.unit,
-      factorToBase: v.factorToBase,
-      stockMode: v.stockMode,
-      mrp: v.mrp,
-      rate: v.rate,
-      wholesaleRate: v.wholesaleRate,
-      branchRate: v.branchRate,
-      taxSlabId: v.taxSlabId,
-      currentStock:
-        v.stockMode === 'independent'
-          ? (v.shopStocks?.[activeShopId] ?? v.centralStock ?? 0)
-          : Number((shopQty / Math.max(0.0001, v.factorToBase)).toFixed(2))
-    }));
+    const shopQty = roundStock3(p.shopStocks?.[activeShopId] ?? 0);
+    const activeVariants = (p.variants || []).filter(v => !v.archived);
+    const mappedVariants = activeVariants.map(v => {
+      const shopRateVal = resolveShopSubMasterRate(p, activeShopId, v.id);
+      return {
+        id: v.id,
+        code: v.code,
+        label: v.label,
+        tamilLabel: v.tamilLabel,
+        barcode: v.barcode,
+        unit: v.unit,
+        factorToBase: v.factorToBase,
+        stockMode: 'master' as const,
+        mrp: v.mrp,
+        rate: shopRateVal,
+        hqBaseRate: v.rate,
+        wholesaleRate: v.wholesaleRate,
+        branchRate: v.branchRate,
+        taxSlabId: v.taxSlabId,
+        currentStock: Math.max(0, roundStock3(shopQty / Math.max(0.0001, v.factorToBase)))
+      };
+    });
 
+    const masterShopRate = resolveShopSubMasterRate(p, activeShopId, '__base__');
     result.push({
       id: p.id,
       code: p.code,
       name: p.name,
       tamilName: p.tamilName || p.name,
       mrp: p.mrp,
-      rate: p.rate,
+      rate: masterShopRate,
+      hqBaseRate: p.rate,
       wholesaleRate: p.wholesaleRate,
       branchRate: p.branchRate,
       unit: p.unit,
@@ -2232,21 +2438,23 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
       variants: mappedVariants
     });
 
-    // Also emit each configured variant / pack description so cashier can search & select in 1 keypress
-    for (let idx = 0; idx < (p.variants || []).length; idx++) {
-      const v = p.variants![idx];
-      const vStock =
-        v.stockMode === 'independent'
-          ? (v.shopStocks?.[activeShopId] ?? v.centralStock ?? 0)
-          : Math.max(0, Number((shopQty / Math.max(0.0001, v.factorToBase)).toFixed(2)));
+    // Emit each active Sub-Master across every Shop POS with unique code, barcode, custom name, and shop rate
+    for (let idx = 0; idx < activeVariants.length; idx++) {
+      const v = activeVariants[idx];
+      const vStock = Math.max(0, roundStock3(shopQty / Math.max(0.0001, v.factorToBase)));
+      const subShopRate = resolveShopSubMasterRate(p, activeShopId, v.id);
+      const displayName = v.label.toLowerCase().includes(p.name.toLowerCase())
+        ? v.label
+        : `${p.name} - ${v.label}`;
 
       result.push({
         id: `${p.id}__${v.id}`,
-        code: `${p.code}-${idx + 1}`,
-        name: `${p.name} (${v.label})`,
-        tamilName: v.tamilLabel ? `${p.tamilName || p.name} (${v.tamilLabel})` : `${p.tamilName || p.name} (${v.label})`,
+        code: v.code || `${p.code}-S${idx + 1}`,
+        name: displayName,
+        tamilName: v.tamilLabel ? `${p.tamilName || p.name} (${v.tamilLabel})` : displayName,
         mrp: v.mrp || Number((p.mrp * v.factorToBase).toFixed(2)),
-        rate: v.rate,
+        rate: subShopRate,
+        hqBaseRate: v.rate,
         wholesaleRate: v.wholesaleRate ?? Number((p.wholesaleRate * v.factorToBase).toFixed(2)),
         branchRate: v.branchRate ?? Number((p.branchRate * v.factorToBase).toFixed(2)),
         unit: v.unit || p.unit,
@@ -2255,19 +2463,130 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         isWeighingMachine: false,
         taxSlabId: v.taxSlabId || p.taxSlabId || 'TAX-5',
         hsnCode: p.hsnCode || '',
-        barcode: v.barcode || `${p.barcode || p.code}-${idx + 1}`,
+        barcode: v.barcode || `${p.barcode || p.code}-S${idx + 1}`,
         currentStock: vStock,
         baseProductId: p.id,
         variantId: v.id,
         variantLabel: v.label,
         factorToBase: v.factorToBase || 1,
-        stockMode: v.stockMode || 'master',
+        stockMode: 'master',
         variants: mappedVariants
       });
     }
   }
 
   return result;
+}
+
+export interface SoldPriceAnalyticsRow {
+  shopId: string;
+  shopCode: string;
+  shopName: string;
+  productId: string;
+  productName: string;
+  subMasterId: string;
+  subMasterName: string;
+  subMasterCode: string;
+  hqPrice: number;
+  shopPrice: number;
+  qtySold: number;
+  totalRevenue: number;
+  avgSoldPrice: number;
+  minSoldPrice: number;
+  maxSoldPrice: number;
+  soldAboveHq: boolean;
+}
+
+export function computeSoldPriceAnalytics(store: AdminStoreData): SoldPriceAnalyticsRow[] {
+  const shopMap = new Map(store.shops.map(s => [s.id, s]));
+  const prodMap = new Map(store.products.map(p => [p.id, p]));
+  const buckets = new Map<
+    string,
+    {
+      shopId: string;
+      shopCode: string;
+      shopName: string;
+      productId: string;
+      productName: string;
+      subMasterId: string;
+      subMasterName: string;
+      subMasterCode: string;
+      hqPrice: number;
+      shopPrice: number;
+      qtySoldMilli: number;
+      revenue: number;
+      minSold: number;
+      maxSold: number;
+    }
+  >();
+
+  for (const bill of store.bills || []) {
+    if (bill.status === 'Cancelled') continue;
+    const shop = shopMap.get(bill.shopId);
+    const shopCode = shop?.code || bill.shopId;
+    const shopName = shop?.name || bill.shopName || shopCode;
+
+    for (const item of bill.items || []) {
+      const prod = prodMap.get(item.productId);
+      const subId = item.variantId || '__base__';
+      const subObj = prod?.variants?.find(v => v.id === subId);
+      const hqPrice = prod
+        ? getHqBaseRateForSubMaster(prod, subId)
+        : Number((item.hqBaseRate ?? item.rate).toFixed(2));
+      const shopPrice = prod ? resolveShopSubMasterRate(prod, bill.shopId, subId) : item.rate;
+      const key = `${bill.shopId}::${item.productId}::${subId}`;
+      const existing = buckets.get(key);
+      const qtyMilli = Math.max(0, toMilliUnits(item.qty || 0));
+      if (!existing) {
+        buckets.set(key, {
+          shopId: bill.shopId,
+          shopCode,
+          shopName,
+          productId: item.productId,
+          productName: prod?.name || item.name,
+          subMasterId: subId,
+          subMasterName: subObj?.label || (subId === '__base__' ? `Base (${prod?.unit || item.unit || 'Unit'})` : item.variantLabel || item.name),
+          subMasterCode: subObj?.code || item.code,
+          hqPrice,
+          shopPrice,
+          qtySoldMilli: qtyMilli,
+          revenue: Number(item.total || item.qty * item.rate || 0),
+          minSold: Number(item.rate || 0),
+          maxSold: Number(item.rate || 0)
+        });
+      } else {
+        existing.qtySoldMilli += qtyMilli;
+        existing.revenue += Number(item.total || item.qty * item.rate || 0);
+        existing.minSold = Math.min(existing.minSold, Number(item.rate || 0));
+        existing.maxSold = Math.max(existing.maxSold, Number(item.rate || 0));
+      }
+    }
+  }
+
+  return Array.from(buckets.values())
+    .map(b => {
+      const qtySold = fromMilliUnits(b.qtySoldMilli);
+      const avgSoldPrice = qtySold > 0 ? Number((b.revenue / qtySold).toFixed(2)) : b.minSold;
+      return {
+        shopId: b.shopId,
+        shopCode: b.shopCode,
+        shopName: b.shopName,
+        productId: b.productId,
+        productName: b.productName,
+        subMasterId: b.subMasterId,
+        subMasterName: b.subMasterName,
+        subMasterCode: b.subMasterCode,
+        hqPrice: b.hqPrice,
+        shopPrice: b.shopPrice,
+        qtySold,
+        totalRevenue: Number(b.revenue.toFixed(2)),
+        avgSoldPrice,
+        minSoldPrice: Number(b.minSold.toFixed(2)),
+        maxSoldPrice: Number(b.maxSold.toFixed(2)),
+        soldAboveHq: b.maxSold > b.hqPrice || avgSoldPrice > b.hqPrice
+      };
+    })
+    .sort((a, b) => b.totalRevenue - a.totalRevenue);
 }
 
 export function getNextInvoiceSeqForShop(shopId?: string): number {
@@ -2533,11 +2852,11 @@ export function recordPosStockAdjustToStore(params: {
   let updatedShopStocks: Record<string, number> = {};
   const nextProducts = store.products.map(p => {
     if (p.id !== params.productId) return p;
-    updatedShopStocks = { ...p.shopStocks, [activeShopId]: params.newStock };
+    updatedShopStocks = { ...p.shopStocks, [activeShopId]: roundStock3(params.newStock) };
     return {
       ...p,
-      currentStock: params.newStock,
-      rate: params.newRate,
+      currentStock: sumShopStocks(updatedShopStocks),
+      rate: Math.max(p.rate, params.newRate),
       shopStocks: updatedShopStocks
     };
   });

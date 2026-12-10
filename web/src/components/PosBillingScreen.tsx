@@ -228,12 +228,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Calculate Rate based on selected product and rate type
   const getProductRate = (prod: Product): number => {
-    if (rateType.includes('3') && prod.wholesaleRate) return prod.wholesaleRate;
-    if (rateType.includes('2') && prod.branchRate) return prod.branchRate;
+    const floor = prod.hqBaseRate ?? prod.rate;
+    if (rateType.includes('3') && prod.wholesaleRate) return Math.max(floor, prod.wholesaleRate);
+    if (rateType.includes('2') && prod.branchRate) return Math.max(floor, prod.branchRate);
     return prod.rate;
   };
 
-  // Filtered products for autocomplete popup
+  // Filtered products & active sub-masters for autocomplete popup (searchable by code, barcode, name, tamil, or custom sub-master label)
   const filteredProducts = products.filter(p => {
     const query = (entryName || entryBarcode).trim().toLowerCase();
     if (!query) return false;
@@ -241,7 +242,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       p.code.toLowerCase().includes(query) ||
       p.barcode.includes(query) ||
       p.name.toLowerCase().includes(query) ||
-      p.tamilName.includes(query)
+      p.tamilName.includes(query) ||
+      (p.variantLabel && p.variantLabel.toLowerCase().includes(query))
     );
   });
 
@@ -463,6 +465,17 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     mrpVal: number,
     gstOverride?: number
   ) => {
+    const hqFloor = Number((prod.hqBaseRate ?? prod.rate).toFixed(2));
+    if (r + 0.009 < hqFloor) {
+      void posAlert(
+        isEnglishOnly
+          ? `Price ₹${r.toFixed(2)} cannot be below HQ base price ₹${hqFloor.toFixed(2)}. Cashiers can only adjust price upward.`
+          : `விலை ₹${r.toFixed(2)} தலைமை அடிப்படை விலையான ₹${hqFloor.toFixed(2)} விட குறைவாக இருக்கக்கூடாது.`,
+        { title: isEnglishOnly ? 'Minimum Price Floor' : 'குறைந்தபட்ச விலை', tone: 'warning' }
+      );
+      return;
+    }
+
     const { lineVal, promoNote } = applyActiveOfferToLine(prod, q, r);
     const taxP = gstOverride !== undefined ? gstOverride : getTaxPercentFromSlab(prod.taxSlabId);
     const taxAmt = taxP > 0 ? (lineVal - (lineVal / (1 + (taxP / 100)))) : 0;
@@ -473,7 +486,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const activeFactor = isPackVariant
       ? (prod.factorToBase || 1)
       : getUnitFactorToBase(activeUnitLabel, prod.unit, prod.boxSize || 1);
-    const baseQtyDeducted = Number((q * activeFactor).toFixed(4));
+    const baseQtyDeducted = Number((q * activeFactor).toFixed(3));
 
     const newItem: CartItem = {
       serialNo: cartItems.length + 1,
@@ -483,6 +496,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       factorToBase: activeFactor,
       baseQtyDeducted,
       rate: r,
+      hqBaseRate: hqFloor,
       lineValue: lineVal,
       mrp: mrpVal,
       taxPercent: taxP,
@@ -665,6 +679,16 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           return { ...item, product: { ...item.product, tamilName: rawVal } };
         }
         const num = Math.max(0, parseFloat(rawVal) || 0);
+        const hqFloor = Number((item.hqBaseRate ?? item.product.hqBaseRate ?? item.product.rate).toFixed(2));
+        if (field === 'rate' && num + 0.009 < hqFloor) {
+          void posAlert(
+            isEnglishOnly
+              ? `Rate ₹${num.toFixed(2)} cannot be below HQ base price ₹${hqFloor.toFixed(2)}.`
+              : `விலை தலைமை விலை ₹${hqFloor.toFixed(2)} விட குறைவாக இருக்கக்கூடாது.`,
+            { title: isEnglishOnly ? 'Minimum Price Floor' : 'குறைந்தபட்ச விலை', tone: 'warning' }
+          );
+          return item;
+        }
         const nextQty = field === 'quantity' ? num : item.quantity;
         const nextRate = field === 'rate' ? num : item.rate;
         const nextMrp = field === 'mrp' ? num : item.mrp;
@@ -674,7 +698,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           ...item,
           quantity: nextQty,
           ...(item.factorToBase !== undefined
-            ? { baseQtyDeducted: Number((nextQty * item.factorToBase).toFixed(4)) }
+            ? { baseQtyDeducted: Number((nextQty * item.factorToBase).toFixed(3)) }
             : {}),
           rate: nextRate,
           mrp: nextMrp,

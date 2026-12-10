@@ -20,9 +20,21 @@ import {
   AdminTaxSlab,
   ProductVariant,
   RetailSchemeRule,
-  formatINR
+  formatINR,
+  getHqBaseRateForSubMaster,
+  resolveShopSubMasterRate,
+  validateShopRateOverride
 } from '../../lib/shopStore';
-import { ALL_BASE_UNITS, getCompatibleUnits, getPresetVariantsForBaseUnit } from '../../lib/uom';
+import {
+  ALL_BASE_UNITS,
+  generateSubMasterBarcode,
+  generateUniqueSubMasterCode,
+  getCompatibleUnits,
+  getPresetVariantsForBaseUnit,
+  getUnitFactorToBase,
+  roundStock3,
+  sumShopStocks
+} from '../../lib/uom';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 
@@ -45,7 +57,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   onConfirm,
   isEnglish = true
 }) => {
-  const [subTab, setSubTab] = useState<'products' | 'categories' | 'suppliers' | 'taxes' | 'schemes'>('products');
+  const [subTab, setSubTab] = useState<'products' | 'shop_pricing' | 'categories' | 'suppliers' | 'taxes' | 'schemes'>('products');
 
   // Product CRUD modal state
   const [prodModalOpen, setProdModalOpen] = useState(false);
@@ -62,13 +74,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pWholesaleRate, setPWholesaleRate] = useState('125');
   const [pBranchRate, setPBranchRate] = useState('120');
   const [pCentralStock, setPCentralStock] = useState('100');
-  const [pShopStock, setPShopStock] = useState('40');
   const [pLowThresh, setPLowThresh] = useState('15');
   const [pBarcode, setPBarcode] = useState('');
   const [pHsnCode, setPHsnCode] = useState('');
   const [pTaxSlabId, setPTaxSlabId] = useState('TAX-5');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
-  const [pVariantStockMode, setPVariantStockMode] = useState<'master' | 'independent'>('master');
+  const [expandedSubRates, setExpandedSubRates] = useState<Record<string, boolean>>({});
+  const [showArchivedSubs, setShowArchivedSubs] = useState(false);
+  const [pricingShopId, setPricingShopId] = useState(store.shops[0]?.id || 'shop-1');
+  const [shopPriceDrafts, setShopPriceDrafts] = useState<Record<string, string>>({});
 
   // Offers, Schemes & Loyalty state
   const [schemeName, setSchemeName] = useState('');
@@ -129,13 +143,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPWholesaleRate('102');
     setPBranchRate('96');
     setPCentralStock('100');
-    setPShopStock('25');
     setPLowThresh('12');
     setPBarcode(`890100000${nextNum}`);
     setPHsnCode('');
     setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || 'TAX-5');
     setPVariants([]);
-    setPVariantStockMode('master');
+    setExpandedSubRates({});
+    setShowArchivedSubs(false);
     setProdModalOpen(true);
   };
 
@@ -153,14 +167,60 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPWholesaleRate(String(p.wholesaleRate));
     setPBranchRate(String(p.branchRate));
     setPCentralStock(String(p.centralStock));
-    setPShopStock(String(p.currentStock));
     setPLowThresh(String(p.lowStockThreshold));
     setPBarcode(p.barcode);
     setPHsnCode(p.hsnCode || '');
     setPTaxSlabId(p.taxSlabId || 'TAX-5');
     setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
-    setPVariantStockMode(p.variants?.[0]?.stockMode || 'master');
+    setExpandedSubRates({});
+    setShowArchivedSubs(false);
     setProdModalOpen(true);
+  };
+
+  const collectCatalogCodesAndBarcodes = (excludeProductId: string | null) => {
+    const usedCodes = new Set<string>();
+    const usedBarcodes = new Set<string>();
+    for (const prod of store.products) {
+      if (prod.id === excludeProductId) continue;
+      if (prod.code) usedCodes.add(prod.code.trim().toUpperCase());
+      if (prod.barcode) usedBarcodes.add(prod.barcode.trim());
+      for (const sv of prod.variants || []) {
+        if (sv.code) usedCodes.add(sv.code.trim().toUpperCase());
+        if (sv.barcode) usedBarcodes.add(sv.barcode.trim());
+      }
+    }
+    return { usedCodes, usedBarcodes };
+  };
+
+  const finalizeSubMastersForSave = (list: ProductVariant[], parentCode: string): ProductVariant[] => {
+    const { usedCodes, usedBarcodes } = collectCatalogCodesAndBarcodes(editingProdId);
+    usedCodes.add(parentCode.trim().toUpperCase());
+    if (pBarcode.trim()) usedBarcodes.add(pBarcode.trim());
+    return list.map(v => {
+      const codeUpper = (v.code || '').trim().toUpperCase();
+      let finalCode = (v.code || '').trim();
+      if (!finalCode || usedCodes.has(codeUpper)) {
+        finalCode = generateUniqueSubMasterCode(usedCodes, parentCode);
+      } else {
+        usedCodes.add(codeUpper);
+      }
+      const rawBc = (v.barcode || '').trim();
+      let finalBc = rawBc;
+      if (!finalBc || usedBarcodes.has(finalBc)) {
+        finalBc = generateSubMasterBarcode(usedBarcodes, parentCode, finalCode);
+      } else {
+        usedBarcodes.add(finalBc);
+      }
+      return {
+        ...v,
+        id: v.id.startsWith('var-new-') ? `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : v.id,
+        code: finalCode,
+        barcode: finalBc,
+        stockMode: 'master',
+        archived: Boolean(v.archived),
+        factorToBase: roundStock3(Math.max(0.001, Number(v.factorToBase) || 1))
+      };
+    });
   };
 
   const handleSaveProduct = (e: React.FormEvent) => {
@@ -173,13 +233,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const rateVal = Number(pRate) || 0;
     const wsVal = Number(pWholesaleRate) || Number((rateVal * 0.94).toFixed(2));
     const brVal = Number(pBranchRate) || Number((rateVal * 0.9).toFixed(2));
-    const shopId = store.shops[0]?.id || 'shop-1';
-    const shopStockVal = Number(pShopStock) || 0;
+    const hqQty = Math.max(0, roundStock3(Number(pCentralStock) || 0));
+    const cleanVariants = finalizeSubMastersForSave(pVariants, pCode.trim());
 
     if (editingProdId) {
       let updatedProd: AdminProduct | undefined;
       const nextProducts = store.products.map(p => {
         if (p.id !== editingProdId) return p;
+        const keptShopStocks = { ...(p.shopStocks || {}) };
         updatedProd = {
           ...p,
           code: pCode.trim(),
@@ -193,14 +254,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           rate: rateVal,
           wholesaleRate: wsVal,
           branchRate: brVal,
-          centralStock: Number(pCentralStock) || 0,
-          currentStock: shopStockVal,
+          centralStock: hqQty,
+          currentStock: sumShopStocks(keptShopStocks),
           lowStockThreshold: Number(pLowThresh) || 10,
           barcode: pBarcode.trim() || p.barcode,
           hsnCode: pHsnCode.trim() || undefined,
           taxSlabId: pTaxSlabId,
-          shopStocks: { ...p.shopStocks, [shopId]: shopStockVal },
-          variants: pVariants.map(v => ({ ...v, stockMode: v.stockMode || pVariantStockMode })),
+          shopStocks: keptShopStocks,
+          variants: cleanVariants,
           extraRates: [
             { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
             { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
@@ -219,7 +280,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({
         type: 'success',
         title: 'Product Master Updated',
-        message: `${pName.trim().toUpperCase()} (#${pCode.trim()}) synced to HQ & Shop POS.`
+        message: `${pName.trim().toUpperCase()} (#${pCode.trim()}) HQ Stock & Sub-Masters synced to Shop POS.`
       });
     } else {
       const newProd: AdminProduct = {
@@ -240,14 +301,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
           { id: 'r3', label: 'Branch / Bulk', rate: brVal, unitNote: 'Bulk Pack' }
         ],
-        currentStock: shopStockVal,
+        currentStock: 0,
         lowStockThreshold: Number(pLowThresh) || 10,
-        centralStock: Number(pCentralStock) || 0,
-        shopStocks: { [shopId]: shopStockVal },
+        centralStock: hqQty,
+        shopStocks: {},
+        shopRates: {},
         barcode: pBarcode.trim() || `89010000${pCode.trim()}`,
         hsnCode: pHsnCode.trim() || undefined,
         taxSlabId: pTaxSlabId,
-        variants: pVariants.map(v => ({ ...v, stockMode: v.stockMode || pVariantStockMode })),
+        variants: cleanVariants,
         lastSoldDaysAgo: 0
       };
       const nextStore = { ...store, products: [newProd, ...store.products] };
@@ -258,8 +320,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       }
       onNotify({
         type: 'success',
-        title: 'New Product Created',
-        message: `${newProd.name} added to Master Catalog and synced with Shop POS.`
+        title: 'New Product Added to HQ',
+        message: `${newProd.name} created with ${hqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated).`
       });
     }
     setProdModalOpen(false);
@@ -429,7 +491,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           {[
-            { id: 'products', label: isEnglish ? `Products & Barcodes (${store.products.length})` : `பொருட்கள் & பார்கோடு (${store.products.length})`, icon: <PackagePlus size={14} /> },
+            { id: 'products', label: isEnglish ? `Products & Sub-Masters (${store.products.length})` : `பொருட்கள் & துணை-பட்டியல் (${store.products.length})`, icon: <PackagePlus size={14} /> },
+            { id: 'shop_pricing', label: isEnglish ? 'Shop-Wise Pricing' : 'கடை வாரியான விலை', icon: <Edit3 size={14} /> },
             { id: 'categories', label: isEnglish ? `Categories (${categories.length})` : `பிரிவுகள் (${categories.length})`, icon: <Tags size={14} /> },
             { id: 'suppliers', label: isEnglish ? `Suppliers (${store.vendors.length})` : `சப்ளையர்கள் (${store.vendors.length})`, icon: <Truck size={14} /> },
             { id: 'taxes', label: isEnglish ? `GST Tax Slabs (${taxSlabs.length})` : `GST வரி பிரிவுகள் (${taxSlabs.length})`, icon: <Percent size={14} /> },
@@ -458,17 +521,27 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <th>{isEnglish ? 'Category' : 'பிரிவு'}</th>
                 <th>{isEnglish ? 'Purchase Cost' : 'கொள்முதல் விலை'}</th>
                 <th>{isEnglish ? 'MRP / Retail' : 'MRP / சில்லறை'}</th>
-                <th>{isEnglish ? 'Wholesale / Branch' : 'மொத்தம் / கிளை'}</th>
-                <th>{isEnglish ? 'Shop Stock' : 'கடை இருப்பு'}</th>
+                <th>{isEnglish ? 'HQ Stock' : 'தலைமை இருப்பு'}</th>
+                <th>{isEnglish ? 'All Shop Stock' : 'அனைத்து கடை இருப்பு'}</th>
                 <th>{isEnglish ? 'Actions' : 'நடவடிக்கை'}</th>
               </tr>
             </thead>
             <tbody>
-              {filteredProducts.map(p => (
+              {filteredProducts.map(p => {
+                const allShopQty = sumShopStocks(p.shopStocks);
+                const activeSubCount = (p.variants || []).filter(v => !v.archived).length;
+                return (
                 <tr key={p.id}>
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>#{p.code}</td>
                   <td>
-                    <div style={{ fontWeight: 700 }}>{p.name}</div>
+                    <div style={{ fontWeight: 700 }}>
+                      {p.name}
+                      {activeSubCount > 0 && (
+                        <span style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px', borderRadius: 99, background: '#E0F2FE', color: '#0369A1', fontWeight: 600 }}>
+                          {activeSubCount} sub
+                        </span>
+                      )}
+                    </div>
                     <div style={{ fontSize: 11.5, color: '#64748B' }}>{p.tamilName} · {p.barcode}</div>
                   </td>
                   <td>{p.category}</td>
@@ -477,11 +550,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     <span style={{ color: '#64748B', fontSize: 11.5 }}>MRP {formatINR(p.mrp)} · </span>
                     <strong>{formatINR(p.rate)}</strong>
                   </td>
-                  <td style={{ fontSize: 12 }}>
-                    WS: {formatINR(p.wholesaleRate)} · BR: {formatINR(p.branchRate)}
+                  <td style={{ fontWeight: 700, color: p.centralStock <= p.lowStockThreshold ? '#B45309' : '#0F172A' }}>
+                    {roundStock3(p.centralStock)} {p.unit}
                   </td>
-                  <td style={{ fontWeight: 700 }}>
-                    {p.currentStock} {p.unit}
+                  <td style={{ fontWeight: 700, color: '#0F766E' }}>
+                    {allShopQty} {p.unit}
                   </td>
                   <td>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -526,7 +599,142 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 1B: SHOP-WISE PER-SUB-MASTER PRICING */}
+      {subTab === 'shop_pricing' && (
+        <div className="bb-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                {isEnglish ? 'Shop-Wise Custom Pricing (Per Product & Sub-Master)' : 'கடை வாரியான விலை நிர்ணயம்'}
+              </h3>
+              <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 2 }}>
+                {isEnglish
+                  ? 'Shop selling prices default to HQ Master Rate and cannot be set lower than HQ Master Base Price.'
+                  : 'கடை விற்பனை விலை தலைமை விலையை விட குறைவாக இருக்கக் கூடாது.'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 700 }}>{isEnglish ? 'Select Shop:' : 'கடை:'}</span>
+              <select
+                value={pricingShopId}
+                onChange={e => setPricingShopId(e.target.value)}
+                style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontWeight: 600 }}
+              >
+                {store.shops.map(sh => (
+                  <option key={sh.id} value={sh.id}>{sh.code} — {sh.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <table className="bb-table">
+            <thead>
+              <tr>
+                <th>{isEnglish ? 'Code' : 'எண்'}</th>
+                <th>{isEnglish ? 'Product / Sub-Master Name' : 'பொருள் / துணைப் பெயர்'}</th>
+                <th>{isEnglish ? 'Shop Stock' : 'கடை இருப்பு'}</th>
+                <th>{isEnglish ? 'HQ Base Price' : 'தலைமை விலை'}</th>
+                <th>{isEnglish ? 'Active Shop Price (₹)' : 'கடை விலை (₹)'}</th>
+                <th>{isEnglish ? 'Save' : 'சேமி'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredProducts.flatMap(p => {
+                const shopQty = roundStock3(p.shopStocks?.[pricingShopId] ?? 0);
+                const entries: { keyId: string; code: string; title: string; hqRate: number }[] = [
+                  { keyId: '__base__', code: p.code, title: `${p.name} (Base ${p.unit})`, hqRate: p.rate },
+                  ...(p.variants || [])
+                    .filter(v => !v.archived)
+                    .map(v => ({
+                      keyId: v.id,
+                      code: v.code || p.code,
+                      title: `${p.name} → ${v.label} (${v.unit})`,
+                      hqRate: v.rate
+                    }))
+                ];
+                return entries.map(item => {
+                  const draftKey = `${pricingShopId}::${p.id}::${item.keyId}`;
+                  const activeShopRate = resolveShopSubMasterRate(p, pricingShopId, item.keyId);
+                  const draftVal = shopPriceDrafts[draftKey] ?? String(activeShopRate);
+                  const isCustom = activeShopRate > item.hqRate;
+                  return (
+                    <tr key={draftKey}>
+                      <td style={{ fontWeight: 700, color: item.keyId === '__base__' ? 'var(--bb-accent-link)' : '#0369A1' }}>
+                        #{item.code}
+                      </td>
+                      <td style={{ fontWeight: item.keyId === '__base__' ? 700 : 500 }}>{item.title}</td>
+                      <td>{shopQty} {p.unit}</td>
+                      <td style={{ fontWeight: 700 }}>{formatINR(item.hqRate)}</td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={item.hqRate}
+                            value={draftVal}
+                            onChange={e => setShopPriceDrafts(prev => ({ ...prev, [draftKey]: e.target.value }))}
+                            style={{ width: 96, padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontWeight: 700 }}
+                          />
+                          {isCustom && (
+                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10.5 }}>
+                              +{formatINR(activeShopRate - item.hqRate)}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="bb-btn-primary"
+                          style={{ padding: '5px 10px', fontSize: 12 }}
+                          onClick={() => {
+                            const check = validateShopRateOverride(p, pricingShopId, item.keyId, Number(draftVal));
+                            if (!check.ok) {
+                              onNotify({ type: 'error', title: 'Minimum Price Floor', message: check.error });
+                              setShopPriceDrafts(prev => ({ ...prev, [draftKey]: String(item.hqRate) }));
+                              return;
+                            }
+                            const nextShopRates = {
+                              ...(p.shopRates || {}),
+                              [pricingShopId]: {
+                                ...(p.shopRates?.[pricingShopId] || {}),
+                                [item.keyId]: check.rate
+                              }
+                            };
+                            const updatedProd = { ...p, shopRates: nextShopRates };
+                            const nextStore = {
+                              ...store,
+                              products: store.products.map(pr => (pr.id === p.id ? updatedProd : pr))
+                            };
+                            if (onDeltaUpdate) {
+                              onDeltaUpdate(nextStore, 'upsert_shop_rates', {
+                                productId: p.id,
+                                shopRates: { [pricingShopId]: { [item.keyId]: check.rate } }
+                              });
+                            } else {
+                              onUpdateStore(nextStore);
+                            }
+                            onNotify({
+                              type: 'success',
+                              title: 'Shop Price Saved',
+                              message: `${item.title} set to ${formatINR(check.rate)} (HQ Base: ${formatINR(item.hqRate)}).`
+                            });
+                          }}
+                        >
+                          {isEnglish ? 'Save' : 'சேமி'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                });
+              })}
             </tbody>
           </table>
         </div>
@@ -989,14 +1197,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90, padding: 16 }}
           onClick={() => setProdModalOpen(false)}
         >
-          <div className="bb-card" style={{ width: 'min(740px, 95vw)', maxHeight: '90vh', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }} onClick={e => e.stopPropagation()}>
+          <div className="bb-card" style={{ width: 'min(980px, 95vw)', maxHeight: '92vh', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700 }}>
-                {editingProdId ? (isEnglish ? 'Edit Product Master' : 'பொருள் விவரம் திருத்து') : (isEnglish ? 'Add New Product to Master Catalog' : 'புதிய பொருளை முதன்மை பட்டியலில் சேர்')}
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+                {editingProdId ? (isEnglish ? 'Edit Product Master & Sub-Masters' : 'பொருள் விவரம் திருத்து') : (isEnglish ? 'Add New Product to HQ Warehouse' : 'புதிய பொருளை தலைமை கிடங்கில் சேர்')}
               </h3>
               <button onClick={() => setProdModalOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}><X size={18} /></button>
             </div>
-            <form onSubmit={handleSaveProduct} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+            <form onSubmit={handleSaveProduct} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Product Code *' : 'பொருள் எண் *'}</label>
                 <input value={pCode} onChange={e => setPCode(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
@@ -1024,15 +1232,26 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 </select>
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Base Unit & Box Size' : 'அலகு & பெட்டி அளவு'}</label>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Base Unit & Pack/Box Size' : 'அடிப்படை அலகு & பெட்டி அளவு'}</label>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                   <select value={pUnit} onChange={e => setPUnit(e.target.value)} style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }}>
                     {ALL_BASE_UNITS.map(u => (
                       <option key={u} value={u}>{u}</option>
                     ))}
                   </select>
-                  <input type="number" value={pBoxSize} onChange={e => setPBoxSize(e.target.value)} placeholder="Pack" style={{ width: 68, flexShrink: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }} />
+                  <input type="number" value={pBoxSize} onChange={e => setPBoxSize(e.target.value)} title="Pack/Box Size" placeholder="Pack Size" style={{ width: 82, flexShrink: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }} />
                 </div>
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'HQ Stock (Warehouse)' : 'தலைமை கிடங்கு இருப்பு'}</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  value={pCentralStock}
+                  onChange={e => setPCentralStock(e.target.value)}
+                  title="Stock kept strictly in HQ Warehouse before allocating to shops"
+                  style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                />
               </div>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Purchase Cost (₹)' : 'கொள்முதல் விலை (₹)'}</label>
@@ -1043,7 +1262,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <input type="number" step="0.5" value={pMrp} onChange={e => setPMrp(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Retail Selling Rate (₹)' : 'சில்லறை விலை (₹)'}</label>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'HQ Retail Price (₹) [Floor]' : 'தலைமை சில்லறை விலை (₹)'}</label>
                 <input type="number" step="0.5" value={pRate} onChange={e => setPRate(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
               </div>
               <div style={{ minWidth: 0 }}>
@@ -1053,13 +1272,6 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Branch Rate (₹)' : 'கிளை விலை (₹)'}</label>
                 <input type="number" step="0.5" value={pBranchRate} onChange={e => setPBranchRate(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Central / Shop Stock' : 'கிடங்கு / கடை இருப்பு'}</label>
-                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                  <input type="number" value={pCentralStock} onChange={e => setPCentralStock(e.target.value)} title="Central Warehouse" style={{ flex: 1, minWidth: 0, width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }} />
-                  <input type="number" value={pShopStock} onChange={e => setPShopStock(e.target.value)} title="Main Shop Stock" style={{ flex: 1, minWidth: 0, width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }} />
-                </div>
               </div>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Low Stock Threshold' : 'குறைந்த இருப்பு எச்சரிக்கை'}</label>
@@ -1074,58 +1286,67 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 </select>
               </div>
 
-              {/* UNIT VARIANTS / PACK DESCRIPTIONS (Master Pool OR Independent Stock) */}
-              <div style={{ gridColumn: '1 / -1', border: '1px solid #CBD5E1', borderRadius: 10, padding: 12, background: 'var(--bb-surface-soft)' }}>
+              {/* SUB-MASTERS (Clean, un-clipped, always deduct from Master HQ/Shop Stock) */}
+              <div style={{ gridColumn: '1 / -1', border: '1px solid #CBD5E1', borderRadius: 10, padding: 14, background: 'var(--bb-surface-soft)', boxSizing: 'border-box' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 700 }}>
-                      {isEnglish ? 'Quick-Sell Pack Descriptions / Price Variants (Optional)' : 'விரைவு விற்பனை வகைகள் / பேக் விவரங்கள்'}
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                      {isEnglish ? 'Product Sub-Masters (Synced to all Shop POS Counters)' : 'துணை-பட்டியல் வகைகள் (அனைத்து கடை POS-லும் தெரியும்)'}
                     </div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                    <div style={{ fontSize: 11.5, color: '#64748B' }}>
                       {isEnglish
-                        ? 'Create pack weights (250g, 500g, 1Kg) sharing Master Stock OR independent price batches (₹10, ₹20, ₹30).'
-                        : 'முதன்மை இருப்பில் இருந்து கழியும் பேக்குகள் அல்லது தனித்தனி இருப்பு வகைகளை உருவாக்கவும்.'}
+                        ? 'Give each pack a searchable Sub-Master Name, Size & Unit, MRP, and Retail Price. Click + for optional Wholesale/Branch rates.'
+                        : 'ஒவ்வொரு பேக்கிற்கும் பெயர், அளவு, MRP மற்றும் விலை அளிக்கவும்.'}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select
-                      value={pVariantStockMode}
-                      onChange={e => {
-                        const mode = e.target.value as 'master' | 'independent';
-                        setPVariantStockMode(mode);
-                        setPVariants(prev => prev.map(v => ({ ...v, stockMode: mode })));
-                      }}
-                      style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 11.5, fontWeight: 600 }}
-                    >
-                      <option value="master">{isEnglish ? 'Shared Master Pool (Wheat/Loose)' : 'பகிர்ந்த முதன்மை இருப்பு'}</option>
-                      <option value="independent">{isEnglish ? 'Independent Variant Stock (₹10/₹20)' : 'தனித்தனி வகை இருப்பு'}</option>
-                    </select>
+                    {pVariants.some(v => v.archived) && (
+                      <button
+                        type="button"
+                        className="bb-btn-outline"
+                        style={{ padding: '5px 9px', fontSize: 11.5 }}
+                        onClick={() => setShowArchivedSubs(s => !s)}
+                      >
+                        {showArchivedSubs ? 'Hide Archived' : `Archived (${pVariants.filter(v => v.archived).length})`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="bb-btn-outline"
-                      style={{ padding: '5px 9px', fontSize: 11.5 }}
+                      style={{ padding: '5px 10px', fontSize: 11.5 }}
                       onClick={() => {
                         const baseR = Number(pRate) || 100;
                         const baseM = Number(pMrp) || baseR;
                         const baseW = Number(pWholesaleRate) || baseR;
                         const baseB = Number(pBranchRate) || baseR;
                         const box = Number(pBoxSize) || 25;
-                        const presets = getPresetVariantsForBaseUnit(pUnit, box).map((pr, idx) => ({
-                          id: `var-${Date.now()}-${idx}`,
-                          label: pr.label,
-                          tamilLabel: pr.tamilLabel,
-                          unit: pr.unit,
-                          factorToBase: pr.factorToBase,
-                          stockMode: pVariantStockMode,
-                          mrp: Number((baseM * pr.rateMultiplier).toFixed(2)),
-                          rate: Number((baseR * pr.rateMultiplier).toFixed(2)),
-                          wholesaleRate: Number((baseW * pr.rateMultiplier).toFixed(2)),
-                          branchRate: Number((baseB * pr.rateMultiplier).toFixed(2)),
-                          taxSlabId: pTaxSlabId,
-                          centralStock: pVariantStockMode === 'independent' ? 20 : undefined,
-                          shopStocks: pVariantStockMode === 'independent' ? { [store.shops[0]?.id || 'shop-1']: 20 } : undefined
-                        }));
-                        setPVariants(presets);
+                        const { usedCodes, usedBarcodes } = collectCatalogCodesAndBarcodes(editingProdId);
+                        usedCodes.add(pCode.trim().toUpperCase());
+                        for (const existing of pVariants) {
+                          if (existing.code) usedCodes.add(existing.code.toUpperCase());
+                          if (existing.barcode) usedBarcodes.add(existing.barcode);
+                        }
+                        const shortName = pName.trim() || 'ITEM';
+                        const presets: ProductVariant[] = getPresetVariantsForBaseUnit(pUnit, box).map((pr, idx) => {
+                          const sCode = generateUniqueSubMasterCode(usedCodes, pCode.trim());
+                          return {
+                            id: `var-new-${Date.now()}-${idx}`,
+                            code: sCode,
+                            barcode: generateSubMasterBarcode(usedBarcodes, pCode.trim(), sCode),
+                            label: `${pr.label} ${shortName}`.trim(),
+                            tamilLabel: pr.tamilLabel,
+                            unit: pr.unit,
+                            factorToBase: roundStock3(pr.factorToBase),
+                            stockMode: 'master',
+                            archived: false,
+                            mrp: Number((baseM * pr.rateMultiplier).toFixed(2)),
+                            rate: Number((baseR * pr.rateMultiplier).toFixed(2)),
+                            wholesaleRate: Number((baseW * pr.rateMultiplier).toFixed(2)),
+                            branchRate: Number((baseB * pr.rateMultiplier).toFixed(2)),
+                            taxSlabId: pTaxSlabId
+                          };
+                        });
+                        setPVariants(prev => [...prev, ...presets]);
                       }}
                     >
                       + {isEnglish ? 'Quick Presets' : 'விரைவு வகைகள்'}
@@ -1133,138 +1354,223 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     <button
                       type="button"
                       className="bb-btn-primary"
-                      style={{ padding: '5px 9px', fontSize: 11.5 }}
+                      style={{ padding: '5px 10px', fontSize: 11.5 }}
                       onClick={() => {
                         const baseR = Number(pRate) || 0;
+                        const { usedCodes, usedBarcodes } = collectCatalogCodesAndBarcodes(editingProdId);
+                        usedCodes.add(pCode.trim().toUpperCase());
+                        for (const existing of pVariants) {
+                          if (existing.code) usedCodes.add(existing.code.toUpperCase());
+                          if (existing.barcode) usedBarcodes.add(existing.barcode);
+                        }
+                        const sCode = generateUniqueSubMasterCode(usedCodes, pCode.trim());
                         setPVariants(prev => [
                           ...prev,
                           {
-                            id: `var-${Date.now()}-${prev.length}`,
-                            label: pVariantStockMode === 'independent' ? `₹${baseR || 10} Pack` : `1 ${pUnit}`,
+                            id: `var-new-${Date.now()}-${prev.length}`,
+                            code: sCode,
+                            barcode: generateSubMasterBarcode(usedBarcodes, pCode.trim(), sCode),
+                            label: `${pName.trim() || 'Item'} ${pUnit}`.trim(),
                             tamilLabel: '',
-                            barcode: '',
                             unit: pUnit,
                             factorToBase: 1,
-                            stockMode: pVariantStockMode,
+                            stockMode: 'master',
+                            archived: false,
                             mrp: Number(pMrp) || baseR,
                             rate: baseR,
                             wholesaleRate: Number(pWholesaleRate) || baseR,
                             branchRate: Number(pBranchRate) || baseR,
-                            taxSlabId: pTaxSlabId,
-                            centralStock: pVariantStockMode === 'independent' ? 10 : undefined,
-                            shopStocks: pVariantStockMode === 'independent' ? { [store.shops[0]?.id || 'shop-1']: 10 } : undefined
+                            taxSlabId: pTaxSlabId
                           }
                         ]);
                       }}
                     >
-                      <Plus size={12} /> {isEnglish ? 'Add Variant' : 'வகை சேர்'}
+                      <Plus size={12} /> {isEnglish ? 'Add Sub-Master' : 'துணை வகை சேர்'}
                     </button>
                   </div>
                 </div>
 
-                {pVariants.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {pVariants.map((v, idx) => (
-                      <div
-                        key={v.id}
-                        style={{
-                          display: 'grid',
-                          gridTemplateColumns: '1.2fr 0.8fr 0.7fr 0.75fr 0.75fr 0.75fr 0.9fr auto',
-                          gap: 6,
-                          alignItems: 'center',
-                          background: '#FFFFFF',
-                          padding: 6,
-                          borderRadius: 6,
-                          border: '1px solid #E2E8F0'
-                        }}
-                      >
-                        <input
-                          value={v.label}
-                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))}
-                          placeholder={isEnglish ? 'Label (e.g. 250g)' : 'பெயர்'}
-                          title="Variant / Pack Description"
-                          style={{ padding: '5px 7px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
-                        />
-                        <select
-                          value={v.unit}
-                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: e.target.value } : x))}
-                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                {pVariants.filter(v => showArchivedSubs || !v.archived).length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '92px minmax(170px, 1.4fr) 150px 92px 96px 76px',
+                        gap: 8,
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: '#475569',
+                        padding: '0 8px'
+                      }}
+                    >
+                      <span>Code</span>
+                      <span>Sub-Master Name (POS Search)</span>
+                      <span>Size &amp; Unit</span>
+                      <span>MRP (₹)</span>
+                      <span>Retail (₹)</span>
+                      <span style={{ textAlign: 'right' }}>Actions</span>
+                    </div>
+                    {pVariants.map((v, idx) => {
+                      if (v.archived && !showArchivedSubs) return null;
+                      const unitFactor = Math.max(0.0001, getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                      const displaySize = roundStock3((v.factorToBase || 1) / unitFactor);
+                      const isExpanded = Boolean(expandedSubRates[v.id]);
+                      return (
+                        <div
+                          key={v.id}
+                          style={{
+                            background: v.archived ? '#F1F5F9' : '#FFFFFF',
+                            opacity: v.archived ? 0.72 : 1,
+                            padding: 8,
+                            borderRadius: 8,
+                            border: '1px solid #E2E8F0'
+                          }}
                         >
-                          {Array.from(new Set([...getCompatibleUnits(pUnit), ...ALL_BASE_UNITS])).map(u => (
-                            <option key={u} value={u}>{u}</option>
-                          ))}
-                        </select>
-                        {v.stockMode === 'master' ? (
-                          <input
-                            type="number"
-                            step="0.001"
-                            value={v.factorToBase}
-                            onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: Number(e.target.value) || 0 } : x))}
-                            title={`Deduct factor in ${pUnit} (e.g. 0.25 for 250g)`}
-                            placeholder={`× ${pUnit}`}
-                            style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
-                          />
-                        ) : (
-                          <input
-                            type="number"
-                            value={v.shopStocks?.[store.shops[0]?.id || 'shop-1'] ?? 0}
-                            onChange={e => {
-                              const qty = Number(e.target.value) || 0;
-                              const sId = store.shops[0]?.id || 'shop-1';
-                              setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, centralStock: qty, shopStocks: { ...(x.shopStocks || {}), [sId]: qty } } : x));
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '92px minmax(170px, 1.4fr) 150px 92px 96px 76px',
+                              gap: 8,
+                              alignItems: 'center'
                             }}
-                            title="Independent Stock Qty"
-                            placeholder="Stock"
-                            style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
-                          />
-                        )}
-                        <input
-                          type="number"
-                          step="0.5"
-                          value={v.mrp}
-                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, mrp: Number(e.target.value) || 0 } : x))}
-                          title="Variant MRP (₹)"
-                          placeholder="MRP"
-                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
-                        />
-                        <input
-                          type="number"
-                          step="0.5"
-                          value={v.rate}
-                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, rate: Number(e.target.value) || 0 } : x))}
-                          title="Retail Selling Rate (₹)"
-                          placeholder="Retail"
-                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
-                        />
-                        <input
-                          type="number"
-                          step="0.5"
-                          value={v.wholesaleRate ?? v.rate}
-                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, wholesaleRate: Number(e.target.value) || 0 } : x))}
-                          title="Wholesale Rate (₹)"
-                          placeholder="WS Rate"
-                          style={{ padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
-                        />
-                        <select
-                          value={v.taxSlabId || pTaxSlabId}
-                          onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, taxSlabId: e.target.value } : x))}
-                          title="GST Slab for Variant"
-                          style={{ padding: '5px 4px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11 }}
-                        >
-                          {taxSlabs.map(t => (
-                            <option key={t.id} value={t.id}>{t.name.split(' ')[0]} {t.cgst + t.sgst}%</option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => setPVariants(prev => prev.filter((_, i) => i !== idx))}
-                          style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer', padding: 4 }}
-                          title="Remove variant"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    ))}
+                          >
+                            <div style={{ fontSize: 11, fontWeight: 700, color: '#0369A1', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.barcode || ''}>
+                              #{v.code || `S${idx + 1}`}
+                            </div>
+                            <input
+                              value={v.label}
+                              disabled={v.archived}
+                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))}
+                              placeholder="e.g. 250g Manjal"
+                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 7px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 12 }}
+                            />
+                            <div style={{ display: 'flex', gap: 4, minWidth: 0 }}>
+                              <input
+                                type="number"
+                                step="0.001"
+                                min="0.001"
+                                disabled={v.archived}
+                                value={displaySize}
+                                onChange={e => {
+                                  const sz = Math.max(0.001, Number(e.target.value) || 0.001);
+                                  const f = roundStock3(sz * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                  setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
+                                }}
+                                style={{ width: 68, minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 12 }}
+                              />
+                              <select
+                                value={v.unit}
+                                disabled={v.archived}
+                                onChange={e => {
+                                  const nextUnit = e.target.value;
+                                  const f = roundStock3(displaySize * getUnitFactorToBase(nextUnit, pUnit, Number(pBoxSize) || 1));
+                                  setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: nextUnit, factorToBase: f } : x));
+                                }}
+                                style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '5px 4px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
+                              >
+                                {Array.from(new Set([...getCompatibleUnits(pUnit), ...ALL_BASE_UNITS])).map(u => (
+                                  <option key={u} value={u}>{u}</option>
+                                ))}
+                              </select>
+                            </div>
+                            <input
+                              type="number"
+                              step="0.5"
+                              disabled={v.archived}
+                              value={v.mrp}
+                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, mrp: Number(e.target.value) || 0 } : x))}
+                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 12 }}
+                            />
+                            <input
+                              type="number"
+                              step="0.5"
+                              disabled={v.archived}
+                              value={v.rate}
+                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, rate: Number(e.target.value) || 0 } : x))}
+                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 12, fontWeight: 700 }}
+                            />
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                              <button
+                                type="button"
+                                className="bb-btn-outline"
+                                style={{ padding: '4px 7px', fontSize: 11.5, fontWeight: 700 }}
+                                title={isEnglish ? 'Toggle Wholesale / Branch Rates & Barcode' : 'மொத்த / கிளை விலை & பார்கோடு'}
+                                onClick={() => setExpandedSubRates(prev => ({ ...prev, [v.id]: !isExpanded }))}
+                              >
+                                {isExpanded ? '−' : '+'}
+                              </button>
+                              {v.archived ? (
+                                <button
+                                  type="button"
+                                  className="bb-btn-outline"
+                                  style={{ padding: '4px 7px', fontSize: 10.5 }}
+                                  onClick={() => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, archived: false } : x))}
+                                >
+                                  Restore
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="bb-btn-outline"
+                                  onClick={() => {
+                                    if (v.id.startsWith('var-new-')) {
+                                      setPVariants(prev => prev.filter((_, i) => i !== idx));
+                                    } else {
+                                      setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, archived: true } : x));
+                                      onNotify({
+                                        type: 'info',
+                                        title: 'Sub-Master Archived',
+                                        message: `"${v.label}" hidden from new POS billing while keeping past sales history intact.`
+                                      });
+                                    }
+                                  }}
+                                  style={{ color: '#DC2626', borderColor: '#FCA5A5', padding: '4px 7px' }}
+                                  title="Archive / Remove Sub-Master"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {isExpanded && !v.archived && (
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, marginTop: 8, paddingTop: 8, borderTop: '1px dashed #E2E8F0', fontSize: 11.5 }}>
+                              <div>
+                                <span style={{ color: '#64748B', fontWeight: 600 }}>Deducts from Master:</span>
+                                <div style={{ fontWeight: 700, marginTop: 3 }}>{roundStock3(v.factorToBase)} {pUnit}</div>
+                              </div>
+                              <div>
+                                <label style={{ color: '#64748B', fontWeight: 600 }}>Wholesale Rate (F5) ₹</label>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={v.wholesaleRate ?? v.rate}
+                                  onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, wholesaleRate: Number(e.target.value) || 0 } : x))}
+                                  style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid #CBD5E1', marginTop: 2 }}
+                                />
+                              </div>
+                              <div>
+                                <label style={{ color: '#64748B', fontWeight: 600 }}>Branch Rate (F5) ₹</label>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={v.branchRate ?? v.rate}
+                                  onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, branchRate: Number(e.target.value) || 0 } : x))}
+                                  style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid #CBD5E1', marginTop: 2 }}
+                                />
+                              </div>
+                              <div>
+                                <label style={{ color: '#64748B', fontWeight: 600 }}>Sub-Master Barcode</label>
+                                <input
+                                  value={v.barcode || ''}
+                                  onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, barcode: e.target.value } : x))}
+                                  style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid #CBD5E1', marginTop: 2, fontFamily: 'monospace' }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

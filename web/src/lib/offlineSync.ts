@@ -83,6 +83,7 @@ export function getLastSyncTime(): string | null {
 }
 
 function emitSyncState(): void {
+  if (typeof window === 'undefined') return;
   window.dispatchEvent(
     new CustomEvent(SYNC_EVENT, {
       detail: {

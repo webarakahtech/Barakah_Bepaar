@@ -1,13 +1,16 @@
 export interface PosPackVariant {
   id: string;
+  code?: string;
   label: string;
   tamilLabel?: string;
   barcode?: string;
   unit: string;
   factorToBase: number;
-  stockMode: 'master' | 'independent';
+  stockMode?: 'master' | 'independent';
+  archived?: boolean;
   mrp: number;
   rate: number;
+  hqBaseRate?: number;
   wholesaleRate?: number;
   branchRate?: number;
   taxSlabId?: string;
@@ -21,6 +24,7 @@ export interface Product {
   tamilName: string;
   mrp: number;
   rate: number; // Retail Rate (RRate)
+  hqBaseRate?: number;
   wholesaleRate?: number;
   branchRate?: number;
   unit: string;
@@ -48,6 +52,7 @@ export interface CartItem {
   factorToBase?: number;
   baseQtyDeducted?: number;
   rate: number;
+  hqBaseRate?: number;
   lineValue: number;
   mrp: number;
   taxPercent: number;
