@@ -4,6 +4,7 @@ import { getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClie
 import { enqueueAdminDeltaOp, enqueueBillForSync, syncOfflineData } from './offlineSync';
 import {
   addStock3,
+  ALL_BASE_UNITS,
   fromMilliUnits,
   generateSubMasterBarcode,
   generateUniqueSubMasterCode,
@@ -257,6 +258,21 @@ export interface AdminCategory {
   name: string;
   tamilName: string;
   description: string;
+}
+
+export interface AdminBaseUnit {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+}
+
+export function getAvailableBaseUnits(store?: Pick<AdminStoreData, 'baseUnits'>): string[] {
+  const list = store?.baseUnits?.map(u => u.name.trim()).filter(Boolean);
+  if (list && list.length > 0) {
+    return Array.from(new Set(list));
+  }
+  return [...ALL_BASE_UNITS];
 }
 
 export interface AdminTaxSlab {
@@ -539,6 +555,7 @@ export interface AdminStoreData {
   salesReturns?: SalesReturnRecord[];
   customerPayments?: CustomerPaymentRecord[];
   categories?: AdminCategory[];
+  baseUnits?: AdminBaseUnit[];
   taxSlabs?: AdminTaxSlab[];
   company?: CompanyProfile;
   purchaseReturns?: PurchaseReturnRecord[];
@@ -1377,6 +1394,14 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
   if (!Array.isArray(parsed.shopTransfers)) parsed.shopTransfers = fresh.shopTransfers;
   if (!Array.isArray(parsed.salesReturns)) parsed.salesReturns = fresh.salesReturns;
   if (!Array.isArray(parsed.categories)) parsed.categories = fresh.categories;
+  if (!Array.isArray(parsed.baseUnits) || parsed.baseUnits.length === 0) {
+    parsed.baseUnits = ALL_BASE_UNITS.map((unitName, idx) => ({
+      id: `unit-seed-${idx + 1}`,
+      code: `U-${String(idx + 1).padStart(2, '0')}`,
+      name: unitName,
+      description: 'Standard UOM'
+    }));
+  }
   if (!Array.isArray(parsed.taxSlabs)) parsed.taxSlabs = fresh.taxSlabs;
   if (!parsed.company) parsed.company = fresh.company;
   if (!Array.isArray(parsed.purchaseReturns)) parsed.purchaseReturns = fresh.purchaseReturns;

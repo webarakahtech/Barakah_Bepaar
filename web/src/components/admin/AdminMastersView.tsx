@@ -10,17 +10,20 @@ import {
   Trash2,
   X,
   Barcode,
-  Gift
+  Gift,
+  Scale
 } from 'lucide-react';
 import {
   AdminStoreData,
   AdminProduct,
   AdminCategory,
+  AdminBaseUnit,
   AdminVendor,
   AdminTaxSlab,
   ProductVariant,
   RetailSchemeRule,
   formatINR,
+  getAvailableBaseUnits,
   getHqBaseRateForSubMaster,
   resolveShopSubMasterRate,
   validateShopRateOverride
@@ -57,7 +60,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   onConfirm,
   isEnglish = true
 }) => {
-  const [subTab, setSubTab] = useState<'products' | 'shop_pricing' | 'categories' | 'suppliers' | 'taxes' | 'schemes'>('products');
+  const [subTab, setSubTab] = useState<'products' | 'shop_pricing' | 'categories' | 'base_units' | 'suppliers' | 'taxes' | 'schemes'>('products');
 
   // Product CRUD modal state
   const [prodModalOpen, setProdModalOpen] = useState(false);
@@ -104,6 +107,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [catTamil, setCatTamil] = useState('');
   const [catDesc, setCatDesc] = useState('');
 
+  // Base Unit CRUD state
+  const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
+  const [unitName, setUnitName] = useState('');
+  const [unitDesc, setUnitDesc] = useState('');
+
   // Supplier CRUD state
   const [editingSupId, setEditingSupId] = useState<string | null>(null);
   const [supName, setSupName] = useState('');
@@ -118,6 +126,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [taxCess, setTaxCess] = useState('0');
 
   const categories = store.categories || [];
+  const baseUnits = store.baseUnits || [];
+  const availableBaseUnits = getAvailableBaseUnits(store);
   const taxSlabs = store.taxSlabs || [];
 
   const filteredProducts = store.products.filter(
@@ -357,6 +367,48 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setCatDesc('');
   };
 
+  const handleAddBaseUnit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = unitName.trim();
+    if (!clean) return;
+    if (
+      baseUnits.some(
+        u => u.name.toLowerCase() === clean.toLowerCase() && u.id !== editingUnitId
+      )
+    ) {
+      onNotify({ type: 'error', title: 'Duplicate Base Unit', message: `"${clean}" already exists.` });
+      return;
+    }
+    if (editingUnitId) {
+      const targetUnit = baseUnits.find(u => u.id === editingUnitId);
+      const oldName = targetUnit?.name;
+      onUpdateStore({
+        ...store,
+        baseUnits: baseUnits.map(u =>
+          u.id === editingUnitId
+            ? { ...u, name: clean, description: unitDesc.trim() || u.description }
+            : u
+        ),
+        products: oldName && oldName !== clean
+          ? store.products.map(p => (p.unit === oldName ? { ...p, unit: clean } : p))
+          : store.products
+      });
+      onNotify({ type: 'success', title: 'Base Unit Updated', message: `"${clean}" updated.` });
+      setEditingUnitId(null);
+    } else {
+      const created: AdminBaseUnit = {
+        id: `unit-${Date.now()}`,
+        code: `U-${String(baseUnits.length + 1).padStart(2, '0')}`,
+        name: clean,
+        description: unitDesc.trim() || 'Custom product unit'
+      };
+      onUpdateStore({ ...store, baseUnits: [...baseUnits, created] });
+      onNotify({ type: 'success', title: 'Base Unit Added', message: `"${clean}" is now available in the Base Unit dropdown.` });
+    }
+    setUnitName('');
+    setUnitDesc('');
+  };
+
   const handleAddSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     if (!supName.trim() || !supPhone.trim()) {
@@ -494,6 +546,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             { id: 'products', label: isEnglish ? `Products & Sub-Masters (${store.products.length})` : `பொருட்கள் & துணை-பட்டியல் (${store.products.length})`, icon: <PackagePlus size={14} /> },
             { id: 'shop_pricing', label: isEnglish ? 'Shop-Wise Pricing' : 'கடை வாரியான விலை', icon: <Edit3 size={14} /> },
             { id: 'categories', label: isEnglish ? `Categories (${categories.length})` : `பிரிவுகள் (${categories.length})`, icon: <Tags size={14} /> },
+            { id: 'base_units', label: isEnglish ? `Base Units (${baseUnits.length})` : `அலகுகள் (${baseUnits.length})`, icon: <Scale size={14} /> },
             { id: 'suppliers', label: isEnglish ? `Suppliers (${store.vendors.length})` : `சப்ளையர்கள் (${store.vendors.length})`, icon: <Truck size={14} /> },
             { id: 'taxes', label: isEnglish ? `GST Tax Slabs (${taxSlabs.length})` : `GST வரி பிரிவுகள் (${taxSlabs.length})`, icon: <Percent size={14} /> },
             { id: 'schemes', label: isEnglish ? `Offers & Loyalty (${(store.schemes || []).length})` : `சலுகைகள் & புள்ளிகள் (${(store.schemes || []).length})`, icon: <Gift size={14} /> }
@@ -831,6 +884,107 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                             });
                           } else {
                             removeCat();
+                          }
+                        }}
+                      >
+                        <Trash2 size={12} /> Remove
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 2B: BASE UNIT MASTER */}
+      {subTab === 'base_units' && (
+        <div className="bb-card">
+          <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5, fontWeight: 700 }}>
+            {isEnglish ? 'Base Unit (UOM) Master' : 'அடிப்படை அலகு (UOM) பட்டியல்'}
+          </h3>
+          <form onSubmit={handleAddBaseUnit} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
+            <input
+              value={unitName}
+              onChange={e => setUnitName(e.target.value)}
+              placeholder={isEnglish ? 'Unit Name / Symbol (e.g. Tin, Tray, Carton, Kg)' : 'அலகு பெயர் (எ.கா. Tin, Tray, Kg)'}
+              style={{ flex: 1.5, minWidth: 200, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            />
+            <input
+              value={unitDesc}
+              onChange={e => setUnitDesc(e.target.value)}
+              placeholder={isEnglish ? 'Description (e.g. 15 Kg Oil Tin)' : 'விளக்கம்'}
+              style={{ flex: 2, minWidth: 200, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            />
+            <button type="submit" className="bb-btn-primary">
+              <Plus size={14} /> {editingUnitId ? (isEnglish ? 'Update Base Unit' : 'அலகைப் புதுப்பி') : (isEnglish ? 'Add Base Unit' : 'அலகு சேர்')}
+            </button>
+            {editingUnitId && (
+              <button
+                type="button"
+                className="bb-btn-outline"
+                onClick={() => {
+                  setEditingUnitId(null);
+                  setUnitName('');
+                  setUnitDesc('');
+                }}
+              >
+                {isEnglish ? 'Cancel' : 'ரத்து'}
+              </button>
+            )}
+          </form>
+
+          <table className="bb-table">
+            <thead>
+              <tr>
+                <th>{isEnglish ? 'Code' : 'எண்'}</th>
+                <th>{isEnglish ? 'Base Unit Name' : 'அலகு பெயர்'}</th>
+                <th>{isEnglish ? 'Description' : 'விளக்கம்'}</th>
+                <th>{isEnglish ? 'Action' : 'நடவடிக்கை'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {baseUnits.map(u => (
+                <tr key={u.id}>
+                  <td style={{ fontWeight: 700 }}>{u.code}</td>
+                  <td style={{ fontWeight: 700, color: '#0369A1' }}>{u.name}</td>
+                  <td style={{ color: 'var(--bb-text-muted)' }}>{u.description}</td>
+                  <td>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        className="bb-btn-outline"
+                        style={{ padding: '4px 8px', fontSize: 11.5 }}
+                        onClick={() => {
+                          setEditingUnitId(u.id);
+                          setUnitName(u.name);
+                          setUnitDesc(u.description);
+                        }}
+                      >
+                        <Edit3 size={12} /> Edit
+                      </button>
+                      <button
+                        className="bb-btn-outline"
+                        style={{ padding: '4px 8px', fontSize: 11.5, color: '#B91C1C', borderColor: '#FCA5A5' }}
+                        onClick={() => {
+                          if (baseUnits.length <= 1) {
+                            onNotify({ type: 'error', title: 'Cannot Remove Last Unit', message: 'At least one base unit is required.' });
+                            return;
+                          }
+                          const removeUnit = () => {
+                            onUpdateStore({ ...store, baseUnits: baseUnits.filter(x => x.id !== u.id) });
+                            onNotify({ type: 'info', title: 'Base Unit Removed', message: `"${u.name}" (${u.code}) was removed.` });
+                          };
+                          if (onConfirm) {
+                            onConfirm({
+                              title: `Remove Base Unit "${u.name}"?`,
+                              message: 'Existing products keep their current unit text, but this unit will no longer appear in the dropdown.',
+                              confirmLabel: 'Remove Unit',
+                              danger: true,
+                              onConfirm: removeUnit
+                            });
+                          } else {
+                            removeUnit();
                           }
                         }}
                       >
@@ -1235,7 +1389,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Base Unit & Pack/Box Size' : 'அடிப்படை அலகு & பெட்டி அளவு'}</label>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                   <select value={pUnit} onChange={e => setPUnit(e.target.value)} style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }}>
-                    {ALL_BASE_UNITS.map(u => (
+                    {Array.from(new Set([...availableBaseUnits, ...(pUnit ? [pUnit] : [])])).map(u => (
                       <option key={u} value={u}>{u}</option>
                     ))}
                   </select>
@@ -1468,7 +1622,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                 }}
                                 style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '5px 4px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 11.5 }}
                               >
-                                {Array.from(new Set([...getCompatibleUnits(pUnit), ...ALL_BASE_UNITS])).map(u => (
+                                {Array.from(new Set([...getCompatibleUnits(pUnit), ...availableBaseUnits, ...ALL_BASE_UNITS, ...(v.unit ? [v.unit] : [])])).map(u => (
                                   <option key={u} value={u}>{u}</option>
                                 ))}
                               </select>

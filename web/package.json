@@ -1,7 +1,7 @@
 {
   "name": "barakah-bepaar-retail",
   "private": true,
-  "version": "1.11.2",
+  "version": "1.11.3",
   "description": "Barakah Bepaar - Smart Retail & Wholesale Management Software [Web + PHP/MySQL]",
   "type": "module",
   "scripts": {

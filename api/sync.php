@@ -121,6 +121,9 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['schemes']) && is_array($erpState['schemes'])) {
         $catalogPayload['schemes'] = $erpState['schemes'];
     }
+    if (isset($erpState['baseUnits']) && is_array($erpState['baseUnits'])) {
+        $catalogPayload['baseUnits'] = $erpState['baseUnits'];
+    }
     if (isset($erpState['loyaltyEarnPer100'])) {
         $catalogPayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }

@@ -256,6 +256,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 ...(res.live.costCenters ? { costCenters: res.live.costCenters } : {}),
                 ...(res.live.journalEntries ? { journalEntries: res.live.journalEntries } : {}),
                 ...(res.live.schemes ? { schemes: res.live.schemes } : {}),
+                ...(res.live.baseUnits ? { baseUnits: res.live.baseUnits } : {}),
                 ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
               };
               saveAdminStore(merged);

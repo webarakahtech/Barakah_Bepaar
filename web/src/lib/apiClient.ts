@@ -159,6 +159,7 @@ export async function fetchCatalogFromApi(): Promise<{
     attendanceLogs?: AdminStoreData['attendanceLogs'];
     stockBatches?: AdminStoreData['stockBatches'];
     schemes?: AdminStoreData['schemes'];
+    baseUnits?: AdminStoreData['baseUnits'];
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
     company?: AdminStoreData['company'];
   };
@@ -298,6 +299,7 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     costCenters?: AdminStoreData['costCenters'];
     journalEntries?: AdminStoreData['journalEntries'];
     schemes?: AdminStoreData['schemes'];
+    baseUnits?: AdminStoreData['baseUnits'];
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
   };
 }> {
