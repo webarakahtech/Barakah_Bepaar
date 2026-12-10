@@ -424,11 +424,18 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   };
 
   const handlePrintPayslip = (row: (typeof payrollRows)[number]) => {
+    const esc = (v: unknown): string =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     const companyName = store.company?.name || 'Barakah Bepaar Retail & Wholesale';
     const w = window.open('', '_blank', 'width=520,height=640');
     if (!w) return;
     w.document.write(`
-      <html><head><title>Payslip - ${row.member.name}</title>
+      <html><head><title>Payslip - ${esc(row.member.name)}</title>
       <style>
         body { font-family: 'Segoe UI', Arial, sans-serif; padding: 24px; color: #0F172A; }
         h2 { margin: 0 0 4px 0; color: #1F4E63; }
@@ -438,22 +445,22 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         .right { text-align: right; }
         .net { font-size: 16px; font-weight: 800; background: #DCFCE7; color: #15803D; }
       </style></head><body>
-      <h2>${companyName}</h2>
-      <div style="font-size:12px;color:#475569;">Staff Salary Slip · Month: <strong>${monthPrefix}</strong></div>
+      <h2>${esc(companyName)}</h2>
+      <div style="font-size:12px;color:#475569;">Staff Salary Slip · Month: <strong>${esc(monthPrefix)}</strong></div>
       <hr style="border:none;border-top:1px solid #CBD5E1;margin:12px 0;" />
       <div style="font-size:13px;">
-        <strong>Employee:</strong> ${row.member.name} (${row.member.empCode})<br/>
-        <strong>Role:</strong> ${row.member.role} · <strong>Pay Type:</strong> ${row.member.payType}<br/>
+        <strong>Employee:</strong> ${esc(row.member.name)} (${esc(row.member.empCode)})<br/>
+        <strong>Role:</strong> ${esc(row.member.role)} · <strong>Pay Type:</strong> ${esc(row.member.payType)}<br/>
         <strong>Attendance:</strong> ${row.presentDays} Present · ${row.halfDays} Half Day · ${row.leaveDays} Leave · ${row.otMins}m OT
       </div>
       <table>
         <thead><tr><th>Component</th><th class="right">Amount</th></tr></thead>
         <tbody>
-          <tr><td>Base / Earned Salary</td><td class="right">${formatINR(row.earnedBase)}</td></tr>
-          <tr><td>Overtime Pay (${row.otMins} mins)</td><td class="right">+ ${formatINR(row.otPay)}</td></tr>
-          <tr><td>Late Mark Deduction (${row.lateMins} mins)</td><td class="right">- ${formatINR(row.lateDeduction)}</td></tr>
-          <tr><td>Staff Advances Deducted</td><td class="right">- ${formatINR(row.staffAdv)}</td></tr>
-          <tr class="net"><td>Net Payable</td><td class="right">${formatINR(row.netPayable)}</td></tr>
+          <tr><td>Base / Earned Salary</td><td class="right">${esc(formatINR(row.earnedBase))}</td></tr>
+          <tr><td>Overtime Pay (${row.otMins} mins)</td><td class="right">+ ${esc(formatINR(row.otPay))}</td></tr>
+          <tr><td>Late Mark Deduction (${row.lateMins} mins)</td><td class="right">- ${esc(formatINR(row.lateDeduction))}</td></tr>
+          <tr><td>Staff Advances Deducted</td><td class="right">- ${esc(formatINR(row.staffAdv))}</td></tr>
+          <tr class="net"><td>Net Payable</td><td class="right">${esc(formatINR(row.netPayable))}</td></tr>
         </tbody>
       </table>
       <div style="margin-top:36px;display:flex;justify-content:space-between;font-size:12px;color:#475569;">

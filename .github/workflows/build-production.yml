@@ -23,10 +23,11 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install & Build Frontend
+      - name: Install, Test & Build Frontend
         working-directory: web
         run: |
           npm ci
+          npm test
           npm run build
 
       - name: Lint PHP APIs

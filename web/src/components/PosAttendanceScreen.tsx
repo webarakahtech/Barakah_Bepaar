@@ -16,6 +16,7 @@ import {
   probeBiometricHardware
 } from '../lib/biometricBridge';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { getApiToken, verifyStaffPinFromApi } from '../lib/apiClient';
 import '../styles/classicTheme.css';
 
 interface PosAttendanceScreenProps {
@@ -162,10 +163,21 @@ export const PosAttendanceScreen: React.FC<PosAttendanceScreenProps> = ({
       return;
     }
 
-    // PIN verification against configured pinFallback or deviceUserId
+    // PIN verification (server-verified when pinFallback is masked by API, or local fallback)
     const pin = rfidOrPinInput.trim();
-    const expectedPin = selectedMember.pinFallback || selectedMember.deviceUserId;
-    if (!pin || pin !== expectedPin) {
+    if (!pin) {
+      setStatusMsg({ type: 'err', text: `Enter Staff PIN for ${selectedMember.name}.` });
+      return;
+    }
+    let pinValid = false;
+    if (selectedMember.pinFallback) {
+      pinValid = pin === selectedMember.pinFallback;
+    } else if (selectedMember.pinConfigured && getApiToken() && navigator.onLine) {
+      pinValid = await verifyStaffPinFromApi(selectedMember.id, pin);
+    } else {
+      pinValid = pin === selectedMember.deviceUserId;
+    }
+    if (!pinValid) {
       setStatusMsg({ type: 'err', text: `Invalid Staff PIN for ${selectedMember.name}.` });
       return;
     }

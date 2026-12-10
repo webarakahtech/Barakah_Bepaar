@@ -24,12 +24,35 @@ if ($method === 'POST' && $action === 'login') {
         json_error('Username and password are required.', 400);
     }
 
+    $rateKey = hash('sha256', ($username . '|' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown')));
+    $rateLimits = load_app_setting_json($pdo, 'login_rate_limits');
+    $nowTs = time();
+    foreach ($rateLimits as $rk => $rv) {
+        if (!is_array($rv) || ($nowTs - (int) ($rv['firstAt'] ?? 0)) > 900) {
+            unset($rateLimits[$rk]);
+        }
+    }
+    $entry = is_array($rateLimits[$rateKey] ?? null) ? $rateLimits[$rateKey] : ['count' => 0, 'firstAt' => $nowTs];
+    if ((int) ($entry['count'] ?? 0) >= 5 && ($nowTs - (int) ($entry['firstAt'] ?? $nowTs)) <= 900) {
+        json_error('Too many failed login attempts. Please wait 15 minutes before retrying.', 429);
+    }
+
     $stmt = $pdo->prepare('SELECT username, password_hash, level, shop_id, is_active FROM users WHERE UPPER(username) = ? LIMIT 1');
     $stmt->execute([$username]);
     $user = $stmt->fetch();
 
     if (!$user || !password_verify($password, (string) $user['password_hash'])) {
+        $rateLimits[$rateKey] = [
+            'count' => ((int) ($entry['count'] ?? 0)) + 1,
+            'firstAt' => (int) ($entry['firstAt'] ?? $nowTs),
+        ];
+        save_app_setting_json($pdo, 'login_rate_limits', $rateLimits);
         json_error('Invalid credentials.', 401);
+    }
+
+    if (isset($rateLimits[$rateKey])) {
+        unset($rateLimits[$rateKey]);
+        save_app_setting_json($pdo, 'login_rate_limits', $rateLimits);
     }
 
     if ((int) $user['is_active'] !== 1) {
@@ -52,7 +75,7 @@ if ($method === 'POST' && $action === 'login') {
     $expiresAt = (new DateTimeImmutable("+{$ttlHours} hours"))->format('Y-m-d H:i:s');
 
     $ins = $pdo->prepare('INSERT INTO user_sessions (token, username, level, expires_at) VALUES (?, ?, ?, ?)');
-    $ins->execute([$token, $user['username'], $user['level'], $expiresAt]);
+    $ins->execute([hash_session_token($token), $user['username'], $user['level'], $expiresAt]);
 
     $perms = get_user_permissions($pdo, (string) $user['username'], (string) $user['level']);
 
@@ -84,8 +107,8 @@ if ($method === 'GET' && $action === 'me') {
 if ($method === 'POST' && $action === 'logout') {
     $token = extract_bearer_token();
     if ($token !== null) {
-        $stmt = $pdo->prepare('DELETE FROM user_sessions WHERE token = ?');
-        $stmt->execute([$token]);
+        $stmt = $pdo->prepare('DELETE FROM user_sessions WHERE token = ? OR token = ?');
+        $stmt->execute([hash_session_token($token), $token]);
     }
     json_ok(['loggedOut' => true]);
 }

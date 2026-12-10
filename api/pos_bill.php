@@ -23,7 +23,8 @@ try {
     $pdo->commit();
 } catch (Throwable $e) {
     $pdo->rollBack();
-    json_error('Failed to commit POS bill: ' . $e->getMessage(), 500);
+    error_log('Barakah POS bill error: ' . $e->getMessage());
+    json_error('Failed to commit POS bill.', 500);
 }
 
 json_ok(['billNo' => $b['billNo']], 201);

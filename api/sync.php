@@ -98,7 +98,7 @@ if ($method === 'GET' && $action === 'catalog') {
     ], $pdo->query('SELECT * FROM vendors')->fetchAll());
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo, false);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $catalogPayload = [
@@ -152,7 +152,8 @@ if ($method === 'POST') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Bulk sync failed: ' . $e->getMessage(), 500);
+        error_log('Barakah sync error: ' . $e->getMessage());
+        json_error('Bulk sync failed.', 500);
     }
 
     json_ok([

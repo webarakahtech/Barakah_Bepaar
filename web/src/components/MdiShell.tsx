@@ -4,6 +4,7 @@ import { handleGlobalSpatialKeyboardNav } from '../lib/keyboardNav';
 import { useNetworkStatus } from '../lib/offlineSync';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import { getPermissionsForUser, UserLevel } from '../lib/userStore';
+import { ErrorBoundary } from './ErrorBoundary';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
 
@@ -334,7 +335,9 @@ export const MdiShell: React.FC<MdiShellProps> = ({
         flexDirection: 'column',
         overflow: 'hidden'
       }}>
-        {children}
+        <ErrorBoundary title="POS Workspace Recovery">
+          {children}
+        </ErrorBoundary>
       </div>
     </div>
   );

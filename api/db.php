@@ -75,7 +75,8 @@ function get_pdo(): PDO
             PDO::ATTR_EMULATE_PREPARES => false,
         ]);
     } catch (PDOException $e) {
-        json_error('Database connection failed: ' . $e->getMessage(), 503, ['code' => 'DB_CONNECT_FAILED']);
+        error_log('Barakah DB connect error: ' . $e->getMessage());
+        json_error('Database connection failed. Please try again later.', 503, ['code' => 'DB_CONNECT_FAILED']);
     }
     return $pdo;
 }
@@ -213,10 +214,10 @@ function fetch_all_shifts(PDO $pdo): array
     ], $pdo->query('SELECT * FROM shifts')->fetchAll());
 }
 
-function fetch_all_staff_with_biometrics(PDO $pdo): array
+function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = false): array
 {
     $staffBioMap = load_app_setting_json($pdo, 'staff_biometrics');
-    return array_map(static function (array $r) use ($staffBioMap): array {
+    return array_map(static function (array $r) use ($staffBioMap, $includeSensitive): array {
         $s = [
             'id' => $r['id'],
             'empCode' => $r['emp_code'],
@@ -230,13 +231,14 @@ function fetch_all_staff_with_biometrics(PDO $pdo): array
             'basePay' => (float) $r['base_pay'],
             'fingerEnrolled' => (int) $r['finger_enrolled'] === 1,
             'enrolledFingers' => (int) $r['enrolled_fingers'],
+            'pinConfigured' => !empty($r['pin_fallback']),
             'status' => $r['status'],
             'joinedDate' => $r['joined_date'],
         ];
         if (!empty($r['rfid_card_no'])) {
             $s['rfidCardNo'] = $r['rfid_card_no'];
         }
-        if (!empty($r['pin_fallback'])) {
+        if ($includeSensitive && !empty($r['pin_fallback'])) {
             $s['pinFallback'] = $r['pin_fallback'];
         }
         $bio = $staffBioMap[$r['id']] ?? null;
@@ -471,6 +473,7 @@ function apply_bill_item_stock_deduction(PDO $pdo, array $it, string $shopId, in
  */
 function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
 {
+    require_permission($pdo, $auth, 'salesInformation');
     $billId = (string) $b['id'];
     $shopId = ($auth['level'] === 'Administrator' && !empty($b['shopId']))
         ? (string) $b['shopId']
@@ -677,7 +680,7 @@ function ensure_default_users_seeded(PDO $pdo): void
     }
 }
 
-function get_user_permissions(PDO $pdo, string $username, string $level): array
+function get_user_permissions(PDO $pdo, string $username, string $level = 'User'): array
 {
     $upper = strtoupper(trim($username));
     $stmt = $pdo->prepare('SELECT permissions_json FROM user_permissions WHERE username = ? LIMIT 1');
@@ -690,6 +693,27 @@ function get_user_permissions(PDO $pdo, string $username, string $level): array
         }
     }
     return default_permission_map($level === 'Administrator' || $upper === 'ADMIN');
+}
+
+function hash_session_token(string $token): string
+{
+    return hash('sha256', $token);
+}
+
+function require_permission(PDO $pdo, array $auth, string ...$permKeys): void
+{
+    $level = (string) ($auth['level'] ?? 'User');
+    $username = (string) ($auth['username'] ?? '');
+    if ($level === 'Administrator' || strtoupper($username) === 'ADMIN') {
+        return;
+    }
+    $perms = get_user_permissions($pdo, $username, $level);
+    foreach ($permKeys as $k) {
+        if (!empty($perms[$k])) {
+            return;
+        }
+    }
+    json_error('Permission denied for this operation.', 403);
 }
 
 function extract_bearer_token(): ?string
@@ -717,14 +741,15 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
         json_error('Authentication required', 401);
     }
 
+    $tokenHash = hash_session_token($token);
     $stmt = $pdo->prepare(
         'SELECT s.username, s.level, u.shop_id, u.is_active
          FROM user_sessions s
          JOIN users u ON u.username = s.username
-         WHERE s.token = ? AND s.expires_at > NOW()
+         WHERE (s.token = ? OR s.token = ?) AND s.expires_at > NOW()
          LIMIT 1'
     );
-    $stmt->execute([$token]);
+    $stmt->execute([$tokenHash, $token]);
     $row = $stmt->fetch();
 
     if (!$row || (int) $row['is_active'] !== 1) {

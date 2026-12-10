@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -44,17 +44,17 @@ import {
   useNetworkStatus
 } from '../../lib/offlineSync';
 import { AdminDashboard } from './AdminDashboard';
-import {
-  AdminShopsView,
-  AdminInventoryView,
-  AdminOrdersView,
-  AdminPurchaseView,
-  AdminReportingView,
-  AdminSettingsView
-} from './AdminViews';
-import { AdminCustomersView } from './AdminCustomersView';
-import { AdminMastersView } from './AdminMastersView';
-import { AdminStaffView } from './AdminStaffView';
+import { ErrorBoundary } from '../ErrorBoundary';
+
+const AdminShopsView = lazy(() => import('./AdminViews').then(m => ({ default: m.AdminShopsView })));
+const AdminInventoryView = lazy(() => import('./AdminViews').then(m => ({ default: m.AdminInventoryView })));
+const AdminOrdersView = lazy(() => import('./AdminViews').then(m => ({ default: m.AdminOrdersView })));
+const AdminPurchaseView = lazy(() => import('./AdminViews').then(m => ({ default: m.AdminPurchaseView })));
+const AdminReportingView = lazy(() => import('./AdminViews').then(m => ({ default: m.AdminReportingView })));
+const AdminSettingsView = lazy(() => import('./AdminViews').then(m => ({ default: m.AdminSettingsView })));
+const AdminCustomersView = lazy(() => import('./AdminCustomersView').then(m => ({ default: m.AdminCustomersView })));
+const AdminMastersView = lazy(() => import('./AdminMastersView').then(m => ({ default: m.AdminMastersView })));
+const AdminStaffView = lazy(() => import('./AdminStaffView').then(m => ({ default: m.AdminStaffView })));
 import { StockAlertDrawer } from './StockAlertDrawer';
 import {
   AdminToastItem,
@@ -487,7 +487,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
         {/* Scrollable Content */}
         <main className="bb-content-scroll">
-          {activeTab === 'dashboard' && (
+          <ErrorBoundary title="Admin Workspace Recovery">
+            <Suspense
+              fallback={
+                <div className="bb-card" style={{ padding: 28, textAlign: 'center', color: '#64748B', fontSize: 13.5 }}>
+                  Loading module...
+                </div>
+              }
+            >
+              {activeTab === 'dashboard' && (
             <AdminDashboard
               store={store}
               searchQuery={searchQuery}
@@ -593,6 +601,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               onToggleLanguage={onToggleLanguage}
             />
           )}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 

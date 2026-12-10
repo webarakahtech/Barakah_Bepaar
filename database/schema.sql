@@ -141,7 +141,9 @@ CREATE TABLE IF NOT EXISTS bills (
   sale_type VARCHAR(32) NOT NULL DEFAULT 'Retail',
   sort_order INT NOT NULL DEFAULT 0,
   INDEX idx_bills_date (date),
-  INDEX idx_bills_no (bill_no)
+  INDEX idx_bills_no (bill_no),
+  INDEX idx_bills_shop_date (shop_id, date),
+  INDEX idx_bills_customer (customer_code)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS bill_items (
@@ -177,7 +179,9 @@ CREATE TABLE IF NOT EXISTS purchases (
   cost_per_unit DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  target_location VARCHAR(64) NOT NULL DEFAULT 'Central'
+  target_location VARCHAR(64) NOT NULL DEFAULT 'Central',
+  INDEX idx_purchases_date (date),
+  INDEX idx_purchases_vendor (vendor_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS purchase_returns (
@@ -202,7 +206,9 @@ CREATE TABLE IF NOT EXISTS vendor_payments (
   amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   method VARCHAR(32) NOT NULL DEFAULT 'CASH',
   balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  note VARCHAR(255) NOT NULL DEFAULT ''
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  INDEX idx_vpay_vendor (vendor_id),
+  INDEX idx_vpay_date (date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS sales_returns (
@@ -228,7 +234,9 @@ CREATE TABLE IF NOT EXISTS customer_payments (
   amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   method VARCHAR(32) NOT NULL DEFAULT 'CASH',
   balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  note VARCHAR(255) NOT NULL DEFAULT ''
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  INDEX idx_cpay_customer (customer_code),
+  INDEX idx_cpay_date (date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS expenses (
@@ -327,7 +335,9 @@ CREATE TABLE IF NOT EXISTS attendance_logs (
   status VARCHAR(32) NOT NULL,
   late_minutes INT NOT NULL DEFAULT 0,
   overtime_minutes INT NOT NULL DEFAULT 0,
-  note VARCHAR(255) NULL
+  note VARCHAR(255) NULL,
+  INDEX idx_att_shop_date (shop_id, date),
+  INDEX idx_att_staff (staff_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS staff_advances (

@@ -47,6 +47,7 @@ if ($method === 'POST') {
         if ($stmt->rowCount() === 0) {
             json_error('User not found.', 404);
         }
+        $pdo->prepare('DELETE FROM user_sessions WHERE UPPER(username) = ?')->execute([$uname]);
         json_ok(['updated' => $uname]);
     }
 
@@ -95,7 +96,8 @@ if ($method === 'POST') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to create user: ' . $e->getMessage(), 500);
+        error_log('Barakah users create error: ' . $e->getMessage());
+        json_error('Failed to create user.', 500);
     }
 
     json_ok([

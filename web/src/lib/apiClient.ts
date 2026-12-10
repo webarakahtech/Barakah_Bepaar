@@ -324,7 +324,20 @@ export type AdminDeltaAction =
   | 'upsert_shift'
   | 'update_shop_biometric'
   | 'stock_adjust'
-  | 'save_erp_state';
+  | 'save_erp_state'
+  | 'verify_staff_pin';
+
+export async function verifyStaffPinFromApi(staffId: string, pin: string): Promise<boolean> {
+  try {
+    const res = await apiRequest<{ verified?: boolean }>('/api/delta.php?action=verify_staff_pin', {
+      method: 'POST',
+      body: JSON.stringify({ staffId, pin })
+    });
+    return Boolean(res?.verified);
+  } catch {
+    return false;
+  }
+}
 
 export async function sendAdminDeltaToApi(
   action: AdminDeltaAction,

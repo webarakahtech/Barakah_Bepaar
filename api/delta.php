@@ -262,7 +262,7 @@ if ($method === 'GET' && $action === 'poll_live') {
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shops = fetch_all_shops_with_biometrics($pdo);
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo, true);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
     $companyCfg = load_app_setting_json($pdo, 'company');
     $erpState = load_app_setting_json($pdo, 'erp_state');
@@ -315,6 +315,12 @@ if ($method === 'POST' && $action === 'record_pos_event') {
     $shopId = ($auth['level'] === 'Administrator' && !empty($data['shopId']))
         ? (string) $data['shopId']
         : (string) $auth['shopId'];
+
+    if ($type === 'sales_return') {
+        require_permission($pdo, $auth, 'salesReturnInformation');
+    } elseif ($type === 'customer_receipt') {
+        require_permission($pdo, $auth, 'receiptInformation');
+    }
 
     $pdo->beginTransaction();
     try {
@@ -409,7 +415,8 @@ if ($method === 'POST' && $action === 'record_pos_event') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to record POS event: ' . $e->getMessage(), 500);
+        error_log('Barakah POS event error: ' . $e->getMessage());
+        json_error('Failed to record POS event.', 500);
     }
 
     json_ok(['recorded' => $type]);
@@ -459,18 +466,14 @@ if ($method === 'POST' && $action === 'allocate_stock') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to allocate stock: ' . $e->getMessage(), 500);
+        error_log('Barakah allocate stock error: ' . $e->getMessage());
+        json_error('Failed to allocate stock.', 500);
     }
     json_ok(['action' => 'allocate_stock']);
 }
 
 if ($method === 'POST' && $action === 'upsert_product') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['addProduct']) && empty($perms['editProduct'])) {
-            json_error('Product master permission required', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'addProduct', 'editProduct');
     $body = read_json_body();
     $p = $body['product'] ?? null;
     if (!is_array($p) || empty($p['id'])) {
@@ -504,12 +507,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
 }
 
 if ($method === 'POST' && $action === 'purchase_inward') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['purchaseInformation'])) {
-            json_error('Purchase permission required', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'purchaseInformation');
     $body = read_json_body();
     $prod = $body['product'] ?? null;
     $vendor = $body['vendor'] ?? null;
@@ -563,7 +561,8 @@ if ($method === 'POST' && $action === 'purchase_inward') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to record purchase inward: ' . $e->getMessage(), 500);
+        error_log('Barakah purchase inward error: ' . $e->getMessage());
+        json_error('Failed to record purchase inward.', 500);
     }
     json_ok(['action' => 'purchase_inward']);
 }
@@ -610,7 +609,8 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to collect Udhar payment: ' . $e->getMessage(), 500);
+        error_log('Barakah collect Udhar error: ' . $e->getMessage());
+        json_error('Failed to collect Udhar payment.', 500);
     }
     json_ok(['action' => 'collect_udhar']);
 }
@@ -669,18 +669,14 @@ if ($method === 'POST' && $action === 'shop_transfer') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to save shop transfer: ' . $e->getMessage(), 500);
+        error_log('Barakah shop transfer error: ' . $e->getMessage());
+        json_error('Failed to save shop transfer.', 500);
     }
     json_ok(['action' => 'shop_transfer']);
 }
 
 if ($method === 'POST' && $action === 'cancel_return_bill') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['salesReturnInformation'])) {
-            json_error('Sales return permission required', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'salesReturnInformation');
     $body = read_json_body();
     $billId = (string) ($body['billId'] ?? '');
     $ret = $body['salesReturn'] ?? null;
@@ -732,7 +728,8 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to process sales return: ' . $e->getMessage(), 500);
+        error_log('Barakah sales return error: ' . $e->getMessage());
+        json_error('Failed to process sales return.', 500);
     }
     json_ok(['action' => 'cancel_return_bill']);
 }
@@ -791,7 +788,7 @@ if ($method === 'POST' && $action === 'upsert_staff') {
             role = VALUES(role), shift_id = VALUES(shift_id), pay_type = VALUES(pay_type),
             base_pay = VALUES(base_pay), finger_enrolled = VALUES(finger_enrolled),
             enrolled_fingers = VALUES(enrolled_fingers), rfid_card_no = VALUES(rfid_card_no),
-            pin_fallback = VALUES(pin_fallback), status = VALUES(status)'
+            pin_fallback = COALESCE(NULLIF(VALUES(pin_fallback), ''), pin_fallback), status = VALUES(status)'
     )->execute([
         (string) $st['id'], (string) ($st['empCode'] ?? ''), (string) ($st['deviceUserId'] ?? ''),
         (string) $st['name'], (string) ($st['phone'] ?? ''), (string) ($st['shopId'] ?? 'shop-1'),
@@ -911,12 +908,37 @@ if ($method === 'POST' && $action === 'staff_advance') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to save staff advance: ' . $e->getMessage(), 500);
+        error_log('Barakah staff advance error: ' . $e->getMessage());
+        json_error('Failed to save staff advance.', 500);
     }
     json_ok(['action' => 'staff_advance']);
 }
 
+if ($method === 'POST' && $action === 'verify_staff_pin') {
+    $body = read_json_body();
+    $staffId = trim((string) ($body['staffId'] ?? ''));
+    $pin = trim((string) ($body['pin'] ?? ''));
+    if ($staffId === '' || $pin === '') {
+        json_error('Staff ID and PIN are required.', 400);
+    }
+    $stmt = $pdo->prepare('SELECT shop_id, device_user_id, pin_fallback FROM staff WHERE id = ? LIMIT 1');
+    $stmt->execute([$staffId]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        json_error('Staff member not found.', 404);
+    }
+    if ($auth['level'] !== 'Administrator' && (string) ($row['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
+        json_error('Permission denied for another shop staff member.', 403);
+    }
+    $expected = trim((string) (!empty($row['pin_fallback']) ? $row['pin_fallback'] : ($row['device_user_id'] ?? '')));
+    if ($expected === '' || !hash_equals($expected, $pin)) {
+        json_error('Invalid Staff PIN.', 403);
+    }
+    json_ok(['verified' => true]);
+}
+
 if ($method === 'POST' && $action === 'stock_adjust') {
+    require_permission($pdo, $auth, 'stockUpdate', 'stockConvertor');
     $body = read_json_body();
     $prodId = (string) ($body['productId'] ?? '');
     if ($prodId === '') {
@@ -932,11 +954,6 @@ if ($method === 'POST' && $action === 'stock_adjust') {
             json_error('Product not found.', 404);
         }
         if ($auth['level'] !== 'Administrator') {
-            $perms = get_user_permissions($pdo, $auth['username']);
-            if (empty($perms['stockUpdate']) && empty($perms['stockConvertor'])) {
-                $pdo->rollBack();
-                json_error('Stock update permission required.', 403);
-            }
             $shopId = (string) ($auth['shopId'] ?? '');
             $curShops = json_decode((string) ($row['shop_stocks_json'] ?? '{}'), true);
             if (!is_array($curShops)) {
@@ -964,18 +981,14 @@ if ($method === 'POST' && $action === 'stock_adjust') {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
-        json_error('Failed to adjust stock: ' . $e->getMessage(), 500);
+        error_log('Barakah stock adjust error: ' . $e->getMessage());
+        json_error('Failed to adjust stock.', 500);
     }
     json_ok(['action' => 'stock_adjust']);
 }
 
 if ($method === 'POST' && $action === 'upsert_customer') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['addCustomer'])) {
-            json_error('Customer permission required.', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'addCustomer');
     $body = read_json_body();
     $c = $body['customer'] ?? null;
     if (!is_array($c) || empty($c['code']) || empty($c['name'])) {
@@ -1019,12 +1032,7 @@ if ($method === 'POST' && $action === 'delete_customer') {
 }
 
 if ($method === 'POST' && $action === 'upsert_category') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['addProductCategory'])) {
-            json_error('Category permission required.', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'addProductCategory');
     $body = read_json_body();
     $cat = $body['category'] ?? null;
     if (!is_array($cat) || empty($cat['id']) || empty($cat['name'])) {
@@ -1045,12 +1053,7 @@ if ($method === 'POST' && $action === 'upsert_category') {
 }
 
 if ($method === 'POST' && $action === 'upsert_vendor') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['addSupplier'])) {
-            json_error('Supplier permission required.', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'addSupplier');
     $body = read_json_body();
     $v = $body['vendor'] ?? null;
     if (!is_array($v) || empty($v['id']) || empty($v['name'])) {
@@ -1074,12 +1077,7 @@ if ($method === 'POST' && $action === 'upsert_vendor') {
 }
 
 if ($method === 'POST' && $action === 'vendor_payment') {
-    if ($auth['level'] !== 'Administrator') {
-        $perms = get_user_permissions($pdo, $auth['username']);
-        if (empty($perms['paymentInformation'])) {
-            json_error('Payment permission required.', 403);
-        }
-    }
+    require_permission($pdo, $auth, 'paymentInformation');
     $body = read_json_body();
     $vp = $body['payment'] ?? null;
     if (!is_array($vp) || empty($vp['id']) || empty($vp['vendorId'])) {
@@ -1111,7 +1109,8 @@ if ($method === 'POST' && $action === 'vendor_payment') {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
-        json_error('Failed to save vendor payment: ' . $e->getMessage(), 500);
+        error_log('Barakah vendor payment error: ' . $e->getMessage());
+        json_error('Failed to save vendor payment.', 500);
     }
     json_ok(['action' => 'vendor_payment']);
 }

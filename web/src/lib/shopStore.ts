@@ -338,6 +338,7 @@ export interface StaffMember {
   biometricTemplateHash?: string;
   rfidCardNo?: string;
   pinFallback?: string;
+  pinConfigured?: boolean;
   status: 'Active' | 'Inactive';
   joinedDate: string;
 }

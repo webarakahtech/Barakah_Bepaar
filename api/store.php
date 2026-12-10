@@ -273,7 +273,7 @@ if ($method === 'GET') {
     ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo, true);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $staffAdvances = array_map(static fn(array $r) => [
@@ -658,7 +658,8 @@ if ($method === 'POST') {
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
-        json_error('Failed to save store data: ' . $e->getMessage(), 500);
+        error_log('Barakah store save error: ' . $e->getMessage());
+        json_error('Failed to save store data.', 500);
     }
 
     json_ok(['saved' => true]);
