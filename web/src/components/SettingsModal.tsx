@@ -33,10 +33,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cardTerminal, setCardTerminal] = useState(settings.cardTerminal);
   const [diag, setDiag] = useState<BarakahBridgeDiagnostic | null>(null);
   const [scaleProbeMsg, setScaleProbeMsg] = useState<string | null>(null);
-  const [updateState, setUpdateState] = useState<{ status: string; message: string; version?: string; percent?: number }>({
-    status: 'idle',
-    message: ''
-  });
 
   const supportsWebSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
 
@@ -51,20 +47,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (window.barakahFs) {
         window.barakahFs.getDiagnostic().then(setDiag).catch(() => {});
       }
-      if (window.electronApp?.getUpdateStatus) {
-        window.electronApp.getUpdateStatus().then(setUpdateState).catch(() => {});
-      }
     }
   }, [isOpen, settings]);
-
-  useEffect(() => {
-    if (!window.electronApp?.on) return;
-    return window.electronApp.on('barakah:update-status', (payload) => {
-      if (payload && typeof payload === 'object') {
-        setUpdateState(payload as { status: string; message: string; version?: string; percent?: number });
-      }
-    });
-  }, []);
 
   if (!isOpen) return null;
 
@@ -244,39 +228,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ? (isEng ? `● Electron Desktop Shell (${APP_VERSION_TAG})` : `● டெஸ்க்டாப் செயலி (${APP_VERSION_TAG})`)
                   : (isEng ? `● Web Browser (${APP_VERSION_TAG})` : `● இணைய உலாவி (${APP_VERSION_TAG})`)}
               </div>
-              {window.isElectron && (
-                <>
-                  <div>{isEng ? 'Auto-Update:' : 'தானியங்கி புதுப்பிப்பு:'}</div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 10.5, color: updateState.status === 'error' ? '#B91C1C' : '#334155' }}>
-                      {updateState.message || (isEng ? `Ready (${APP_VERSION_TAG})` : `தயார் (${APP_VERSION_TAG})`)}
-                    </span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {updateState.status === 'downloaded' ? (
-                        <button
-                          type="button"
-                          className="win-btn-classic"
-                          style={{ fontSize: 10, height: 20, fontWeight: 'bold', background: '#DCFCE7', color: '#166534' }}
-                          onClick={() => void window.electronApp?.installUpdateNow?.()}
-                        >
-                          {isEng ? 'Restart & Install' : 'நிறுவு & மறுதொடக்கம்'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="win-btn-classic"
-                          style={{ fontSize: 10, height: 20 }}
-                          onClick={() => void window.electronApp?.checkForUpdates?.()}
-                        >
-                          {updateState.status === 'checking'
-                            ? (isEng ? 'Checking...' : 'சோதிக்கிறது...')
-                            : (isEng ? 'Check Updates' : 'புதுப்பிப்பு சோதி')}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
               {diag && (
                 <>
                   <div>{isEng ? 'HTTP Bridge:' : 'HTTP இணைப்பு:'}</div>

@@ -176,9 +176,6 @@ declare global {
       version: string;
       send: (channel: string, data?: unknown) => void;
       on: (channel: string, callback: (...args: unknown[]) => void) => () => void;
-      checkForUpdates?: () => Promise<{ status: string; message: string; version?: string; percent?: number }>;
-      installUpdateNow?: () => Promise<boolean>;
-      getUpdateStatus?: () => Promise<{ status: string; message: string; version?: string; percent?: number }>;
     };
     barakahFs?: {
       getBridgePort: () => Promise<number | null>;
