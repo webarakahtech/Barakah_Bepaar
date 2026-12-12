@@ -12,7 +12,12 @@ import {
   Barcode,
   Gift,
   Scale,
-  Keyboard
+  Keyboard,
+  FileSpreadsheet,
+  Upload,
+  Download,
+  AlertTriangle,
+  CheckCircle2
 } from 'lucide-react';
 import {
   AdminStoreData,
@@ -43,6 +48,12 @@ import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 import { TamilKeyboardPopover } from '../TamilKeyboardPopover';
 import { extractTamilSegment, formatUnifiedProductName } from '../../lib/tamilKeyboard';
+import {
+  applyImportedProductsToStore,
+  downloadProductImportTemplate,
+  ParsedExcelImportResult,
+  parseProductImportWorkbook
+} from '../../lib/excelProductImport';
 
 interface AdminMastersViewProps {
   store: AdminStoreData;
@@ -103,6 +114,51 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   // Barcode sticker modal
   const [barcodeProd, setBarcodeProd] = useState<AdminProduct | null>(null);
   const [labelQty, setLabelQty] = useState('6');
+
+  // Excel / CSV Bulk Importer modal
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importParsed, setImportParsed] = useState<ParsedExcelImportResult | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const [importDupMode, setImportDupMode] = useState<'skip' | 'update'>('skip');
+  const [importFilter, setImportFilter] = useState<'all' | 'issues'>('all');
+  const importFileRef = React.useRef<HTMLInputElement | null>(null);
+
+  const handleImportFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = parseProductImportWorkbook(new Uint8Array(buf), store);
+      setImportFileName(file.name);
+      setImportParsed(parsed);
+      setImportFilter('all');
+    } catch (err) {
+      onNotify({
+        type: 'error',
+        title: 'Import Parse Failed',
+        message: err instanceof Error ? err.message : 'Unable to read Excel/CSV file.'
+      });
+    }
+  };
+
+  const handleConfirmExcelImport = () => {
+    if (!importParsed || importParsed.products.length === 0) return;
+    const { nextStore, addedCount, updatedCount, skippedCount } = applyImportedProductsToStore(
+      store,
+      importParsed,
+      importDupMode
+    );
+    onUpdateStore(nextStore);
+    onNotify({
+      type: 'success',
+      title: 'Bulk Product Import Complete',
+      message: `Added ${addedCount}, Updated ${updatedCount}, Skipped ${skippedCount} existing.`
+    });
+    setImportModalOpen(false);
+    setImportParsed(null);
+    setImportFileName('');
+  };
 
   // Category CRUD state
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
@@ -541,9 +597,18 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             </div>
           </div>
           {subTab === 'products' && (
-            <button className="bb-btn-primary" onClick={openNewProductModal}>
-              <Plus size={15} /> {isEnglish ? 'Add New Product' : 'புதிய பொருள் சேர்'}
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="bb-btn-outline"
+                onClick={() => setImportModalOpen(true)}
+              >
+                <FileSpreadsheet size={15} /> {isEnglish ? 'Import Excel / CSV' : 'Excel / CSV இறக்குமதி'}
+              </button>
+              <button className="bb-btn-primary" onClick={openNewProductModal}>
+                <Plus size={15} /> {isEnglish ? 'Add New Product' : 'புதிய பொருள் சேர்'}
+              </button>
+            </div>
           )}
         </div>
 
@@ -1811,6 +1876,193 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* EXCEL / CSV BULK PRODUCT IMPORTER MODAL */}
+      {importModalOpen && (
+        <div
+          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 95, padding: 16 }}
+          onClick={() => setImportModalOpen(false)}
+        >
+          <div
+            className="bb-card"
+            style={{ width: 'min(1040px, 96vw)', maxHeight: '90vh', display: 'flex', flexDirection: 'column', gap: 14, overflow: 'hidden' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <FileSpreadsheet size={18} color="#1F4E63" />
+                  {isEnglish ? 'Bulk Import Products & Sub-Masters (Excel / CSV)' : 'பொருட்களை மொத்தமாக இறக்குமதி செய் (Excel / CSV)'}
+                </h3>
+                <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                  Supports Barakah 3-sheet template (Products, SubMasters, ShopOpeningStock) or Client Draft format with validation highlights.
+                </div>
+              </div>
+              <button type="button" className="bb-btn-outline" onClick={() => setImportModalOpen(false)}>
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', padding: 12, borderRadius: 10, background: '#F8FAFC', border: '1px dashed #94B3C4' }}>
+              <input
+                ref={importFileRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                style={{ display: 'none' }}
+                onChange={handleImportFileSelected}
+              />
+              <button type="button" className="bb-btn-primary" onClick={() => importFileRef.current?.click()}>
+                <Upload size={14} /> {importFileName ? 'Choose Another File' : 'Upload Excel / CSV'}
+              </button>
+              <button type="button" className="bb-btn-outline" onClick={downloadProductImportTemplate}>
+                <Download size={14} /> Download Sample Template (.xlsx)
+              </button>
+              {importFileName && (
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: '#1F4E63' }}>
+                  Loaded: {importFileName}
+                </span>
+              )}
+            </div>
+
+            {importParsed && (
+              <>
+                {/* Validation Summary Pills */}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="bb-badge bb-badge-green">
+                      <CheckCircle2 size={12} style={{ marginRight: 4 }} />
+                      {importParsed.okCount} Clean
+                    </span>
+                    <span className="bb-badge bb-badge-amber">
+                      <AlertTriangle size={12} style={{ marginRight: 4 }} />
+                      {importParsed.warningCount} Warnings (Purchase=0 / Retail&lt;Purchase / Duplicates)
+                    </span>
+                    {importParsed.errorCount > 0 && (
+                      <span className="bb-badge" style={{ background: '#FEE2E2', color: '#B91C1C' }}>
+                        {importParsed.errorCount} Errors (Skipped)
+                      </span>
+                    )}
+                    <span style={{ fontSize: 12, color: '#475569' }}>
+                      {importParsed.products.length} Ready Masters · Format: <strong>{importParsed.formatDetected === 'client_draft' ? 'Client Draft (Grouped)' : 'Standard Template'}</strong>
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <select
+                      value={importFilter}
+                      onChange={e => setImportFilter(e.target.value as 'all' | 'issues')}
+                      style={{ padding: '5px 9px', borderRadius: 7, border: '1px solid #CBD5E1', fontSize: 12 }}
+                    >
+                      <option value="all">Show All ({importParsed.previewRows.length})</option>
+                      <option value="issues">Issues Only ({importParsed.warningCount + importParsed.errorCount})</option>
+                    </select>
+                    <select
+                      value={importDupMode}
+                      onChange={e => setImportDupMode(e.target.value as 'skip' | 'update')}
+                      style={{ padding: '5px 9px', borderRadius: 7, border: '1px solid #CBD5E1', fontSize: 12 }}
+                    >
+                      <option value="skip">Existing Codes: Skip ({importParsed.existingDuplicateCount})</option>
+                      <option value="update">Existing Codes: Update Existing</option>
+                    </select>
+                  </div>
+                </div>
+
+                {(importParsed.newCategories.length > 0 || importParsed.newBaseUnits.length > 0) && (
+                  <div style={{ fontSize: 12, color: '#0369A1', background: '#EFF6FF', padding: '7px 11px', borderRadius: 8, border: '1px solid #BAE6FD' }}>
+                    {importParsed.newCategories.length > 0 && (
+                      <span><strong>Auto-add Categories:</strong> {importParsed.newCategories.join(', ')} &nbsp; </span>
+                    )}
+                    {importParsed.newBaseUnits.length > 0 && (
+                      <span><strong>Auto-add Base Units:</strong> {importParsed.newBaseUnits.join(', ')}</span>
+                    )}
+                  </div>
+                )}
+
+                {/* Preview Table */}
+                <div style={{ flex: 1, overflow: 'auto', border: '1px solid #E2E8F0', borderRadius: 8 }}>
+                  <table className="bb-table" style={{ fontSize: 12 }}>
+                    <thead>
+                      <tr>
+                        <th>Row</th>
+                        <th>Code</th>
+                        <th>Product Name</th>
+                        <th>Unit</th>
+                        <th>Sub-Masters</th>
+                        <th>Purchase</th>
+                        <th>MRP</th>
+                        <th>Retail</th>
+                        <th>Validation Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {importParsed.previewRows
+                        .filter(r => importFilter === 'all' || r.severity !== 'ok')
+                        .map((r, i) => {
+                          const rowBg =
+                            r.severity === 'error'
+                              ? '#FEF2F2'
+                              : r.severity === 'warning'
+                                ? '#FFFBEB'
+                                : '#FFFFFF';
+                          return (
+                            <tr key={`${r.sourceRow}-${i}`} style={{ background: rowBg }}>
+                              <td>{r.sourceRow}</td>
+                              <td style={{ fontWeight: 700 }}>#{r.code || '—'}</td>
+                              <td style={{ fontFamily: "'Noto Sans Tamil', sans-serif", fontWeight: 600 }}>{r.name || '—'}</td>
+                              <td>{r.unit}</td>
+                              <td>{r.subMastersCount > 0 ? `${r.subMastersCount} sub` : '—'}</td>
+                              <td style={{ color: r.purchasePrice === 0 ? '#B45309' : 'inherit', fontWeight: r.purchasePrice === 0 ? 700 : 400 }}>
+                                {formatINR(r.purchasePrice)}
+                              </td>
+                              <td>{formatINR(r.mrp)}</td>
+                              <td style={{ color: r.purchasePrice > 0 && r.rate < r.purchasePrice ? '#B91C1C' : 'inherit', fontWeight: 700 }}>
+                                {formatINR(r.rate)}
+                              </td>
+                              <td>
+                                {r.messages.length === 0 ? (
+                                  <span className="bb-badge bb-badge-green">OK</span>
+                                ) : (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                    {r.messages.map((m, mi) => (
+                                      <span
+                                        key={mi}
+                                        style={{
+                                          fontSize: 11,
+                                          fontWeight: 600,
+                                          color: r.severity === 'error' ? '#B91C1C' : '#B45309'
+                                        }}
+                                      >
+                                        • {m}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                  <button type="button" className="bb-btn-outline" onClick={() => setImportModalOpen(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="bb-btn-primary"
+                    disabled={importParsed.products.length === 0}
+                    onClick={handleConfirmExcelImport}
+                  >
+                    <CheckCircle2 size={14} /> Import {importParsed.products.length} Valid Products
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
