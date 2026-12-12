@@ -1,0 +1,174 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/db.php';
+
+$pdo = get_pdo();
+ensure_default_users_seeded($pdo);
+$auth = require_auth($pdo);
+
+$method = $_SERVER['REQUEST_METHOD'];
+$action = $_GET['action'] ?? '';
+
+if ($method === 'GET' && $action === 'catalog') {
+    $shops = fetch_all_shops_with_biometrics($pdo);
+
+    $categories = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'code' => $r['code'],
+        'name' => $r['name'],
+        'tamilName' => $r['tamil_name'],
+        'description' => $r['description'],
+    ], $pdo->query('SELECT * FROM categories ORDER BY code ASC')->fetchAll());
+
+    $taxSlabs = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'name' => $r['name'],
+        'cgst' => (float) $r['cgst'],
+        'sgst' => (float) $r['sgst'],
+        'cess' => (float) $r['cess'],
+    ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
+
+    $products = array_map(static function (array $r): array {
+        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
+        $shopStocks = json_decode((string) ($r['shop_stocks_json'] ?? '{}'), true);
+        $p = [
+            'id' => $r['id'],
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'tamilName' => $r['tamil_name'],
+            'category' => $r['category'],
+            'unit' => $r['unit'],
+            'boxSize' => (float) $r['box_size'],
+            'purchasePrice' => (float) $r['purchase_price'],
+            'mrp' => (float) $r['mrp'],
+            'rate' => (float) $r['rate'],
+            'wholesaleRate' => (float) $r['wholesale_rate'],
+            'branchRate' => (float) $r['branch_rate'],
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
+            'shopRates' => $meta['shopRates'] ?? new stdClass(),
+            'hsnCode' => $meta['hsnCode'] ?? '',
+            'currentStock' => (float) $r['current_stock'],
+            'lowStockThreshold' => (float) $r['low_stock_threshold'],
+            'centralStock' => (float) $r['central_stock'],
+            'shopStocks' => is_array($shopStocks) ? $shopStocks : [],
+            'barcode' => $r['barcode'],
+            'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
+        ];
+        if (!empty($r['tax_slab_id'])) {
+            $p['taxSlabId'] = $r['tax_slab_id'];
+        }
+        return $p;
+    }, $pdo->query('SELECT * FROM products')->fetchAll());
+
+    $customers = array_map(static function (array $r): array {
+        $c = [
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'tamilName' => $r['tamil_name'] ?: '',
+            'phone1' => $r['phone1'],
+            'balance' => (float) $r['balance'],
+            'points' => (float) $r['points'],
+            'customerType' => $r['customer_type'],
+            'creditLimit' => (float) $r['credit_limit'],
+            'totalOrders' => (int) $r['total_orders'],
+            'totalSpent' => (float) $r['total_spent'],
+        ];
+        if (!empty($r['phone2'])) {
+            $c['phone2'] = $r['phone2'];
+        }
+        if (!empty($r['previous_purchase'])) {
+            $c['previousPurchase'] = $r['previous_purchase'];
+        }
+        return $c;
+    }, $pdo->query('SELECT * FROM customers')->fetchAll());
+
+    $companyRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'company' LIMIT 1")->fetchColumn();
+    $companyCfg = is_string($companyRow) ? json_decode($companyRow, true) : null;
+    $ownerWaRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'ownerWhatsapp' LIMIT 1")->fetchColumn();
+    $erpState = load_app_setting_json($pdo, 'erp_state');
+    $vendors = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'code' => $r['code'],
+        'name' => $r['name'],
+        'phone' => $r['phone'],
+        'category' => $r['category'],
+        'totalPurchased' => (float) $r['total_purchased'],
+        'totalPaid' => (float) $r['total_paid'],
+        'balanceDue' => (float) $r['balance_due'],
+    ], $pdo->query('SELECT * FROM vendors')->fetchAll());
+    $shopTransfers = fetch_all_shop_transfers($pdo);
+    $shifts = fetch_all_shifts($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo, false);
+    $attendanceLogs = fetch_all_attendance_logs($pdo);
+
+    $catalogPayload = [
+        'shops' => $shops,
+        'categories' => $categories,
+        'taxSlabs' => $taxSlabs,
+        'products' => $products,
+        'customers' => $customers,
+        'vendors' => $vendors,
+        'shopTransfers' => $shopTransfers,
+        'shifts' => $shifts,
+        'staff' => $staff,
+        'attendanceLogs' => $attendanceLogs,
+        'ownerWhatsapp' => is_string($ownerWaRow) ? $ownerWaRow : '',
+        ...(is_array($companyCfg) ? ['company' => $companyCfg] : []),
+    ];
+    if (isset($erpState['stockBatches']) && is_array($erpState['stockBatches'])) {
+        $catalogPayload['stockBatches'] = $erpState['stockBatches'];
+    }
+    if (isset($erpState['schemes']) && is_array($erpState['schemes'])) {
+        $catalogPayload['schemes'] = $erpState['schemes'];
+    }
+    if (isset($erpState['baseUnits']) && is_array($erpState['baseUnits'])) {
+        $catalogPayload['baseUnits'] = $erpState['baseUnits'];
+    }
+    if (isset($erpState['loyaltyEarnPer100'])) {
+        $catalogPayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
+    }
+
+    json_ok([
+        'serverTime' => gmdate('c'),
+        'catalog' => $catalogPayload,
+    ]);
+}
+
+if ($method === 'POST') {
+    ensure_bill_metadata_table($pdo);
+    $body = read_json_body();
+    $bills = $body['bills'] ?? [];
+    if (!is_array($bills)) {
+        json_error('Invalid bills array.', 400);
+    }
+
+    $syncedBillIds = [];
+    $pdo->beginTransaction();
+    try {
+        foreach ($bills as $b) {
+            if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
+                continue;
+            }
+            upsert_pos_bill_record($pdo, $b, $auth);
+            $syncedBillIds[] = (string) $b['id'];
+        }
+
+        $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        $pdo->rollBack();
+        json_error($e->getMessage(), 422);
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah sync error: ' . $e->getMessage());
+        json_error('Bulk sync failed.', 500);
+    }
+
+    json_ok([
+        'syncedBillIds' => $syncedBillIds,
+        'serverTime' => gmdate('c'),
+    ]);
+}
+
+json_error('Unsupported sync route.', 405);

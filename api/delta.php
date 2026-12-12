@@ -1,0 +1,1334 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/db.php';
+
+$pdo = get_pdo();
+ensure_default_users_seeded($pdo);
+$auth = require_auth($pdo);
+
+$method = $_SERVER['REQUEST_METHOD'];
+$action = $_GET['action'] ?? '';
+
+if ($method === 'GET' && $action === 'poll_live') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+
+    $billItemsRaw = $pdo->query('SELECT * FROM bill_items ORDER BY id ASC')->fetchAll();
+    $itemsByBill = [];
+    foreach ($billItemsRaw as $it) {
+        $itemsByBill[$it['bill_id']][] = [
+            'productId' => $it['product_id'],
+            'code' => $it['code'],
+            'name' => $it['name'],
+            'qty' => (float) $it['qty'],
+            'rate' => (float) $it['rate'],
+            'cost' => (float) $it['cost'],
+            'total' => (float) $it['total'],
+        ];
+    }
+
+    $billMetaMap = load_all_bill_metadata($pdo);
+    $bills = array_map(static function (array $r) use ($itemsByBill, $billMetaMap): array {
+        $b = [
+            'id' => $r['id'],
+            'billNo' => $r['bill_no'],
+            'shopId' => $r['shop_id'],
+            'shopName' => $r['shop_name'],
+            'date' => $r['date'],
+            'time' => $r['time'],
+            'customerCode' => $r['customer_code'],
+            'customerName' => $r['customer_name'],
+            'cashier' => $r['cashier'],
+            'itemsCount' => (int) $r['items_count'],
+            'totalQty' => (float) $r['total_qty'],
+            'categorySummary' => $r['category_summary'],
+            'grossAmount' => (float) $r['gross_amount'],
+            'discountAmount' => (float) $r['discount_amount'],
+            'costTotal' => (float) $r['cost_total'],
+            'netAmount' => (float) $r['net_amount'],
+            'paidAmount' => (float) $r['paid_amount'],
+            'pendingAmount' => (float) $r['pending_amount'],
+            'paymentMode' => $r['payment_mode'],
+            'status' => $r['status'],
+            'saleType' => $r['sale_type'],
+        ];
+        if (!empty($r['customer_phone'])) {
+            $b['customerPhone'] = $r['customer_phone'];
+        }
+        if (isset($itemsByBill[$r['id']])) {
+            $b['items'] = $itemsByBill[$r['id']];
+        }
+        if (isset($billMetaMap[$r['id']])) {
+            $b = merge_bill_metadata($b, $billMetaMap[$r['id']]);
+        }
+        return $b;
+    }, $pdo->query('SELECT * FROM bills ORDER BY sort_order ASC, date DESC')->fetchAll());
+
+    $products = array_map(static function (array $r): array {
+        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
+        $shopStocks = json_decode((string) ($r['shop_stocks_json'] ?? '{}'), true);
+        $p = [
+            'id' => $r['id'],
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'tamilName' => $r['tamil_name'],
+            'category' => $r['category'],
+            'unit' => $r['unit'],
+            'boxSize' => (float) $r['box_size'],
+            'purchasePrice' => (float) $r['purchase_price'],
+            'mrp' => (float) $r['mrp'],
+            'rate' => (float) $r['rate'],
+            'wholesaleRate' => (float) $r['wholesale_rate'],
+            'branchRate' => (float) $r['branch_rate'],
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
+            'shopRates' => $meta['shopRates'] ?? new stdClass(),
+            'hsnCode' => $meta['hsnCode'] ?? '',
+            'currentStock' => (float) $r['current_stock'],
+            'lowStockThreshold' => (float) $r['low_stock_threshold'],
+            'centralStock' => (float) $r['central_stock'],
+            'shopStocks' => is_array($shopStocks) ? $shopStocks : [],
+            'barcode' => $r['barcode'],
+            'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
+        ];
+        if (!empty($r['tax_slab_id'])) {
+            $p['taxSlabId'] = $r['tax_slab_id'];
+        }
+        return $p;
+    }, $pdo->query('SELECT * FROM products')->fetchAll());
+
+    $customers = array_map(static function (array $r): array {
+        $c = [
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'tamilName' => $r['tamil_name'] ?: '',
+            'phone1' => $r['phone1'],
+            'balance' => (float) $r['balance'],
+            'points' => (float) $r['points'],
+            'customerType' => $r['customer_type'],
+            'creditLimit' => (float) $r['credit_limit'],
+            'totalOrders' => (int) $r['total_orders'],
+            'totalSpent' => (float) $r['total_spent'],
+        ];
+        if (!empty($r['phone2'])) {
+            $c['phone2'] = $r['phone2'];
+        }
+        if (!empty($r['previous_purchase'])) {
+            $c['previousPurchase'] = $r['previous_purchase'];
+        }
+        return $c;
+    }, $pdo->query('SELECT * FROM customers')->fetchAll());
+
+    $expenses = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'date' => $r['date'],
+        'title' => $r['title'],
+        'category' => $r['category'],
+        'shopId' => $r['shop_id'],
+        'amount' => (float) $r['amount'],
+    ], $pdo->query('SELECT * FROM expenses ORDER BY date DESC')->fetchAll());
+
+    $salesReturns = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'returnNo' => $r['return_no'],
+        'originalBillNo' => $r['original_bill_no'],
+        'date' => $r['date'],
+        'shopId' => $r['shop_id'],
+        'shopName' => $r['shop_name'],
+        'customerName' => $r['customer_name'],
+        'amount' => (float) $r['amount'],
+        'reason' => $r['reason'],
+    ], $pdo->query('SELECT * FROM sales_returns ORDER BY date DESC')->fetchAll());
+
+    $customerPayments = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'date' => $r['date'],
+        'time' => $r['time'],
+        'customerCode' => $r['customer_code'],
+        'customerName' => $r['customer_name'],
+        'customerPhone' => $r['customer_phone'],
+        'billNo' => $r['bill_no'],
+        'amount' => (float) $r['amount'],
+        'method' => $r['method'],
+        'balanceAfter' => (float) $r['balance_after'],
+        'note' => $r['note'],
+    ], $pdo->query('SELECT * FROM customer_payments ORDER BY date DESC')->fetchAll());
+
+    $denominationLogs = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'date' => $r['date'],
+        'cashier' => $r['cashier'],
+        'notesTotal' => (float) $r['notes_total'],
+        'paidIn' => (float) $r['paid_in'],
+        'paidOut' => (float) $r['paid_out'],
+        'closingNet' => (float) $r['closing_net'],
+        'note' => $r['note'],
+    ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
+
+    $vendors = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'code' => $r['code'],
+        'name' => $r['name'],
+        'phone' => $r['phone'],
+        'category' => $r['category'],
+        'totalPurchased' => (float) $r['total_purchased'],
+        'totalPaid' => (float) $r['total_paid'],
+        'balanceDue' => (float) $r['balance_due'],
+    ], $pdo->query('SELECT * FROM vendors')->fetchAll());
+
+    $purchases = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'invoiceNo' => $r['invoice_no'],
+        'date' => $r['date'],
+        'vendorId' => $r['vendor_id'],
+        'vendorName' => $r['vendor_name'],
+        'productId' => $r['product_id'],
+        'productName' => $r['product_name'],
+        'packType' => $r['pack_type'],
+        'packCount' => (float) $r['pack_count'],
+        'unitsPerPack' => (float) $r['units_per_pack'],
+        'totalUnitsAdded' => (float) $r['total_units_added'],
+        'costPerUnit' => (float) $r['cost_per_unit'],
+        'totalAmount' => (float) $r['total_amount'],
+        'paidAmount' => (float) $r['paid_amount'],
+        'targetLocation' => $r['target_location'],
+    ], $pdo->query('SELECT * FROM purchases ORDER BY date DESC')->fetchAll());
+
+    $allocations = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'date' => $r['date'],
+        'fromLocation' => $r['from_location'],
+        'toShopId' => $r['to_shop_id'],
+        'toShopName' => $r['to_shop_name'],
+        'productId' => $r['product_id'],
+        'productName' => $r['product_name'],
+        'qty' => (float) $r['qty'],
+        'unitLabel' => $r['unit_label'],
+        'note' => $r['note'],
+    ], $pdo->query('SELECT * FROM stock_allocations ORDER BY date DESC')->fetchAll());
+
+    $categories = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'code' => $r['code'],
+        'name' => $r['name'],
+        'tamilName' => $r['tamil_name'],
+        'description' => $r['description'],
+    ], $pdo->query('SELECT * FROM categories ORDER BY code ASC')->fetchAll());
+
+    $taxSlabs = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'name' => $r['name'],
+        'cgst' => (float) $r['cgst'],
+        'sgst' => (float) $r['sgst'],
+        'cess' => (float) $r['cess'],
+    ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
+
+    $purchaseReturns = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'returnNo' => $r['return_no'],
+        'originalInvoiceNo' => $r['original_invoice_no'],
+        'date' => $r['date'],
+        'vendorId' => $r['vendor_id'],
+        'vendorName' => $r['vendor_name'],
+        'productId' => $r['product_id'],
+        'productName' => $r['product_name'],
+        'qty' => (float) $r['qty'],
+        'amount' => (float) $r['amount'],
+        'reason' => $r['reason'],
+    ], $pdo->query('SELECT * FROM purchase_returns ORDER BY date DESC')->fetchAll());
+
+    $vendorPayments = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'date' => $r['date'],
+        'vendorId' => $r['vendor_id'],
+        'vendorName' => $r['vendor_name'],
+        'amount' => (float) $r['amount'],
+        'method' => $r['method'],
+        'balanceAfter' => (float) $r['balance_after'],
+        'note' => $r['note'],
+    ], $pdo->query('SELECT * FROM vendor_payments ORDER BY date DESC')->fetchAll());
+
+    $staffAdvances = array_map(static fn(array $r) => [
+        'id' => $r['id'],
+        'date' => $r['date'],
+        'staffId' => $r['staff_id'],
+        'staffName' => $r['staff_name'],
+        'amount' => (float) $r['amount'],
+        'method' => $r['method'],
+        'note' => $r['note'],
+    ], $pdo->query('SELECT * FROM staff_advances ORDER BY date DESC')->fetchAll());
+
+    $shopTransfers = fetch_all_shop_transfers($pdo);
+    $shops = fetch_all_shops_with_biometrics($pdo);
+    $shifts = fetch_all_shifts($pdo);
+    $staff = fetch_all_staff_with_biometrics($pdo, true);
+    $attendanceLogs = fetch_all_attendance_logs($pdo);
+    $companyCfg = load_app_setting_json($pdo, 'company');
+    $erpState = load_app_setting_json($pdo, 'erp_state');
+    $ownerWaRow = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'ownerWhatsapp' LIMIT 1")->fetchColumn();
+
+    $livePayload = [
+        'shops' => $shops,
+        'bills' => $bills,
+        'products' => $products,
+        'customers' => $customers,
+        'vendors' => $vendors,
+        'purchases' => $purchases,
+        'expenses' => $expenses,
+        'allocations' => $allocations,
+        'categories' => $categories,
+        'taxSlabs' => $taxSlabs,
+        'salesReturns' => $salesReturns,
+        'purchaseReturns' => $purchaseReturns,
+        'customerPayments' => $customerPayments,
+        'vendorPayments' => $vendorPayments,
+        'denominationLogs' => $denominationLogs,
+        'shopTransfers' => $shopTransfers,
+        'shifts' => $shifts,
+        'staff' => $staff,
+        'attendanceLogs' => $attendanceLogs,
+        'staffAdvances' => $staffAdvances,
+        'ownerWhatsapp' => is_string($ownerWaRow) ? $ownerWaRow : '',
+    ];
+    if (!empty($companyCfg)) {
+        $livePayload['company'] = $companyCfg;
+    }
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits'] as $erpKey) {
+        if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
+            $livePayload[$erpKey] = $erpState[$erpKey];
+        }
+    }
+    if (isset($erpState['loyaltyEarnPer100'])) {
+        $livePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
+    }
+
+    json_ok(['live' => $livePayload]);
+}
+
+if ($method === 'POST' && $action === 'record_pos_event') {
+    $body = read_json_body();
+    $type = (string) ($body['type'] ?? '');
+    $data = $body['data'] ?? [];
+    if (!is_array($data)) {
+        json_error('Invalid event data.', 400);
+    }
+
+    $shopId = ($auth['level'] === 'Administrator' && !empty($data['shopId']))
+        ? (string) $data['shopId']
+        : (string) $auth['shopId'];
+
+    if ($type === 'sales_return') {
+        require_permission($pdo, $auth, 'salesReturnInformation');
+    } elseif ($type === 'customer_receipt') {
+        require_permission($pdo, $auth, 'receiptInformation');
+    }
+
+    $pdo->beginTransaction();
+    try {
+        if ($type === 'sales_return') {
+            $stmt = $pdo->prepare(
+                'INSERT INTO sales_returns (id, return_no, original_bill_no, date, shop_id, shop_name, customer_name, amount, reason)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), reason = VALUES(reason)'
+            );
+            $stmt->execute([
+                (string) ($data['id'] ?? ('sr-' . time())),
+                (string) ($data['returnNo'] ?? 'SR'),
+                (string) ($data['originalBillNo'] ?? ''),
+                (string) ($data['date'] ?? date('Y-m-d')),
+                $shopId,
+                (string) ($data['shopName'] ?? 'Barakah Main Store'),
+                (string) ($data['customerName'] ?? 'CASH'),
+                (float) ($data['amount'] ?? 0),
+                (string) ($data['reason'] ?? 'POS Sales Return'),
+            ]);
+        } elseif ($type === 'expense') {
+            $stmt = $pdo->prepare(
+                'INSERT INTO expenses (id, date, title, category, shop_id, amount)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), title = VALUES(title)'
+            );
+            $stmt->execute([
+                (string) ($data['id'] ?? ('exp-' . time())),
+                (string) ($data['date'] ?? date('Y-m-d')),
+                (string) ($data['title'] ?? 'POS Expense'),
+                (string) ($data['category'] ?? 'POS'),
+                $shopId,
+                (float) ($data['amount'] ?? 0),
+            ]);
+        } elseif ($type === 'denomination') {
+            $stmt = $pdo->prepare(
+                'INSERT INTO denomination_logs (id, date, cashier, notes_total, paid_in, paid_out, closing_net, note)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE notes_total = VALUES(notes_total), closing_net = VALUES(closing_net)'
+            );
+            $stmt->execute([
+                (string) ($data['id'] ?? ('denom-' . time())),
+                (string) ($data['date'] ?? date('Y-m-d')),
+                (string) ($data['cashier'] ?? $auth['username']),
+                (float) ($data['notesTotal'] ?? 0),
+                (float) ($data['paidIn'] ?? 0),
+                (float) ($data['paidOut'] ?? 0),
+                (float) ($data['closingNet'] ?? 0),
+                (string) ($data['note'] ?? ''),
+            ]);
+        } elseif ($type === 'customer_receipt') {
+            $custCode = strtoupper(trim((string) ($data['customerCode'] ?? '')));
+            $amt = (float) ($data['amount'] ?? 0);
+            $payId = (string) ($data['id'] ?? ('cpay-' . time()));
+            if ($custCode !== '' && $amt > 0) {
+                $selPay = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
+                $selPay->execute([$payId]);
+                $alreadyRecorded = (bool) $selPay->fetchColumn();
+
+                $sel = $pdo->prepare('SELECT balance, name, phone1 FROM customers WHERE UPPER(code) = ? FOR UPDATE');
+                $sel->execute([$custCode]);
+                $cust = $sel->fetch();
+                $curBal = $cust ? (float) $cust['balance'] : 0.0;
+                $newBal = $alreadyRecorded ? $curBal : max(0.0, round($curBal - $amt, 2));
+                if ($cust && !$alreadyRecorded) {
+                    $pdo->prepare('UPDATE customers SET balance = ? WHERE UPPER(code) = ?')->execute([$newBal, $custCode]);
+                }
+                $ins = $pdo->prepare(
+                    'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE note = VALUES(note)'
+                );
+                $ins->execute([
+                    $payId,
+                    (string) ($data['date'] ?? date('Y-m-d')),
+                    (string) ($data['time'] ?? date('h:i A')),
+                    $custCode,
+                    (string) ($cust['name'] ?? ($data['customerName'] ?? $custCode)),
+                    (string) ($cust['phone1'] ?? ''),
+                    (string) ($data['billNo'] ?? 'POS Receipt'),
+                    $amt,
+                    (string) ($data['method'] ?? 'CASH'),
+                    $newBal,
+                    (string) ($data['note'] ?? 'POS Receipt Entry'),
+                ]);
+            }
+        } else {
+            $pdo->rollBack();
+            json_error('Unknown POS event type.', 400);
+        }
+
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah POS event error: ' . $e->getMessage());
+        json_error('Failed to record POS event.', 500);
+    }
+
+    json_ok(['recorded' => $type]);
+}
+
+if ($method === 'POST' && $action === 'allocate_stock') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $productId = (string) ($body['productId'] ?? '');
+    $allocList = $body['allocations'] ?? (isset($body['allocation']) && is_array($body['allocation']) ? [$body['allocation']] : []);
+    if ($productId === '' || !is_array($allocList) || empty($allocList)) {
+        json_error('Invalid allocation payload.', 400);
+    }
+
+    ensure_relational_stock_tables($pdo);
+    $pdo->beginTransaction();
+    try {
+        $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit FROM products WHERE id = ? FOR UPDATE');
+        $selProd->execute([$productId]);
+        $prodRow = $selProd->fetch();
+        if (!$prodRow) {
+            $pdo->rollBack();
+            json_error('Product not found.', 404);
+        }
+
+        $centralMilli = to_milli((float) $prodRow['central_stock']);
+        $totalAllocMilli = 0;
+        foreach ($allocList as $alloc) {
+            if (!is_array($alloc)) continue;
+            $qMilli = to_milli((float) ($alloc['qty'] ?? 0));
+            if ($qMilli <= 0) {
+                throw new InvalidArgumentException('Allocation quantity must be positive.');
+            }
+            $totalAllocMilli += $qMilli;
+        }
+        if ($totalAllocMilli > $centralMilli) {
+            throw new InvalidArgumentException(
+                sprintf('Allocation (%.3f) exceeds available HQ stock (%.3f).', from_milli($totalAllocMilli), from_milli($centralMilli))
+            );
+        }
+
+        $shopStocks = json_decode((string) ($prodRow['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($shopStocks)) {
+            $shopStocks = [];
+        }
+
+        $ins = $pdo->prepare(
+            'INSERT INTO stock_allocations (id, date, from_location, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE qty = VALUES(qty), note = VALUES(note)'
+        );
+        foreach ($allocList as $alloc) {
+            if (!is_array($alloc)) continue;
+            $allocId = (string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999)));
+            $toShopId = (string) ($alloc['toShopId'] ?? 'shop-1');
+            $allocQty = from_milli(to_milli((float) ($alloc['qty'] ?? 0)));
+
+            $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
+            $selBal->execute([$toShopId, $productId]);
+            $balRow = $selBal->fetch();
+            $prevShop = $balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$toShopId] ?? 0);
+            $nextShop = from_milli(to_milli($prevShop) + to_milli($allocQty));
+            $shopStocks[$toShopId] = $nextShop;
+            sync_relational_shop_balance($pdo, $toShopId, $productId, $nextShop);
+
+            $ins->execute([
+                $allocId,
+                (string) ($alloc['date'] ?? date('Y-m-d')),
+                (string) ($alloc['fromLocation'] ?? 'HQ Warehouse'),
+                $toShopId,
+                (string) ($alloc['toShopName'] ?? ''),
+                $productId,
+                (string) ($alloc['productName'] ?? ''),
+                $allocQty,
+                (string) ($alloc['unitLabel'] ?? $prodRow['unit']),
+                (string) ($alloc['note'] ?? ''),
+            ]);
+            record_stock_movement($pdo, 'ALLOCATE', $productId, 'HQ', $toShopId, $allocQty, $allocId, (string) $auth['username'], (string) ($alloc['note'] ?? 'HQ Allocation'));
+        }
+
+        $nextCentral = from_milli(max(0, $centralMilli - $totalAllocMilli));
+        $nextAllShop = sum_shop_stocks($shopStocks);
+        $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?')
+            ->execute([$nextCentral, $nextAllShop, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $productId]);
+
+        $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah allocate stock error: ' . $e->getMessage());
+        json_error('Failed to allocate stock.', 500);
+    }
+    json_ok(['action' => 'allocate_stock']);
+}
+
+if ($method === 'POST' && $action === 'return_to_hq') {
+    if ($auth['level'] !== 'Administrator') {
+        require_permission($pdo, $auth, 'stockUpdate');
+    }
+    $body = read_json_body();
+    $productId = (string) ($body['productId'] ?? '');
+    $shopId = ($auth['level'] === 'Administrator' && !empty($body['shopId']))
+        ? (string) $body['shopId']
+        : (string) ($auth['shopId'] ?? '');
+    $reqMilli = to_milli((float) ($body['qty'] ?? 0));
+    if ($productId === '' || $shopId === '' || $reqMilli <= 0) {
+        json_error('Invalid Shop → HQ return payload.', 400);
+    }
+
+    ensure_relational_stock_tables($pdo);
+    $pdo->beginTransaction();
+    try {
+        $selProd = $pdo->prepare('SELECT name, unit, central_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $selProd->execute([$productId]);
+        $prodRow = $selProd->fetch();
+        if (!$prodRow) {
+            throw new InvalidArgumentException('Product not found.');
+        }
+
+        $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
+        $selBal->execute([$shopId, $productId]);
+        $balRow = $selBal->fetch();
+
+        $shopStocks = json_decode((string) ($prodRow['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($shopStocks)) {
+            $shopStocks = [];
+        }
+        $prevShopMilli = to_milli($balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$shopId] ?? 0));
+        if ($reqMilli > $prevShopMilli) {
+            throw new InvalidArgumentException(
+                sprintf('Return quantity (%.3f) exceeds available shop stock (%.3f).', from_milli($reqMilli), from_milli($prevShopMilli))
+            );
+        }
+
+        $nextShop = from_milli($prevShopMilli - $reqMilli);
+        $shopStocks[$shopId] = $nextShop;
+        sync_relational_shop_balance($pdo, $shopId, $productId, $nextShop);
+
+        $nextCentral = from_milli(to_milli((float) $prodRow['central_stock']) + $reqMilli);
+        $nextAllShop = sum_shop_stocks($shopStocks);
+        $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?')
+            ->execute([$nextCentral, $nextAllShop, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $productId]);
+
+        $retId = 'ret-hq-' . time() . '-' . random_int(100, 999);
+        $note = trim((string) ($body['note'] ?? 'Shop → HQ stock return'));
+        $pdo->prepare(
+            'INSERT INTO stock_allocations (id, date, from_location, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $retId, date('Y-m-d'), $shopId, 'Central', 'HQ Warehouse',
+            $productId, (string) $prodRow['name'], from_milli($reqMilli), (string) $prodRow['unit'], $note,
+        ]);
+        record_stock_movement($pdo, 'SHOP_TO_HQ_RETURN', $productId, $shopId, 'HQ', from_milli($reqMilli), $retId, (string) $auth['username'], $note);
+
+        $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah shop return error: ' . $e->getMessage());
+        json_error('Failed to process Shop → HQ return.', 500);
+    }
+    json_ok(['action' => 'return_to_hq']);
+}
+
+if ($method === 'POST' && $action === 'upsert_product') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Only Administrator can create or edit Product Masters and pricing.', 403);
+    }
+    $body = read_json_body();
+    $p = $body['product'] ?? null;
+    if (!is_array($p) || empty($p['id'])) {
+        json_error('Invalid product payload.', 400);
+    }
+
+    try {
+        validate_shop_rates_against_base($p);
+    } catch (InvalidArgumentException $e) {
+        json_error($e->getMessage(), 422);
+    }
+
+    $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
+    $allShopStock = sum_shop_stocks($shopStocks);
+    $stmt = $pdo->prepare(
+        'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name),
+            category = VALUES(category), unit = VALUES(unit), box_size = VALUES(box_size),
+            purchase_price = VALUES(purchase_price), mrp = VALUES(mrp), rate = VALUES(rate),
+            wholesale_rate = VALUES(wholesale_rate), branch_rate = VALUES(branch_rate),
+            extra_rates_json = VALUES(extra_rates_json), current_stock = VALUES(current_stock),
+            low_stock_threshold = VALUES(low_stock_threshold), central_stock = VALUES(central_stock),
+            shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
+            tax_slab_id = VALUES(tax_slab_id), last_sold_days_ago = VALUES(last_sold_days_ago)'
+    );
+    $stmt->execute([
+        (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
+        (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
+        (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
+        (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
+        encode_product_meta($p),
+        $allShopStock, (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
+        json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
+        (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
+    ]);
+    foreach ($shopStocks as $sid => $sqty) {
+        sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
+    }
+    json_ok(['action' => 'upsert_product', 'id' => $p['id']]);
+}
+
+if ($method === 'POST' && $action === 'upsert_shop_rates') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Only Administrator can update per-shop selling prices.', 403);
+    }
+    $body = read_json_body();
+    $productId = (string) ($body['productId'] ?? '');
+    $incomingRates = $body['shopRates'] ?? null;
+    if ($productId === '' || !is_array($incomingRates)) {
+        json_error('Invalid shopRates payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $sel = $pdo->prepare('SELECT id, rate, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
+        $sel->execute([$productId]);
+        $row = $sel->fetch();
+        if (!$row) {
+            throw new InvalidArgumentException('Product not found.');
+        }
+        $meta = decode_product_meta($row['extra_rates_json'] ?? null);
+        $mergedShopRates = $meta['shopRates'] ?? [];
+        foreach ($incomingRates as $shopId => $subMap) {
+            if (!is_array($subMap)) continue;
+            if (!isset($mergedShopRates[$shopId]) || !is_array($mergedShopRates[$shopId])) {
+                $mergedShopRates[$shopId] = [];
+            }
+            foreach ($subMap as $subId => $rateVal) {
+                $mergedShopRates[$shopId][$subId] = (float) $rateVal;
+            }
+        }
+        $checkProd = ['rate' => (float) $row['rate'], 'variants' => $meta['variants'], 'shopRates' => $mergedShopRates];
+        validate_shop_rates_against_base($checkProd);
+        $newMetaJson = encode_product_meta([
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
+            'shopRates' => $meta['shopRates'] ?? new stdClass(),
+            'hsnCode' => $meta['hsnCode'] ?? '',
+            'shopRates' => $mergedShopRates,
+        ]);
+        $pdo->prepare('UPDATE products SET extra_rates_json = ? WHERE id = ?')->execute([$newMetaJson, $productId]);
+        $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah upsert_shop_rates error: ' . $e->getMessage());
+        json_error('Failed to update shop rates.', 500);
+    }
+    json_ok(['action' => 'upsert_shop_rates', 'productId' => $productId]);
+}
+
+if ($method === 'POST' && $action === 'purchase_inward') {
+    require_permission($pdo, $auth, 'purchaseInformation');
+    $body = read_json_body();
+    $prod = $body['product'] ?? null;
+    $vendor = $body['vendor'] ?? null;
+    $pur = $body['purchase'] ?? null;
+    if (!is_array($prod) || !is_array($vendor) || !is_array($pur)) {
+        json_error('Invalid purchase inward payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $selProd = $pdo->prepare('SELECT id FROM products WHERE id = ? FOR UPDATE');
+        $selProd->execute([(string) $prod['id']]);
+        $selProd->fetch();
+
+        $selVen = $pdo->prepare('SELECT id FROM vendors WHERE id = ? FOR UPDATE');
+        $selVen->execute([(string) $vendor['id']]);
+        $selVen->fetch();
+
+        $pdo->prepare(
+            'UPDATE products SET purchase_price = ?, central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?'
+        )->execute([
+            (float) ($prod['purchasePrice'] ?? 0),
+            (float) ($prod['centralStock'] ?? 0),
+            (float) ($prod['currentStock'] ?? 0),
+            json_encode($prod['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+            (string) $prod['id'],
+        ]);
+
+        $pdo->prepare(
+            'UPDATE vendors SET total_purchased = ?, total_paid = ?, balance_due = ? WHERE id = ?'
+        )->execute([
+            (float) ($vendor['totalPurchased'] ?? 0),
+            (float) ($vendor['totalPaid'] ?? 0),
+            (float) ($vendor['balanceDue'] ?? 0),
+            (string) $vendor['id'],
+        ]);
+
+        $pdo->prepare(
+            'INSERT INTO purchases (id, invoice_no, date, vendor_id, vendor_name, product_id, product_name, pack_type, pack_count, units_per_pack, total_units_added, cost_per_unit, total_amount, paid_amount, target_location)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE paid_amount = VALUES(paid_amount), total_amount = VALUES(total_amount)'
+        )->execute([
+            (string) $pur['id'], (string) $pur['invoiceNo'], (string) $pur['date'],
+            (string) $pur['vendorId'], (string) $pur['vendorName'],
+            (string) $pur['productId'], (string) $pur['productName'],
+            (string) ($pur['packType'] ?? 'Loose'), (float) ($pur['packCount'] ?? 1),
+            (float) ($pur['unitsPerPack'] ?? 1), (float) ($pur['totalUnitsAdded'] ?? 0),
+            (float) ($pur['costPerUnit'] ?? 0), (float) ($pur['totalAmount'] ?? 0),
+            (float) ($pur['paidAmount'] ?? 0), (string) ($pur['targetLocation'] ?? 'Central'),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah purchase inward error: ' . $e->getMessage());
+        json_error('Failed to record purchase inward.', 500);
+    }
+    json_ok(['action' => 'purchase_inward']);
+}
+
+if ($method === 'POST' && $action === 'collect_udhar') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $custCode = (string) ($body['customerCode'] ?? '');
+    $balance = (float) ($body['balance'] ?? 0);
+    $billUpdates = $body['billUpdates'] ?? [];
+    $payment = $body['payment'] ?? null;
+    if ($custCode === '' || !is_array($payment)) {
+        json_error('Invalid Udhar collection payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$balance, $custCode]);
+
+        $updBill = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
+        foreach ($billUpdates as $bu) {
+            if (!is_array($bu) || empty($bu['id'])) continue;
+            $updBill->execute([
+                (float) ($bu['paidAmount'] ?? 0),
+                (float) ($bu['pendingAmount'] ?? 0),
+                (string) ($bu['status'] ?? 'Completed'),
+                (string) $bu['id'],
+            ]);
+        }
+
+        $pdo->prepare(
+            'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+        )->execute([
+            (string) $payment['id'], (string) $payment['date'], (string) $payment['time'],
+            (string) $payment['customerCode'], (string) $payment['customerName'],
+            (string) ($payment['customerPhone'] ?? ''), (string) ($payment['billNo'] ?? ''),
+            (float) ($payment['amount'] ?? 0), (string) ($payment['method'] ?? 'CASH'),
+            (float) ($payment['balanceAfter'] ?? 0), (string) ($payment['note'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah collect Udhar error: ' . $e->getMessage());
+        json_error('Failed to collect Udhar payment.', 500);
+    }
+    json_ok(['action' => 'collect_udhar']);
+}
+
+if ($method === 'POST' && $action === 'shop_transfer') {
+    ensure_shop_transfer_meta_table($pdo);
+    $body = read_json_body();
+    $tr = $body['transfer'] ?? null;
+    if (!is_array($tr) || empty($tr['id'])) {
+        json_error('Invalid transfer payload.', 400);
+    }
+
+    $op = (string) ($body['operation'] ?? (($tr['status'] ?? '') === 'Received' ? 'receive' : 'dispatch'));
+    if ($auth['level'] !== 'Administrator') {
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($op === 'dispatch' && (string) ($tr['fromShopId'] ?? '') !== $userShop) {
+            json_error('Shop cashier can only dispatch transfers from their own shop.', 403);
+        }
+        if ($op === 'receive' && (string) ($tr['toShopId'] ?? '') !== $userShop) {
+            json_error('Shop cashier can only receive transfers destined to their own shop.', 403);
+        }
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $prodUpdates = is_array($body['productUpdates'] ?? null) ? $body['productUpdates'] : [];
+        if (empty($prodUpdates) && !empty($body['productId']) && isset($body['shopStocks'])) {
+            $prodUpdates[] = ['productId' => $body['productId'], 'shopStocks' => $body['shopStocks']];
+        }
+        $selProdLock = $pdo->prepare('SELECT id FROM products WHERE id = ? FOR UPDATE');
+        $updProdStmt = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+        foreach ($prodUpdates as $pu) {
+            if (!empty($pu['productId']) && isset($pu['shopStocks']) && is_array($pu['shopStocks'])) {
+                $pid = (string) $pu['productId'];
+                $selProdLock->execute([$pid]);
+                $allShop = sum_shop_stocks($pu['shopStocks']);
+                $updProdStmt->execute([
+                    $allShop,
+                    json_encode($pu['shopStocks'], JSON_UNESCAPED_UNICODE),
+                    $pid,
+                ]);
+                foreach ($pu['shopStocks'] as $sid => $sqty) {
+                    sync_relational_shop_balance($pdo, (string) $sid, $pid, (float) $sqty);
+                }
+            }
+        }
+        $mvType = $op === 'receive' ? 'TRANSFER_IN' : 'TRANSFER_OUT';
+        record_stock_movement(
+            $pdo,
+            $mvType,
+            (string) ($tr['productId'] ?? ''),
+            (string) ($tr['fromShopId'] ?? ''),
+            (string) ($tr['toShopId'] ?? ''),
+            (float) ($tr['qty'] ?? 0),
+            (string) $tr['id'],
+            (string) $auth['username'],
+            (string) ($tr['reason'] ?? 'Shop Transfer')
+        );
+
+        $pdo->prepare(
+            'INSERT INTO shop_transfers (id, transfer_no, date, from_shop_id, from_shop_name, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, status, reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                status = VALUES(status),
+                qty = VALUES(qty),
+                reason = VALUES(reason)'
+        )->execute([
+            (string) $tr['id'], (string) ($tr['transferNo'] ?? ''), (string) ($tr['date'] ?? date('Y-m-d')),
+            (string) ($tr['fromShopId'] ?? ''), (string) ($tr['fromShopName'] ?? ''),
+            (string) ($tr['toShopId'] ?? ''), (string) ($tr['toShopName'] ?? ''),
+            (string) ($tr['productId'] ?? ''), (string) ($tr['productName'] ?? ''),
+            (float) ($tr['qty'] ?? 0), (string) ($tr['unitLabel'] ?? ''),
+            (string) ($tr['status'] ?? 'Dispatched'), (string) ($tr['reason'] ?? ''),
+        ]);
+        save_shop_transfer_meta($pdo, $tr);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah shop transfer error: ' . $e->getMessage());
+        json_error('Failed to save shop transfer.', 500);
+    }
+    json_ok(['action' => 'shop_transfer']);
+}
+
+if ($method === 'POST' && $action === 'cancel_return_bill') {
+    require_permission($pdo, $auth, 'salesReturnInformation');
+    $body = read_json_body();
+    $billId = (string) ($body['billId'] ?? '');
+    $ret = $body['salesReturn'] ?? null;
+    if ($billId === '' || !is_array($ret)) {
+        json_error('Invalid bill return payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $selBill = $pdo->prepare('SELECT status, shop_id FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selBill->execute([$billId]);
+        $existingBill = $selBill->fetch();
+        if ($existingBill && ($existingBill['status'] ?? '') === 'Cancelled') {
+            $pdo->commit();
+            json_ok(['action' => 'cancel_return_bill', 'alreadyCancelled' => true]);
+        }
+        if ($existingBill && $auth['level'] !== 'Administrator' && (string) ($existingBill['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
+            $pdo->rollBack();
+            json_error('Cannot return bill belonging to another shop.', 403);
+        }
+        $pdo->prepare('UPDATE bills SET status = ?, pending_amount = 0 WHERE id = ?')->execute(['Cancelled', $billId]);
+
+        $updProd = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+        foreach ($body['productUpdates'] ?? [] as $pu) {
+            if (!is_array($pu) || empty($pu['id'])) continue;
+            $updProd->execute([
+                (float) ($pu['currentStock'] ?? 0),
+                json_encode($pu['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+                (string) $pu['id'],
+            ]);
+        }
+
+        if (!empty($body['customerCode']) && isset($body['customerBalance'])) {
+            $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([
+                (float) $body['customerBalance'],
+                (string) $body['customerCode'],
+            ]);
+        }
+
+        $pdo->prepare(
+            'INSERT INTO sales_returns (id, return_no, original_bill_no, date, shop_id, shop_name, customer_name, amount, reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+        )->execute([
+            (string) $ret['id'], (string) $ret['returnNo'], (string) $ret['originalBillNo'],
+            (string) $ret['date'], (string) $ret['shopId'], (string) $ret['shopName'],
+            (string) $ret['customerName'], (float) ($ret['amount'] ?? 0), (string) ($ret['reason'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah sales return error: ' . $e->getMessage());
+        json_error('Failed to process sales return.', 500);
+    }
+    json_ok(['action' => 'cancel_return_bill']);
+}
+
+if ($method === 'POST' && $action === 'staff_attendance') {
+    $body = read_json_body();
+    $a = $body['attendance'] ?? null;
+    if (!is_array($a) || empty($a['id']) || empty($a['staffId'])) {
+        json_error('Invalid attendance payload.', 400);
+    }
+
+    $shopId = (string) ($a['shopId'] ?? ($auth['shopId'] ?? 'shop-1'));
+    if ($auth['level'] !== 'Administrator') {
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($userShop !== '' && $shopId !== $userShop) {
+            json_error('Shop counter can only record attendance for staff assigned to this shop.', 403);
+        }
+    }
+
+    $pdo->prepare(
+        'INSERT INTO attendance_logs (id, staff_id, emp_code, staff_name, shop_id, date, check_in, check_out, method, status, late_minutes, overtime_minutes, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            check_in = VALUES(check_in), check_out = VALUES(check_out),
+            method = VALUES(method), status = VALUES(status),
+            late_minutes = VALUES(late_minutes), overtime_minutes = VALUES(overtime_minutes),
+            note = VALUES(note)'
+    )->execute([
+        (string) $a['id'], (string) $a['staffId'], (string) ($a['empCode'] ?? ''), (string) ($a['staffName'] ?? ''),
+        $shopId, (string) ($a['date'] ?? date('Y-m-d')), $a['checkIn'] ?? null, $a['checkOut'] ?? null,
+        (string) ($a['method'] ?? 'Fingerprint'), (string) ($a['status'] ?? 'Present'),
+        (int) ($a['lateMinutes'] ?? 0), (int) ($a['overtimeMinutes'] ?? 0), $a['note'] ?? null,
+    ]);
+    json_ok(['action' => 'staff_attendance']);
+}
+
+if ($method === 'POST' && $action === 'upsert_staff') {
+    $body = read_json_body();
+    $st = $body['staff'] ?? null;
+    if (!is_array($st) || empty($st['id']) || empty($st['name'])) {
+        json_error('Invalid staff payload.', 400);
+    }
+    if ($auth['level'] !== 'Administrator') {
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($userShop !== '' && (string) ($st['shopId'] ?? '') !== $userShop) {
+            json_error('Permission denied for another shop staff member.', 403);
+        }
+    }
+
+    $pdo->prepare(
+        'INSERT INTO staff (id, emp_code, device_user_id, name, phone, shop_id, role, shift_id, pay_type, base_pay, finger_enrolled, enrolled_fingers, rfid_card_no, pin_fallback, status, joined_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            emp_code = VALUES(emp_code), device_user_id = VALUES(device_user_id),
+            name = VALUES(name), phone = VALUES(phone), shop_id = VALUES(shop_id),
+            role = VALUES(role), shift_id = VALUES(shift_id), pay_type = VALUES(pay_type),
+            base_pay = VALUES(base_pay), finger_enrolled = VALUES(finger_enrolled),
+            enrolled_fingers = VALUES(enrolled_fingers), rfid_card_no = VALUES(rfid_card_no),
+            pin_fallback = COALESCE(NULLIF(VALUES(pin_fallback), \'\'), pin_fallback), status = VALUES(status)'
+    )->execute([
+        (string) $st['id'], (string) ($st['empCode'] ?? ''), (string) ($st['deviceUserId'] ?? ''),
+        (string) $st['name'], (string) ($st['phone'] ?? ''), (string) ($st['shopId'] ?? 'shop-1'),
+        (string) ($st['role'] ?? 'Cashier'), (string) ($st['shiftId'] ?? 'shf-1'),
+        (string) ($st['payType'] ?? 'Monthly'), (float) ($st['basePay'] ?? 0),
+        !empty($st['fingerEnrolled']) ? 1 : 0, (int) ($st['enrolledFingers'] ?? 0),
+        $st['rfidCardNo'] ?? null, $st['pinFallback'] ?? null,
+        (string) ($st['status'] ?? 'Active'), (string) ($st['joinedDate'] ?? date('Y-m-d')),
+    ]);
+
+    if (!empty($st['biometricCredentialId']) || !empty($st['biometricTemplateHash'])) {
+        $bioMap = load_app_setting_json($pdo, 'staff_biometrics');
+        $existingBio = is_array($bioMap[$st['id']] ?? null) ? $bioMap[$st['id']] : [];
+        $bioMap[$st['id']] = array_merge($existingBio, array_filter([
+            'biometricCredentialId' => $st['biometricCredentialId'] ?? null,
+            'biometricTemplateHash' => $st['biometricTemplateHash'] ?? null,
+        ]));
+        save_app_setting_json($pdo, 'staff_biometrics', $bioMap);
+    }
+    json_ok(['action' => 'upsert_staff']);
+}
+
+if ($method === 'POST' && $action === 'delete_staff') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $staffId = (string) ($body['staffId'] ?? '');
+    if ($staffId === '') {
+        json_error('Missing staffId', 400);
+    }
+    $pdo->prepare('DELETE FROM staff WHERE id = ?')->execute([$staffId]);
+    $bioMap = load_app_setting_json($pdo, 'staff_biometrics');
+    if (isset($bioMap[$staffId])) {
+        unset($bioMap[$staffId]);
+        save_app_setting_json($pdo, 'staff_biometrics', $bioMap);
+    }
+    json_ok(['action' => 'delete_staff']);
+}
+
+if ($method === 'POST' && $action === 'upsert_shift') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $sh = $body['shift'] ?? null;
+    if (!is_array($sh) || empty($sh['id']) || empty($sh['name'])) {
+        json_error('Invalid shift payload.', 400);
+    }
+    $pdo->prepare(
+        'INSERT INTO shifts (id, name, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            name = VALUES(name), start_time = VALUES(start_time), end_time = VALUES(end_time),
+            grace_minutes = VALUES(grace_minutes), half_day_minutes = VALUES(half_day_minutes),
+            overtime_multiplier = VALUES(overtime_multiplier)'
+    )->execute([
+        (string) $sh['id'], (string) $sh['name'], (string) ($sh['startTime'] ?? '09:00'),
+        (string) ($sh['endTime'] ?? '18:00'), (int) ($sh['graceMinutes'] ?? 15),
+        (int) ($sh['halfDayMinutes'] ?? 240), (float) ($sh['overtimeMultiplier'] ?? 1.5),
+    ]);
+    json_ok(['action' => 'upsert_shift']);
+}
+
+if ($method === 'POST' && $action === 'update_shop_biometric') {
+    $body = read_json_body();
+    $shopId = (string) ($body['shopId'] ?? ($auth['shopId'] ?? ''));
+    if ($shopId === '') {
+        json_error('Missing shopId', 400);
+    }
+    if ($auth['level'] !== 'Administrator' && $shopId !== (string) ($auth['shopId'] ?? '')) {
+        json_error('Cannot modify another shop biometric scanner settings.', 403);
+    }
+    $bioMap = load_app_setting_json($pdo, 'shop_biometrics');
+    $bioMap[$shopId] = [
+        'biometricDriver' => (string) ($body['biometricDriver'] ?? 'RD_SERVICE'),
+        'biometricDeviceUrl' => (string) ($body['biometricDeviceUrl'] ?? ''),
+    ];
+    save_app_setting_json($pdo, 'shop_biometrics', $bioMap);
+    json_ok(['action' => 'update_shop_biometric']);
+}
+
+if ($method === 'POST' && $action === 'staff_advance') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $adv = $body['advance'] ?? null;
+    if (!is_array($adv) || empty($adv['id'])) {
+        json_error('Invalid advance payload.', 400);
+    }
+
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare(
+            'INSERT INTO staff_advances (id, date, staff_id, staff_name, amount, method, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount), note = VALUES(note)'
+        )->execute([
+            (string) $adv['id'], (string) $adv['date'], (string) $adv['staffId'],
+            (string) $adv['staffName'], (float) ($adv['amount'] ?? 0),
+            (string) ($adv['method'] ?? 'CASH'), (string) ($adv['note'] ?? ''),
+        ]);
+
+        $exp = $body['expense'] ?? null;
+        if (is_array($exp) && !empty($exp['id'])) {
+            $pdo->prepare(
+                'INSERT INTO expenses (id, date, title, category, shop_id, amount)
+                 VALUES (?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+            )->execute([
+                (string) $exp['id'], (string) $exp['date'], (string) $exp['title'],
+                (string) ($exp['category'] ?? 'Staff Salary / Advance'),
+                (string) ($exp['shopId'] ?? 'shop-1'), (float) ($exp['amount'] ?? 0),
+            ]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        error_log('Barakah staff advance error: ' . $e->getMessage());
+        json_error('Failed to save staff advance.', 500);
+    }
+    json_ok(['action' => 'staff_advance']);
+}
+
+if ($method === 'POST' && $action === 'verify_staff_pin') {
+    $body = read_json_body();
+    $staffId = trim((string) ($body['staffId'] ?? ''));
+    $pin = trim((string) ($body['pin'] ?? ''));
+    if ($staffId === '' || $pin === '') {
+        json_error('Staff ID and PIN are required.', 400);
+    }
+    $stmt = $pdo->prepare('SELECT shop_id, device_user_id, pin_fallback FROM staff WHERE id = ? LIMIT 1');
+    $stmt->execute([$staffId]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        json_error('Staff member not found.', 404);
+    }
+    if ($auth['level'] !== 'Administrator' && (string) ($row['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
+        json_error('Permission denied for another shop staff member.', 403);
+    }
+    $expected = trim((string) (!empty($row['pin_fallback']) ? $row['pin_fallback'] : ($row['device_user_id'] ?? '')));
+    if ($expected === '' || !hash_equals($expected, $pin)) {
+        json_error('Invalid Staff PIN.', 403);
+    }
+    json_ok(['verified' => true]);
+}
+
+if ($method === 'POST' && $action === 'stock_adjust') {
+    require_permission($pdo, $auth, 'stockUpdate', 'stockConvertor');
+    $body = read_json_body();
+    $prodId = (string) ($body['productId'] ?? '');
+    if ($prodId === '') {
+        json_error('Invalid product ID.', 400);
+    }
+    $pdo->beginTransaction();
+    try {
+        $sel = $pdo->prepare('SELECT current_stock, rate, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $sel->execute([$prodId]);
+        $row = $sel->fetch();
+        if (!$row) {
+            $pdo->rollBack();
+            json_error('Product not found.', 404);
+        }
+        if ($auth['level'] !== 'Administrator') {
+            $shopId = (string) ($auth['shopId'] ?? '');
+            $curShops = json_decode((string) ($row['shop_stocks_json'] ?? '{}'), true);
+            if (!is_array($curShops)) {
+                $curShops = [];
+            }
+            $incomingShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
+            if ($shopId !== '' && array_key_exists($shopId, $incomingShops)) {
+                $curShops[$shopId] = max(0.0, (float) $incomingShops[$shopId]);
+            }
+            $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?')->execute([
+                max(0.0, (float) ($body['currentStock'] ?? $row['current_stock'])),
+                json_encode($curShops, JSON_UNESCAPED_UNICODE),
+                $prodId,
+            ]);
+        } else {
+            $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
+                max(0.0, (float) ($body['currentStock'] ?? $row['current_stock'])),
+                max(0.0, (float) ($body['rate'] ?? $row['rate'])),
+                json_encode($body['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+                $prodId,
+            ]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('Barakah stock adjust error: ' . $e->getMessage());
+        json_error('Failed to adjust stock.', 500);
+    }
+    json_ok(['action' => 'stock_adjust']);
+}
+
+if ($method === 'POST' && $action === 'upsert_customer') {
+    require_permission($pdo, $auth, 'addCustomer');
+    $body = read_json_body();
+    $c = $body['customer'] ?? null;
+    if (!is_array($c) || empty($c['code']) || empty($c['name'])) {
+        json_error('Invalid customer payload.', 400);
+    }
+    $pdo->prepare(
+        'INSERT INTO customers (code, name, tamil_name, phone1, phone2, balance, previous_purchase, points, customer_type, credit_limit, total_orders, total_spent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            name = VALUES(name), tamil_name = VALUES(tamil_name), phone1 = VALUES(phone1), phone2 = VALUES(phone2),
+            balance = VALUES(balance), points = VALUES(points), customer_type = VALUES(customer_type),
+            credit_limit = VALUES(credit_limit)'
+    )->execute([
+        strtoupper(trim((string) $c['code'])),
+        (string) $c['name'],
+        $c['tamilName'] ?? null,
+        (string) ($c['phone1'] ?? ''),
+        $c['phone2'] ?? null,
+        (float) ($c['balance'] ?? 0),
+        $c['previousPurchase'] ?? null,
+        (float) ($c['points'] ?? 0),
+        (string) ($c['customerType'] ?? 'Retail'),
+        (float) ($c['creditLimit'] ?? 0),
+        (int) ($c['totalOrders'] ?? 0),
+        (float) ($c['totalSpent'] ?? 0),
+    ]);
+    json_ok(['action' => 'upsert_customer']);
+}
+
+if ($method === 'POST' && $action === 'delete_customer') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required.', 403);
+    }
+    $body = read_json_body();
+    $code = strtoupper(trim((string) ($body['code'] ?? '')));
+    if ($code === '') {
+        json_error('Missing customer code.', 400);
+    }
+    $pdo->prepare('DELETE FROM customers WHERE UPPER(code) = ?')->execute([$code]);
+    json_ok(['action' => 'delete_customer']);
+}
+
+if ($method === 'POST' && $action === 'upsert_category') {
+    require_permission($pdo, $auth, 'addProductCategory');
+    $body = read_json_body();
+    $cat = $body['category'] ?? null;
+    if (!is_array($cat) || empty($cat['id']) || empty($cat['name'])) {
+        json_error('Invalid category payload.', 400);
+    }
+    $pdo->prepare(
+        'INSERT INTO categories (id, code, name, tamil_name, description)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name), description = VALUES(description)'
+    )->execute([
+        (string) $cat['id'],
+        (string) ($cat['code'] ?? ''),
+        (string) $cat['name'],
+        (string) ($cat['tamilName'] ?? ''),
+        (string) ($cat['description'] ?? ''),
+    ]);
+    json_ok(['action' => 'upsert_category']);
+}
+
+if ($method === 'POST' && $action === 'upsert_vendor') {
+    require_permission($pdo, $auth, 'addSupplier');
+    $body = read_json_body();
+    $v = $body['vendor'] ?? null;
+    if (!is_array($v) || empty($v['id']) || empty($v['name'])) {
+        json_error('Invalid supplier payload.', 400);
+    }
+    $pdo->prepare(
+        'INSERT INTO vendors (id, code, name, phone, category, total_purchased, total_paid, balance_due)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE code = VALUES(code), name = VALUES(name), phone = VALUES(phone), category = VALUES(category)'
+    )->execute([
+        (string) $v['id'],
+        (string) ($v['code'] ?? ''),
+        (string) $v['name'],
+        (string) ($v['phone'] ?? ''),
+        (string) ($v['category'] ?? ''),
+        (float) ($v['totalPurchased'] ?? 0),
+        (float) ($v['totalPaid'] ?? 0),
+        (float) ($v['balanceDue'] ?? 0),
+    ]);
+    json_ok(['action' => 'upsert_vendor']);
+}
+
+if ($method === 'POST' && $action === 'vendor_payment') {
+    require_permission($pdo, $auth, 'paymentInformation');
+    $body = read_json_body();
+    $vp = $body['payment'] ?? null;
+    if (!is_array($vp) || empty($vp['id']) || empty($vp['vendorId'])) {
+        json_error('Invalid vendor payment payload.', 400);
+    }
+    $pdo->beginTransaction();
+    try {
+        $selV = $pdo->prepare('SELECT total_paid, balance_due FROM vendors WHERE id = ? FOR UPDATE');
+        $selV->execute([(string) $vp['vendorId']]);
+        $vRow = $selV->fetch();
+        if ($vRow) {
+            $amt = max(0.0, (float) ($vp['amount'] ?? 0));
+            $nextPaid = round((float) $vRow['total_paid'] + $amt, 2);
+            $nextDue = max(0.0, round((float) $vRow['balance_due'] - $amt, 2));
+            $pdo->prepare('UPDATE vendors SET total_paid = ?, balance_due = ? WHERE id = ?')
+                ->execute([$nextPaid, $nextDue, (string) $vp['vendorId']]);
+        }
+        $pdo->prepare(
+            'INSERT INTO vendor_payments (id, date, vendor_id, vendor_name, amount, method, balance_after, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE note = VALUES(note)'
+        )->execute([
+            (string) $vp['id'], (string) ($vp['date'] ?? date('Y-m-d')), (string) $vp['vendorId'],
+            (string) ($vp['vendorName'] ?? ''), (float) ($vp['amount'] ?? 0),
+            (string) ($vp['method'] ?? 'CASH'), (float) ($vp['balanceAfter'] ?? 0), (string) ($vp['note'] ?? ''),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('Barakah vendor payment error: ' . $e->getMessage());
+        json_error('Failed to save vendor payment.', 500);
+    }
+    json_ok(['action' => 'vendor_payment']);
+}
+
+if ($method === 'POST' && $action === 'save_erp_state') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required.', 403);
+    }
+    $body = read_json_body();
+    $erpState = $body['erpState'] ?? null;
+    if (!is_array($erpState)) {
+        json_error('Invalid ERP state payload.', 400);
+    }
+    save_app_setting_json($pdo, 'erp_state', $erpState);
+    json_ok(['action' => 'save_erp_state']);
+}
+
+json_error('Unsupported delta route.', 404);
