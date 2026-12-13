@@ -909,7 +909,7 @@ export const RepairDatabaseScreen: React.FC<FileScreenProps> = ({ onClose, isEng
       const res = await checkHealthFromApi();
       setHealth(res);
       appendLog(
-        `API OK (${res.service}, PHP ${res.phpVersion}) — MySQL Users: ${res.counts?.users ?? 0}, Shops: ${res.counts?.shops ?? 0}, Products: ${res.counts?.products ?? 0}`
+        `API OK (${res.service}, PHP ${res.phpVersion ?? 'API Online'}) — MySQL Users: ${res.counts?.users ?? 0}, Shops: ${res.counts?.shops ?? 0}, Products: ${res.counts?.products ?? 0}`
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to reach /api/health.php';
@@ -984,7 +984,7 @@ export const RepairDatabaseScreen: React.FC<FileScreenProps> = ({ onClose, isEng
               <div>{isEnglish ? 'Checking /api/health.php...' : 'சரிபார்க்கப்படுகிறது...'}</div>
             ) : health ? (
               <>
-                <div style={{ color: '#059669', fontWeight: 'bold' }}>● Connected ({health.phpVersion})</div>
+                <div style={{ color: '#059669', fontWeight: 'bold' }}>● Connected ({health.phpVersion || 'API Online'})</div>
                 <div>MySQL Products: <strong>{health.counts?.products ?? 0}</strong></div>
                 <div>MySQL Shops: <strong>{health.counts?.shops ?? 0}</strong> · Users: <strong>{health.counts?.users ?? 0}</strong></div>
               </>

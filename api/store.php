@@ -274,7 +274,7 @@ if ($method === 'GET') {
     ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo, true);
+    $staff = fetch_all_staff_with_biometrics($pdo, false);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $staffAdvances = array_map(static fn(array $r) => [
@@ -286,6 +286,19 @@ if ($method === 'GET') {
         'method' => $r['method'],
         'note' => $r['note'],
     ], $pdo->query('SELECT * FROM staff_advances ORDER BY date DESC')->fetchAll());
+
+    if ($auth['level'] !== 'Administrator') {
+        $branchShopId = (string) ($auth['shopId'] ?? '');
+        $bills = array_values(array_filter($bills, static fn($b) => ($b['shopId'] ?? '') === $branchShopId));
+        $salesReturns = array_values(array_filter($salesReturns, static fn($r) => ($r['shopId'] ?? '') === $branchShopId));
+        $expenses = array_values(array_filter($expenses, static fn($e) => ($e['shopId'] ?? '') === $branchShopId));
+        $attendanceLogs = array_values(array_filter($attendanceLogs, static fn($a) => ($a['shopId'] ?? '') === $branchShopId));
+        $staff = array_values(array_filter(array_map(static function ($st) {
+            $st['basePay'] = 0.0;
+            return $st;
+        }, $staff), static fn($st) => ($st['shopId'] ?? '') === $branchShopId));
+        $staffAdvances = [];
+    }
 
     $company = decode_json_col($settingsMap['company'] ?? null, [
         'name' => 'Barakah Bepaar Retail & Wholesale',
@@ -354,9 +367,11 @@ if ($method === 'POST') {
 
     ensure_bill_metadata_table($pdo);
     ensure_shop_transfer_meta_table($pdo);
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
         $tablesToReset = [
+            'stock_movements', 'shop_stock_balances',
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
             'sales_returns', 'customer_payments', 'expenses', 'stock_allocations',
             'shop_transfer_meta', 'shop_transfers', 'denomination_logs', 'attendance_logs', 'staff_advances',

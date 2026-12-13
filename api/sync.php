@@ -146,6 +146,7 @@ if ($method === 'GET' && $action === 'catalog') {
 }
 
 if ($method === 'POST') {
+    require_permission($pdo, $auth, 'salesInformation');
     ensure_bill_metadata_table($pdo);
     $body = read_json_body();
     $bills = $body['bills'] ?? [];

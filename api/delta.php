@@ -263,7 +263,7 @@ if ($method === 'GET' && $action === 'poll_live') {
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shops = fetch_all_shops_with_biometrics($pdo);
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo, true);
+    $staff = fetch_all_staff_with_biometrics($pdo, false);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
     $companyCfg = load_app_setting_json($pdo, 'company');
     $erpState = load_app_setting_json($pdo, 'erp_state');
@@ -702,25 +702,30 @@ if ($method === 'POST' && $action === 'purchase_inward') {
         json_error('Invalid purchase inward payload.', 400);
     }
 
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
-        $selProd = $pdo->prepare('SELECT id FROM products WHERE id = ? FOR UPDATE');
+        $selProd = $pdo->prepare('SELECT id, central_stock FROM products WHERE id = ? FOR UPDATE');
         $selProd->execute([(string) $prod['id']]);
-        $selProd->fetch();
+        $prevProdRow = $selProd->fetch();
 
         $selVen = $pdo->prepare('SELECT id FROM vendors WHERE id = ? FOR UPDATE');
         $selVen->execute([(string) $vendor['id']]);
         $selVen->fetch();
 
+        $shopStocks = is_array($prod['shopStocks'] ?? null) ? $prod['shopStocks'] : [];
         $pdo->prepare(
             'UPDATE products SET purchase_price = ?, central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?'
         )->execute([
             (float) ($prod['purchasePrice'] ?? 0),
             (float) ($prod['centralStock'] ?? 0),
             (float) ($prod['currentStock'] ?? 0),
-            json_encode($prod['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+            json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
             (string) $prod['id'],
         ]);
+        foreach ($shopStocks as $sid => $sqty) {
+            sync_relational_shop_balance($pdo, (string) $sid, (string) $prod['id'], (float) $sqty);
+        }
 
         $pdo->prepare(
             'UPDATE vendors SET total_purchased = ?, total_paid = ?, balance_due = ? WHERE id = ?'
@@ -744,6 +749,18 @@ if ($method === 'POST' && $action === 'purchase_inward') {
             (float) ($pur['costPerUnit'] ?? 0), (float) ($pur['totalAmount'] ?? 0),
             (float) ($pur['paidAmount'] ?? 0), (string) ($pur['targetLocation'] ?? 'Central'),
         ]);
+        $targetLoc = (string) ($pur['targetLocation'] ?? 'HQ');
+        record_stock_movement(
+            $pdo,
+            'PURCHASE_INWARD',
+            (string) $pur['productId'],
+            'SUPPLIER:' . (string) $pur['vendorId'],
+            $targetLoc === 'Central' ? 'HQ' : $targetLoc,
+            (float) ($pur['totalUnitsAdded'] ?? 0),
+            (string) $pur['id'],
+            (string) $auth['username'],
+            'Purchase Inward #' . (string) ($pur['invoiceNo'] ?? '')
+        );
         $pdo->commit();
     } catch (Throwable $e) {
         $pdo->rollBack();
@@ -890,6 +907,7 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
         json_error('Invalid bill return payload.', 400);
     }
 
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
         $selBill = $pdo->prepare('SELECT status, shop_id FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
@@ -903,16 +921,40 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
             $pdo->rollBack();
             json_error('Cannot return bill belonging to another shop.', 403);
         }
+        $billShopId = (string) ($existingBill['shop_id'] ?? ($ret['shopId'] ?? ($auth['shopId'] ?? 'shop-1')));
+        $billItemsStmt = $pdo->prepare('SELECT product_id, qty FROM bill_items WHERE bill_id = ?');
+        $billItemsStmt->execute([$billId]);
+        $billLines = $billItemsStmt->fetchAll();
+
         $pdo->prepare('UPDATE bills SET status = ?, pending_amount = 0 WHERE id = ?')->execute(['Cancelled', $billId]);
 
         $updProd = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
         foreach ($body['productUpdates'] ?? [] as $pu) {
             if (!is_array($pu) || empty($pu['id'])) continue;
+            $shopStocks = is_array($pu['shopStocks'] ?? null) ? $pu['shopStocks'] : [];
             $updProd->execute([
                 (float) ($pu['currentStock'] ?? 0),
-                json_encode($pu['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+                json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
                 (string) $pu['id'],
             ]);
+            foreach ($shopStocks as $sid => $sqty) {
+                sync_relational_shop_balance($pdo, (string) $sid, (string) $pu['id'], (float) $sqty);
+            }
+        }
+        foreach ($billLines as $bl) {
+            if (!empty($bl['product_id']) && (float) ($bl['qty'] ?? 0) > 0) {
+                record_stock_movement(
+                    $pdo,
+                    'SALES_RETURN',
+                    (string) $bl['product_id'],
+                    'CUSTOMER',
+                    $billShopId,
+                    (float) $bl['qty'],
+                    (string) $ret['id'],
+                    (string) $auth['username'],
+                    'Sales Return #' . (string) ($ret['returnNo'] ?? $billId)
+                );
+            }
         }
 
         if (!empty($body['customerCode']) && isset($body['customerBalance'])) {
@@ -1150,37 +1192,58 @@ if ($method === 'POST' && $action === 'stock_adjust') {
     if ($prodId === '') {
         json_error('Invalid product ID.', 400);
     }
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
-        $sel = $pdo->prepare('SELECT current_stock, rate, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $sel = $pdo->prepare('SELECT current_stock, central_stock, rate, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
         $sel->execute([$prodId]);
         $row = $sel->fetch();
         if (!$row) {
             $pdo->rollBack();
             json_error('Product not found.', 404);
         }
+        $prevShops = json_decode((string) ($row['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($prevShops)) {
+            $prevShops = [];
+        }
+        $nextShops = $prevShops;
         if ($auth['level'] !== 'Administrator') {
             $shopId = (string) ($auth['shopId'] ?? '');
-            $curShops = json_decode((string) ($row['shop_stocks_json'] ?? '{}'), true);
-            if (!is_array($curShops)) {
-                $curShops = [];
-            }
             $incomingShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
             if ($shopId !== '' && array_key_exists($shopId, $incomingShops)) {
-                $curShops[$shopId] = max(0.0, (float) $incomingShops[$shopId]);
+                $nextShops[$shopId] = max(0.0, (float) $incomingShops[$shopId]);
             }
             $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?')->execute([
                 max(0.0, (float) ($body['currentStock'] ?? $row['current_stock'])),
-                json_encode($curShops, JSON_UNESCAPED_UNICODE),
+                json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
                 $prodId,
             ]);
         } else {
+            $nextShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
             $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
                 max(0.0, (float) ($body['currentStock'] ?? $row['current_stock'])),
                 max(0.0, (float) ($body['rate'] ?? $row['rate'])),
-                json_encode($body['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+                json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
                 $prodId,
             ]);
+        }
+        foreach ($nextShops as $sid => $sqty) {
+            sync_relational_shop_balance($pdo, (string) $sid, $prodId, max(0.0, (float) $sqty));
+            $prevVal = (float) ($prevShops[$sid] ?? 0);
+            $diff = round((float) $sqty - $prevVal, 3);
+            if (abs($diff) > 0.0005) {
+                record_stock_movement(
+                    $pdo,
+                    'ADJUSTMENT',
+                    $prodId,
+                    $diff > 0 ? 'ADJUST' : (string) $sid,
+                    $diff > 0 ? (string) $sid : 'ADJUST',
+                    abs($diff),
+                    $prodId,
+                    (string) $auth['username'],
+                    (string) ($body['reason'] ?? 'Stock Adjustment')
+                );
+            }
         }
         $pdo->commit();
     } catch (Throwable $e) {
@@ -1302,6 +1365,16 @@ if ($method === 'POST' && $action === 'vendor_payment') {
     }
     $pdo->beginTransaction();
     try {
+        $selExistingVp = $pdo->prepare('SELECT id FROM vendor_payments WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selExistingVp->execute([(string) $vp['id']]);
+        $alreadyExists = (bool) $selExistingVp->fetchColumn();
+        if ($alreadyExists) {
+            $pdo->prepare('UPDATE vendor_payments SET note = ? WHERE id = ?')
+                ->execute([(string) ($vp['note'] ?? ''), (string) $vp['id']]);
+            $pdo->commit();
+            json_ok(['action' => 'vendor_payment', 'duplicate' => true]);
+        }
+
         $selV = $pdo->prepare('SELECT total_paid, balance_due FROM vendors WHERE id = ? FOR UPDATE');
         $selV->execute([(string) $vp['vendorId']]);
         $vRow = $selV->fetch();
@@ -1314,8 +1387,7 @@ if ($method === 'POST' && $action === 'vendor_payment') {
         }
         $pdo->prepare(
             'INSERT INTO vendor_payments (id, date, vendor_id, vendor_name, amount, method, balance_after, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE note = VALUES(note)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
             (string) $vp['id'], (string) ($vp['date'] ?? date('Y-m-d')), (string) $vp['vendorId'],
             (string) ($vp['vendorName'] ?? ''), (float) ($vp['amount'] ?? 0),

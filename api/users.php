@@ -42,12 +42,23 @@ if ($method === 'POST') {
         if ($uname === '' || $newPass === '') {
             json_error('Username and new password are required.', 400);
         }
-        $stmt = $pdo->prepare('UPDATE users SET password_hash = ? WHERE UPPER(username) = ?');
-        $stmt->execute([password_hash($newPass, PASSWORD_BCRYPT), $uname]);
-        if ($stmt->rowCount() === 0) {
-            json_error('User not found.', 404);
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare('UPDATE users SET password_hash = ? WHERE UPPER(username) = ?');
+            $stmt->execute([password_hash($newPass, PASSWORD_BCRYPT), $uname]);
+            if ($stmt->rowCount() === 0) {
+                $pdo->rollBack();
+                json_error('User not found.', 404);
+            }
+            $pdo->prepare('DELETE FROM user_sessions WHERE UPPER(username) = ?')->execute([$uname]);
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log('Barakah password update error: ' . $e->getMessage());
+            json_error('Failed to update password.', 500);
         }
-        $pdo->prepare('DELETE FROM user_sessions WHERE UPPER(username) = ?')->execute([$uname]);
         json_ok(['updated' => $uname]);
     }
 
@@ -116,9 +127,19 @@ if ($method === 'DELETE') {
     if ($uname === '' || $uname === 'ADMIN' || $uname === strtoupper($auth['username'])) {
         json_error('Cannot delete the primary ADMIN or active session account.', 400);
     }
-    $pdo->prepare('DELETE FROM user_sessions WHERE UPPER(username) = ?')->execute([$uname]);
-    $pdo->prepare('DELETE FROM user_permissions WHERE UPPER(username) = ?')->execute([$uname]);
-    $pdo->prepare('DELETE FROM users WHERE UPPER(username) = ?')->execute([$uname]);
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare('DELETE FROM user_sessions WHERE UPPER(username) = ?')->execute([$uname]);
+        $pdo->prepare('DELETE FROM user_permissions WHERE UPPER(username) = ?')->execute([$uname]);
+        $pdo->prepare('DELETE FROM users WHERE UPPER(username) = ?')->execute([$uname]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('Barakah user delete error: ' . $e->getMessage());
+        json_error('Failed to delete user.', 500);
+    }
     json_ok(['deleted' => $uname]);
 }
 

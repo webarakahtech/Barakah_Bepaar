@@ -1266,6 +1266,9 @@ function buildInitialSeedData(): AdminStoreData {
     purchaseReturns,
     vendorPayments,
     denominationLogs,
+    ledgerGroups: [...DEFAULT_LEDGER_GROUPS],
+    ledgers: [],
+    categoryPoints: {},
     shifts: [
       { id: 'shf-1', name: 'Morning Shift', startTime: '09:00', endTime: '18:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
       { id: 'shf-2', name: 'Evening Shift', startTime: '13:00', endTime: '22:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },

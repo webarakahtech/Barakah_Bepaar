@@ -6,17 +6,26 @@ require_once __DIR__ . '/db.php';
 $pdo = get_pdo();
 ensure_default_users_seeded($pdo);
 
-$userCount = (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
-$shopCount = (int) $pdo->query('SELECT COUNT(*) FROM shops')->fetchColumn();
-$productCount = (int) $pdo->query('SELECT COUNT(*) FROM products')->fetchColumn();
+$token = get_bearer_token();
+$authed = false;
+if ($token !== null && $token !== '') {
+    $stmtSess = $pdo->prepare('SELECT username FROM user_sessions WHERE token = ? AND expires_at > UTC_TIMESTAMP() LIMIT 1');
+    $stmtSess->execute([$token]);
+    $authed = (bool) $stmtSess->fetchColumn();
+}
 
-json_ok([
+$payload = [
     'service' => 'Barakah Bepaar PHP API',
-    'phpVersion' => PHP_VERSION,
     'dbConnected' => true,
-    'counts' => [
-        'users' => $userCount,
-        'shops' => $shopCount,
-        'products' => $productCount,
-    ],
-]);
+];
+
+if ($authed) {
+    $payload['phpVersion'] = PHP_VERSION;
+    $payload['counts'] = [
+        'users' => (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn(),
+        'shops' => (int) $pdo->query('SELECT COUNT(*) FROM shops')->fetchColumn(),
+        'products' => (int) $pdo->query('SELECT COUNT(*) FROM products')->fetchColumn(),
+    ];
+}
+
+json_ok($payload);

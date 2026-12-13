@@ -285,9 +285,6 @@ function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = fals
         if (!empty($r['rfid_card_no'])) {
             $s['rfidCardNo'] = $r['rfid_card_no'];
         }
-        if ($includeSensitive && !empty($r['pin_fallback'])) {
-            $s['pinFallback'] = $r['pin_fallback'];
-        }
         $bio = $staffBioMap[$r['id']] ?? null;
         if (is_array($bio)) {
             if (!empty($bio['biometricCredentialId'])) {
@@ -665,10 +662,15 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $selCust->execute([$custCode]);
         $custExists = (bool) $selCust->fetchColumn();
 
+        $earnRate = (float) ($erpState['loyaltyEarnPer100'] ?? 1);
+        $ptsEarned = ($isNewBill && (string) ($b['paymentMode'] ?? '') !== 'CREDIT' && $earnRate > 0 && $newNet > 0)
+            ? (int) floor(($newNet / 100.0) * $earnRate)
+            : 0;
+
         if (!$custExists) {
             $insCust = $pdo->prepare(
                 'INSERT INTO customers (code, name, phone1, balance, previous_purchase, points, customer_type, credit_limit, total_orders, total_spent)
-                 VALUES (?, ?, ?, ?, ?, 0, ?, 0, ?, ?)'
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
             );
             $insCust->execute([
                 $custCode,
@@ -676,16 +678,18 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 (string) ($b['customerPhone'] ?? ''),
                 max(0.0, $newPending),
                 (string) ($b['date'] ?? date('Y-m-d')),
+                (float) $ptsEarned,
                 (string) ($b['saleType'] ?? 'Retail'),
                 $orderInc,
                 max(0.0, $newNet),
             ]);
-        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01) {
+        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01 || $ptsEarned > 0) {
             $updCust = $pdo->prepare(
                 'UPDATE customers
                  SET balance = GREATEST(0, balance + ?),
                      total_orders = total_orders + ?,
                      total_spent = GREATEST(0, total_spent + ?),
+                     points = points + ?,
                      previous_purchase = ?
                  WHERE UPPER(code) = ?'
             );
@@ -693,6 +697,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 $pendingDelta,
                 $orderInc,
                 $spentDelta,
+                (float) $ptsEarned,
                 (string) ($b['date'] ?? date('Y-m-d')),
                 $custCode,
             ]);
