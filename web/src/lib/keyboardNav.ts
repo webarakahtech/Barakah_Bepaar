@@ -431,3 +431,34 @@ export function handleGlobalSpatialKeyboardNav(e: KeyboardEvent): void {
     focusElement(spatialTarget);
   }
 }
+
+/** Keeps the keyboard-highlighted row/option visible inside its scroll container while accounting for sticky table headers. */
+export function scrollActiveRowIntoView(
+  container: HTMLElement | null,
+  selector = '[data-nav-active="true"], tr.selected'
+): void {
+  if (!container) return;
+  const activeEl = container.querySelector<HTMLElement>(selector);
+  if (!activeEl) return;
+
+  const cRect = container.getBoundingClientRect();
+  const rRect = activeEl.getBoundingClientRect();
+  if (rRect.height > 0 && cRect.height > 0) {
+    const th = container.querySelector<HTMLElement>('thead th');
+    const isSticky = th && typeof getComputedStyle === 'function' && getComputedStyle(th).position === 'sticky';
+    const stickyHeaderH = isSticky
+      ? container.querySelector<HTMLElement>('thead')?.getBoundingClientRect().height || 0
+      : 0;
+    const visibleTop = cRect.top + stickyHeaderH;
+    if (rRect.top < visibleTop) {
+      container.scrollTop = Math.max(0, container.scrollTop - (visibleTop - rRect.top));
+    } else if (rRect.bottom > cRect.bottom) {
+      container.scrollTop += rRect.bottom - cRect.bottom;
+    }
+    return;
+  }
+
+  if (typeof activeEl.scrollIntoView === 'function') {
+    activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}

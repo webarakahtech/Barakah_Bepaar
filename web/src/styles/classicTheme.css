@@ -627,6 +627,9 @@ select.win-input-classic:focus {
 }
 
 .autocomplete-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   background: #E0E0E0;
   border: 1px solid #A0A0A0;
   padding: 2px 4px;

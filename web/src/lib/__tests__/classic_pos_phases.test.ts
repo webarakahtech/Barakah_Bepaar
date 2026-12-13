@@ -26,6 +26,7 @@ import {
 } from '../shopStore';
 import { DEFAULT_USER_PERMISSIONS, getPermissionsForUser, loadAllPermissions } from '../userStore';
 import { filterReportColumns, parseReportRoute, REPORT_GROUPS } from '../../components/ClassicReportsSuite';
+import { scrollActiveRowIntoView } from '../keyboardNav';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -376,5 +377,40 @@ describe('v1.14.0 Classic POS Masters DB Persistence & Accounting Store Operatio
     expect(filtered.headers).toEqual(['Date', 'Bill No', 'Net Amt']);
     expect(filtered.rows).toEqual([['2026-12-13', 'B-1', '100.00']]);
     expect(filtered.totalsRow).toEqual(['Total', '', '100.00']);
+  });
+
+  it('auto-scrolls highlighted dropdown rows into view while accounting for sticky headers', () => {
+    vi.stubGlobal('getComputedStyle', () => ({ position: 'sticky' }));
+    const mockRow = {
+      getBoundingClientRect: () => ({ top: 265, bottom: 290, height: 25 } as DOMRect)
+    };
+    const mockThead = {
+      getBoundingClientRect: () => ({ height: 22 } as DOMRect)
+    };
+    const mockTh = {};
+    const container = {
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 100, bottom: 340, height: 240 } as DOMRect),
+      querySelector: (sel: string) => {
+        if (sel.includes('data-nav-active')) return mockRow as unknown as HTMLElement;
+        if (sel === 'thead th') return mockTh as unknown as HTMLElement;
+        if (sel === 'thead') return mockThead as unknown as HTMLElement;
+        return null;
+      }
+    } as unknown as HTMLElement;
+
+    // Row within visible area: scrollTop unchanged
+    scrollActiveRowIntoView(container);
+    expect(container.scrollTop).toBe(0);
+
+    // Row below container bottom (375 > 340): scrolls down by 35px
+    mockRow.getBoundingClientRect = () => ({ top: 350, bottom: 375, height: 25 } as DOMRect);
+    scrollActiveRowIntoView(container);
+    expect(container.scrollTop).toBe(35);
+
+    // Row partially covered by 22px sticky header (top 110 < 100 + 22): scrolls up by 12px
+    mockRow.getBoundingClientRect = () => ({ top: 110, bottom: 135, height: 25 } as DOMRect);
+    scrollActiveRowIntoView(container);
+    expect(container.scrollTop).toBe(23);
   });
 });

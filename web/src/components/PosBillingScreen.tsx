@@ -19,6 +19,7 @@ import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getCompatibleUnits, getUnitFactorToBase, decodeScaleBarcode } from '../lib/uom';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
+import { scrollActiveRowIntoView } from '../lib/keyboardNav';
 import '../styles/classicTheme.css';
 
 const parseDMY = (dmy: string): number | null => {
@@ -213,6 +214,31 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const nameRef = useRef<HTMLInputElement>(null);
   const cartGridRef = useRef<HTMLDivElement>(null);
   const listGridRef = useRef<HTMLDivElement>(null);
+  const autoCompleteOverlayRef = useRef<HTMLDivElement>(null);
+  const invoicePickerRef = useRef<HTMLDivElement>(null);
+  const customerDropRef = useRef<HTMLDivElement>(null);
+  const custSearchGridRef = useRef<HTMLDivElement>(null);
+
+  // Auto-scroll highlighted rows into view on ArrowUp/ArrowDown navigation
+  useEffect(() => {
+    if (isAutoCompleteOpen) scrollActiveRowIntoView(autoCompleteOverlayRef.current);
+  }, [isAutoCompleteOpen, autoCompleteIndex, entryName, entryBarcode]);
+
+  useEffect(() => {
+    if (isInvoicePickerOpen) scrollActiveRowIntoView(invoicePickerRef.current);
+  }, [isInvoicePickerOpen, invoicePickerIdx]);
+
+  useEffect(() => {
+    if (isCustomerDropOpen) scrollActiveRowIntoView(customerDropRef.current);
+  }, [isCustomerDropOpen, customerDropIdx]);
+
+  useEffect(() => {
+    if (isCustomerSearchOpen) scrollActiveRowIntoView(custSearchGridRef.current);
+  }, [isCustomerSearchOpen, custSearchRowIdx]);
+
+  useEffect(() => {
+    if (activeTab === 'list') scrollActiveRowIntoView(listGridRef.current);
+  }, [activeTab, listSelectedRow]);
 
   // Clock timer
   useEffect(() => {
@@ -1965,6 +1991,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             />
             {isInvoicePickerOpen && (
               <div
+                ref={invoicePickerRef}
                 style={{
                   position: 'absolute',
                   top: 21,
@@ -1980,6 +2007,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 }}
               >
                 <div
+                  data-nav-active={invoicePickerIdx === 0 ? 'true' : undefined}
                   onMouseDown={() => handleSelectInvoiceByNo(`SI${nextInvoiceSeq}`)}
                   style={{
                     padding: '2px 6px',
@@ -1997,6 +2025,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                   return (
                     <div
                       key={inv.id}
+                      data-nav-active={sel ? 'true' : undefined}
                       onMouseDown={() => handleSelectInvoiceByNo(inv.invoiceNo)}
                       style={{
                         display: 'flex',
@@ -2151,6 +2180,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               />
               {isCustomerDropOpen && customerDropMatches.length > 0 && (
                 <div
+                  ref={customerDropRef}
                   style={{
                     position: 'absolute',
                     top: 21,
@@ -2170,6 +2200,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     return (
                       <div
                         key={c.code}
+                        data-nav-active={sel ? 'true' : undefined}
                         onMouseDown={() => {
                           selectCustomer(c);
                           setIsCustomerDropOpen(false);
@@ -2502,13 +2533,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
           {/* Image 3 Pink Product Autocomplete Overlay directly below entry row */}
           {isAutoCompleteOpen && filteredProducts.length > 0 && (
-            <div className="autocomplete-overlay" style={{ width: '100%', left: 0, right: 0 }}>
+            <div ref={autoCompleteOverlayRef} className="autocomplete-overlay" style={{ width: '100%', left: 0, right: 0 }}>
               <table className="autocomplete-table">
                 <thead>
                   <tr>
                     <th style={{ width: 70 }}>Code</th>
                     <th>Product Name</th>
-                    <th style={{ width: 58 }}>Unit</th>
+                    <th style={{ width: 72 }}>Unit</th>
                     <th style={{ width: 75, textAlign: 'right' }}>Mrp</th>
                     <th style={{ width: 75, textAlign: 'right' }}>Rate</th>
                     <th style={{ width: 65, textAlign: 'right' }}>Stock</th>
@@ -2518,12 +2549,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                   {filteredProducts.map((p, idx) => (
                     <tr
                       key={p.id}
+                      data-nav-active={idx === autoCompleteIndex ? 'true' : undefined}
                       className={idx === autoCompleteIndex ? 'selected' : ''}
                       onMouseDown={() => handleSelectProduct(p)}
                     >
                       <td><b>{p.code}</b></td>
                       <td style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }}><b>{formatUnifiedProductName(p.name, p.tamilName)}</b></td>
-                      <td>{p.variantLabel || p.unit}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>{p.unit}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.mrp.toFixed(2)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{getProductRate(p).toFixed(2)}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.currentStock.toFixed(p.isDecimal ? 2 : 0)}</td>
@@ -2581,7 +2613,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               </div>
             </fieldset>
 
-            <div style={{ flex: 1, overflowY: 'auto', background: '#808080' }}>
+            <div ref={custSearchGridRef} style={{ flex: 1, overflowY: 'auto', background: '#808080' }}>
               <table className="vanigam-grid" style={{ width: 'auto', minWidth: 740 }}>
                 <thead>
                   <tr>
@@ -2606,6 +2638,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     return (
                       <tr
                         key={c.code}
+                        data-nav-active={isRow ? 'true' : undefined}
                         style={{ cursor: 'pointer' }}
                         onClick={() => {
                           selectCustomer(c);
