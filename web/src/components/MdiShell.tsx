@@ -43,10 +43,13 @@ const MODULE_LABELS: Record<string, string> = {
   paid_in_out: 'Paid In / Out',
   day_end_report: 'Day End Report',
   sales_reports: 'Sales Reports',
+  sales_return_reports: 'Sales Return Reports',
+  purchase_reports: 'Purchase Reports',
   stock_reports: 'Stock Reports',
   customer_reports: 'Customer Reports',
   supplier_reports: 'Supplier Reports',
   profit_reports: 'Profit Reports',
+  accounts_reports: 'Accounts & GST Reports',
   user_master: 'User Information',
   config: 'Configuration',
   company_info: 'Company Information',
@@ -270,10 +273,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {openMenu === 'reports' && (
             <div className="win-dropdown-menu">
               {perms.salesReport && <div className="win-dropdown-item" onClick={() => handleSelect('sales_reports')}>{isEnglish ? 'Sales Reports' : 'விற்பனை அறிக்கை'}</div>}
+              {perms.salesReport && <div className="win-dropdown-item" onClick={() => handleSelect('sales_return_reports')}>{isEnglish ? 'Sales Return Reports' : 'விற்பனை திரும்பல் அறிக்கை'}</div>}
+              {perms.stockDetails && <div className="win-dropdown-item" onClick={() => handleSelect('purchase_reports')}>{isEnglish ? 'Purchase Reports' : 'கொள்முதல் அறிக்கை'}</div>}
               {perms.stockDetails && <div className="win-dropdown-item" onClick={() => handleSelect('stock_reports')}>{isEnglish ? 'Stock Reports' : 'சரக்கு அறிக்கை'}</div>}
               {perms.customerReport && <div className="win-dropdown-item" onClick={() => handleSelect('customer_reports')}>{isEnglish ? 'Customer Reports' : 'வாடிக்கையாளர் அறிக்கை'}</div>}
               {perms.supplierReport && <div className="win-dropdown-item" onClick={() => handleSelect('supplier_reports')}>{isEnglish ? 'Supplier Reports' : 'விநியோகஸ்தர் அறிக்கை'}</div>}
-              {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('profit_reports')}>{isEnglish ? 'Profit Reports' : 'லாப அறிக்கை'}</div>}
+              {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('profit_reports')}>{isEnglish ? 'Profit & Accounts (GST)' : 'லாபம் & கணக்கு (GST)'}</div>}
               {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('day_end_report')}>{isEnglish ? 'Day End Report' : 'நாள் இறுதி அறிக்கை'}</div>}
             </div>
           )}

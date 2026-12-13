@@ -31,7 +31,7 @@ const ReceiptPaymentScreen = lazy(() => import('./components/TransactionScreens'
 const StockUtilityScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.StockUtilityScreen })));
 const ShopTransferScreen = lazy(() => import('./components/ShopTransferScreen').then(m => ({ default: m.ShopTransferScreen })));
 const PosAttendanceScreen = lazy(() => import('./components/PosAttendanceScreen').then(m => ({ default: m.PosAttendanceScreen })));
-const ReportsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReportsScreen })));
+const ReportsScreen = lazy(() => import('./components/ClassicReportsSuite').then(m => ({ default: m.ClassicReportsSuite })));
 const CompanyInfoScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CompanyInfoScreen })));
 const CalculatorScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CalculatorScreen })));
 const CalendarScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CalendarScreen })));
@@ -204,10 +204,13 @@ export const App: React.FC = () => {
         );
 
       case 'sales_reports':
+      case 'sales_return_reports':
+      case 'purchase_reports':
       case 'stock_reports':
       case 'customer_reports':
       case 'supplier_reports':
       case 'profit_reports':
+      case 'accounts_reports':
         return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} />;
 
       case 'user_master':
