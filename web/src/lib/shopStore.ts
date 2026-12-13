@@ -258,7 +258,33 @@ export interface AdminCategory {
   name: string;
   tamilName: string;
   description: string;
+  pointsPer100?: number;
 }
+
+export interface AdminLedgerGroup {
+  id: string;
+  code: string;
+  name: string;
+  nature: 'Assets' | 'Liabilities' | 'Income' | 'Expenses';
+}
+
+export interface AdminLedgerAccount {
+  id: string;
+  code: string;
+  name: string;
+  groupName: string;
+  openingValue: number;
+  type: 'Debit' | 'Credit' | '';
+}
+
+export const DEFAULT_LEDGER_GROUPS: AdminLedgerGroup[] = [
+  { id: 'grp-1', code: 'G1', name: 'SUNDRY DEBTORS', nature: 'Assets' },
+  { id: 'grp-2', code: 'G2', name: 'SUNDRY CREDITORS', nature: 'Liabilities' },
+  { id: 'grp-3', code: 'G3', name: 'CASH-IN-HAND', nature: 'Assets' },
+  { id: 'grp-4', code: 'G4', name: 'BANK ACCOUNTS', nature: 'Assets' },
+  { id: 'grp-5', code: 'G5', name: 'DIRECT EXPENSES', nature: 'Expenses' },
+  { id: 'grp-6', code: 'G6', name: 'INDIRECT INCOME', nature: 'Income' }
+];
 
 export interface AdminBaseUnit {
   id: string;
@@ -573,6 +599,9 @@ export interface AdminStoreData {
   costCenters?: CostCenterRecord[];
   journalEntries?: FiJournalEntry[];
   schemes?: RetailSchemeRule[];
+  ledgerGroups?: AdminLedgerGroup[];
+  ledgers?: AdminLedgerAccount[];
+  categoryPoints?: Record<string, number>;
   loyaltyEarnPer100?: number;
   schemaVersion?: number;
   ownerWhatsapp: string;
@@ -1419,6 +1448,11 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
   if (!Array.isArray(parsed.costCenters)) parsed.costCenters = fresh.costCenters;
   if (!Array.isArray(parsed.journalEntries)) parsed.journalEntries = [];
   if (!Array.isArray(parsed.schemes)) parsed.schemes = fresh.schemes;
+  if (!Array.isArray(parsed.ledgerGroups) || parsed.ledgerGroups.length === 0) {
+    parsed.ledgerGroups = DEFAULT_LEDGER_GROUPS;
+  }
+  if (!Array.isArray(parsed.ledgers)) parsed.ledgers = [];
+  if (!parsed.categoryPoints || typeof parsed.categoryPoints !== 'object') parsed.categoryPoints = {};
   if (typeof parsed.loyaltyEarnPer100 !== 'number') parsed.loyaltyEarnPer100 = 1;
   // Ensure every active shop has a Cost Center & floor bin
   const existingCcShops = new Set((parsed.costCenters || []).map(c => c.shopId).filter(Boolean));
@@ -2980,7 +3014,11 @@ export function upsertCategoryInStore(cat: AdminCategory): AdminStoreData {
   const nextCats = [...existing];
   if (idx >= 0) nextCats[idx] = cat;
   else nextCats.push(cat);
-  const nextStore = { ...store, categories: nextCats };
+  const nextCatPoints = { ...(store.categoryPoints || {}) };
+  if (typeof cat.pointsPer100 === 'number' && cat.code.trim()) {
+    nextCatPoints[cat.code.trim().toUpperCase()] = cat.pointsPer100;
+  }
+  const nextStore = { ...store, categories: nextCats, categoryPoints: nextCatPoints };
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
@@ -2989,6 +3027,43 @@ export function upsertCategoryInStore(cat: AdminCategory): AdminStoreData {
       void sendAdminDeltaToApi('upsert_category', payload).catch(() => enqueueAdminDeltaOp('upsert_category', payload));
     } else {
       enqueueAdminDeltaOp('upsert_category', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function deleteCategoryInStore(code: string): AdminStoreData {
+  const store = loadAdminStore();
+  const clean = code.trim().toUpperCase();
+  const nextCats = (store.categories || []).filter(c => c.code.trim().toUpperCase() !== clean);
+  const nextStore = { ...store, categories: nextCats };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken() && clean) {
+    const payload = { code: clean };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('delete_category', payload).catch(() => enqueueAdminDeltaOp('delete_category', payload));
+    } else {
+      enqueueAdminDeltaOp('delete_category', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function deleteProductInStore(code: string): AdminStoreData {
+  const store = loadAdminStore();
+  const clean = code.trim().toUpperCase();
+  const match = store.products.find(p => p.code.trim().toUpperCase() === clean);
+  const nextProducts = store.products.filter(p => p.code.trim().toUpperCase() !== clean);
+  const nextStore = { ...store, products: nextProducts };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken() && clean) {
+    const payload = { code: clean, id: match?.id || '' };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('delete_product', payload).catch(() => enqueueAdminDeltaOp('delete_product', payload));
+    } else {
+      enqueueAdminDeltaOp('delete_product', payload);
     }
   }
   return nextStore;
@@ -3013,6 +3088,131 @@ export function upsertVendorInStore(vendor: AdminVendor): AdminStoreData {
       enqueueAdminDeltaOp('upsert_vendor', payload);
     }
   }
+  return nextStore;
+}
+
+export function deleteVendorInStore(code: string): AdminStoreData {
+  const store = loadAdminStore();
+  const clean = code.trim().toUpperCase();
+  const nextVendors = (store.vendors || []).filter(v => v.code.trim().toUpperCase() !== clean);
+  const nextStore = { ...store, vendors: nextVendors };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken() && clean) {
+    const payload = { code: clean };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('delete_vendor', payload).catch(() => enqueueAdminDeltaOp('delete_vendor', payload));
+    } else {
+      enqueueAdminDeltaOp('delete_vendor', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function upsertTaxSlabInStore(slab: AdminTaxSlab): AdminStoreData {
+  const store = loadAdminStore();
+  const list = store.taxSlabs || [];
+  const idx = list.findIndex(t => t.id.toUpperCase() === slab.id.toUpperCase());
+  const next = [...list];
+  if (idx >= 0) next[idx] = slab;
+  else next.push(slab);
+  const nextStore = { ...store, taxSlabs: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken()) {
+    const payload = { taxSlab: slab };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('upsert_tax_slab', payload).catch(() => enqueueAdminDeltaOp('upsert_tax_slab', payload));
+    } else {
+      enqueueAdminDeltaOp('upsert_tax_slab', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function deleteTaxSlabInStore(id: string): AdminStoreData {
+  const store = loadAdminStore();
+  const next = (store.taxSlabs || []).filter(t => t.id !== id);
+  const nextStore = { ...store, taxSlabs: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken() && id) {
+    const payload = { id };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('delete_tax_slab', payload).catch(() => enqueueAdminDeltaOp('delete_tax_slab', payload));
+    } else {
+      enqueueAdminDeltaOp('delete_tax_slab', payload);
+    }
+  }
+  return nextStore;
+}
+
+function syncAccountingMastersToApi(store: AdminStoreData): void {
+  if (!getApiToken()) return;
+  const payload = {
+    ledgerGroups: store.ledgerGroups || [],
+    ledgers: store.ledgers || []
+  };
+  if (navigator.onLine) {
+    void sendAdminDeltaToApi('save_accounting_masters', payload).catch(() =>
+      enqueueAdminDeltaOp('save_accounting_masters', payload)
+    );
+  } else {
+    enqueueAdminDeltaOp('save_accounting_masters', payload);
+  }
+}
+
+export function upsertLedgerGroupInStore(group: AdminLedgerGroup): AdminStoreData {
+  const store = loadAdminStore();
+  const list = store.ledgerGroups || DEFAULT_LEDGER_GROUPS;
+  const cleanCode = group.code.trim().toUpperCase();
+  const normalized: AdminLedgerGroup = { ...group, code: cleanCode };
+  const idx = list.findIndex(g => g.id === group.id || g.code.toUpperCase() === cleanCode);
+  const next = [...list];
+  if (idx >= 0) next[idx] = normalized;
+  else next.push(normalized);
+  const nextStore = { ...store, ledgerGroups: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  syncAccountingMastersToApi(nextStore);
+  return nextStore;
+}
+
+export function deleteLedgerGroupInStore(code: string): AdminStoreData {
+  const store = loadAdminStore();
+  const cleanCode = code.trim().toUpperCase();
+  const next = (store.ledgerGroups || DEFAULT_LEDGER_GROUPS).filter(g => g.code.toUpperCase() !== cleanCode);
+  const nextStore = { ...store, ledgerGroups: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  syncAccountingMastersToApi(nextStore);
+  return nextStore;
+}
+
+export function upsertLedgerAccountInStore(ledger: AdminLedgerAccount): AdminStoreData {
+  const store = loadAdminStore();
+  const list = store.ledgers || [];
+  const cleanCode = ledger.code.trim().toUpperCase();
+  const normalized: AdminLedgerAccount = { ...ledger, code: cleanCode };
+  const idx = list.findIndex(l => l.id === ledger.id || l.code.toUpperCase() === cleanCode);
+  const next = [...list];
+  if (idx >= 0) next[idx] = normalized;
+  else next.push(normalized);
+  const nextStore = { ...store, ledgers: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  syncAccountingMastersToApi(nextStore);
+  return nextStore;
+}
+
+export function deleteLedgerAccountInStore(code: string): AdminStoreData {
+  const store = loadAdminStore();
+  const cleanCode = code.trim().toUpperCase();
+  const next = (store.ledgers || []).filter(l => l.code.toUpperCase() !== cleanCode);
+  const nextStore = { ...store, ledgers: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  syncAccountingMastersToApi(nextStore);
   return nextStore;
 }
 

@@ -295,10 +295,13 @@ if ($method === 'GET' && $action === 'poll_live') {
     if (!empty($companyCfg)) {
         $livePayload['company'] = $companyCfg;
     }
-    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits'] as $erpKey) {
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits', 'ledgerGroups', 'ledgers'] as $erpKey) {
         if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
             $livePayload[$erpKey] = $erpState[$erpKey];
         }
+    }
+    if (isset($erpState['categoryPoints']) && is_array($erpState['categoryPoints'])) {
+        $livePayload['categoryPoints'] = $erpState['categoryPoints'];
     }
     if (isset($erpState['loyaltyEarnPer100'])) {
         $livePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
@@ -1252,6 +1255,17 @@ if ($method === 'POST' && $action === 'upsert_category') {
         (string) ($cat['tamilName'] ?? ''),
         (string) ($cat['description'] ?? ''),
     ]);
+    if (isset($cat['pointsPer100']) && !empty($cat['code'])) {
+        $erpState = load_app_setting_json($pdo, 'erp_state');
+        if (!is_array($erpState)) {
+            $erpState = [];
+        }
+        if (!isset($erpState['categoryPoints']) || !is_array($erpState['categoryPoints'])) {
+            $erpState['categoryPoints'] = [];
+        }
+        $erpState['categoryPoints'][strtoupper((string) $cat['code'])] = (float) $cat['pointsPer100'];
+        save_app_setting_json($pdo, 'erp_state', $erpState);
+    }
     json_ok(['action' => 'upsert_category']);
 }
 
@@ -1318,6 +1332,95 @@ if ($method === 'POST' && $action === 'vendor_payment') {
     json_ok(['action' => 'vendor_payment']);
 }
 
+if ($method === 'POST' && $action === 'delete_product') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Only Administrator can delete products.', 403);
+    }
+    $body = read_json_body();
+    $code = trim((string) ($body['code'] ?? ''));
+    $id = trim((string) ($body['id'] ?? ''));
+    if ($code === '' && $id === '') {
+        json_error('Product code or id required.', 400);
+    }
+    if ($id !== '') {
+        $pdo->prepare('DELETE FROM products WHERE id = ?')->execute([$id]);
+    } else {
+        $pdo->prepare('DELETE FROM products WHERE UPPER(code) = UPPER(?)')->execute([$code]);
+    }
+    json_ok(['action' => 'delete_product']);
+}
+
+if ($method === 'POST' && $action === 'delete_category') {
+    require_permission($pdo, $auth, 'addProductCategory');
+    $body = read_json_body();
+    $code = strtoupper(trim((string) ($body['code'] ?? '')));
+    if ($code === '') {
+        json_error('Category code required.', 400);
+    }
+    $pdo->prepare('DELETE FROM categories WHERE UPPER(code) = ?')->execute([$code]);
+    json_ok(['action' => 'delete_category']);
+}
+
+if ($method === 'POST' && $action === 'delete_vendor') {
+    require_permission($pdo, $auth, 'addSupplier');
+    $body = read_json_body();
+    $code = strtoupper(trim((string) ($body['code'] ?? '')));
+    if ($code === '') {
+        json_error('Supplier code required.', 400);
+    }
+    $pdo->prepare('DELETE FROM vendors WHERE UPPER(code) = ?')->execute([$code]);
+    json_ok(['action' => 'delete_vendor']);
+}
+
+if ($method === 'POST' && $action === 'upsert_tax_slab') {
+    require_permission($pdo, $auth, 'taxInformation');
+    $body = read_json_body();
+    $slab = $body['taxSlab'] ?? null;
+    if (!is_array($slab) || empty($slab['id']) || empty($slab['name'])) {
+        json_error('Invalid GST tax slab payload.', 400);
+    }
+    $pdo->prepare(
+        'INSERT INTO tax_slabs (id, name, cgst, sgst, cess)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE name = VALUES(name), cgst = VALUES(cgst), sgst = VALUES(sgst), cess = VALUES(cess)'
+    )->execute([
+        (string) $slab['id'],
+        (string) $slab['name'],
+        (float) ($slab['cgst'] ?? 0),
+        (float) ($slab['sgst'] ?? 0),
+        (float) ($slab['cess'] ?? 0),
+    ]);
+    json_ok(['action' => 'upsert_tax_slab']);
+}
+
+if ($method === 'POST' && $action === 'delete_tax_slab') {
+    require_permission($pdo, $auth, 'taxInformation');
+    $body = read_json_body();
+    $id = trim((string) ($body['id'] ?? ''));
+    if ($id === '') {
+        json_error('Tax slab id required.', 400);
+    }
+    $pdo->prepare('DELETE FROM tax_slabs WHERE id = ?')->execute([$id]);
+    json_ok(['action' => 'delete_tax_slab']);
+}
+
+if ($method === 'POST' && $action === 'save_accounting_masters') {
+    require_permission($pdo, $auth, 'addLedger');
+    $body = read_json_body();
+    $erpState = load_app_setting_json($pdo, 'erp_state');
+    if (!is_array($erpState)) {
+        $erpState = [];
+    }
+    if (isset($body['ledgerGroups']) && is_array($body['ledgerGroups'])) {
+        $erpState['ledgerGroups'] = $body['ledgerGroups'];
+    }
+    if (isset($body['ledgers']) && is_array($body['ledgers'])) {
+        $erpState['ledgers'] = $body['ledgers'];
+    }
+    save_app_setting_json($pdo, 'erp_state', $erpState);
+    json_ok(['action' => 'save_accounting_masters']);
+}
+
 if ($method === 'POST' && $action === 'save_erp_state') {
     if ($auth['level'] !== 'Administrator') {
         json_error('Administrator permission required.', 403);
@@ -1327,7 +1430,11 @@ if ($method === 'POST' && $action === 'save_erp_state') {
     if (!is_array($erpState)) {
         json_error('Invalid ERP state payload.', 400);
     }
-    save_app_setting_json($pdo, 'erp_state', $erpState);
+    $existingErpState = load_app_setting_json($pdo, 'erp_state');
+    if (!is_array($existingErpState)) {
+        $existingErpState = [];
+    }
+    save_app_setting_json($pdo, 'erp_state', array_merge($existingErpState, $erpState));
     json_ok(['action' => 'save_erp_state']);
 }
 

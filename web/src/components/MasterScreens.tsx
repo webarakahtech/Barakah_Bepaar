@@ -1,5 +1,15 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
+  AdminLedgerAccount,
+  AdminLedgerGroup,
+  DEFAULT_LEDGER_GROUPS,
+  deleteCategoryInStore,
+  deleteLedgerAccountInStore,
+  deleteLedgerGroupInStore,
+  deleteProductInStore,
+  deleteTaxSlabInStore,
+  deleteVendorInStore,
+  getAvailableBaseUnits,
   getBillPaymentTotals,
   getSharedCustomersForPos,
   getSharedProductsForPos,
@@ -9,9 +19,14 @@ import {
   recordPosExpenseToStore,
   upsertCategoryInStore,
   upsertCustomerInStore,
+  upsertLedgerAccountInStore,
+  upsertLedgerGroupInStore,
   upsertProductInStore,
+  upsertTaxSlabInStore,
   upsertVendorInStore
 } from '../lib/shopStore';
+import { TamilKeyboardPopover } from './TamilKeyboardPopover';
+import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { generateCode39Bars } from '../lib/uom';
 import { posAlert, posConfirm } from '../lib/posDialog';
@@ -33,9 +48,28 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
   const [filterCode, setFilterCode] = useState('');
   const [filterName, setFilterName] = useState('');
   const [categories, setCategories] = useState<{ code: string; name: string; points: number }[]>(() => {
-    const storeCats = loadAdminStore().categories || [];
-    return storeCats.map(c => ({ code: c.code, name: c.name, points: 0 }));
+    const st = loadAdminStore();
+    return (st.categories || []).map(c => ({
+      code: c.code,
+      name: c.name,
+      points: c.pointsPer100 ?? st.categoryPoints?.[c.code.toUpperCase()] ?? 0
+    }));
   });
+
+  useEffect(() => {
+    const refresh = () => {
+      const st = loadAdminStore();
+      setCategories(
+        (st.categories || []).map(c => ({
+          code: c.code,
+          name: c.name,
+          points: c.pointsPer100 ?? st.categoryPoints?.[c.code.toUpperCase()] ?? 0
+        }))
+      );
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
 
   const handleNew = useCallback(() => {
     setCode('');
@@ -49,11 +83,12 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       void posAlert(isEnglish ? 'Please enter Category Code and Name.' : 'பிரிவு எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Category Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
-    const cleanCode = code.trim();
+    const cleanCode = code.trim().toUpperCase();
     const cleanName = name.trim();
+    const pts = parseInt(points, 10) || 0;
     setCategories(prev => {
-      const idx = prev.findIndex(c => c.code === cleanCode);
-      const item = { code: cleanCode, name: cleanName, points: parseInt(points) || 0 };
+      const idx = prev.findIndex(c => c.code.toUpperCase() === cleanCode);
+      const item = { code: cleanCode, name: cleanName, points: pts };
       if (idx >= 0) {
         const next = [...prev];
         next[idx] = item;
@@ -66,15 +101,18 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       code: cleanCode,
       name: cleanName,
       tamilName: cleanName,
-      description: `${cleanName} category`
+      description: `${cleanName} category`,
+      pointsPer100: pts
     });
     void posAlert(isEnglish ? 'Category saved & synced!' : 'பிரிவு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [code, name, points, isEnglish]);
 
   const handleDelete = useCallback(async () => {
-    if (!code.trim()) return;
-    if (!(await posConfirm(isEnglish ? `Delete category ${code}?` : `பிரிவு ${code} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Category' : 'பிரிவை நீக்குக', danger: true }))) return;
-    setCategories(prev => prev.filter(c => c.code !== code.trim()));
+    const clean = code.trim();
+    if (!clean) return;
+    if (!(await posConfirm(isEnglish ? `Delete category ${clean}?` : `பிரிவு ${clean} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Category' : 'பிரிவை நீக்குக', danger: true }))) return;
+    setCategories(prev => prev.filter(c => c.code.toUpperCase() !== clean.toUpperCase()));
+    deleteCategoryInStore(clean);
     handleNew();
   }, [code, isEnglish, handleNew]);
 
@@ -240,45 +278,34 @@ interface BarcodeBatch {
   rate: string;
 }
 
-const TAMIL_VOWEL_SIGNS = ['', 'ா', 'ி', 'ீ', 'ு', 'ூ', 'ெ', 'ே', 'ை', 'ொ', 'ோ', 'ௌ', '்'];
-const makeUyirmei = (base: string) => TAMIL_VOWEL_SIGNS.map(sign => base + sign);
-
-const TAMIL_PALETTE_GROUPS: { label: string; chars: string[] }[] = [
-  { label: 'க', chars: makeUyirmei('க') },
-  { label: 'ச', chars: makeUyirmei('ச') },
-  { label: 'ட', chars: makeUyirmei('ட') },
-  { label: 'த', chars: makeUyirmei('த') },
-  { label: 'ப', chars: makeUyirmei('ப') },
-  { label: 'ற', chars: makeUyirmei('ற') },
-  { label: 'ங', chars: makeUyirmei('ங') },
-  { label: 'ஞ', chars: makeUyirmei('ஞ') },
-  { label: 'ண', chars: makeUyirmei('ண') },
-  { label: 'ந', chars: makeUyirmei('ந') },
-  { label: 'ம', chars: makeUyirmei('ம') },
-  { label: 'ன', chars: makeUyirmei('ன') },
-  { label: 'ய', chars: makeUyirmei('ய') },
-  { label: 'ர', chars: makeUyirmei('ர') },
-  { label: 'ல', chars: makeUyirmei('ல') },
-  { label: 'வ', chars: makeUyirmei('வ') },
-  { label: 'ழ', chars: makeUyirmei('ழ') },
-  { label: 'ள', chars: makeUyirmei('ள') },
-  { label: 'அ', chars: ['அ', 'ஆ', 'இ', 'ஈ', 'உ', 'ஊ', 'எ', 'ஏ', 'ஐ', 'ஒ', 'ஓ', 'ஔ', 'ஃ'] },
-  { label: 'ஸ', chars: makeUyirmei('ஸ') },
-  { label: '?', chars: ['ஜ', 'ஷ', 'ஹ', 'க்ஷ', 'ஸ்ரீ', 'ஶ', ' ', '-', '.', '/'] }
-];
-
 export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
   const [tab, setTab] = useState<'details' | 'list'>('details');
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [storeTick, setStoreTick] = useState(0);
   const [showTamilPalette, setShowTamilPalette] = useState(false);
   const [listFilterCode, setListFilterCode] = useState('');
   const [listFilterName, setListFilterName] = useState('');
   const barcodeInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    const refresh = () => setStoreTick(t => t + 1);
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
+
+  const currentStore = React.useMemo(() => loadAdminStore(), [selectedIdx, tab, storeTick]);
   const liveProducts = React.useMemo(
     () => getSharedProductsForPos().filter(p => !p.variantId),
-    [selectedIdx, tab]
+    [selectedIdx, tab, storeTick]
   );
+  const availableCategories = React.useMemo(() => {
+    const names = (currentStore.categories || []).map(c => c.name).filter(Boolean);
+    return names.length > 0 ? names : ['Groceries', 'Spices & Masala', 'Grains & Staples', 'Oils & Ghee', 'Personal Care & Health'];
+  }, [currentStore.categories]);
+  const availableUnits = React.useMemo(() => getAvailableBaseUnits(currentStore), [currentStore]);
+  const availableTaxSlabs = React.useMemo(() => currentStore.taxSlabs || [], [currentStore.taxSlabs]);
+  const availableVendors = React.useMemo(() => currentStore.vendors || [], [currentStore.vendors]);
+
   const prod = liveProducts[selectedIdx] || liveProducts[0] || {
     id: 'prod-new',
     code: '1',
@@ -294,32 +321,35 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     barcode: '',
     currentStock: 0
   };
-  const [salesTax, setSalesTax] = useState('T1 - NON TAXABLE ITEMS');
-  const [purchaseTax, setPurchaseTax] = useState('T1 - NON TAXABLE ITEMS');
+  const initialAdminProd = currentStore.products.find(p => p.id === prod.id || p.code === prod.code);
+  const initPrate = initialAdminProd?.purchasePrice ?? (prod.wholesaleRate || prod.rate);
+  const initProfitPct = initPrate > 0 ? (((prod.rate - initPrate) / initPrate) * 100).toFixed(2) : '0.00';
+
+  const [taxSlabId, setTaxSlabId] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || 'TAX-5');
+  const [purchaseTax, setPurchaseTax] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || 'TAX-5');
   const [prodCode, setProdCode] = useState(prod.code);
-  const [prodName, setProdName] = useState(prod.name);
-  const [tamilName, setTamilName] = useState(prod.tamilName);
-  const [category, setCategory] = useState('Groceries');
+  const [prodName, setProdName] = useState(() => formatUnifiedProductName(prod.name, prod.tamilName));
+  const [category, setCategory] = useState(initialAdminProd?.category || availableCategories[0] || 'Groceries');
   const [unit, setUnit] = useState(prod.unit);
-  const [openingStock, setOpeningStock] = useState(String(prod.currentStock));
-  const [openingValue, setOpeningValue] = useState('0.00');
-  const [purchaseRate, setPurchaseRate] = useState((prod.wholesaleRate || prod.rate).toFixed(4));
+  const [openingStock, setOpeningStock] = useState(String(initialAdminProd?.centralStock ?? prod.currentStock));
+  const [openingValue, setOpeningValue] = useState(((initialAdminProd?.centralStock ?? prod.currentStock) * initPrate).toFixed(2));
+  const [purchaseRate, setPurchaseRate] = useState(initPrate.toFixed(4));
   const [mrp, setMrp] = useState(prod.mrp.toFixed(2));
-  const [retailMargin, setRetailMargin] = useState('14.79');
+  const [retailMargin, setRetailMargin] = useState(initProfitPct);
   const [rate, setRate] = useState(prod.rate.toFixed(2));
   const [wMargin, setWMargin] = useState('0');
   const [wRate, setWRate] = useState((prod.wholesaleRate || 0).toFixed(2));
-  const [profitPct, setProfitPct] = useState('0');
+  const [profitPct, setProfitPct] = useState(initProfitPct);
   const [discountPct, setDiscountPct] = useState('0.00');
-  const [reorderLevel, setReorderLevel] = useState('3.00');
-  const [location, setLocation] = useState('0');
+  const [reorderLevel, setReorderLevel] = useState(String(initialAdminProd?.lowStockThreshold ?? 10));
+  const [location, setLocation] = useState('HQ');
 
   const [isDec, setIsDec] = useState(prod.isDecimal);
   const [isRateAlter, setIsRateAlter] = useState(false);
   const [isWm, setIsWm] = useState(prod.isWeighingMachine);
   const [freeText, setFreeText] = useState('');
-  const [supplier, setSupplier] = useState('CASH - F1');
-  const [hsnCode, setHsnCode] = useState(prod.hsnCode || '');
+  const [supplier, setSupplier] = useState(availableVendors[0] ? `${availableVendors[0].name} - ${availableVendors[0].code}` : 'CASH - F1');
+  const [hsnCode, setHsnCode] = useState(prod.hsnCode || initialAdminProd?.hsnCode || '');
 
   const [newBarcode, setNewBarcode] = useState('');
   const [newPrate, setNewPrate] = useState('0.00');
@@ -328,31 +358,51 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const [barcodeRows, setBarcodeRows] = useState<BarcodeBatch[]>([
     {
       barcode: prod.barcode,
-      prate: (prod.wholesaleRate || prod.rate).toFixed(2),
+      prate: initPrate.toFixed(2),
       mrp: prod.mrp.toFixed(2),
       rate: prod.rate.toFixed(2)
     }
   ]);
 
+  const recalcProfitFromRates = (pRateStr: string, rRateStr: string) => {
+    const pVal = parseFloat(pRateStr) || 0;
+    const rVal = parseFloat(rRateStr) || 0;
+    const pct = pVal > 0 ? (((rVal - pVal) / pVal) * 100).toFixed(2) : '0.00';
+    setProfitPct(pct);
+    setRetailMargin(pct);
+  };
+
   const loadProduct = useCallback((idx: number) => {
     const p = liveProducts[idx];
     if (!p) return;
+    const st = loadAdminStore();
+    const ap = st.products.find(x => x.id === p.id || x.code === p.code);
+    const pCost = ap?.purchasePrice ?? (p.wholesaleRate || p.rate);
+    const pPct = pCost > 0 ? (((p.rate - pCost) / pCost) * 100).toFixed(2) : '0.00';
     setSelectedIdx(idx);
     setProdCode(p.code);
-    setProdName(p.name);
-    setTamilName(p.tamilName);
+    setProdName(formatUnifiedProductName(p.name, p.tamilName));
+    if (ap?.category) setCategory(ap.category);
+    setTaxSlabId(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || 'TAX-5');
+    setPurchaseTax(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || 'TAX-5');
     setUnit(p.unit);
-    setOpeningStock(String(p.currentStock));
-    setPurchaseRate((p.wholesaleRate || p.rate).toFixed(4));
+    const stockVal = ap?.centralStock ?? p.currentStock;
+    setOpeningStock(String(stockVal));
+    setOpeningValue((stockVal * pCost).toFixed(2));
+    setPurchaseRate(pCost.toFixed(4));
     setMrp(p.mrp.toFixed(2));
     setRate(p.rate.toFixed(2));
     setWRate((p.wholesaleRate || 0).toFixed(2));
+    setProfitPct(pPct);
+    setRetailMargin(pPct);
+    setReorderLevel(String(ap?.lowStockThreshold ?? 10));
+    setHsnCode(ap?.hsnCode || p.hsnCode || '');
     setIsDec(p.isDecimal);
     setIsWm(p.isWeighingMachine);
     setBarcodeRows([
       {
         barcode: p.barcode,
-        prate: (p.wholesaleRate || p.rate).toFixed(2),
+        prate: pCost.toFixed(2),
         mrp: p.mrp.toFixed(2),
         rate: p.rate.toFixed(2)
       }
@@ -362,25 +412,26 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const handleNewProduct = useCallback(() => {
     setProdCode(String(10500 + liveProducts.length));
     setProdName('');
-    setTamilName('');
     setOpeningStock('0');
     setOpeningValue('0.00');
     setPurchaseRate('0.0000');
     setMrp('0.00');
-    setRetailMargin('0');
+    setRetailMargin('0.00');
     setRate('0.00');
     setWMargin('0');
     setWRate('0.00');
-    setProfitPct('0');
+    setProfitPct('0.00');
     setDiscountPct('0.00');
-    setReorderLevel('0.00');
-    setLocation('0');
+    setReorderLevel('10');
+    setLocation('HQ');
+    setHsnCode('');
     setFreeText('');
     setNewBarcode('');
     setNewPrate('0.00');
     setNewMrp('0.00');
     setNewRate('0.00');
     setBarcodeRows([]);
+    setShowTamilPalette(false);
     setTab('details');
   }, [liveProducts.length]);
 
@@ -391,6 +442,8 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     }
     const store = loadAdminStore();
     const codeStr = prodCode.trim();
+    const cleanUnifiedName = prodName.trim();
+    const extractedTamil = extractTamilSegment(cleanUnifiedName);
     const existingIdx = store.products.findIndex(p => p.code.toLowerCase() === codeStr.toLowerCase());
     const primaryBarcode = barcodeRows[0]?.barcode || `89010000${codeStr}`;
     const rateNum = Number(rate) || 0;
@@ -398,13 +451,12 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     const prateNum = Number(purchaseRate) || Number((rateNum * 0.8).toFixed(2));
     const wrateNum = Number(wRate) || rateNum;
     const stockNum = Number(openingStock) || 0;
-    const activeShopId = store.shops[0]?.id || 'shop-1';
     const existing = existingIdx >= 0 ? store.products[existingIdx] : undefined;
     const productToSave = existing
       ? {
           ...existing,
-          name: prodName.trim(),
-          tamilName: tamilName.trim() || existing.tamilName,
+          name: cleanUnifiedName,
+          tamilName: extractedTamil || existing.tamilName || '',
           category,
           unit,
           purchasePrice: prateNum,
@@ -412,15 +464,16 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
           rate: rateNum,
           wholesaleRate: wrateNum,
           barcode: primaryBarcode,
-          currentStock: stockNum,
-          hsnCode: hsnCode.trim() || undefined,
-          shopStocks: { ...existing.shopStocks, [activeShopId]: stockNum }
+          taxSlabId: taxSlabId || existing.taxSlabId || 'TAX-5',
+          lowStockThreshold: Number(reorderLevel) || existing.lowStockThreshold || 10,
+          centralStock: stockNum,
+          hsnCode: hsnCode.trim() || undefined
         }
       : {
           id: `prod-${Date.now()}`,
           code: codeStr,
-          name: prodName.trim(),
-          tamilName: tamilName.trim() || prodName.trim(),
+          name: cleanUnifiedName,
+          tamilName: extractedTamil || '',
           category,
           unit,
           boxSize: 1,
@@ -430,18 +483,18 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
           wholesaleRate: wrateNum,
           branchRate: rateNum,
           extraRates: [],
-          currentStock: stockNum,
+          currentStock: 0,
           lowStockThreshold: Number(reorderLevel) || 10,
-          centralStock: 0,
-          shopStocks: { [activeShopId]: stockNum },
+          centralStock: stockNum,
+          shopStocks: {},
           barcode: primaryBarcode,
-          taxSlabId: 'TAX-5',
+          taxSlabId: taxSlabId || 'TAX-5',
           hsnCode: hsnCode.trim() || undefined,
           lastSoldDaysAgo: 0
         };
     upsertProductInStore(productToSave);
     void posAlert(isEnglish ? 'Product saved & synced to cloud!' : 'பொருள் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [prodCode, prodName, tamilName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, barcodeRows, isEnglish]);
+  }, [prodCode, prodName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, taxSlabId, hsnCode, barcodeRows, isEnglish]);
 
   const handleAddBarcodeRow = useCallback(() => {
     const codeVal = newBarcode.trim();
@@ -468,7 +521,10 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
       else if (e.ctrlKey && e.key.toLowerCase() === 'x') {
         e.preventDefault();
         void posConfirm(isEnglish ? `Delete product ${prodCode}?` : `பொருள் ${prodCode} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Product' : 'பொருளை நீக்குக', danger: true }).then(ok => {
-          if (ok) handleNewProduct();
+          if (ok) {
+            deleteProductInStore(prodCode);
+            handleNewProduct();
+          }
         });
       }
       else if (e.key === 'F8') { e.preventDefault(); loadProduct(Math.max(0, selectedIdx - 1)); }
@@ -485,7 +541,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNewProduct, handleSaveProduct, loadProduct, handleAddBarcodeRow, selectedIdx, prodCode, newBarcode, isEnglish, onClose]);
+  }, [handleNewProduct, handleSaveProduct, loadProduct, handleAddBarcodeRow, selectedIdx, prodCode, newBarcode, isEnglish, onClose, liveProducts.length]);
 
   const filteredProducts = liveProducts.filter(p =>
     (!listFilterCode.trim() || p.code.toLowerCase().includes(listFilterCode.trim().toLowerCase())) &&
@@ -499,69 +555,23 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
 
-      {/* Slide 15 Tamil Virtual Palette Overlay (21 dropdowns + Close button, Image 5) */}
+      {/* Unified In-App Tamil Keyboard Popover */}
       {showTamilPalette && (
         <div
           style={{
             position: 'absolute',
-            left: 14,
+            left: 20,
             top: 84,
-            zIndex: 500,
-            width: 162,
-            background: '#9E9E9E',
-            border: '2px outset #FFFFFF',
-            boxShadow: '2px 2px 6px rgba(0,0,0,0.45)',
-            padding: 4
+            zIndex: 550,
+            width: 560,
+            maxWidth: '94%'
           }}
         >
-          <div
-            style={{
-              textAlign: 'center',
-              fontWeight: 'bold',
-              fontSize: 11,
-              color: '#000000',
-              fontFamily: "'Noto Sans Tamil', sans-serif",
-              marginBottom: 4
-            }}
-          >
-            தமிழ் எழுத்துக்கள்
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 }}>
-            {TAMIL_PALETTE_GROUPS.map(group => (
-              <select
-                key={group.label}
-                className="win-input-classic"
-                value=""
-                onChange={e => {
-                  if (e.target.value) {
-                    setTamilName(prev => prev + e.target.value);
-                  }
-                }}
-                style={{
-                  fontFamily: "'Noto Sans Tamil', sans-serif",
-                  fontWeight: 'bold',
-                  fontSize: 11,
-                  height: 21,
-                  padding: '0 2px',
-                  background: '#ECE9D8'
-                }}
-              >
-                <option value="">{group.label}</option>
-                {group.chars.map(ch => (
-                  <option key={ch} value={ch}>
-                    {ch}
-                  </option>
-                ))}
-              </select>
-            ))}
-            <button
-              className="win-btn-classic"
-              style={{ height: 21, fontWeight: 'bold', fontSize: 11 }}
-              onClick={() => setShowTamilPalette(false)}
-            >
-              Close
-            </button>
-          </div>
+          <TamilKeyboardPopover
+            value={prodName}
+            onChange={setProdName}
+            onClose={() => setShowTamilPalette(false)}
+          />
         </div>
       )}
 
@@ -637,15 +647,12 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 <select
                   className="win-input-classic"
                   style={{ width: '100%', fontWeight: 'bold' }}
-                  value={salesTax}
-                  onChange={e => setSalesTax(e.target.value)}
+                  value={taxSlabId}
+                  onChange={e => setTaxSlabId(e.target.value)}
                 >
-                  <option>T1 - NON TAXABLE ITEMS</option>
-                  <option>T2 - 5% GST</option>
-                  <option>T3 - 12% GST</option>
-                  <option>T4 - 18% GST</option>
-                  <option>T5 - 28% GST</option>
-                  <option>T7 - GST @18%</option>
+                  {availableTaxSlabs.map(t => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -658,12 +665,9 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                   value={purchaseTax}
                   onChange={e => setPurchaseTax(e.target.value)}
                 >
-                  <option>T1 - NON TAXABLE ITEMS</option>
-                  <option>T2 - 5% GST</option>
-                  <option>T3 - 12% GST</option>
-                  <option>T4 - 18% GST</option>
-                  <option>T5 - 28% GST</option>
-                  <option>T7 - GST @18%</option>
+                  {availableTaxSlabs.map(t => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -678,35 +682,46 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 <input type="text" className="win-input-classic" style={{ width: 140 }} value={prodCode} onChange={e => setProdCode(e.target.value)} />
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
-                  {isEnglish ? 'Product Name' : 'பெயர்'}
+                  {isEnglish ? 'Product Name (EN/தமிழ்)' : 'பொருள் பெயர்'}
                 </label>
-                <input type="text" className="win-input-classic" style={{ fontWeight: 'bold' }} value={prodName} onChange={e => setProdName(e.target.value)} />
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ flex: 1, fontWeight: 'bold', fontFamily: "'Noto Sans Tamil', var(--win-font)" }}
+                    value={prodName}
+                    onChange={e => setProdName(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="win-btn-classic"
+                    style={{ height: 20, fontSize: 10, padding: '0 6px', fontWeight: 'bold', color: '#000080' }}
+                    onClick={() => setShowTamilPalette(prev => !prev)}
+                  >
+                    ⌨ தமிழ்
+                  </button>
+                </div>
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
                   {isEnglish ? 'Product Category' : 'பிரிவு'}
                 </label>
                 <select className="win-input-classic" style={{ fontWeight: 'bold' }} value={category} onChange={e => setCategory(e.target.value)}>
-                  <option>SHAMPOOS</option>
-                  <option>HEALTH MIX</option>
-                  <option>APPALAM</option>
-                  <option>GROCERIES &amp; SPICES</option>
-                  <option>OIL</option>
+                  {Array.from(new Set([...availableCategories, ...(category ? [category] : [])])).map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
                 </select>
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
                   {isEnglish ? 'Product Unit' : 'அலகு'}
                 </label>
                 <select className="win-input-classic" style={{ width: 95, fontWeight: 'bold' }} value={unit} onChange={e => setUnit(e.target.value)}>
-                  <option value="Nos">Nos</option>
-                  <option value="Kg">Kg</option>
-                  <option value="Gms">Gms</option>
-                  <option value="Ltr">Ltr</option>
-                  <option value="Pcs">Pcs</option>
-                  <option value="Box">Box</option>
+                  {Array.from(new Set([...availableUnits, ...(unit ? [unit] : [])])).map(u => (
+                    <option key={u} value={u}>{u}</option>
+                  ))}
                 </select>
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
-                  {isEnglish ? 'Opening Stock' : 'ஆரம்ப இருப்பு'}
+                  {isEnglish ? 'HQ Opening Stock' : 'தலைமை இருப்பு'}
                 </label>
                 <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={openingStock} onChange={e => setOpeningStock(e.target.value)} />
 
@@ -718,7 +733,16 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
                   {isEnglish ? 'Purchase Rate' : 'கொள்முதல் விலை'}
                 </label>
-                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={purchaseRate} onChange={e => setPurchaseRate(e.target.value)} />
+                <input
+                  type="text"
+                  className="win-input-classic"
+                  style={{ width: 100, fontWeight: 'bold' }}
+                  value={purchaseRate}
+                  onChange={e => {
+                    setPurchaseRate(e.target.value);
+                    recalcProfitFromRates(e.target.value, rate);
+                  }}
+                />
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>MRP</label>
                 <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={mrp} onChange={e => setMrp(e.target.value)} />
@@ -728,7 +752,16 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 </label>
                 <div style={{ display: 'flex', gap: 3 }}>
                   <input type="text" className="win-input-classic" style={{ width: 46, fontWeight: 'bold' }} value={retailMargin} onChange={e => setRetailMargin(e.target.value)} />
-                  <input type="text" className="win-input-classic" style={{ width: 76, fontWeight: 'bold' }} value={rate} onChange={e => setRate(e.target.value)} />
+                  <input
+                    type="text"
+                    className="win-input-classic"
+                    style={{ width: 76, fontWeight: 'bold' }}
+                    value={rate}
+                    onChange={e => {
+                      setRate(e.target.value);
+                      recalcProfitFromRates(purchaseRate, e.target.value);
+                    }}
+                  />
                 </div>
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
@@ -758,17 +791,15 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={location} onChange={e => setLocation(e.target.value)} />
               </div>
 
-              {/* Right Column: பொருட்பெயர், flags, FREE, Supplier, HSN CODE, Barcode Entry + Subgrid */}
+              {/* Right Column: Unified Tamil preview, flags, FREE, Supplier, HSN CODE, Barcode Entry + Subgrid */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <div style={{ textAlign: 'center' }}>
-                  <div style={{ color: '#800000', fontWeight: 'bold', fontSize: 11.5, marginBottom: 1 }}>பொருட்பெயர்</div>
-                  <input
-                    type="text"
-                    className="win-input-classic"
-                    style={{ width: '100%', fontFamily: "'Noto Sans Tamil', sans-serif", fontWeight: 'bold' }}
-                    value={tamilName}
-                    onChange={e => setTamilName(e.target.value)}
-                  />
+                <div style={{ padding: '4px 8px', background: '#F8FAFC', border: '1px solid #C0C0C0', fontSize: 11 }}>
+                  <div style={{ color: '#800000', fontWeight: 'bold', marginBottom: 2 }}>
+                    {isEnglish ? 'Unified Bilingual Preview (English / தமிழ்)' : 'தமிழ் & ஆங்கில பெயர்'}
+                  </div>
+                  <div style={{ fontFamily: "'Noto Sans Tamil', sans-serif", fontWeight: 'bold', color: '#000080', minHeight: 16 }}>
+                    {prodName || (isEnglish ? '(Type English or click ⌨ தமிழ் above)' : '(பெயரை உள்ளிடவும்)')}
+                  </div>
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'center', gap: 14, fontWeight: 'bold', marginTop: 4 }}>
@@ -791,8 +822,10 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                     {isEnglish ? 'Supplier :' : 'விநியோகஸ்தர் :'}
                   </label>
                   <select className="win-input-classic" style={{ fontWeight: 'bold' }} value={supplier} onChange={e => setSupplier(e.target.value)}>
-                    <option>CASH - F1</option>
-                    <option>BARAKAH - S1</option>
+                    <option value="CASH - F1">CASH - F1</option>
+                    {availableVendors.map(v => (
+                      <option key={v.id} value={`${v.name} - ${v.code}`}>{v.name} - {v.code}</option>
+                    ))}
                   </select>
 
                   <label style={{ color: '#000000', fontWeight: 'bold', textAlign: 'right' }}>HSN CODE :</label>
@@ -1191,6 +1224,26 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     }
     return [blankRec()];
   });
+
+  useEffect(() => {
+    const refresh = () => {
+      const vendors = loadAdminStore().vendors || [];
+      setSupplierList(
+        vendors.length > 0
+          ? vendors.map(v => ({
+              ...blankRec(),
+              code: v.code,
+              name: v.name,
+              phoneNo: v.phone,
+              openingAmount: v.balanceDue.toFixed(2)
+            }))
+          : [blankRec()]
+      );
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
+
   const [rec, setRec] = useState<SupplierRecord>(() => ({ ...supplierList[0] }));
   const setF = (k: keyof SupplierRecord, v: string) => setRec(p => ({ ...p, [k]: v }));
 
@@ -1220,9 +1273,11 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
   }, [rec, isEnglish]);
 
   const handleDelete = useCallback(async () => {
-    if (!rec.code.trim()) return;
-    if (!(await posConfirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`, { title: isEnglish ? 'Delete Supplier' : 'விநியோகஸ்தர் நீக்கம்', danger: true }))) return;
-    setSupplierList(prev => prev.filter(s => s.code !== rec.code));
+    const clean = rec.code.trim();
+    if (!clean) return;
+    if (!(await posConfirm(isEnglish ? `Delete ${clean}?` : `${clean} நீக்கவா?`, { title: isEnglish ? 'Delete Supplier' : 'விநியோகஸ்தர் நீக்கம்', danger: true }))) return;
+    setSupplierList(prev => prev.filter(s => s.code.toUpperCase() !== clean.toUpperCase()));
+    deleteVendorInStore(clean);
     handleNew();
   }, [rec.code, isEnglish, handleNew]);
 
@@ -2000,57 +2055,92 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
   const [tab, setTab] = useState<'info' | 'list'>('info');
   const [filterCode, setFilterCode] = useState('');
   const [filterName, setFilterName] = useState('');
-  const [ledgers, setLedgers] = useState<LedgerRecord[]>([
-    { code: 'L1', name: '', groupName: '', openingValue: '0.00', type: '' }
-  ]);
-  const [code, setCode] = useState('L1');
+  const [groups, setGroups] = useState<AdminLedgerGroup[]>(
+    () => loadAdminStore().ledgerGroups || DEFAULT_LEDGER_GROUPS
+  );
+  const [ledgers, setLedgers] = useState<LedgerRecord[]>(() => {
+    const saved = loadAdminStore().ledgers || [];
+    return saved.map(l => ({
+      code: l.code,
+      name: l.name,
+      groupName: l.groupName,
+      openingValue: Number(l.openingValue || 0).toFixed(2),
+      type: l.type || ''
+    }));
+  });
+  const [code, setCode] = useState(() => {
+    const count = (loadAdminStore().ledgers || []).length;
+    return `L${count + 1}`;
+  });
   const [name, setName] = useState('');
-  const [groupName, setGroupName] = useState('');
+  const [groupName, setGroupName] = useState(() => (loadAdminStore().ledgerGroups || DEFAULT_LEDGER_GROUPS)[0]?.name || 'SUNDRY DEBTORS');
   const [openingValue, setOpeningValue] = useState('0.00');
-  const [ledgerType, setLedgerType] = useState<'Debit' | 'Credit' | ''>('');
+  const [ledgerType, setLedgerType] = useState<'Debit' | 'Credit' | ''>('Debit');
+
+  useEffect(() => {
+    const refresh = () => {
+      const st = loadAdminStore();
+      setGroups(st.ledgerGroups || DEFAULT_LEDGER_GROUPS);
+      setLedgers(
+        (st.ledgers || []).map(l => ({
+          code: l.code,
+          name: l.name,
+          groupName: l.groupName,
+          openingValue: Number(l.openingValue || 0).toFixed(2),
+          type: l.type || ''
+        }))
+      );
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
 
   const handleNew = useCallback(() => {
     setCode(`L${ledgers.length + 1}`);
     setName('');
-    setGroupName('');
+    setGroupName(groups[0]?.name || 'SUNDRY DEBTORS');
     setOpeningValue('0.00');
-    setLedgerType('');
+    setLedgerType('Debit');
     setTab('info');
-  }, [ledgers.length]);
+  }, [ledgers.length, groups]);
 
   const handleSave = useCallback(() => {
     if (!code.trim() || !name.trim()) {
       void posAlert(isEnglish ? 'Enter Ledger Code and Ledger Name.' : 'லெட்ஜர் எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Ledger Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
-    const item: LedgerRecord = {
-      code: code.trim(),
+    const cleanCode = code.trim().toUpperCase();
+    const openNum = parseFloat(openingValue) || 0;
+    const accountToSave: AdminLedgerAccount = {
+      id: `ldg-${cleanCode.toLowerCase()}`,
+      code: cleanCode,
       name: name.trim(),
-      groupName: groupName.trim(),
-      openingValue: (parseFloat(openingValue) || 0).toFixed(2),
+      groupName: groupName.trim() || groups[0]?.name || 'SUNDRY DEBTORS',
+      openingValue: openNum,
       type: ledgerType
     };
-    setLedgers(prev => {
-      const idx = prev.findIndex(l => l.code === item.code);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = item;
-        return next;
-      }
-      return [...prev, item];
-    });
-    void posAlert(isEnglish ? 'Ledger saved!' : 'லெட்ஜர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [code, name, groupName, openingValue, ledgerType, isEnglish]);
+    upsertLedgerAccountInStore(accountToSave);
+    void posAlert(isEnglish ? 'Ledger saved & synced!' : 'லெட்ஜர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [code, name, groupName, openingValue, ledgerType, groups, isEnglish]);
+
+  const handleDelete = useCallback(async () => {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return;
+    if (!(await posConfirm(isEnglish ? `Delete Ledger ${clean}?` : `லெட்ஜர் ${clean} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Ledger' : 'லெட்ஜர் நீக்கம்', danger: true }))) return;
+    deleteLedgerAccountInStore(clean);
+    handleNew();
+  }, [code, isEnglish, handleNew]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); void handleDelete(); }
       else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNew, handleSave, onClose]);
+  }, [handleNew, handleSave, handleDelete, onClose]);
 
   const filtered = ledgers.filter(l =>
     (!filterCode.trim() || l.code.toLowerCase().includes(filterCode.trim().toLowerCase())) &&
@@ -2120,7 +2210,14 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
                 <input type="text" className="win-input-classic" style={{ width: 265, fontWeight: 'bold' }} value={name} onChange={e => setName(e.target.value)} />
 
                 <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Group Name</label>
-                <input type="text" className="win-input-classic" style={{ width: 265 }} value={groupName} onChange={e => setGroupName(e.target.value)} />
+                <select className="win-input-classic" style={{ width: 265, fontWeight: 'bold' }} value={groupName} onChange={e => setGroupName(e.target.value)}>
+                  {groups.map(g => (
+                    <option key={g.id} value={g.name}>{g.code} - {g.name} ({g.nature})</option>
+                  ))}
+                  {groupName && !groups.some(g => g.name === groupName) && (
+                    <option value={groupName}>{groupName}</option>
+                  )}
+                </select>
 
                 <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Opening Value</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -2186,7 +2283,7 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
         </div>
 
         <div style={{ marginTop: 6, fontSize: 11, fontWeight: 'bold', color: '#000' }}>
-          CTRL+N - New Record ; CTRL+S - Save Record ; ESC - Exit
+          CTRL+N - New Record ; CTRL+S - Save Record ; CTRL+X - Delete Record ; ESC - Exit
         </div>
       </div>
     </div>
@@ -2538,55 +2635,263 @@ export const BarcodeGeneratorScreen: React.FC<MasterScreenProps> = ({ onClose, i
 };
 
 /* ============================================================================
-   8. ADDITIONAL MASTERS & FILE SCREENS
+   8. TAX INFORMATION & GROUP INFORMATION MASTERS (Slide 24 / Image 13-24)
    ============================================================================ */
 export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId: string }> = ({ onClose, isEnglish, moduleId }) => {
-  const meta: Record<string, { en: string; ta: string; codeLabel: string; nameLabel: string; defCode: string; defName: string }> = {
-    user_master: { en: 'USER INFORMATION', ta: 'பயனர் விவரம்', codeLabel: 'User Name', nameLabel: 'User Level', defCode: 'ADMIN', defName: 'Administrator' },
-    config: { en: 'USER CONFIGURATION', ta: 'பயனர் அமைப்பு', codeLabel: 'Profile', nameLabel: 'Access', defCode: 'ADMIN', defName: 'Full Masters / Billing / Reports' },
-    paid_in_out: { en: 'PAID IN / PAID OUT', ta: 'வரவு / செலவு', codeLabel: 'Voucher Code', nameLabel: 'Party / Reason', defCode: 'S1', defName: 'Petty Cash' },
-    supplier_master: { en: 'SUPPLIER INFORMATION', ta: 'விநியோகஸ்தர் தகவல்', codeLabel: 'Supplier Code', nameLabel: 'Supplier Name', defCode: 'S1', defName: 'BARAKAH TRADERS' },
-    group_master: { en: 'GROUP INFORMATION', ta: 'குழு விவரம்', codeLabel: 'Group Code', nameLabel: 'Group Name', defCode: 'G1', defName: 'SUNDRY DEBTORS' },
-    tax_master: { en: 'TAX INFORMATION', ta: 'வரி விவரம்', codeLabel: 'Tax Code', nameLabel: 'GST Slab', defCode: 'T1', defName: 'GST 5% (CGST 2.5% + SGST 2.5%)' },
-    barcode_gen: { en: 'BARCODE GENERATOR', ta: 'பார்கோடு உருவாக்கி', codeLabel: 'Product Code', nameLabel: 'Label Text', defCode: '2611', defName: 'SUGAR 2KG - ₹90.00' }
-  };
-  const info = meta[moduleId] || meta.tax_master;
-  const [f1, setF1] = useState(info.defCode);
-  const [f2, setF2] = useState(info.defName);
+  const [tab, setTab] = useState<'info' | 'list'>('info');
+  const [storeTick, setStoreTick] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setStoreTick(t => t + 1);
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
+
+  const currentStore = React.useMemo(() => loadAdminStore(), [storeTick]);
+  const isTax = moduleId === 'tax_master';
+  const taxSlabs = currentStore.taxSlabs || [];
+  const ledgerGroups = currentStore.ledgerGroups || DEFAULT_LEDGER_GROUPS;
+
+  // Tax Slab fields
+  const [taxId, setTaxId] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.id || 'TAX-5'));
+  const [taxName, setTaxName] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.name || 'GST 5% (2.5% + 2.5%)'));
+  const [cgst, setCgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cgst ?? 2.5));
+  const [sgst, setSgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.sgst ?? 2.5));
+  const [cess, setCess] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cess ?? 0));
+
+  // Group Master fields
+  const [grpCode, setGrpCode] = useState<string>(() => (loadAdminStore().ledgerGroups?.[0]?.code || 'G1'));
+  const [grpName, setGrpName] = useState<string>(() => (loadAdminStore().ledgerGroups?.[0]?.name || 'SUNDRY DEBTORS'));
+  const [grpNature, setGrpNature] = useState<AdminLedgerGroup['nature']>(() => (loadAdminStore().ledgerGroups?.[0]?.nature || 'Assets'));
+
+  const handleNew = useCallback(() => {
+    if (isTax) {
+      setTaxId(`TAX-${Date.now().toString().slice(-4)}`);
+      setTaxName('');
+      setCgst('2.5');
+      setSgst('2.5');
+      setCess('0');
+    } else {
+      setGrpCode(`G${ledgerGroups.length + 1}`);
+      setGrpName('');
+      setGrpNature('Assets');
+    }
+    setTab('info');
+  }, [isTax, ledgerGroups.length]);
+
+  const handleSave = useCallback(() => {
+    if (isTax) {
+      if (!taxId.trim() || !taxName.trim()) {
+        void posAlert(isEnglish ? 'Enter Tax ID and Slab Name.' : 'வரி குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Tax Validation' : 'சரிபார்ப்பு', tone: 'warning' });
+        return;
+      }
+      upsertTaxSlabInStore({
+        id: taxId.trim().toUpperCase(),
+        name: taxName.trim(),
+        cgst: parseFloat(cgst) || 0,
+        sgst: parseFloat(sgst) || 0,
+        cess: parseFloat(cess) || 0
+      });
+      void posAlert(isEnglish ? 'GST Tax slab saved & synced!' : 'வரி விவரம் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    } else {
+      if (!grpCode.trim() || !grpName.trim()) {
+        void posAlert(isEnglish ? 'Enter Group Code and Group Name.' : 'குழு குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Group Validation' : 'சரிபார்ப்பு', tone: 'warning' });
+        return;
+      }
+      const cleanCode = grpCode.trim().toUpperCase();
+      upsertLedgerGroupInStore({
+        id: `grp-${cleanCode.toLowerCase()}`,
+        code: cleanCode,
+        name: grpName.trim().toUpperCase(),
+        nature: grpNature
+      });
+      void posAlert(isEnglish ? 'Group saved & synced!' : 'குழு விவரம் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    }
+  }, [isTax, taxId, taxName, cgst, sgst, cess, grpCode, grpName, grpNature, isEnglish]);
+
+  const handleDelete = useCallback(async () => {
+    if (isTax) {
+      if (!taxId.trim()) return;
+      if (!(await posConfirm(isEnglish ? `Delete Tax Slab ${taxId}?` : `${taxId} நீக்கவா?`, { title: isEnglish ? 'Delete Tax Slab' : 'வரி நீக்கம்', danger: true }))) return;
+      deleteTaxSlabInStore(taxId.trim());
+      handleNew();
+    } else {
+      if (!grpCode.trim()) return;
+      if (!(await posConfirm(isEnglish ? `Delete Group ${grpCode}?` : `${grpCode} நீக்கவா?`, { title: isEnglish ? 'Delete Group' : 'குழு நீக்கம்', danger: true }))) return;
+      deleteLedgerGroupInStore(grpCode.trim());
+      handleNew();
+    }
+  }, [isTax, taxId, grpCode, isEnglish, handleNew]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); void handleDelete(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleNew, handleSave, handleDelete, onClose]);
+
+  const title = isTax
+    ? (isEnglish ? 'TAX INFORMATION (GST SLABS)' : 'வரி விவரம் (GST)')
+    : (isEnglish ? 'GROUP INFORMATION' : 'குழு விவரம்');
 
   return (
-    <div className="win-child-window" style={{ width: 580, height: 340, margin: 'auto' }}>
+    <div className="win-child-window" style={{ width: 650, height: 430, margin: 'auto', display: 'flex', flexDirection: 'column' }}>
       <div className="win-child-titlebar">
-        <span>{isEnglish ? info.en : info.ta}</span>
+        <span>{title}</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12, background: '#ECE9D8' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>{isEnglish ? info.en : info.ta}</span>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 10, background: '#ECE9D8', overflow: 'hidden' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+          <span style={{ fontSize: 17, fontWeight: 'bold', color: '#CC0000' }}>{title}</span>
           <div className="action-buttons-box">
-            <div className="action-btn" onClick={() => { setF1(''); setF2(''); }}>
+            <div className="action-btn" title="New (CTRL+N)" onClick={handleNew}>
               <span style={{ fontSize: 13 }}>📄</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'New' : 'சேர்ப்பு'}</span>
             </div>
-            <div className="action-btn" onClick={() => void posAlert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' })}>
+            <div className="action-btn" title="Save (CTRL+S)" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}>
               <span style={{ fontSize: 13 }}>💾</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
             </div>
-            <div className="action-btn" onClick={() => window.print()}>
+            <div className="action-btn" title="Delete (CTRL+X)" onClick={() => void handleDelete()}>
+              <span style={{ fontSize: 13, color: '#B91C1C' }}>🗑</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Delete' : 'நீக்கு'}</span>
+            </div>
+            <div className="action-btn" title="Print" onClick={() => window.print()}>
               <span style={{ fontSize: 13 }}>🖨</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Print' : 'அச்சிடு'}</span>
             </div>
-            <div className="action-btn" onClick={onClose}>
-              <span style={{ fontSize: 13, color: '#B91C1C' }}>🛑</span>
+            <div className="action-btn" title="Close (ESC)" onClick={onClose}>
+              <span style={{ fontSize: 13, color: '#B91C1C' }}>▲</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Close' : 'முற்றும்'}</span>
             </div>
           </div>
         </div>
-        <div style={{ flex: 1, border: '1px solid #808080', padding: 18, display: 'grid', gridTemplateColumns: '120px 1fr', gap: 10, alignItems: 'center', alignContent: 'center', fontSize: 12 }}>
-          <b style={{ color: '#000080', textAlign: 'right' }}>{info.codeLabel}:</b>
-          <input className="win-input-classic" value={f1} onChange={e => setF1(e.target.value)} />
-          <b style={{ color: '#000080', textAlign: 'right' }}>{info.nameLabel}:</b>
-          <input className="win-input-classic" value={f2} onChange={e => setF2(e.target.value)} />
+
+        <div className="win-tabs-container">
+          <div className={`win-tab ${tab === 'info' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('info')}>
+            {isTax ? (isEnglish ? 'Tax Details' : 'வரி விவரம்') : (isEnglish ? 'Group Details' : 'குழு விவரம்')}
+          </div>
+          <div className={`win-tab ${tab === 'list' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('list')}>
+            {isTax ? (isEnglish ? `Tax List (${taxSlabs.length})` : `வரி பட்டியல் (${taxSlabs.length})`) : (isEnglish ? `Group List (${ledgerGroups.length})` : `குழு பட்டியல் (${ledgerGroups.length})`)}
+          </div>
+        </div>
+
+        <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 14, background: '#ECE9D8', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {tab === 'info' ? (
+            isTax ? (
+              <div style={{ border: '1px solid #A0A0A0', padding: '18px 28px', margin: 'auto', width: 470, background: '#ECE9D8' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: '8px 10px', alignItems: 'center', fontSize: 11.5 }}>
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Tax Slab ID</label>
+                  <input className="win-input-classic" style={{ width: 120, fontWeight: 'bold' }} value={taxId} onChange={e => setTaxId(e.target.value)} />
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Tax Slab Name</label>
+                  <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={taxName} onChange={e => setTaxName(e.target.value)} />
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>CGST %</label>
+                  <input type="number" step="0.5" className="win-input-classic" style={{ width: 95, fontWeight: 'bold' }} value={cgst} onChange={e => setCgst(e.target.value)} />
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>SGST %</label>
+                  <input type="number" step="0.5" className="win-input-classic" style={{ width: 95, fontWeight: 'bold' }} value={sgst} onChange={e => setSgst(e.target.value)} />
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Cess %</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <input type="number" step="0.5" className="win-input-classic" style={{ width: 95, fontWeight: 'bold' }} value={cess} onChange={e => setCess(e.target.value)} />
+                    <span style={{ fontWeight: 'bold', color: '#059669' }}>
+                      Total: {((parseFloat(cgst) || 0) + (parseFloat(sgst) || 0) + (parseFloat(cess) || 0)).toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div style={{ border: '1px solid #A0A0A0', padding: '22px 28px', margin: 'auto', width: 470, background: '#ECE9D8' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: '10px', alignItems: 'center', fontSize: 11.5 }}>
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Group Code</label>
+                  <input className="win-input-classic" style={{ width: 120, fontWeight: 'bold' }} value={grpCode} onChange={e => setGrpCode(e.target.value)} />
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Group Name</label>
+                  <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={grpName} onChange={e => setGrpName(e.target.value)} />
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Account Nature</label>
+                  <select className="win-input-classic" style={{ width: 180, fontWeight: 'bold' }} value={grpNature} onChange={e => setGrpNature(e.target.value as AdminLedgerGroup['nature'])}>
+                    <option value="Assets">Assets</option>
+                    <option value="Liabilities">Liabilities</option>
+                    <option value="Income">Income</option>
+                    <option value="Expenses">Expenses</option>
+                  </select>
+                </div>
+              </div>
+            )
+          ) : (
+            <div style={{ flex: 1, border: '1px inset #808080', background: '#FFFFFF', overflowY: 'auto' }}>
+              {isTax ? (
+                <table className="vanigam-grid vanigam-grid-white">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 85 }}>ID</th>
+                      <th>GST Slab Name</th>
+                      <th style={{ width: 65, textAlign: 'right' }}>CGST%</th>
+                      <th style={{ width: 65, textAlign: 'right' }}>SGST%</th>
+                      <th style={{ width: 65, textAlign: 'right' }}>Cess%</th>
+                      <th style={{ width: 70, textAlign: 'right' }}>Total%</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {taxSlabs.map(t => (
+                      <tr
+                        key={t.id}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setTaxId(t.id);
+                          setTaxName(t.name);
+                          setCgst(String(t.cgst));
+                          setSgst(String(t.sgst));
+                          setCess(String(t.cess));
+                          setTab('info');
+                        }}
+                      >
+                        <td><b>{t.id}</b></td>
+                        <td style={{ fontWeight: 'bold' }}>{t.name}</td>
+                        <td style={{ textAlign: 'right' }}>{t.cgst}</td>
+                        <td style={{ textAlign: 'right' }}>{t.sgst}</td>
+                        <td style={{ textAlign: 'right' }}>{t.cess}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#000080' }}>{(t.cgst + t.sgst + t.cess).toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <table className="vanigam-grid vanigam-grid-white">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 80 }}>Code</th>
+                      <th>Group Name</th>
+                      <th style={{ width: 130 }}>Account Nature</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ledgerGroups.map(g => (
+                      <tr
+                        key={g.id}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setGrpCode(g.code);
+                          setGrpName(g.name);
+                          setGrpNature(g.nature);
+                          setTab('info');
+                        }}
+                      >
+                        <td><b>{g.code}</b></td>
+                        <td style={{ fontWeight: 'bold' }}>{g.name}</td>
+                        <td>{g.nature}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div style={{ marginTop: 6, fontSize: 11, fontWeight: 'bold', color: '#000' }}>
+          CTRL+N - New Record ; CTRL+S - Save Record ; CTRL+X - Delete Record ; ESC - Exit
         </div>
       </div>
     </div>

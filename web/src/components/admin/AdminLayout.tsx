@@ -270,6 +270,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 ...(res.live.journalEntries ? { journalEntries: res.live.journalEntries } : {}),
                 ...(res.live.schemes ? { schemes: res.live.schemes } : {}),
                 ...(res.live.baseUnits ? { baseUnits: res.live.baseUnits } : {}),
+                ...(res.live.ledgerGroups ? { ledgerGroups: res.live.ledgerGroups } : {}),
+                ...(res.live.ledgers ? { ledgers: res.live.ledgers } : {}),
+                ...(res.live.categoryPoints ? { categoryPoints: res.live.categoryPoints } : {}),
                 ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
                 ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
               };

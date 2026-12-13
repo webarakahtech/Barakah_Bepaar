@@ -126,6 +126,15 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['baseUnits']) && is_array($erpState['baseUnits'])) {
         $catalogPayload['baseUnits'] = $erpState['baseUnits'];
     }
+    if (isset($erpState['ledgerGroups']) && is_array($erpState['ledgerGroups'])) {
+        $catalogPayload['ledgerGroups'] = $erpState['ledgerGroups'];
+    }
+    if (isset($erpState['ledgers']) && is_array($erpState['ledgers'])) {
+        $catalogPayload['ledgers'] = $erpState['ledgers'];
+    }
+    if (isset($erpState['categoryPoints']) && is_array($erpState['categoryPoints'])) {
+        $catalogPayload['categoryPoints'] = $erpState['categoryPoints'];
+    }
     if (isset($erpState['loyaltyEarnPer100'])) {
         $catalogPayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }

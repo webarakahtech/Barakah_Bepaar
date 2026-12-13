@@ -321,10 +321,13 @@ if ($method === 'GET') {
         'staffAdvances' => $staffAdvances,
         'ownerWhatsapp' => $settingsMap['ownerWhatsapp'] ?? '',
     ];
-    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits'] as $erpKey) {
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits', 'ledgerGroups', 'ledgers'] as $erpKey) {
         if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
             $storePayload[$erpKey] = $erpState[$erpKey];
         }
+    }
+    if (isset($erpState['categoryPoints']) && is_array($erpState['categoryPoints'])) {
+        $storePayload['categoryPoints'] = $erpState['categoryPoints'];
     }
     if (isset($erpState['loyaltyEarnPer100'])) {
         $storePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
@@ -374,10 +377,13 @@ if ($method === 'POST') {
         $stmtSetting->execute(['ownerWhatsapp', (string) ($store['ownerWhatsapp'] ?? '')]);
 
         $erpStateToSave = [];
-        foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits'] as $erpKey) {
+        foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits', 'ledgerGroups', 'ledgers'] as $erpKey) {
             if (isset($store[$erpKey]) && is_array($store[$erpKey])) {
                 $erpStateToSave[$erpKey] = $store[$erpKey];
             }
+        }
+        if (isset($store['categoryPoints']) && is_array($store['categoryPoints'])) {
+            $erpStateToSave['categoryPoints'] = $store['categoryPoints'];
         }
         if (isset($store['loyaltyEarnPer100'])) {
             $erpStateToSave['loyaltyEarnPer100'] = (float) $store['loyaltyEarnPer100'];

@@ -62,6 +62,21 @@ export const App: React.FC = () => {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [appSettings, setAppSettings] = useState<AppSettings>(() => {
     try {
+      const savedFull = localStorage.getItem('barakah_pos_terminal_settings_v1');
+      if (savedFull) {
+        const parsed = JSON.parse(savedFull) as Partial<AppSettings>;
+        const savedLang = localStorage.getItem('barakah_language');
+        return {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          language:
+            savedLang === 'tamil' || savedLang === 'english'
+              ? savedLang
+              : parsed.language === 'tamil' || parsed.language === 'english'
+                ? parsed.language
+                : DEFAULT_SETTINGS.language
+        };
+      }
       const savedLang = localStorage.getItem('barakah_language');
       if (savedLang === 'tamil' || savedLang === 'english') {
         return { ...DEFAULT_SETTINGS, language: savedLang };
@@ -89,18 +104,23 @@ export const App: React.FC = () => {
   }, [activeModule, isSettingsOpen]);
 
   const handleSaveSettings = (newSettings: AppSettings) => {
+    try {
+      localStorage.setItem('barakah_pos_terminal_settings_v1', JSON.stringify(newSettings));
+      localStorage.setItem('barakah_language', newSettings.language);
+    } catch {}
     setAppSettings(newSettings);
   };
 
   const handleToggleLanguage = (isEng: boolean) => {
     const nextLang = isEng ? 'english' : 'tamil';
-    try {
-      localStorage.setItem('barakah_language', nextLang);
-    } catch {}
-    setAppSettings(prev => ({
-      ...prev,
-      language: nextLang
-    }));
+    setAppSettings(prev => {
+      const next = { ...prev, language: nextLang } as AppSettings;
+      try {
+        localStorage.setItem('barakah_language', nextLang);
+        localStorage.setItem('barakah_pos_terminal_settings_v1', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   const handleSelectModule = (moduleName: string) => {

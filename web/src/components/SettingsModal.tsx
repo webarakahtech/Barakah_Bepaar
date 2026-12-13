@@ -143,7 +143,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <option>Essae DS-852 / Standard Continuous ASCII</option>
                 <option>Bayes / Phoenix Supermarket Scale</option>
                 <option>Sartorius / Citizen Precision Scale</option>
-                <option>Virtual / Mock Emulated Scale</option>
               </select>
 
               <div>{isEng ? 'Serial Port:' : 'சீரியல் போர்ட்:'}</div>
