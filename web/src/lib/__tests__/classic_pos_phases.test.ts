@@ -25,6 +25,7 @@ import {
   deletePosVoucherFromStore
 } from '../shopStore';
 import { DEFAULT_USER_PERMISSIONS, getPermissionsForUser, loadAllPermissions } from '../userStore';
+import { filterReportColumns, parseReportRoute, REPORT_GROUPS } from '../../components/ClassicReportsSuite';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -337,5 +338,43 @@ describe('v1.14.0 Classic POS Masters DB Persistence & Accounting Store Operatio
 
     afterV = deletePosVoucherFromStore('V-101');
     expect((afterV.vouchers || []).some(v => v.voucherNo === 'V-101')).toBe(false);
+  });
+
+  it('supports all 8 Vanigam report groups, nested report:<group>:<subId> routing, and yellow-checkbox column filtering', () => {
+    expect(REPORT_GROUPS.map(g => g.id)).toEqual([
+      'supplier',
+      'customer',
+      'stock',
+      'sales',
+      'sales_return',
+      'purchase',
+      'purchase_return',
+      'accounts'
+    ]);
+    const totalSubReports = REPORT_GROUPS.reduce((sum, g) => sum + g.items.length, 0);
+    expect(totalSubReports).toBe(70);
+
+    expect(parseReportRoute('report:stock:product_ledger')).toEqual({
+      group: 'stock',
+      sub: 'product_ledger'
+    });
+    expect(parseReportRoute('report:purchase_return:purchase_return_full')).toEqual({
+      group: 'purchase_return',
+      sub: 'purchase_return_full'
+    });
+    expect(parseReportRoute('purchase_return_reports')).toEqual({
+      group: 'purchase_return',
+      sub: 'purchase_return_brief'
+    });
+
+    const filtered = filterReportColumns(
+      ['Date', 'Bill No', 'Customer', 'Net Amt'],
+      [['2026-12-13', 'B-1', 'Walk-In', '100.00']],
+      [2],
+      ['Total', '', '', '100.00']
+    );
+    expect(filtered.headers).toEqual(['Date', 'Bill No', 'Net Amt']);
+    expect(filtered.rows).toEqual([['2026-12-13', 'B-1', '100.00']]);
+    expect(filtered.totalsRow).toEqual(['Total', '', '100.00']);
   });
 });

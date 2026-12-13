@@ -113,6 +113,37 @@ body, html {
   color: #FFF;
 }
 
+.win-dropdown-item.has-submenu {
+  position: relative;
+}
+
+.win-flyout-submenu {
+  display: none;
+  position: absolute;
+  left: 100%;
+  top: -2px;
+  min-width: 220px;
+  max-height: 75vh;
+  overflow-y: auto;
+  background: var(--win-bg);
+  color: #000;
+  border: 1px solid var(--win-border-dark);
+  box-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+  z-index: 10002;
+  padding: 2px 0;
+}
+
+.win-dropdown-item.has-submenu:hover > .win-flyout-submenu,
+.win-dropdown-item.has-submenu.submenu-open > .win-flyout-submenu {
+  display: block;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
+
 /* Inner MDI Child Window */
 .win-child-window {
   display: flex;

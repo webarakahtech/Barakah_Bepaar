@@ -68,6 +68,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
   onLogOff
 }) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [openReportSub, setOpenReportSub] = useState<string | null>(null);
   const [appExited, setAppExited] = useState(false);
   const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
   const perms = getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel);
@@ -81,10 +82,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
 
   const toggleMenu = (menu: string) => {
     setOpenMenu(openMenu === menu ? null : menu);
+    setOpenReportSub(null);
   };
 
   const handleSelect = (moduleName: string) => {
     setOpenMenu(null);
+    setOpenReportSub(null);
     onSelectModule(moduleName);
   };
 
@@ -178,9 +181,9 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           <img src={barakahIcon} alt="Barakah Bepaar" style={{ width: 14, height: 14, objectFit: 'contain', background: '#FFF', borderRadius: 2 }} />
           <span style={{ fontSize: 11 }}>
             Barakah Bepaar - Sales Terminal [GST Version] {APP_VERSION_TAG}
-            {activeModule !== 'sales_billing' && MODULE_LABELS[activeModule] && (
+            {activeModule !== 'sales_billing' && (MODULE_LABELS[activeModule] || activeModule.startsWith('report:')) && (
               <span style={{ marginLeft: 8, padding: '1px 6px', background: '#FEF3C7', color: '#92400E', borderRadius: 2, fontSize: 10 }}>
-                {MODULE_LABELS[activeModule]} (Overlay Open · Esc to return)
+                {MODULE_LABELS[activeModule] || `Report: ${activeModule.split(':').slice(1).join(' / ').replace(/_/g, ' ')}`} (Overlay Open · Esc to return)
               </span>
             )}
             {currentUser && (
@@ -267,19 +270,171 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           )}
         </div>
 
-        {/* REPORTS MENU */}
+        {/* REPORTS MENU (Vanigam 8-category cascading flyouts) */}
         <div className={`win-menubar-item ${openMenu === 'reports' ? 'open' : ''}`} onClick={() => toggleMenu('reports')}>
           {isEnglish ? <><u>R</u>eports</> : 'அறிக்கைகள்'}
           {openMenu === 'reports' && (
-            <div className="win-dropdown-menu">
-              {perms.salesReport && <div className="win-dropdown-item" onClick={() => handleSelect('sales_reports')}>{isEnglish ? 'Sales Reports' : 'விற்பனை அறிக்கை'}</div>}
-              {perms.salesReport && <div className="win-dropdown-item" onClick={() => handleSelect('sales_return_reports')}>{isEnglish ? 'Sales Return Reports' : 'விற்பனை திரும்பல் அறிக்கை'}</div>}
-              {perms.stockDetails && <div className="win-dropdown-item" onClick={() => handleSelect('purchase_reports')}>{isEnglish ? 'Purchase Reports' : 'கொள்முதல் அறிக்கை'}</div>}
-              {perms.stockDetails && <div className="win-dropdown-item" onClick={() => handleSelect('stock_reports')}>{isEnglish ? 'Stock Reports' : 'சரக்கு அறிக்கை'}</div>}
-              {perms.customerReport && <div className="win-dropdown-item" onClick={() => handleSelect('customer_reports')}>{isEnglish ? 'Customer Reports' : 'வாடிக்கையாளர் அறிக்கை'}</div>}
-              {perms.supplierReport && <div className="win-dropdown-item" onClick={() => handleSelect('supplier_reports')}>{isEnglish ? 'Supplier Reports' : 'விநியோகஸ்தர் அறிக்கை'}</div>}
-              {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('profit_reports')}>{isEnglish ? 'Profit & Accounts (GST)' : 'லாபம் & கணக்கு (GST)'}</div>}
-              {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('day_end_report')}>{isEnglish ? 'Day End Report' : 'நாள் இறுதி அறிக்கை'}</div>}
+            <div className="win-dropdown-menu" style={{ minWidth: 190 }} onClick={e => e.stopPropagation()}>
+              {[
+                {
+                  key: 'supplier',
+                  visible: perms.supplierReport,
+                  labelEn: 'Supplier',
+                  labelTa: 'விநியோகஸ்தர்',
+                  items: [
+                    { mod: 'report:supplier:supplier_list', en: 'Supplier List', ta: 'விநியோகஸ்தர் பட்டியல்' },
+                    { mod: 'report:supplier:supplier_balance', en: 'Supplier Balance', ta: 'விநியோகஸ்தர் பாக்கி' },
+                    { mod: 'report:supplier:supplier_ledger', en: 'Supplier Ledger', ta: 'விநியோகஸ்தர் கணக்கு' }
+                  ]
+                },
+                {
+                  key: 'customer',
+                  visible: perms.customerReport,
+                  labelEn: 'Customer',
+                  labelTa: 'வாடிக்கையாளர்',
+                  items: [
+                    { mod: 'report:customer:customer_list', en: 'Customer List', ta: 'வாடிக்கையாளர் பட்டியல்' },
+                    { mod: 'report:customer:customer_balance', en: 'Customer Balance', ta: 'வாடிக்கையாளர் பாக்கி' },
+                    { mod: 'report:customer:customer_ledger', en: 'Customer Ledger', ta: 'வாடிக்கையாளர் கணக்கு' },
+                    { mod: 'report:customer:areawise_cust_list', en: 'Areawise Customer List', ta: 'பகுதி வாரியான பட்டியல்' },
+                    { mod: 'report:customer:areawise_cust_bal', en: 'Areawise Customer Balance', ta: 'பகுதி வாரியான பாக்கி' },
+                    { mod: 'report:customer:reward_points_history', en: 'Reward Points History', ta: 'புள்ளி வரலாறு' },
+                    { mod: 'report:customer:customer_rewards', en: 'Customer Points', ta: 'வாடிக்கையாளர் புள்ளிகள்' },
+                    { mod: 'report:customer:receipt_details', en: 'Receipt Details', ta: 'ரசீது விவரம்' },
+                    { mod: 'report:customer:non_visited_customers', en: 'Non Visited Customers', ta: 'வராத வாடிக்கையாளர்' }
+                  ]
+                },
+                {
+                  key: 'stock',
+                  visible: perms.stockDetails,
+                  labelEn: 'Stock',
+                  labelTa: 'சரக்கு',
+                  items: [
+                    { mod: 'report:stock:supplierwise_stock', en: 'Supplierwise Stock Status', ta: 'விநியோகஸ்தர் சரக்கு' },
+                    { mod: 'report:stock:total_stock', en: 'Total Stock', ta: 'மொத்த சரக்கு' },
+                    { mod: 'report:stock:category_stock', en: 'Category-Wise Stock', ta: 'பிரிவு சரக்கு' },
+                    { mod: 'report:stock:product_ledger', en: 'Product Ledger', ta: 'பொருள் கணக்கு' },
+                    { mod: 'report:stock:non_moving', en: 'Non Moving Items', ta: 'விற்பனை ஆகாதவை' },
+                    { mod: 'report:stock:stock_statement', en: 'Stock Statement', ta: 'சரக்கு அறிக்கை' },
+                    { mod: 'report:stock:fast_moving', en: 'Fast Moving Items', ta: 'வேகமாக விற்பனையாகும்' },
+                    { mod: 'report:stock:productwise_stock', en: 'Productwise Stock', ta: 'கிளை வாரியான சரக்கு' },
+                    { mod: 'report:stock:product_list', en: 'Product List', ta: 'பொருள் பட்டியல்' },
+                    { mod: 'report:stock:tax_category_product', en: 'Tax Categorywise Product', ta: 'வரி பிரிவு பொருட்கள்' },
+                    { mod: 'report:stock:reorder_report', en: 'Reorder Report', ta: 'குறைந்த சரக்கு எச்சரிக்கை' },
+                    { mod: 'report:stock:category_reorder', en: 'Categorywise Reorder', ta: 'பிரிவு மறுஆர்டர்' },
+                    { mod: 'report:stock:stock_conversion_report', en: 'Stock Conversion Report', ta: 'சரக்கு மாற்ற அறிக்கை' },
+                    { mod: 'report:stock:stock_update_report', en: 'Stock Update Report', ta: 'சரக்கு புதுப்பிப்பு அறிக்கை' }
+                  ]
+                },
+                {
+                  key: 'sales',
+                  visible: perms.salesReport,
+                  labelEn: 'Sales',
+                  labelTa: 'விற்பனை',
+                  items: [
+                    { mod: 'report:sales:customer_sales_list', en: 'Customer Sales List', ta: 'வாடிக்கையாளர் விற்பனை பட்டியல்' },
+                    { mod: 'report:sales:sales_brief', en: 'Sales Details Brief', ta: 'விற்பனை சுருக்கம்' },
+                    { mod: 'report:sales:sales_full', en: 'Sales Details Full', ta: 'முழு விற்பனை விவரம்' },
+                    { mod: 'report:sales:userwise_sales_brief', en: 'Userwise Sales Brief', ta: 'பயனர் சுருக்க விற்பனை' },
+                    { mod: 'report:sales:categorized_daily_sales', en: 'Categorized Daily Sales', ta: 'பிரிவு தினசரி விற்பனை' },
+                    { mod: 'report:sales:userwise_daily_sales', en: 'Userwise Daily Sales', ta: 'பயனர் தினசரி விற்பனை' },
+                    { mod: 'report:sales:counterwise_sales', en: 'Counterwise Sales', ta: 'கடை வாரியான விற்பனை' },
+                    { mod: 'report:sales:counterwise_userwise_sales', en: 'Counterwise Userwise Sales', ta: 'கடை & பயனர் விற்பனை' },
+                    { mod: 'report:sales:product_wise_sales', en: 'Product Wise Sales', ta: 'பொருள் வாரியான விற்பனை' },
+                    { mod: 'report:sales:customer_wise_sales', en: 'Customer Wise Sales Brief', ta: 'வாடிக்கையாளர் விற்பனை சுருக்கம்' },
+                    { mod: 'report:sales:customer_sales_full', en: 'Customer Wise Sales Full', ta: 'வாடிக்கையாளர் முழு விற்பனை' },
+                    { mod: 'report:sales:deleted_sales_brief', en: 'Deleted Sales - Brief', ta: 'நீக்கப்பட்ட விற்பனை சுருக்கம்' },
+                    { mod: 'report:sales:deleted_sales_full', en: 'Deleted Sales - Full', ta: 'நீக்கப்பட்ட விற்பனை முழுமை' },
+                    { mod: 'report:sales:daily_sales', en: 'Daily Sales', ta: 'தினசரி விற்பனை' },
+                    { mod: 'report:sales:daily_profit_report', en: 'Daily Profit Report', ta: 'தினசரி லாப அறிக்கை' },
+                    { mod: 'report:sales:sodexho_statement', en: 'Sodexho Statement', ta: 'வவுச்சர் / Sodexho அறிக்கை' },
+                    { mod: 'report:sales:category_wise_sales', en: 'Categorywise Productwise Sales', ta: 'பிரிவு வாரியான விற்பனை' },
+                    { mod: 'report:sales:rate_alter_report', en: 'Rate Alter Report', ta: 'விலை மாற்ற அறிக்கை' },
+                    { mod: 'report:sales:credit_sales', en: 'Credit Sales Brief', ta: 'கடன் விற்பனை சுருக்கம்' },
+                    { mod: 'report:sales:credit_sales_full', en: 'Credit Sales Full', ta: 'முழு கடன் விற்பனை' }
+                  ]
+                },
+                {
+                  key: 'sales_return',
+                  visible: perms.salesReport,
+                  labelEn: 'Sales Return',
+                  labelTa: 'விற்பனை திரும்பல்',
+                  items: [
+                    { mod: 'report:sales_return:sales_return_brief', en: 'Sales Return Brief', ta: 'திரும்பல் சுருக்கம்' },
+                    { mod: 'report:sales_return:sales_return_full', en: 'Sales Return Full', ta: 'முழு திரும்பல் விவரம்' }
+                  ]
+                },
+                {
+                  key: 'purchase',
+                  visible: perms.stockDetails,
+                  labelEn: 'Purchase',
+                  labelTa: 'கொள்முதல்',
+                  items: [
+                    { mod: 'report:purchase:purchase_brief', en: 'Purchase Details Brief', ta: 'கொள்முதல் சுருக்கம்' },
+                    { mod: 'report:purchase:purchase_full', en: 'Purchase Details Full', ta: 'முழு கொள்முதல்' },
+                    { mod: 'report:purchase:product_wise_purchase', en: 'Product wise Purchase', ta: 'பொருள் கொள்முதல்' },
+                    { mod: 'report:purchase:today_purchase', en: "Today's Purchase", ta: 'இன்றைய கொள்முதல்' }
+                  ]
+                },
+                {
+                  key: 'purchase_return',
+                  visible: perms.stockDetails,
+                  labelEn: 'Purchase Return',
+                  labelTa: 'கொள்முதல் திரும்பல்',
+                  items: [
+                    { mod: 'report:purchase_return:purchase_return_brief', en: 'Purchase Return Brief', ta: 'கொள்முதல் திரும்பல் சுருக்கம்' },
+                    { mod: 'report:purchase_return:purchase_return_full', en: 'Purchase Return Full', ta: 'கொள்முதல் முழு திரும்பல்' }
+                  ]
+                },
+                {
+                  key: 'accounts',
+                  visible: perms.accountsReports,
+                  labelEn: 'Accounts',
+                  labelTa: 'கணக்கு',
+                  items: [
+                    { mod: 'day_end_report', en: 'Day End Report', ta: 'நாள் இறுதி அறிக்கை' },
+                    { mod: 'report:accounts:day_book', en: 'Day Book', ta: 'தினசரி கணக்கு' },
+                    { mod: 'report:accounts:bank_book', en: 'Bank Book', ta: 'வங்கி புத்தகம்' },
+                    { mod: 'report:accounts:cash_book', en: 'Cash Book', ta: 'ரொக்கப் புத்தகம்' },
+                    { mod: 'report:accounts:ledger_transactions', en: 'Ledger Transactions', ta: 'லெட்ஜர் பரிவர்த்தனைகள்' },
+                    { mod: 'report:accounts:cheque_details', en: 'Cheque Details', ta: 'காசோலை விவரம்' },
+                    { mod: 'report:accounts:output_tax_gstr1', en: 'Output Tax', ta: 'விற்பனை வரி' },
+                    { mod: 'report:accounts:output_tax_elaborate', en: 'Output Tax Elaborate', ta: 'விரிவான விற்பனை வரி' },
+                    { mod: 'report:accounts:input_tax_gstr2', en: 'Input Tax', ta: 'கொள்முதல் வரி' },
+                    { mod: 'report:accounts:input_tax_elaborate', en: 'Input Tax Elaborate', ta: 'விரிவான கொள்முதல் வரி' },
+                    { mod: 'report:accounts:profit_brief', en: 'Profit Details', ta: 'லாப விவரம்' },
+                    { mod: 'report:accounts:vat_report', en: 'VAT / Tax Summary', ta: 'வரி சுருக்கம்' },
+                    { mod: 'report:accounts:category_profit', en: 'Categorywise Profit', ta: 'பிரிவு லாபம்' },
+                    { mod: 'report:accounts:trial_balance', en: 'Trial Balance', ta: 'இருப்பு சோதனை (Trial Balance)' },
+                    { mod: 'report:accounts:gstr_1', en: 'GSTR 1', ta: 'GSTR 1' },
+                    { mod: 'report:accounts:gstr_2', en: 'GSTR 2', ta: 'GSTR 2' },
+                    { mod: 'report:accounts:ratewise_sales', en: 'Ratewise Sales', ta: 'விலை வகை விற்பனை' }
+                  ]
+                }
+              ]
+                .filter(grp => grp.visible)
+                .map(grp => (
+                  <div
+                    key={grp.key}
+                    className={`win-dropdown-item has-submenu ${openReportSub === grp.key ? 'submenu-open' : ''}`}
+                    onMouseEnter={() => setOpenReportSub(grp.key)}
+                    onClick={() => setOpenReportSub(prev => (prev === grp.key ? null : grp.key))}
+                  >
+                    <span>{isEnglish ? grp.labelEn : grp.labelTa}</span>
+                    <span style={{ fontSize: 10 }}>▶</span>
+                    <div className="win-flyout-submenu" onClick={e => e.stopPropagation()}>
+                      {grp.items.map(sub => (
+                        <div
+                          key={sub.mod}
+                          className="win-dropdown-item"
+                          onClick={() => handleSelect(sub.mod)}
+                        >
+                          {isEnglish ? sub.en : sub.ta}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               {!perms.salesReport && !perms.stockDetails && !perms.customerReport && !perms.supplierReport && !perms.accountsReports && (
                 <div className="win-dropdown-item" style={{ color: '#6B7280', cursor: 'default' }}>
                   {isEnglish ? 'No reports enabled for user' : 'பயனருக்கு அறிக்கைகள் இல்லை'}

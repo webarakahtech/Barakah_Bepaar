@@ -12,41 +12,99 @@ import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import '../styles/classicTheme.css';
 
 export type ReportGroupId =
+  | 'supplier'
+  | 'customer'
+  | 'stock'
   | 'sales'
   | 'sales_return'
   | 'purchase'
-  | 'stock'
-  | 'customer'
-  | 'supplier'
+  | 'purchase_return'
   | 'accounts';
 
-interface SubReportDef {
+export interface SubReportDef {
   id: string;
   labelEn: string;
   labelTa: string;
 }
 
-const REPORT_GROUPS: {
+export const REPORT_GROUPS: {
   id: ReportGroupId;
   labelEn: string;
   labelTa: string;
   items: SubReportDef[];
 }[] = [
   {
+    id: 'supplier',
+    labelEn: 'Supplier',
+    labelTa: 'விநியோகஸ்தர்',
+    items: [
+      { id: 'supplier_list', labelEn: 'Supplier List', labelTa: 'விநியோகஸ்தர் பட்டியல்' },
+      { id: 'supplier_balance', labelEn: 'Supplier Balance', labelTa: 'விநியோகஸ்தர் பாக்கி' },
+      { id: 'supplier_ledger', labelEn: 'Supplier Ledger', labelTa: 'விநியோகஸ்தர் கணக்கு' }
+    ]
+  },
+  {
+    id: 'customer',
+    labelEn: 'Customer',
+    labelTa: 'வாடிக்கையாளர்',
+    items: [
+      { id: 'customer_list', labelEn: 'Customer List', labelTa: 'வாடிக்கையாளர் பட்டியல்' },
+      { id: 'customer_balance', labelEn: 'Customer Balance', labelTa: 'வாடிக்கையாளர் பாக்கி' },
+      { id: 'customer_ledger', labelEn: 'Customer Ledger', labelTa: 'வாடிக்கையாளர் கணக்கு' },
+      { id: 'areawise_cust_list', labelEn: 'Areawise Customer List', labelTa: 'பகுதி வாரியான பட்டியல்' },
+      { id: 'areawise_cust_bal', labelEn: 'Areawise Customer Balance', labelTa: 'பகுதி வாரியான பாக்கி' },
+      { id: 'reward_points_history', labelEn: 'Reward Points History', labelTa: 'புள்ளி வரலாறு' },
+      { id: 'customer_rewards', labelEn: 'Customer Points', labelTa: 'வாடிக்கையாளர் புள்ளிகள்' },
+      { id: 'receipt_details', labelEn: 'Receipt Details', labelTa: 'ரசீது விவரம்' },
+      { id: 'non_visited_customers', labelEn: 'Non Visited Customers', labelTa: 'வராத வாடிக்கையாளர்' }
+    ]
+  },
+  {
+    id: 'stock',
+    labelEn: 'Stock',
+    labelTa: 'சரக்கு',
+    items: [
+      { id: 'supplierwise_stock', labelEn: 'Supplierwise Stock Status', labelTa: 'விநியோகஸ்தர் சரக்கு' },
+      { id: 'total_stock', labelEn: 'Total Stock', labelTa: 'மொத்த சரக்கு' },
+      { id: 'category_stock', labelEn: 'Category-Wise Stock', labelTa: 'பிரிவு சரக்கு' },
+      { id: 'product_ledger', labelEn: 'Product Ledger', labelTa: 'பொருள் கணக்கு' },
+      { id: 'non_moving', labelEn: 'Non Moving Items', labelTa: 'விற்பனை ஆகாதவை' },
+      { id: 'stock_statement', labelEn: 'Stock Statement', labelTa: 'சரக்கு அறிக்கை' },
+      { id: 'fast_moving', labelEn: 'Fast Moving Items', labelTa: 'வேகமாக விற்பனையாகும்' },
+      { id: 'productwise_stock', labelEn: 'Productwise Stock', labelTa: 'கிளை வாரியான சரக்கு' },
+      { id: 'product_list', labelEn: 'Product List', labelTa: 'பொருள் பட்டியல்' },
+      { id: 'tax_category_product', labelEn: 'Tax Categorywise Product', labelTa: 'வரி பிரிவு பொருட்கள்' },
+      { id: 'reorder_report', labelEn: 'Reorder Report', labelTa: 'குறைந்த சரக்கு எச்சரிக்கை' },
+      { id: 'category_reorder', labelEn: 'Categorywise Reorder', labelTa: 'பிரிவு மறுஆர்டர்' },
+      { id: 'stock_conversion_report', labelEn: 'Stock Conversion Report', labelTa: 'சரக்கு மாற்ற அறிக்கை' },
+      { id: 'stock_update_report', labelEn: 'Stock Update Report', labelTa: 'சரக்கு புதுப்பிப்பு அறிக்கை' }
+    ]
+  },
+  {
     id: 'sales',
     labelEn: 'Sales',
     labelTa: 'விற்பனை',
     items: [
+      { id: 'customer_sales_list', labelEn: 'Customer Sales List', labelTa: 'வாடிக்கையாளர் விற்பனை பட்டியல்' },
       { id: 'sales_brief', labelEn: 'Sales Details Brief', labelTa: 'விற்பனை சுருக்கம்' },
       { id: 'sales_full', labelEn: 'Sales Details Full', labelTa: 'முழு விற்பனை விவரம்' },
-      { id: 'daily_sales', labelEn: 'Daily Sales', labelTa: 'தினசரி விற்பனை' },
+      { id: 'userwise_sales_brief', labelEn: 'Userwise Sales Brief', labelTa: 'பயனர் சுருக்க விற்பனை' },
+      { id: 'categorized_daily_sales', labelEn: 'Categorized Daily Sales', labelTa: 'பிரிவு தினசரி விற்பனை' },
+      { id: 'userwise_daily_sales', labelEn: 'Userwise Daily Sales', labelTa: 'பயனர் தினசரி விற்பனை' },
+      { id: 'counterwise_sales', labelEn: 'Counterwise Sales', labelTa: 'கடை வாரியான விற்பனை' },
+      { id: 'counterwise_userwise_sales', labelEn: 'Counterwise Userwise Sales', labelTa: 'கடை & பயனர் விற்பனை' },
       { id: 'product_wise_sales', labelEn: 'Product Wise Sales', labelTa: 'பொருள் வாரியான விற்பனை' },
+      { id: 'customer_wise_sales', labelEn: 'Customer Wise Sales Brief', labelTa: 'வாடிக்கையாளர் விற்பனை சுருக்கம்' },
+      { id: 'customer_sales_full', labelEn: 'Customer Wise Sales Full', labelTa: 'வாடிக்கையாளர் முழு விற்பனை' },
+      { id: 'deleted_sales_brief', labelEn: 'Deleted Sales - Brief', labelTa: 'நீக்கப்பட்ட விற்பனை சுருக்கம்' },
+      { id: 'deleted_sales_full', labelEn: 'Deleted Sales - Full', labelTa: 'நீக்கப்பட்ட விற்பனை முழுமை' },
+      { id: 'daily_sales', labelEn: 'Daily Sales', labelTa: 'தினசரி விற்பனை' },
+      { id: 'daily_profit_report', labelEn: 'Daily Profit Report', labelTa: 'தினசரி லாப அறிக்கை' },
+      { id: 'sodexho_statement', labelEn: 'Sodexho Statement', labelTa: 'வவுச்சர் / Sodexho அறிக்கை' },
       { id: 'category_wise_sales', labelEn: 'Categorywise Productwise Sales', labelTa: 'பிரிவு வாரியான விற்பனை' },
-      { id: 'customer_wise_sales', labelEn: 'Customer Wise Sales', labelTa: 'வாடிக்கையாளர் விற்பனை' },
-      { id: 'userwise_sales', labelEn: 'Userwise Sales', labelTa: 'பயனர் வாரியான விற்பனை' },
-      { id: 'counterwise_sales', labelEn: 'Counterwise (Shop) Sales', labelTa: 'கடை வாரியான விற்பனை' },
       { id: 'rate_alter_report', labelEn: 'Rate Alter Report', labelTa: 'விலை மாற்ற அறிக்கை' },
-      { id: 'credit_sales', labelEn: 'Credit Sales', labelTa: 'கடன் விற்பனை' }
+      { id: 'credit_sales', labelEn: 'Credit Sales Brief', labelTa: 'கடன் விற்பனை சுருக்கம்' },
+      { id: 'credit_sales_full', labelEn: 'Credit Sales Full', labelTa: 'முழு கடன் விற்பனை' }
     ]
   },
   {
@@ -60,71 +118,58 @@ const REPORT_GROUPS: {
   },
   {
     id: 'purchase',
-    labelEn: 'Purchase & Return',
+    labelEn: 'Purchase',
     labelTa: 'கொள்முதல்',
     items: [
-      { id: 'purchase_brief', labelEn: 'Purchase Brief', labelTa: 'கொள்முதல் சுருக்கம்' },
-      { id: 'purchase_full', labelEn: 'Purchase Full', labelTa: 'முழு கொள்முதல்' },
+      { id: 'purchase_brief', labelEn: 'Purchase Details Brief', labelTa: 'கொள்முதல் சுருக்கம்' },
+      { id: 'purchase_full', labelEn: 'Purchase Details Full', labelTa: 'முழு கொள்முதல்' },
       { id: 'product_wise_purchase', labelEn: 'Product wise Purchase', labelTa: 'பொருள் கொள்முதல்' },
-      { id: 'today_purchase', labelEn: "Today's Purchase", labelTa: 'இன்றைய கொள்முதல்' },
-      { id: 'purchase_return', labelEn: 'Purchase Return', labelTa: 'கொள்முதல் திரும்பல்' }
+      { id: 'today_purchase', labelEn: "Today's Purchase", labelTa: 'இன்றைய கொள்முதல்' }
     ]
   },
   {
-    id: 'stock',
-    labelEn: 'Stock',
-    labelTa: 'சரக்கு',
+    id: 'purchase_return',
+    labelEn: 'Purchase Return',
+    labelTa: 'கொள்முதல் திரும்பல்',
     items: [
-      { id: 'total_stock', labelEn: 'Total Stock', labelTa: 'மொத்த சரக்கு' },
-      { id: 'category_stock', labelEn: 'Category-Wise Stock', labelTa: 'பிரிவு சரக்கு' },
-      { id: 'productwise_stock', labelEn: 'Productwise Stock', labelTa: 'கிளை வாரியான சரக்கு' },
-      { id: 'fast_moving', labelEn: 'Fast Moving Items', labelTa: 'வேகமாக விற்பனையாகும்' },
-      { id: 'non_moving', labelEn: 'Non-Moving Items', labelTa: 'விற்பனை ஆகாதவை' },
-      { id: 'reorder_report', labelEn: 'Reorder Report', labelTa: 'குறைந்த சரக்கு எச்சரிக்கை' },
-      { id: 'tax_category_product', labelEn: 'Tax Categorywise Product', labelTa: 'வரி பிரிவு பொருட்கள்' }
-    ]
-  },
-  {
-    id: 'customer',
-    labelEn: 'Customer',
-    labelTa: 'வாடிக்கையாளர்',
-    items: [
-      { id: 'customer_list', labelEn: 'Customer List', labelTa: 'வாடிக்கையாளர் பட்டியல்' },
-      { id: 'customer_balance', labelEn: 'Customer Balance', labelTa: 'வாடிக்கையாளர் பாக்கி' },
-      { id: 'customer_ledger', labelEn: 'Customer Ledger', labelTa: 'வாடிக்கையாளர் கணக்கு' },
-      { id: 'customer_areawise', labelEn: 'Areawise / Type Filter', labelTa: 'வகை வாரியான' },
-      { id: 'customer_rewards', labelEn: 'Reward Points', labelTa: 'ரிவார்டு புள்ளிகள்' },
-      { id: 'receipt_details', labelEn: 'Receipt Details', labelTa: 'ரசீது விவரம்' },
-      { id: 'non_visited_customers', labelEn: 'Non-Visited Customers', labelTa: 'வராத வாடிக்கையாளர்' }
-    ]
-  },
-  {
-    id: 'supplier',
-    labelEn: 'Supplier',
-    labelTa: 'விநியோகஸ்தர்',
-    items: [
-      { id: 'supplier_list', labelEn: 'Supplier List', labelTa: 'விநியோகஸ்தர் பட்டியல்' },
-      { id: 'supplier_balance', labelEn: 'Supplier Balance', labelTa: 'விநியோகஸ்தர் பாக்கி' },
-      { id: 'supplier_ledger', labelEn: 'Supplier Ledger', labelTa: 'விநியோகஸ்தர் கணக்கு' }
+      { id: 'purchase_return_brief', labelEn: 'Purchase Return Brief', labelTa: 'கொள்முதல் திரும்பல் சுருக்கம்' },
+      { id: 'purchase_return_full', labelEn: 'Purchase Return Full', labelTa: 'கொள்முதல் முழு திரும்பல்' }
     ]
   },
   {
     id: 'accounts',
-    labelEn: 'Accounts & GST',
-    labelTa: 'கணக்கு & GST',
+    labelEn: 'Accounts',
+    labelTa: 'கணக்கு',
     items: [
-      { id: 'profit_brief', labelEn: 'Profit Details Brief', labelTa: 'லாப சுருக்கம்' },
-      { id: 'profit_full', labelEn: 'Profit Details Full', labelTa: 'முழு லாப விவரம்' },
-      { id: 'category_profit', labelEn: 'Categorywise Profit', labelTa: 'பிரிவு லாபம்' },
       { id: 'day_book', labelEn: 'Day Book', labelTa: 'தினசரி கணக்கு' },
+      { id: 'bank_book', labelEn: 'Bank Book', labelTa: 'வங்கி புத்தகம்' },
       { id: 'cash_book', labelEn: 'Cash Book', labelTa: 'ரொக்கப் புத்தகம்' },
-      { id: 'output_tax_gstr1', labelEn: 'Output Tax / GSTR-1', labelTa: 'விற்பனை வரி (GSTR-1)' },
-      { id: 'input_tax_gstr2', labelEn: 'Input Tax / GSTR-2', labelTa: 'கொள்முதல் வரி (GSTR-2)' }
+      { id: 'ledger_transactions', labelEn: 'Ledger Transactions', labelTa: 'லெட்ஜர் பரிவர்த்தனைகள்' },
+      { id: 'cheque_details', labelEn: 'Cheque Details', labelTa: 'காசோலை விவரம்' },
+      { id: 'output_tax_gstr1', labelEn: 'Output Tax', labelTa: 'விற்பனை வரி' },
+      { id: 'output_tax_elaborate', labelEn: 'Output Tax Elaborate', labelTa: 'விரிவான விற்பனை வரி' },
+      { id: 'input_tax_gstr2', labelEn: 'Input Tax', labelTa: 'கொள்முதல் வரி' },
+      { id: 'input_tax_elaborate', labelEn: 'Input Tax Elaborate', labelTa: 'விரிவான கொள்முதல் வரி' },
+      { id: 'profit_brief', labelEn: 'Profit Details', labelTa: 'லாப விவரம்' },
+      { id: 'vat_report', labelEn: 'VAT / Tax Summary', labelTa: 'வரி சுருக்கம்' },
+      { id: 'category_profit', labelEn: 'Categorywise Profit', labelTa: 'பிரிவு லாபம்' },
+      { id: 'trial_balance', labelEn: 'Trial Balance', labelTa: 'இருப்பு சோதனை (Trial Balance)' },
+      { id: 'gstr_1', labelEn: 'GSTR 1', labelTa: 'GSTR 1' },
+      { id: 'gstr_2', labelEn: 'GSTR 2', labelTa: 'GSTR 2' },
+      { id: 'ratewise_sales', labelEn: 'Ratewise Sales', labelTa: 'விலை வகை விற்பனை' }
     ]
   }
 ];
 
-function initialGroupFromReportType(reportType: string): { group: ReportGroupId; sub: string } {
+export function parseReportRoute(reportType: string): { group: ReportGroupId; sub: string } {
+  if (reportType.startsWith('report:')) {
+    const [, grp, sub] = reportType.split(':');
+    const foundGrp = REPORT_GROUPS.find(g => g.id === grp);
+    if (foundGrp) {
+      const validSub = foundGrp.items.find(i => i.id === sub)?.id || foundGrp.items[0].id;
+      return { group: foundGrp.id, sub: validSub };
+    }
+  }
   switch (reportType) {
     case 'stock_reports':
       return { group: 'stock', sub: 'total_stock' };
@@ -139,10 +184,50 @@ function initialGroupFromReportType(reportType: string): { group: ReportGroupId;
       return { group: 'sales_return', sub: 'sales_return_brief' };
     case 'purchase_reports':
       return { group: 'purchase', sub: 'purchase_brief' };
+    case 'purchase_return_reports':
+      return { group: 'purchase_return', sub: 'purchase_return_brief' };
     case 'sales_reports':
     default:
       return { group: 'sales', sub: 'sales_brief' };
   }
+}
+
+export function filterReportColumns(
+  headers: string[],
+  rows: (string | number)[][],
+  hiddenCols: number[],
+  totalsRow?: (string | number)[]
+): { headers: string[]; rows: (string | number)[][]; totalsRow?: (string | number)[] } {
+  if (!hiddenCols || hiddenCols.length === 0) {
+    return { headers, rows, totalsRow };
+  }
+  const hiddenSet = new Set(hiddenCols);
+  const keepIndices = headers.map((_, idx) => idx).filter(idx => !hiddenSet.has(idx));
+  if (keepIndices.length === 0) {
+    return { headers, rows, totalsRow };
+  }
+  return {
+    headers: keepIndices.map(i => headers[i]),
+    rows: rows.map(r => keepIndices.map(i => r[i])),
+    totalsRow: totalsRow ? keepIndices.map(i => totalsRow[i]) : undefined
+  };
+}
+
+interface ReportSettingsConfig {
+  paperSize: 'A4 Landscape' | 'A4 Portrait' | 'Thermal 80mm' | 'Legal';
+  showTotals: boolean;
+  printHeader: boolean;
+  compactRows: boolean;
+}
+
+const REPORT_SETTINGS_KEY = 'barakah_report_settings_v1';
+
+function loadReportSettings(): ReportSettingsConfig {
+  try {
+    const raw = localStorage.getItem(REPORT_SETTINGS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch { /* ignore */ }
+  return { paperSize: 'A4 Landscape', showTotals: true, printHeader: true, compactRows: false };
 }
 
 interface ReportTableData {
@@ -162,21 +247,25 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
   isEnglish,
   reportType
 }) => {
-  const initSel = initialGroupFromReportType(reportType);
+  const initSel = parseReportRoute(reportType);
   const [groupId, setGroupId] = useState<ReportGroupId>(initSel.group);
   const [subId, setSubId] = useState<string>(initSel.sub);
-  const [viewMode, setViewMode] = useState<'brief' | 'full'>('brief');
+  const [viewMode, setViewMode] = useState<'brief' | 'full'>(() => initSel.sub.endsWith('_full') || initSel.sub.endsWith('_elaborate') ? 'full' : 'brief');
   const [startDate, setStartDate] = useState<string>(() => localTodayStr(-30));
   const [endDate, setEndDate] = useState<string>(() => localTodayStr());
   const [shopFilter, setShopFilter] = useState<string>('ALL');
   const [searchText, setSearchText] = useState<string>('');
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [store, setStore] = useState<AdminStoreData>(() => loadAdminStore());
+  const [hiddenColsByReport, setHiddenColsByReport] = useState<Record<string, number[]>>({});
+  const [showReportSettings, setShowReportSettings] = useState(false);
+  const [reportSettings, setReportSettings] = useState<ReportSettingsConfig>(loadReportSettings);
 
   useEffect(() => {
-    const mapped = initialGroupFromReportType(reportType);
+    const mapped = parseReportRoute(reportType);
     setGroupId(mapped.group);
     setSubId(mapped.sub);
+    setViewMode(mapped.sub.endsWith('_full') || mapped.sub.endsWith('_elaborate') ? 'full' : 'brief');
   }, [reportType]);
 
   useEffect(() => {
@@ -187,14 +276,20 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        setShowReportSettings(prev => !prev);
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (showReportSettings) setShowReportSettings(false);
+        else onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, showReportSettings]);
 
   const activeGroup = REPORT_GROUPS.find(g => g.id === groupId) || REPORT_GROUPS[0];
 
@@ -203,6 +298,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
     const grp = REPORT_GROUPS.find(g => g.id === nextGroup);
     if (grp && grp.items.length > 0) {
       setSubId(grp.items[0].id);
+      setViewMode(grp.items[0].id.endsWith('_full') ? 'full' : 'brief');
     }
     setSelectedIdx(0);
   };
@@ -218,15 +314,27 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
   const effectiveSubId = useMemo(() => {
     if (viewMode === 'full') {
       if (subId === 'sales_brief') return 'sales_full';
+      if (subId === 'customer_wise_sales') return 'customer_sales_full';
+      if (subId === 'deleted_sales_brief') return 'deleted_sales_full';
+      if (subId === 'credit_sales') return 'credit_sales_full';
       if (subId === 'sales_return_brief') return 'sales_return_full';
       if (subId === 'purchase_brief') return 'purchase_full';
+      if (subId === 'purchase_return_brief' || subId === 'purchase_return') return 'purchase_return_full';
       if (subId === 'profit_brief') return 'profit_full';
+      if (subId === 'output_tax_gstr1') return 'output_tax_elaborate';
+      if (subId === 'input_tax_gstr2') return 'input_tax_elaborate';
     }
     if (viewMode === 'brief') {
       if (subId === 'sales_full') return 'sales_brief';
+      if (subId === 'customer_sales_full') return 'customer_wise_sales';
+      if (subId === 'deleted_sales_full') return 'deleted_sales_brief';
+      if (subId === 'credit_sales_full') return 'credit_sales';
       if (subId === 'sales_return_full') return 'sales_return_brief';
       if (subId === 'purchase_full') return 'purchase_brief';
+      if (subId === 'purchase_return_full' || subId === 'purchase_return') return 'purchase_return_brief';
       if (subId === 'profit_full') return 'profit_brief';
+      if (subId === 'output_tax_elaborate') return 'output_tax_gstr1';
+      if (subId === 'input_tax_elaborate') return 'input_tax_gstr2';
     }
     return subId;
   }, [subId, viewMode]);
@@ -452,6 +560,166 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         break;
       }
 
+      case 'credit_sales_full': {
+        headers = ['Date', 'Bill No', 'Customer', 'Code', 'Item', 'Qty', 'Rate', 'Line Total', 'Bill Pending'];
+        activeBills
+          .filter(b => b.pendingAmount > 0 || b.paymentMode === 'CREDIT')
+          .forEach(b => {
+            (b.items || []).forEach(it => {
+              rawRows.push([b.date, b.billNo, b.customerName, it.code, it.name, Number(it.qty.toFixed(3)), it.rate.toFixed(2), it.total.toFixed(2), b.pendingAmount.toFixed(2)]);
+            });
+          });
+        break;
+      }
+
+      case 'customer_sales_list': {
+        headers = ['Date', 'Bill No', 'Cust Code', 'Customer Name', 'Phone', 'Mode', 'Net Amt', 'Paid', 'Balance'];
+        rawRows = activeBills.map(b => [
+          b.date, b.billNo, b.customerCode || 'F1', b.customerName, b.customerPhone || '-', b.paymentMode,
+          b.netAmount.toFixed(2), b.paidAmount.toFixed(2), b.pendingAmount.toFixed(2)
+        ]);
+        break;
+      }
+
+      case 'userwise_sales_brief': {
+        headers = ['User / Cashier', 'Bills', 'Items', 'Gross Amt', 'Discount', 'Net Sales', 'Cash Collected'];
+        const byU = new Map<string, { bills: number; items: number; gross: number; disc: number; net: number; cash: number }>();
+        activeBills.forEach(b => {
+          const u = b.cashier || 'CASHIER';
+          const cur = byU.get(u) || { bills: 0, items: 0, gross: 0, disc: 0, net: 0, cash: 0 };
+          cur.bills += 1;
+          cur.items += b.itemsCount || 0;
+          cur.gross += b.grossAmount || b.netAmount;
+          cur.disc += b.discountAmount || 0;
+          cur.net += b.netAmount;
+          cur.cash += getBillPaymentTotals(b).cash;
+          byU.set(u, cur);
+        });
+        rawRows = Array.from(byU.entries()).map(([u, v]) => [u, v.bills, v.items, v.gross.toFixed(2), v.disc.toFixed(2), v.net.toFixed(2), v.cash.toFixed(2)]);
+        break;
+      }
+
+      case 'categorized_daily_sales': {
+        headers = ['Date', 'Category', 'Qty', 'Net Sales', 'Cost', 'Profit'];
+        const byDC = new Map<string, { date: string; cat: string; qty: number; net: number; cost: number }>();
+        activeBills.forEach(b => {
+          const lines = b.items && b.items.length > 0 ? b.items : [{ productId: '', qty: b.totalQty || 1, total: b.netAmount, cost: b.costTotal / Math.max(1, b.totalQty || 1) }];
+          lines.forEach(it => {
+            const cat = (it.productId && productById.get(it.productId)?.category) || b.categorySummary || 'General';
+            const k = `${b.date}::${cat}`;
+            const cur = byDC.get(k) || { date: b.date, cat, qty: 0, net: 0, cost: 0 };
+            cur.qty += it.qty || 0;
+            cur.net += it.total || 0;
+            cur.cost += (it.cost || 0) * (it.qty || 0);
+            byDC.set(k, cur);
+          });
+        });
+        rawRows = Array.from(byDC.values())
+          .sort((a, b) => b.date.localeCompare(a.date) || b.net - a.net)
+          .map(r => [r.date, r.cat, r.qty.toFixed(2), r.net.toFixed(2), r.cost.toFixed(2), (r.net - r.cost).toFixed(2)]);
+        break;
+      }
+
+      case 'userwise_daily_sales': {
+        headers = ['Date', 'User / Cashier', 'Bills', 'Cash', 'UPI / Card', 'Credit', 'Net Sales'];
+        const byUD = new Map<string, { date: string; user: string; bills: number; cash: number; digital: number; credit: number; net: number }>();
+        activeBills.forEach(b => {
+          const sp = getBillPaymentTotals(b);
+          const u = b.cashier || 'CASHIER';
+          const k = `${b.date}::${u}`;
+          const cur = byUD.get(k) || { date: b.date, user: u, bills: 0, cash: 0, digital: 0, credit: 0, net: 0 };
+          cur.bills += 1;
+          cur.cash += sp.cash;
+          cur.digital += sp.upi + sp.card;
+          cur.credit += sp.credit;
+          cur.net += b.netAmount;
+          byUD.set(k, cur);
+        });
+        rawRows = Array.from(byUD.values())
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .map(r => [r.date, r.user, r.bills, r.cash.toFixed(2), r.digital.toFixed(2), r.credit.toFixed(2), r.net.toFixed(2)]);
+        break;
+      }
+
+      case 'counterwise_userwise_sales': {
+        headers = ['Shop / Counter', 'User / Cashier', 'Bills', 'Cash', 'UPI', 'Card', 'Credit', 'Net Sales'];
+        const byCU = new Map<string, { shop: string; user: string; bills: number; cash: number; upi: number; card: number; credit: number; net: number }>();
+        activeBills.forEach(b => {
+          const sp = getBillPaymentTotals(b);
+          const u = b.cashier || 'CASHIER';
+          const k = `${b.shopId}::${u}`;
+          const cur = byCU.get(k) || { shop: b.shopName, user: u, bills: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
+          cur.bills += 1;
+          cur.cash += sp.cash;
+          cur.upi += sp.upi;
+          cur.card += sp.card;
+          cur.credit += sp.credit;
+          cur.net += b.netAmount;
+          byCU.set(k, cur);
+        });
+        rawRows = Array.from(byCU.values()).map(r => [r.shop, r.user, r.bills, r.cash.toFixed(2), r.upi.toFixed(2), r.card.toFixed(2), r.credit.toFixed(2), r.net.toFixed(2)]);
+        break;
+      }
+
+      case 'customer_sales_full': {
+        headers = ['Customer', 'Date', 'Bill No', 'Code', 'Product / Variant', 'Qty', 'Rate', 'Line Total'];
+        activeBills.forEach(b => {
+          (b.items || []).forEach(it => {
+            rawRows.push([b.customerName, b.date, b.billNo, it.code, it.variantLabel ? `${it.name} [${it.variantLabel}]` : it.name, Number(it.qty.toFixed(3)), it.rate.toFixed(2), it.total.toFixed(2)]);
+          });
+        });
+        break;
+      }
+
+      case 'deleted_sales_brief':
+      case 'deleted_sales_full': {
+        const cancelledBills = (store.bills || []).filter(
+          b => b.status === 'Cancelled' && inRange(b.date) && (shopFilter === 'ALL' || b.shopId === shopFilter)
+        );
+        if (effectiveSubId === 'deleted_sales_full') {
+          headers = ['Date', 'Bill No', 'Shop', 'Customer', 'Code', 'Item Removed / Cancelled', 'Qty', 'Amount', 'By'];
+          cancelledBills.forEach(b => {
+            (b.items || []).forEach(it => {
+              rawRows.push([b.date, b.billNo, b.shopName, b.customerName, it.code, it.name, Number(it.qty.toFixed(3)), it.total.toFixed(2), b.lastEditedBy || b.cashier]);
+            });
+          });
+        } else {
+          headers = ['Date', 'Bill No', 'Shop', 'Customer', 'Items', 'Cancelled Amount', 'Cancelled By'];
+          rawRows = cancelledBills.map(b => [b.date, b.billNo, b.shopName, b.customerName, b.itemsCount, b.netAmount.toFixed(2), b.lastEditedBy || b.cashier]);
+        }
+        break;
+      }
+
+      case 'daily_profit_report': {
+        headers = ['Date', 'Bills', 'Sales Revenue', 'Cost (COGS)', 'Gross Profit', 'Margin %'];
+        const byD = new Map<string, { bills: number; rev: number; cost: number }>();
+        activeBills.forEach(b => {
+          const cur = byD.get(b.date) || { bills: 0, rev: 0, cost: 0 };
+          cur.bills += 1;
+          cur.rev += b.netAmount;
+          cur.cost += b.costTotal;
+          byD.set(b.date, cur);
+        });
+        rawRows = Array.from(byD.entries())
+          .sort((a, b) => b[0].localeCompare(a[0]))
+          .map(([d, v]) => {
+            const gp = v.rev - v.cost;
+            return [d, v.bills, v.rev.toFixed(2), v.cost.toFixed(2), gp.toFixed(2), `${(v.rev > 0 ? (gp / v.rev) * 100 : 0).toFixed(1)}%`];
+          });
+        break;
+      }
+
+      case 'sodexho_statement': {
+        headers = ['Date', 'Bill No', 'Shop', 'Customer', 'Mode / Slot', 'Digital / Voucher Amt', 'Net Bill'];
+        rawRows = activeBills
+          .filter(b => b.paymentMode === 'CARD' || b.paymentMode === 'UPI' || b.paymentMode === 'SPLIT')
+          .map(b => {
+            const sp = getBillPaymentTotals(b);
+            return [b.date, b.billNo, b.shopName, b.customerName, b.upiLabel || b.paymentMode, (sp.card + sp.upi).toFixed(2), b.netAmount.toFixed(2)];
+          });
+        break;
+      }
+
       /* ---------------------- 2. SALES RETURN ---------------------- */
       case 'sales_return_brief':
       case 'sales_return_full': {
@@ -509,11 +777,19 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         break;
       }
 
-      case 'purchase_return': {
-        headers = ['Date', 'Return No', 'Original Inv', 'Supplier', 'Product', 'Qty', 'Amount', 'Reason'];
+      case 'purchase_return':
+      case 'purchase_return_brief':
+      case 'purchase_return_full': {
+        headers = effectiveSubId === 'purchase_return_full'
+          ? ['Date', 'Return No', 'Original Inv', 'Supplier', 'Product', 'Qty', 'Amount', 'Reason']
+          : ['Date', 'Return No', 'Original Inv', 'Supplier', 'Amount'];
         rawRows = (store.purchaseReturns || [])
           .filter(pr => inRange(pr.date))
-          .map(pr => [pr.date, pr.returnNo, pr.originalInvoiceNo, pr.vendorName, pr.productName, pr.qty, pr.amount.toFixed(2), pr.reason || '-']);
+          .map(pr =>
+            effectiveSubId === 'purchase_return_full'
+              ? [pr.date, pr.returnNo, pr.originalInvoiceNo, pr.vendorName, pr.productName, pr.qty, pr.amount.toFixed(2), pr.reason || '-']
+              : [pr.date, pr.returnNo, pr.originalInvoiceNo, pr.vendorName, pr.amount.toFixed(2)]
+          );
         break;
       }
 
@@ -608,18 +884,136 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         break;
       }
 
+      case 'supplierwise_stock': {
+        headers = ['Supplier', 'Code', 'Product Name', 'Unit', 'Purchased Qty', 'HQ Stock', 'All-Shop Stock', 'Stock Value'];
+        const lastVendorByProd = new Map<string, { vendor: string; purQty: number }>();
+        (store.purchases || []).forEach(pur => {
+          const cur = lastVendorByProd.get(pur.productId) || { vendor: pur.vendorName, purQty: 0 };
+          cur.vendor = pur.vendorName || cur.vendor;
+          cur.purQty += pur.totalUnitsAdded || 0;
+          lastVendorByProd.set(pur.productId, cur);
+        });
+        rawRows = (store.products || []).map(p => {
+          const meta = lastVendorByProd.get(p.id);
+          const allShop = Object.values(p.shopStocks || {}).reduce((s, qVal) => s + Number(qVal || 0), 0);
+          return [meta?.vendor || 'Direct / HQ', p.code, p.name, p.unit, (meta?.purQty || 0).toFixed(2), (p.centralStock || 0).toFixed(2), allShop.toFixed(2), ((p.centralStock + allShop) * p.purchasePrice).toFixed(2)];
+        });
+        break;
+      }
+
+      case 'product_ledger': {
+        headers = ['Date', 'Type', 'Ref No', 'Code', 'Product', 'In Qty (+)', 'Out Qty (-)'];
+        (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
+          const prod = productById.get(p.productId);
+          rawRows.push([p.date, 'PURCHASE', p.invoiceNo, prod?.code || '-', p.productName, p.totalUnitsAdded.toFixed(2), '0.00']);
+        });
+        (store.allocations || []).filter(a => inRange(a.date)).forEach(a => {
+          const prod = productById.get(a.productId);
+          rawRows.push([a.date, `ALLOC -> ${a.toShopName}`, a.id.slice(-6), prod?.code || '-', a.productName, a.qty.toFixed(2), a.qty.toFixed(2)]);
+        });
+        activeBills.forEach(b => (b.items || []).forEach(it => {
+          rawRows.push([b.date, `SALE (${b.shopName})`, b.billNo, it.code, it.name, '0.00', Number((it.baseQtyDeducted ?? it.qty).toFixed(3))]);
+        }));
+        rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
+        break;
+      }
+
+      case 'stock_statement': {
+        headers = ['Code', 'Product Name', 'Purchased (Period)', 'Sold (Period)', 'Closing HQ', 'Closing Shops', 'Closing Stock Value'];
+        const purMap = new Map<string, number>();
+        (store.purchases || []).filter(p => inRange(p.date)).forEach(p => purMap.set(p.productId, (purMap.get(p.productId) || 0) + p.totalUnitsAdded));
+        const soldMap = new Map<string, number>();
+        activeBills.forEach(b => (b.items || []).forEach(it => soldMap.set(it.productId, (soldMap.get(it.productId) || 0) + Number(it.baseQtyDeducted ?? it.qty))));
+        rawRows = (store.products || []).map(p => {
+          const allShop = Object.values(p.shopStocks || {}).reduce((s, qVal) => s + Number(qVal || 0), 0);
+          return [p.code, p.name, (purMap.get(p.id) || 0).toFixed(2), (soldMap.get(p.id) || 0).toFixed(2), (p.centralStock || 0).toFixed(2), allShop.toFixed(2), ((p.centralStock + allShop) * p.purchasePrice).toFixed(2)];
+        });
+        break;
+      }
+
+      case 'product_list': {
+        headers = ['Code', 'Barcode', 'Product Name', 'Category', 'Unit', 'Purchase Rate', 'MRP', 'Retail Rate', 'Wholesale Rate', 'Branch Rate'];
+        rawRows = (store.products || []).map(p => [
+          p.code, p.barcode, p.name, p.category, `${p.unit}/${p.boxSize || 1}`, p.purchasePrice.toFixed(2), p.mrp.toFixed(2), p.rate.toFixed(2), p.wholesaleRate.toFixed(2), p.branchRate.toFixed(2)
+        ]);
+        break;
+      }
+
+      case 'category_reorder': {
+        headers = ['Category', 'Total SKUs', 'Low / OOS SKUs', 'Current Total Stock', 'Reorder Needed Qty'];
+        const byCR = new Map<string, { skus: number; low: number; stock: number; deficit: number }>();
+        (store.products || []).forEach(p => {
+          const allShop = Object.values(p.shopStocks || {}).reduce((s, qVal) => s + Number(qVal || 0), 0);
+          const tot = (p.centralStock || 0) + allShop;
+          const cur = byCR.get(p.category) || { skus: 0, low: 0, stock: 0, deficit: 0 };
+          cur.skus += 1;
+          cur.stock += tot;
+          if (tot <= p.lowStockThreshold) {
+            cur.low += 1;
+            cur.deficit += Math.max(0, p.lowStockThreshold * 2 - tot);
+          }
+          byCR.set(p.category, cur);
+        });
+        rawRows = Array.from(byCR.entries()).map(([cat, v]) => [cat, v.skus, v.low, v.stock.toFixed(2), v.deficit.toFixed(2)]);
+        break;
+      }
+
+      case 'stock_conversion_report': {
+        headers = ['Date', 'Conv Code', 'From Code', 'From Product', 'From Qty', 'To Code', 'To Product', 'To Qty'];
+        rawRows = (store.stockConversions || [])
+          .filter(c => inRange(c.date))
+          .map(c => [c.date, c.code, c.fromCode, c.fromName, c.fromQty.toFixed(2), c.toCode, c.toName, c.toQty.toFixed(2)]);
+        break;
+      }
+
+      case 'stock_update_report': {
+        headers = ['Date', 'Action', 'Ref', 'Product', 'Qty', 'Source -> Destination', 'Note'];
+        (store.allocations || []).filter(a => inRange(a.date)).forEach(a => {
+          rawRows.push([a.date, 'HQ Allocation', a.id.slice(-6), a.productName, a.qty.toFixed(2), `${a.fromLocation} -> ${a.toShopName}`, a.note || '-']);
+        });
+        (store.shopTransfers || []).filter(t => inRange(t.date)).forEach(t => {
+          rawRows.push([t.date, `Shop Transfer (${t.status})`, t.transferNo, t.productName, t.qty.toFixed(2), `${t.fromShopName} -> ${t.toShopName}`, t.reason || '-']);
+        });
+        (store.warehouseTasks || []).filter(w => inRange(w.date)).forEach(w => {
+          rawRows.push([w.date, w.type, w.taskNo, w.productName, w.qty.toFixed(2), `${w.fromBin} -> ${w.toBin}`, w.note || w.status]);
+        });
+        rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
+        break;
+      }
+
       /* ---------------------- 5. CUSTOMER REPORTS ---------------------- */
       case 'customer_list':
       case 'customer_balance':
       case 'customer_areawise':
+      case 'areawise_cust_list':
+      case 'areawise_cust_bal':
       case 'customer_rewards': {
-        const custs = (store.customers || []).filter(c =>
-          effectiveSubId === 'customer_balance' ? (c.balance || 0) > 0 : true
+        const onlyBal = effectiveSubId === 'customer_balance' || effectiveSubId === 'areawise_cust_bal';
+        const custs = (store.customers || [])
+          .filter(c => (onlyBal ? (c.balance || 0) > 0 : true))
+          .sort((a, b) => (effectiveSubId.startsWith('areawise') ? (a.area || '').localeCompare(b.area || '') : a.name.localeCompare(b.name)));
+        headers = effectiveSubId.startsWith('areawise')
+          ? ['Area', 'Code', 'Customer Name', 'Phone', 'Type', 'Credit Limit', 'Balance Due', 'Points']
+          : ['Code', 'Customer Name', 'Phone', 'Area / City', 'Type', 'Credit Limit', 'Balance Due', 'Reward Points'];
+        rawRows = custs.map(c =>
+          effectiveSubId.startsWith('areawise')
+            ? [c.area || 'General', c.code, c.name, c.phone1 || '-', c.customerType || 'Retail', (c.creditLimit || 0).toFixed(2), (c.balance || 0).toFixed(2), c.points || 0]
+            : [c.code, c.name, c.phone1 || '-', c.area || '-', c.customerType || 'Retail', (c.creditLimit || 0).toFixed(2), (c.balance || 0).toFixed(2), c.points || 0]
         );
-        headers = ['Code', 'Customer Name', 'Phone', 'Type', 'Credit Limit', 'Balance Due', 'Reward Points'];
-        rawRows = custs.map(c => [
-          c.code, c.name, c.phone1 || '-', c.customerType || 'Retail', (c.creditLimit || 0).toFixed(2), (c.balance || 0).toFixed(2), c.points || 0
-        ]);
+        break;
+      }
+
+      case 'reward_points_history': {
+        const ratePer100 = store.loyaltyEarnPer100 ?? 1;
+        headers = ['Date', 'Bill No', 'Cust Code', 'Customer Name', 'Bill Net Amt', 'Est. Points Earned', 'Current Balance Points'];
+        const custByCode = new Map((store.customers || []).map(c => [c.code.toUpperCase(), c]));
+        rawRows = activeBills
+          .filter(b => b.customerCode && b.customerCode.toUpperCase() !== 'F1')
+          .map(b => {
+            const cust = custByCode.get((b.customerCode || '').toUpperCase());
+            const ptsEarned = Math.floor((b.netAmount / 100) * ratePer100);
+            return [b.date, b.billNo, b.customerCode, b.customerName, b.netAmount.toFixed(2), ptsEarned, cust?.points || 0];
+          });
         break;
       }
 
@@ -800,6 +1194,143 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         break;
       }
 
+      case 'bank_book': {
+        headers = ['Date', 'Ref No', 'Mode', 'Particulars', 'Bank In (+)', 'Bank Out (-)'];
+        activeBills.forEach(b => {
+          const sp = getBillPaymentTotals(b);
+          const digital = sp.upi + sp.card;
+          if (digital > 0) rawRows.push([b.date, b.billNo, b.upiLabel || b.paymentMode, `${b.shopName} — ${b.customerName}`, digital.toFixed(2), '0.00']);
+        });
+        (store.customerPayments || []).filter(c => inRange(c.date) && c.method !== 'CASH').forEach(c => {
+          rawRows.push([c.date, c.billNo, c.method, `Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
+        });
+        (store.vendorPayments || []).filter(v => inRange(v.date) && v.method !== 'CASH').forEach(v => {
+          rawRows.push([v.date, v.id.slice(-6), v.method, `Supplier Pay — ${v.vendorName}`, '0.00', v.amount.toFixed(2)]);
+        });
+        rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
+        break;
+      }
+
+      case 'ledger_transactions': {
+        headers = ['Date', 'Voucher No', 'Type', 'Debit Ledger', 'Credit Ledger', 'Amount', 'Cheque / Ref', 'Note'];
+        (store.vouchers || []).filter(v => inRange(v.date)).forEach(v => {
+          rawRows.push([v.date, v.voucherNo, v.type, v.debitLedger, v.creditLedger, v.amount.toFixed(2), v.chequeNo || '-', v.note || '-']);
+        });
+        (store.expenses || []).filter(e => inRange(e.date)).forEach(e => {
+          rawRows.push([e.date, e.id.slice(-6), 'Expense', e.category, 'Cash In Hand', e.amount.toFixed(2), '-', e.title]);
+        });
+        rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
+        break;
+      }
+
+      case 'cheque_details': {
+        headers = ['Date', 'Ref / Voucher No', 'Type', 'Party / Ledger', 'Cheque / Ref No', 'Amount', 'Note'];
+        (store.vouchers || [])
+          .filter(v => inRange(v.date) && (!!v.chequeNo || /bank/i.test(v.creditLedger) || /bank/i.test(v.debitLedger)))
+          .forEach(v => {
+            rawRows.push([v.date, v.voucherNo, v.type, `${v.debitLedger} / ${v.creditLedger}`, v.chequeNo || 'BANK-REF', v.amount.toFixed(2), v.note || '-']);
+          });
+        (store.vendorPayments || [])
+          .filter(v => inRange(v.date) && v.method === 'BANK')
+          .forEach(v => {
+            rawRows.push([v.date, v.id.slice(-6), 'Supplier Bank Pay', v.vendorName, v.note || 'BANK', v.amount.toFixed(2), '-']);
+          });
+        break;
+      }
+
+      case 'output_tax_elaborate':
+      case 'gstr_1': {
+        headers = ['Date', 'Bill No', 'Customer', 'HSN', 'Item', 'GST %', 'Taxable', 'CGST', 'SGST', 'Invoice Total'];
+        activeBills.forEach(b => {
+          (b.items || []).forEach(it => {
+            const prod = productById.get(it.productId);
+            const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
+            const pct = Number(it.taxPercent ?? (slab ? slab.cgst + slab.sgst + slab.cess : 0));
+            const taxTotal = pct > 0 ? (it.total * pct) / (100 + pct) : 0;
+            const cg = Number(it.cgstAmount ?? taxTotal / 2);
+            const sg = Number(it.sgstAmount ?? taxTotal / 2);
+            rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, `${pct}%`, (it.total - cg - sg).toFixed(2), cg.toFixed(2), sg.toFixed(2), it.total.toFixed(2)]);
+          });
+        });
+        break;
+      }
+
+      case 'input_tax_elaborate':
+      case 'gstr_2': {
+        headers = ['Date', 'Invoice No', 'Supplier', 'Product', 'GST %', 'Taxable Value', 'Input CGST', 'Input SGST', 'Total Amt'];
+        (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
+          const prod = productById.get(p.productId);
+          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
+          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
+          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
+          rawRows.push([p.date, p.invoiceNo, p.vendorName, p.productName, `${pct}%`, (p.totalAmount - taxTotal).toFixed(2), (taxTotal / 2).toFixed(2), (taxTotal / 2).toFixed(2), p.totalAmount.toFixed(2)]);
+        });
+        break;
+      }
+
+      case 'vat_report': {
+        headers = ['Tax Slab', 'Output Taxable', 'Output Tax', 'Input Taxable', 'Input Tax', 'Net Tax Liability'];
+        const summary = new Map<string, { outTaxable: number; outTax: number; inTaxable: number; inTax: number }>();
+        activeBills.forEach(b => (b.items || []).forEach(it => {
+          const prod = productById.get(it.productId);
+          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
+          const label = slab?.name || `GST ${it.taxPercent || 0}%`;
+          const pct = Number(it.taxPercent ?? (slab ? slab.cgst + slab.sgst + slab.cess : 0));
+          const taxTotal = pct > 0 ? (it.total * pct) / (100 + pct) : 0;
+          const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
+          cur.outTaxable += it.total - taxTotal;
+          cur.outTax += taxTotal;
+          summary.set(label, cur);
+        }));
+        (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
+          const prod = productById.get(p.productId);
+          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
+          const label = slab?.name || 'Exempt (0%)';
+          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
+          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
+          const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
+          cur.inTaxable += p.totalAmount - taxTotal;
+          cur.inTax += taxTotal;
+          summary.set(label, cur);
+        });
+        rawRows = Array.from(summary.entries()).map(([k, v]) => [
+          k, v.outTaxable.toFixed(2), v.outTax.toFixed(2), v.inTaxable.toFixed(2), v.inTax.toFixed(2), (v.outTax - v.inTax).toFixed(2)
+        ]);
+        break;
+      }
+
+      case 'trial_balance': {
+        headers = ['Code', 'Ledger Account', 'Group', 'Debit Balance', 'Credit Balance'];
+        (store.ledgers || []).forEach(l => {
+          const isDr = l.type !== 'Credit';
+          rawRows.push([l.code, l.name, l.groupName, isDr ? Number(l.openingValue || 0).toFixed(2) : '0.00', !isDr ? Number(l.openingValue || 0).toFixed(2) : '0.00']);
+        });
+        const totalSales = activeBills.reduce((s, b) => s + b.netAmount, 0);
+        const totalPurchases = (store.purchases || []).filter(p => inRange(p.date)).reduce((s, p) => s + p.totalAmount, 0);
+        const totalExp = (store.expenses || []).filter(e => inRange(e.date)).reduce((s, e) => s + e.amount, 0);
+        rawRows.push(['SYS-S', 'SALES ACCOUNT (PERIOD)', 'INCOME', '0.00', totalSales.toFixed(2)]);
+        rawRows.push(['SYS-P', 'PURCHASE ACCOUNT (PERIOD)', 'EXPENSES', totalPurchases.toFixed(2), '0.00']);
+        rawRows.push(['SYS-E', 'OPERATING EXPENSES (PERIOD)', 'EXPENSES', totalExp.toFixed(2), '0.00']);
+        break;
+      }
+
+      case 'ratewise_sales': {
+        headers = ['Sale Tier / Rate Type', 'Bills Count', 'Qty Sold', 'Gross Revenue', 'Discount', 'Net Sales'];
+        const byRateType = new Map<string, { bills: number; qty: number; gross: number; disc: number; net: number }>();
+        activeBills.forEach(b => {
+          const tier = b.saleType || 'Retail';
+          const cur = byRateType.get(tier) || { bills: 0, qty: 0, gross: 0, disc: 0, net: 0 };
+          cur.bills += 1;
+          cur.qty += b.totalQty || 0;
+          cur.gross += b.grossAmount || b.netAmount;
+          cur.disc += b.discountAmount || 0;
+          cur.net += b.netAmount;
+          byRateType.set(tier, cur);
+        });
+        rawRows = Array.from(byRateType.entries()).map(([k, v]) => [k, v.bills, v.qty.toFixed(2), v.gross.toFixed(2), v.disc.toFixed(2), v.net.toFixed(2)]);
+        break;
+      }
+
       default:
         break;
     }
@@ -807,6 +1338,39 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
     const filteredRows = rawRows.filter(matchesQ);
     return { headers, rows: filteredRows, totalsRow };
   }, [store, effectiveSubId, startDate, endDate, shopFilter, searchText]);
+
+  const hiddenCols = hiddenColsByReport[effectiveSubId] || [];
+  const visibleTableData = useMemo(
+    () =>
+      filterReportColumns(
+        tableData.headers,
+        tableData.rows,
+        hiddenCols,
+        reportSettings.showTotals ? tableData.totalsRow : undefined
+      ),
+    [tableData, hiddenCols, reportSettings.showTotals]
+  );
+
+  const toggleColumnVisibility = (colIdx: number) => {
+    setHiddenColsByReport(prev => {
+      const current = prev[effectiveSubId] || [];
+      if (current.includes(colIdx)) {
+        return { ...prev, [effectiveSubId]: current.filter(i => i !== colIdx) };
+      }
+      if (current.length + 1 >= tableData.headers.length) {
+        return prev; // Keep at least 1 visible column
+      }
+      return { ...prev, [effectiveSubId]: [...current, colIdx] };
+    });
+  };
+
+  const updateReportSettings = (patch: Partial<ReportSettingsConfig>) => {
+    setReportSettings(prev => {
+      const next = { ...prev, ...patch };
+      try { localStorage.setItem(REPORT_SETTINGS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  };
 
   const currentSubLabel = useMemo(() => {
     for (const g of REPORT_GROUPS) {
@@ -819,7 +1383,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
   return (
     <div className="win-child-window" style={{ width: '94vw', maxWidth: 1120, height: '86vh', maxHeight: 720, margin: 'auto', display: 'flex', flexDirection: 'column' }}>
       <div className="win-child-titlebar">
-        <span>{isEnglish ? `REPORTS SUITE — ${currentSubLabel}` : `அறிக்கைகள் — ${currentSubLabel}`}</span>
+        <span>{isEnglish ? `REPORT PRINTING INFORMATION — ${currentSubLabel}` : `அறிக்கைகள் — ${currentSubLabel}`}</span>
         <button type="button" className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
 
@@ -827,8 +1391,24 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 12px', background: '#ECE9D8', borderBottom: '1px solid #9CA3AF' }}>
         <div>
           <div style={{ fontSize: 16, fontWeight: 'bold', color: '#CC0000' }}>{currentSubLabel.toUpperCase()}</div>
-          <div style={{ fontSize: 10.5, color: '#374151' }}>
-            {startDate} → {endDate} · {tableData.rows.length} {isEnglish ? 'records' : 'பதிவுகள்'}
+          <div style={{ fontSize: 10.5, color: '#374151', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span>{startDate} → {endDate} · {visibleTableData.rows.length} {isEnglish ? 'records' : 'பதிவுகள்'}</span>
+            <button
+              type="button"
+              onClick={() => setShowReportSettings(true)}
+              style={{ border: 'none', background: 'transparent', color: '#B91C1C', fontWeight: 'bold', fontSize: 11, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+            >
+              CTRL + R - REPORT SETTINGS
+            </button>
+            {hiddenCols.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setHiddenColsByReport(prev => ({ ...prev, [effectiveSubId]: [] }))}
+                style={{ border: '1px solid #92400E', background: '#FEF3C7', color: '#92400E', fontWeight: 'bold', fontSize: 10, padding: '1px 6px', cursor: 'pointer' }}
+              >
+                {isEnglish ? `Show All Columns (${hiddenCols.length} hidden)` : `அனைத்து நெடுவரிசை (${hiddenCols.length})`}
+              </button>
+            )}
           </div>
         </div>
         <div className="action-buttons-box">
@@ -836,7 +1416,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
             <span style={{ fontSize: 14 }}>🔍</span>
             <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'View' : 'பார்'}</span>
           </div>
-          <div className="action-btn" onClick={() => exportRowsToCSV(`${effectiveSubId}_${startDate}_to_${endDate}.csv`, tableData.headers, tableData.rows)} title="Export CSV / Excel">
+          <div className="action-btn" onClick={() => exportRowsToCSV(`${effectiveSubId}_${startDate}_to_${endDate}.csv`, visibleTableData.headers, visibleTableData.rows)} title="Export CSV / Excel">
             <span style={{ fontSize: 14 }}>📊</span>
             <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Excel' : 'எக்செல்'}</span>
           </div>
@@ -938,25 +1518,42 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       {/* Main DataGrid */}
       <div style={{ flex: 1, padding: 8, background: '#ECE9D8', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
         <div className="bevel-sunken" style={{ flex: 1, background: '#FFFFFF', overflow: 'auto' }}>
-          <table className="vanigam-grid vanigam-grid-white" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <table className="vanigam-grid vanigam-grid-white" style={{ width: '100%', borderCollapse: 'collapse', fontSize: reportSettings.compactRows ? 10 : 11 }}>
             <thead>
               <tr>
-                {tableData.headers.map(h => (
-                  <th key={h} style={{ position: 'sticky', top: 0, zIndex: 5, textAlign: h.match(/Amt|Amount|Total|Rate|Qty|Stock|Tax|CGST|SGST|Value|Balance|Due|Paid|Profit|Margin|Count|Points|Cash|UPI|Card|Gross|Disc/i) ? 'right' : 'left' }}>
+                {visibleTableData.headers.map(h => (
+                  <th key={h} style={{ position: 'sticky', top: 0, zIndex: 5, textAlign: h.match(/Amt|Amount|Total|Rate|Qty|Stock|Tax|CGST|SGST|Value|Balance|Due|Paid|Profit|Margin|Count|Points|Cash|UPI|Card|Gross|Disc|Inflow|Outflow|Debit|Credit/i) ? 'right' : 'left' }}>
                     {h}
                   </th>
                 ))}
               </tr>
+              <tr className="no-print" style={{ background: '#FFFF00', borderBottom: '1px solid #808080' }}>
+                {tableData.headers.map((h, originalIdx) => {
+                  const isHidden = hiddenCols.includes(originalIdx);
+                  if (isHidden) return null;
+                  return (
+                    <th key={`chk-${originalIdx}`} style={{ background: '#FFFF00', padding: '1px 6px', textAlign: 'left', position: 'sticky', top: 22, zIndex: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={!isHidden}
+                        onChange={() => toggleColumnVisibility(originalIdx)}
+                        title={`Toggle column "${h}" for View / Print / Excel`}
+                        style={{ margin: 0, cursor: 'pointer', verticalAlign: 'middle' }}
+                      />
+                    </th>
+                  );
+                })}
+              </tr>
             </thead>
             <tbody>
-              {tableData.rows.length === 0 ? (
+              {visibleTableData.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={Math.max(1, tableData.headers.length)} style={{ padding: 24, textAlign: 'center', color: '#6B7280' }}>
+                  <td colSpan={Math.max(1, visibleTableData.headers.length)} style={{ padding: 24, textAlign: 'center', color: '#6B7280' }}>
                     {isEnglish ? 'No matching records for the selected date range and filter.' : 'தேர்ந்தெடுத்த தேதியில் பதிவுகள் இல்லை.'}
                   </td>
                 </tr>
               ) : (
-                tableData.rows.map((row, rIdx) => (
+                visibleTableData.rows.map((row, rIdx) => (
                   <tr
                     key={rIdx}
                     className={rIdx === selectedIdx ? 'selected' : ''}
@@ -964,7 +1561,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
                     style={{ cursor: 'pointer' }}
                   >
                     {row.map((cell, cIdx) => {
-                      const header = tableData.headers[cIdx] || '';
+                      const header = visibleTableData.headers[cIdx] || '';
                       const isNumeric = typeof cell === 'number' || /^-?₹?[\d,]+(\.\d+)?%?$/.test(String(cell));
                       const rightAlign = isNumeric && !/Date|Bill No|Inv|Phone|Code/i.test(header);
                       return (
@@ -982,9 +1579,9 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
                   </tr>
                 ))
               )}
-              {tableData.totalsRow && (
+              {visibleTableData.totalsRow && (
                 <tr style={{ fontWeight: 'bold', background: '#FEF3C7', borderTop: '2px solid #92400E' }}>
-                  {tableData.totalsRow.map((cell, idx) => (
+                  {visibleTableData.totalsRow.map((cell, idx) => (
                     <td key={idx} style={{ textAlign: idx >= 4 ? 'right' : 'left' }}>{cell}</td>
                   ))}
                 </tr>
@@ -993,6 +1590,55 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
           </table>
         </div>
       </div>
+
+      {showReportSettings && (
+        <div
+          style={{ position: 'fixed', inset: 0, zIndex: 10050, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          onClick={() => setShowReportSettings(false)}
+        >
+          <div className="win-child-window" style={{ width: 380, height: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div className="win-child-titlebar">
+              <span>{isEnglish ? 'Report Settings (Ctrl+R)' : 'அறிக்கை அமைப்புகள் (Ctrl+R)'}</span>
+              <button type="button" className="win-control-btn" onClick={() => setShowReportSettings(false)}>✕</button>
+            </div>
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
+              <div style={{ fontWeight: 'bold', color: '#000080', borderBottom: '1px solid #D1D5DB', paddingBottom: 4 }}>
+                {reportSettings.printHeader && (store.company?.name || 'BARAKAH BEPAAR')} · {currentSubLabel}
+              </div>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>{isEnglish ? 'Paper Size' : 'காகித அளவு'}</span>
+                <select
+                  className="win-input-classic"
+                  value={reportSettings.paperSize}
+                  onChange={e => updateReportSettings({ paperSize: e.target.value as ReportSettingsConfig['paperSize'] })}
+                >
+                  <option value="A4 Landscape">A4 Landscape</option>
+                  <option value="A4 Portrait">A4 Portrait</option>
+                  <option value="Thermal 80mm">Thermal 80mm</option>
+                  <option value="Legal">Legal</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={reportSettings.showTotals} onChange={e => updateReportSettings({ showTotals: e.target.checked })} />
+                <span>{isEnglish ? 'Show Grand Totals Footer Row' : 'மொத்தத் தொகை வரிசையைக் காட்டு'}</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={reportSettings.printHeader} onChange={e => updateReportSettings({ printHeader: e.target.checked })} />
+                <span>{isEnglish ? 'Include Company Header on Print' : 'நிறுவன தலைப்பை அச்சிடு'}</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={reportSettings.compactRows} onChange={e => updateReportSettings({ compactRows: e.target.checked })} />
+                <span>{isEnglish ? 'Compact Grid Font (10px)' : 'சிறிய எழுத்து (10px)'}</span>
+              </label>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+                <button type="button" className="win-btn-classic" onClick={() => setShowReportSettings(false)}>
+                  {isEnglish ? 'Save & Close (Esc)' : 'சேமி & மூடு'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -128,6 +128,9 @@ export const App: React.FC = () => {
   };
 
   const renderOverlayModule = () => {
+    if (activeModule.startsWith('report:')) {
+      return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} />;
+    }
     switch (activeModule) {
       case 'none':
       case 'sales_billing':
