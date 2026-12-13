@@ -2,19 +2,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LEDGER_GROUPS,
   deleteCategoryInStore,
+  deleteCustomerInStore,
   deleteLedgerAccountInStore,
   deleteLedgerGroupInStore,
   deleteProductInStore,
   deleteTaxSlabInStore,
   deleteVendorInStore,
+  getSharedCustomersForPos,
   loadAdminStore,
   upsertCategoryInStore,
+  upsertCustomerInStore,
   upsertLedgerAccountInStore,
   upsertLedgerGroupInStore,
   upsertProductInStore,
   upsertTaxSlabInStore,
   upsertVendorInStore
 } from '../shopStore';
+import { DEFAULT_USER_PERMISSIONS, getPermissionsForUser, loadAllPermissions } from '../userStore';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -124,5 +128,46 @@ describe('v1.14.0 Classic POS Masters DB Persistence & Accounting Store Operatio
 
     deleteVendorInStore('VTMP');
     expect(loadAdminStore().vendors.some(v => v.code === 'VTMP')).toBe(false);
+
+    upsertCustomerInStore({
+      code: 'C999',
+      name: 'TEMP CUST',
+      phone1: '9999911111',
+      address: 'Line 1 | Line 2',
+      area: 'T.Nagar',
+      gstin: '33AAA1111A1Z5',
+      balance: 150,
+      points: 10
+    });
+    expect(loadAdminStore().customers.some(c => c.code === 'C999')).toBe(true);
+    deleteCustomerInStore('C999');
+    expect(loadAdminStore().customers.some(c => c.code === 'C999')).toBe(false);
+    // Protected Walk-In F1 cannot be deleted
+    deleteCustomerInStore('F1');
+    expect(getSharedCustomersForPos().some(c => c.code === 'F1')).toBe(true);
+  });
+
+  it('enables full Vanigam counter permissions by default and migrates sparse legacy SHOP1 permissions', () => {
+    expect(DEFAULT_USER_PERMISSIONS.addProduct).toBe(true);
+    expect(DEFAULT_USER_PERMISSIONS.salesReport).toBe(true);
+    expect(DEFAULT_USER_PERMISSIONS.purchaseInformation).toBe(true);
+
+    localStorage.setItem(
+      'barakah_user_permissions_v1',
+      JSON.stringify({
+        SHOP1: {
+          addCustomer: true,
+          salesInformation: true,
+          salesReturnInformation: true,
+          salesReport: false,
+          purchaseInformation: false,
+          stockDetails: false
+        }
+      })
+    );
+    const all = loadAllPermissions();
+    expect(all.SHOP1.addProduct).toBe(true);
+    expect(all.SHOP1.salesReport).toBe(true);
+    expect(getPermissionsForUser('SHOP1', 'User').accountsReports).toBe(true);
   });
 });

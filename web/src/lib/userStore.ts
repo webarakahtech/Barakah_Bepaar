@@ -77,10 +77,7 @@ export const createAllPermissions = (enabled: boolean): UserPermissions => ({
 });
 
 export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
-  ...createAllPermissions(false),
-  addCustomer: true,
-  salesInformation: true,
-  salesReturnInformation: true
+  ...createAllPermissions(true)
 };
 
 export function loadUsers(): UserAccount[] {
@@ -106,18 +103,42 @@ export function findStoredUser(username: string): UserAccount | undefined {
   return loadUsers().find(u => u.username.toUpperCase() === key);
 }
 
+const PERMS_MIGRATION_KEY = 'barakah_counter_perms_v2';
+
 export function loadAllPermissions(): Record<string, UserPermissions> {
   try {
     const raw = localStorage.getItem(PERMS_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(raw) as Record<string, Partial<UserPermissions>>;
       if (parsed && typeof parsed === 'object') {
-        return parsed;
+        if (!localStorage.getItem(PERMS_MIGRATION_KEY)) {
+          let changed = false;
+          for (const [uname, map] of Object.entries(parsed)) {
+            if (
+              uname !== 'ADMIN' &&
+              map &&
+              map.addCustomer === true &&
+              map.salesInformation === true &&
+              !map.salesReport &&
+              !map.purchaseInformation &&
+              !map.stockDetails
+            ) {
+              parsed[uname] = createAllPermissions(true);
+              changed = true;
+            }
+          }
+          if (changed) {
+            localStorage.setItem(PERMS_STORAGE_KEY, JSON.stringify(parsed));
+          }
+          localStorage.setItem(PERMS_MIGRATION_KEY, '1');
+        }
+        return parsed as Record<string, UserPermissions>;
       }
     }
   } catch {}
   return {
     ADMIN: createAllPermissions(true),
+    SHOP1: { ...DEFAULT_USER_PERMISSIONS },
     USER: { ...DEFAULT_USER_PERMISSIONS }
   };
 }

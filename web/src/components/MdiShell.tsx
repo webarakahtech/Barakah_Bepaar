@@ -280,6 +280,11 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               {perms.supplierReport && <div className="win-dropdown-item" onClick={() => handleSelect('supplier_reports')}>{isEnglish ? 'Supplier Reports' : 'விநியோகஸ்தர் அறிக்கை'}</div>}
               {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('profit_reports')}>{isEnglish ? 'Profit & Accounts (GST)' : 'லாபம் & கணக்கு (GST)'}</div>}
               {perms.accountsReports && <div className="win-dropdown-item" onClick={() => handleSelect('day_end_report')}>{isEnglish ? 'Day End Report' : 'நாள் இறுதி அறிக்கை'}</div>}
+              {!perms.salesReport && !perms.stockDetails && !perms.customerReport && !perms.supplierReport && !perms.accountsReports && (
+                <div className="win-dropdown-item" style={{ color: '#6B7280', cursor: 'default' }}>
+                  {isEnglish ? 'No reports enabled for user' : 'பயனருக்கு அறிக்கைகள் இல்லை'}
+                </div>
+              )}
             </div>
           )}
         </div>

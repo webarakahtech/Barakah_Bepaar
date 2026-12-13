@@ -4,6 +4,7 @@ import {
   AdminLedgerGroup,
   DEFAULT_LEDGER_GROUPS,
   deleteCategoryInStore,
+  deleteCustomerInStore,
   deleteLedgerAccountInStore,
   deleteLedgerGroupInStore,
   deleteProductInStore,
@@ -158,6 +159,14 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
             >
               <span style={{ fontSize: 14 }}>💾</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div
+              className="action-btn"
+              title="Delete Record (CTRL+X)"
+              onClick={() => void handleDelete()}
+            >
+              <span style={{ fontSize: 14, color: '#B91C1C' }}>🗑</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Delete' : 'நீக்கு'}</span>
             </div>
             <div
               className="action-btn"
@@ -454,44 +463,44 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     const existing = existingIdx >= 0 ? store.products[existingIdx] : undefined;
     const productToSave = existing
       ? {
-          ...existing,
-          name: cleanUnifiedName,
-          tamilName: extractedTamil || existing.tamilName || '',
-          category,
-          unit,
-          purchasePrice: prateNum,
-          mrp: mrpNum,
-          rate: rateNum,
-          wholesaleRate: wrateNum,
-          barcode: primaryBarcode,
-          taxSlabId: taxSlabId || existing.taxSlabId || 'TAX-5',
-          lowStockThreshold: Number(reorderLevel) || existing.lowStockThreshold || 10,
-          centralStock: stockNum,
-          hsnCode: hsnCode.trim() || undefined
-        }
+        ...existing,
+        name: cleanUnifiedName,
+        tamilName: extractedTamil || existing.tamilName || '',
+        category,
+        unit,
+        purchasePrice: prateNum,
+        mrp: mrpNum,
+        rate: rateNum,
+        wholesaleRate: wrateNum,
+        barcode: primaryBarcode,
+        taxSlabId: taxSlabId || existing.taxSlabId || 'TAX-5',
+        lowStockThreshold: Number(reorderLevel) || existing.lowStockThreshold || 10,
+        centralStock: stockNum,
+        hsnCode: hsnCode.trim() || undefined
+      }
       : {
-          id: `prod-${Date.now()}`,
-          code: codeStr,
-          name: cleanUnifiedName,
-          tamilName: extractedTamil || '',
-          category,
-          unit,
-          boxSize: 1,
-          purchasePrice: prateNum,
-          mrp: mrpNum,
-          rate: rateNum,
-          wholesaleRate: wrateNum,
-          branchRate: rateNum,
-          extraRates: [],
-          currentStock: 0,
-          lowStockThreshold: Number(reorderLevel) || 10,
-          centralStock: stockNum,
-          shopStocks: {},
-          barcode: primaryBarcode,
-          taxSlabId: taxSlabId || 'TAX-5',
-          hsnCode: hsnCode.trim() || undefined,
-          lastSoldDaysAgo: 0
-        };
+        id: `prod-${Date.now()}`,
+        code: codeStr,
+        name: cleanUnifiedName,
+        tamilName: extractedTamil || '',
+        category,
+        unit,
+        boxSize: 1,
+        purchasePrice: prateNum,
+        mrp: mrpNum,
+        rate: rateNum,
+        wholesaleRate: wrateNum,
+        branchRate: rateNum,
+        extraRates: [],
+        currentStock: 0,
+        lowStockThreshold: Number(reorderLevel) || 10,
+        centralStock: stockNum,
+        shopStocks: {},
+        barcode: primaryBarcode,
+        taxSlabId: taxSlabId || 'TAX-5',
+        hsnCode: hsnCode.trim() || undefined,
+        lastSoldDaysAgo: 0
+      };
     upsertProductInStore(productToSave);
     void posAlert(isEnglish ? 'Product saved & synced to cloud!' : 'பொருள் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [prodCode, prodName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, taxSlabId, hsnCode, barcodeRows, isEnglish]);
@@ -593,6 +602,21 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
             <div className="action-btn" title="Save Record (CTRL+S)" onClick={handleSaveProduct} style={{ opacity: tab === 'list' ? 0.55 : 1 }}>
               <span style={{ fontSize: 13 }}>💾</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div
+              className="action-btn"
+              title="Delete Record (CTRL+X)"
+              onClick={() => {
+                void posConfirm(isEnglish ? `Delete product ${prodCode}?` : `பொருள் ${prodCode} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Product' : 'பொருளை நீக்குக', danger: true }).then(ok => {
+                  if (ok) {
+                    deleteProductInStore(prodCode);
+                    handleNewProduct();
+                  }
+                });
+              }}
+            >
+              <span style={{ fontSize: 13, color: '#B91C1C' }}>🗑</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Delete' : 'நீக்கு'}</span>
             </div>
             <div className="action-btn" title="Print" onClick={() => window.print()}>
               <span style={{ fontSize: 13 }}>🖨</span>
@@ -723,7 +747,16 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
                   {isEnglish ? 'HQ Opening Stock' : 'தலைமை இருப்பு'}
                 </label>
-                <input type="text" className="win-input-classic" style={{ width: 100, fontWeight: 'bold' }} value={openingStock} onChange={e => setOpeningStock(e.target.value)} />
+                <input
+                  type="text"
+                  className="win-input-classic"
+                  style={{ width: 100, fontWeight: 'bold' }}
+                  value={openingStock}
+                  onChange={e => {
+                    setOpeningStock(e.target.value);
+                    setOpeningValue(((parseFloat(e.target.value) || 0) * (parseFloat(purchaseRate) || 0)).toFixed(2));
+                  }}
+                />
 
                 <label style={{ color: '#000080', fontWeight: 'bold', textAlign: 'right' }}>
                   {isEnglish ? 'Opening Value' : 'ஆரம்ப மதிப்பு'}
@@ -741,6 +774,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
                   onChange={e => {
                     setPurchaseRate(e.target.value);
                     recalcProfitFromRates(e.target.value, rate);
+                    setOpeningValue(((parseFloat(openingStock) || 0) * (parseFloat(e.target.value) || 0)).toFixed(2));
                   }}
                 />
 
@@ -962,6 +996,7 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
   const [tab, setTab] = useState<'info' | 'list'>('info');
   const [filterCode, setFilterCode] = useState('');
   const [filterName, setFilterName] = useState('');
+  const [showCustTamilKb, setShowCustTamilKb] = useState(false);
 
   interface CustRec {
     code: string; name: string; tamilName: string;
@@ -974,26 +1009,57 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     balance: number;
   }
 
-  const makeRec = (c: ReturnType<typeof getSharedCustomersForPos>[0]): CustRec => ({
-    code: c.code, name: c.name, tamilName: c.tamilName || '',
-    address1: '', address2: '', address3: '', area: '',
-    tamilAddr1: '', tamilAddr2: '', tamilAddr3: '',
-    pincode: '', phone1: c.phone1, phone2: '', phone3: '',
-    faxNo: '', gstin: '', openingAmount: c.balance.toFixed(2),
-    customerType: 'Debit', maxCredit: '', creditDays: '', openingRewards: '0',
-    balance: c.balance
-  });
+  const makeRec = (c: ReturnType<typeof getSharedCustomersForPos>[0]): CustRec => {
+    const adminC = loadAdminStore().customers.find(x => x.code.toUpperCase() === c.code.toUpperCase());
+    const addrParts = (adminC?.address || '').split('|').map(s => s.trim());
+    const taParts = (adminC?.tamilAddress || '').split('|').map(s => s.trim());
+    return {
+      code: c.code,
+      name: c.name,
+      tamilName: c.tamilName || '',
+      address1: addrParts[0] || '',
+      address2: addrParts[1] || '',
+      address3: addrParts[2] || '',
+      area: adminC?.area || 'Vadapalani',
+      tamilAddr1: taParts[0] || '',
+      tamilAddr2: taParts[1] || '',
+      tamilAddr3: taParts[2] || '',
+      pincode: adminC?.pincode || '',
+      phone1: c.phone1,
+      phone2: c.phone2 || '',
+      phone3: '',
+      faxNo: '',
+      gstin: adminC?.gstin || '',
+      openingAmount: c.balance.toFixed(2),
+      customerType: adminC?.billingType || 'Debit',
+      maxCredit: adminC?.creditLimit ? String(adminC.creditLimit) : '',
+      creditDays: adminC?.creditDays ? String(adminC.creditDays) : '',
+      openingRewards: String(c.points ?? 0),
+      balance: c.balance
+    };
+  };
 
   const liveCusts = getSharedCustomersForPos();
   const [customerList, setCustomerList] = useState<CustRec[]>(() => liveCusts.map(makeRec));
   const [rec, setRec] = useState<CustRec>(() => makeRec(liveCusts[0] || { code: 'F1', name: 'CASH', phone1: '', balance: 0, points: 0 }));
   const setF = (k: keyof CustRec, v: string) => setRec(p => ({ ...p, [k]: v }));
 
+  const refreshCustomers = useCallback(() => {
+    setCustomerList(getSharedCustomersForPos().map(makeRec));
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener(STORE_SYNCED_EVENT, refreshCustomers);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refreshCustomers);
+  }, [refreshCustomers]);
+
   const handleNew = useCallback(() => {
-    setRec({ code:'', name:'', tamilName:'', address1:'', address2:'', address3:'', area:'Vadapalani',
-      tamilAddr1:'', tamilAddr2:'', tamilAddr3:'',
-      pincode:'', phone1:'', phone2:'', phone3:'', faxNo:'', gstin:'',
-      openingAmount:'0.00', customerType:'Debit', maxCredit:'', creditDays:'', openingRewards:'0', balance:0 });
+    setRec({
+      code: '', name: '', tamilName: '', address1: '', address2: '', address3: '', area: 'Vadapalani',
+      tamilAddr1: '', tamilAddr2: '', tamilAddr3: '',
+      pincode: '', phone1: '', phone2: '', phone3: '', faxNo: '', gstin: '',
+      openingAmount: '0.00', customerType: 'Debit', maxCredit: '', creditDays: '', openingRewards: '0', balance: 0
+    });
     setTab('info');
   }, []);
 
@@ -1001,31 +1067,49 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     if (!rec.code.trim() || !rec.name.trim()) {
       void posAlert(isEnglish ? 'Enter Customer Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Customer Validation' : 'சரிபார்ப்பு', tone: 'warning' }); return;
     }
+    const cleanCode = rec.code.trim().toUpperCase();
+    const balNum = parseFloat(rec.openingAmount) || 0;
+    const ptsNum = parseFloat(rec.openingRewards) || 0;
     setCustomerList(prev => {
-      const idx = prev.findIndex(c => c.code === rec.code);
-      if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
-      return [...prev, { ...rec }];
+      const idx = prev.findIndex(c => c.code.toUpperCase() === cleanCode);
+      const nextRec = { ...rec, code: cleanCode, balance: balNum };
+      if (idx >= 0) { const n=[...prev]; n[idx]=nextRec; return n; }
+      return [...prev, nextRec];
     });
     const store = loadAdminStore();
-    const existingCust = store.customers.find(c => c.code.toLowerCase() === rec.code.trim().toLowerCase());
+    const existingCust = store.customers.find(c => c.code.toLowerCase() === cleanCode.toLowerCase());
     upsertCustomerInStore({
       ...(existingCust || {}),
-      code: rec.code.trim().toUpperCase(),
+      code: cleanCode,
       name: rec.name.trim(),
       tamilName: rec.tamilName.trim() || undefined,
       phone1: rec.phone1.trim(),
       phone2: rec.phone2.trim() || undefined,
-      balance: parseFloat(rec.openingAmount) || 0,
-      points: parseFloat(rec.openingRewards) || 0,
-      customerType: 'Retail'
+      address: [rec.address1, rec.address2, rec.address3].map(s => s.trim()).filter(Boolean).join(' | ') || undefined,
+      tamilAddress: [rec.tamilAddr1, rec.tamilAddr2, rec.tamilAddr3].map(s => s.trim()).filter(Boolean).join(' | ') || undefined,
+      area: rec.area.trim() || undefined,
+      pincode: rec.pincode.trim() || undefined,
+      gstin: rec.gstin.trim().toUpperCase() || undefined,
+      billingType: rec.customerType,
+      creditLimit: parseFloat(rec.maxCredit) || existingCust?.creditLimit || 0,
+      creditDays: parseInt(rec.creditDays, 10) || existingCust?.creditDays || 0,
+      balance: balNum,
+      points: ptsNum,
+      customerType: existingCust?.customerType || 'Retail'
     });
     void posAlert(isEnglish ? 'Customer saved & synced to cloud!' : 'வாடிக்கையாளர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
 
   const handleDelete = useCallback(async () => {
-    if (!rec.code.trim()) return;
-    if (!(await posConfirm(isEnglish ? `Delete ${rec.code}?` : `${rec.code} நீக்கவா?`, { title: isEnglish ? 'Delete Customer' : 'வாடிக்கையாளர் நீக்கம்', danger: true }))) return;
-    setCustomerList(prev => prev.filter(c => c.code !== rec.code));
+    const clean = rec.code.trim().toUpperCase();
+    if (!clean) return;
+    if (clean === 'F1') {
+      void posAlert(isEnglish ? 'Default Walk-In (F1) customer cannot be deleted.' : 'முதன்மை F1 வாடிக்கையாளரை நீக்க முடியாது.', { title: isEnglish ? 'Protected Record' : 'பாதுகாக்கப்பட்டது', tone: 'warning' });
+      return;
+    }
+    if (!(await posConfirm(isEnglish ? `Delete customer ${clean}?` : `${clean} நீக்கவா?`, { title: isEnglish ? 'Delete Customer' : 'வாடிக்கையாளர் நீக்கம்', danger: true }))) return;
+    setCustomerList(prev => prev.filter(c => c.code.toUpperCase() !== clean));
+    deleteCustomerInStore(clean);
     handleNew();
   }, [rec.code, isEnglish, handleNew]);
 
@@ -1033,12 +1117,15 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     const h = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
-      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDelete(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); void handleDelete(); }
+      else if (e.key === 'F1') { e.preventDefault(); handleNew(); }
+      else if (e.key === 'F3') { e.preventDefault(); void handleDelete(); }
+      else if (e.key === 'F5') { e.preventDefault(); refreshCustomers(); }
       else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
-  }, [handleNew, handleSave, handleDelete, onClose]);
+  }, [handleNew, handleSave, handleDelete, refreshCustomers, onClose]);
 
   const filtered = customerList.filter(c =>
     (!filterCode.trim() || c.code.toLowerCase().includes(filterCode.toLowerCase())) &&
@@ -1050,11 +1137,21 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
   );
 
   return (
-    <div className="win-child-window" style={{ width: 760, height: 560, margin: 'auto' }}>
+    <div className="win-child-window" style={{ width: 760, height: 560, margin: 'auto', position: 'relative' }}>
       <div className="win-child-titlebar">
         <span>CUSTOMER INFORMATION</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
+      {showCustTamilKb && (
+        <div style={{ position: 'absolute', right: 14, top: 72, zIndex: 550, width: 520, maxWidth: '94%' }}>
+          <TamilKeyboardPopover
+            value={rec.tamilName}
+            onChange={val => setF('tamilName', val)}
+            onClose={() => setShowCustTamilKb(false)}
+            title="Customer Tamil Name (தமிழ் பெயர்)"
+          />
+        </div>
+      )}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '8px 10px', background: '#ECE9D8', overflow: 'hidden' }}>
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -1062,8 +1159,9 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
           <div className="action-buttons-box">
             <div className="action-btn" onClick={handleNew}><span style={{ fontSize: 13 }}>📄</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>New</span></div>
             <div className="action-btn" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}><span style={{ fontSize: 13 }}>💾</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Save</span></div>
+            <div className="action-btn" onClick={() => void handleDelete()} title="Delete Customer (CTRL+X)"><span style={{ fontSize: 13, color: '#B91C1C' }}>🗑</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Delete</span></div>
             <div className="action-btn" onClick={() => window.print()}><span style={{ fontSize: 13 }}>🖨</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Print</span></div>
-            <div className="action-btn"><span style={{ fontSize: 13 }}>🔤</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Letters</span></div>
+            <div className="action-btn" onClick={() => setShowCustTamilKb(o => !o)} title="Tamil Keyboard"><span style={{ fontSize: 13 }}>🔤</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Letters</span></div>
             <div className="action-btn" onClick={onClose}><span style={{ fontSize: 13, color: '#B91C1C' }}>▲</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Close</span></div>
           </div>
         </div>
@@ -1105,9 +1203,13 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
               {/* Row 6: Area : (red) + dropdown + F1-New F3-Delete F5-Refresh */}
               {lbl('Area :', '#CC0000')}
               <select className="win-input-classic" value={rec.area} onChange={e => setF('area', e.target.value)}>
-                <option>Vadapalani</option><option>Kodambakkam</option><option>T.Nagar</option><option>Mylapore</option>
+                <option>Vadapalani</option><option>Kodambakkam</option><option>T.Nagar</option><option>Mylapore</option><option>Other</option>
               </select>
-              <span style={{ fontSize: 10.5, color: '#CC0000', fontWeight: 'bold', whiteSpace: 'nowrap' }}>F1-New F3-Delete F5-Refresh</span>
+              <div style={{ fontSize: 10.5, color: '#CC0000', fontWeight: 'bold', whiteSpace: 'nowrap', display: 'flex', gap: 6 }}>
+                <span style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={handleNew}>F1-New</span>
+                <span style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => void handleDelete()}>F3-Delete</span>
+                <span style={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={refreshCustomers}>F5-Refresh</span>
+              </div>
             </div>
 
             {/* Fields below dashed box centered under column matching Image 3 */}
@@ -1173,9 +1275,16 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
                       <td style={{ fontWeight: 'bold' }}>{c.name}</td>
                       <td style={{ fontWeight: 'bold' }}>{[c.address1, c.address2, c.address3].filter(Boolean).join(',')}</td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{c.balance < 0 ? Math.abs(c.balance).toFixed(2) : '0.00'}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{c.balance >= 0 && c.balance > 0 ? c.balance.toFixed(2) : ''}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{c.balance >= 0 && c.balance > 0 ? c.balance.toFixed(2) : '0.00'}</td>
                     </tr>
                   ))}
+                  <tr style={{ background: '#ECE9D8', fontWeight: 'bold' }}>
+                    <td></td>
+                    <td>Total ({filtered.length})</td>
+                    <td></td>
+                    <td style={{ textAlign: 'right' }}>{filtered.reduce((s, c) => s + (c.balance < 0 ? Math.abs(c.balance) : 0), 0).toFixed(2)}</td>
+                    <td style={{ textAlign: 'right' }}>{filtered.reduce((s, c) => s + (c.balance > 0 ? c.balance : 0), 0).toFixed(2)}</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -1206,21 +1315,32 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
   const [filterName, setFilterName] = useState('');
 
   const blankRec = (): SupplierRecord => ({
-    code:'', name:'', address1:'', address2:'', address3:'',
-    pincode:'', phoneNo:'', phoneNo2:'', cellNo:'', faxNo:'', email:'',
-    gstin:'', regNo2:'', openingAmount:'', supplierType:'Credit', dueDays:''
+    code: '', name: '', address1: '', address2: '', address3: '',
+    pincode: '', phoneNo: '', phoneNo2: '', cellNo: '', faxNo: '', email: '',
+    gstin: '', regNo2: '', openingAmount: '', supplierType: 'Credit', dueDays: ''
   });
 
   const [supplierList, setSupplierList] = useState<SupplierRecord[]>(() => {
     const vendors = loadAdminStore().vendors || [];
     if (vendors.length > 0) {
-      return vendors.map(v => ({
-        ...blankRec(),
-        code: v.code,
-        name: v.name,
-        phoneNo: v.phone,
-        openingAmount: v.balanceDue.toFixed(2)
-      }));
+      return vendors.map(v => {
+        const addrParts = (v.address || '').split('|').map(s => s.trim());
+        return {
+          ...blankRec(),
+          code: v.code,
+          name: v.name,
+          address1: addrParts[0] || '',
+          address2: addrParts[1] || '',
+          address3: addrParts[2] || '',
+          pincode: v.pincode || '',
+          phoneNo: v.phone,
+          email: v.email || '',
+          gstin: v.gstin || '',
+          supplierType: v.supplierType || 'Credit',
+          dueDays: v.dueDays || '',
+          openingAmount: v.balanceDue.toFixed(2)
+        };
+      });
     }
     return [blankRec()];
   });
@@ -1230,13 +1350,24 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       const vendors = loadAdminStore().vendors || [];
       setSupplierList(
         vendors.length > 0
-          ? vendors.map(v => ({
-              ...blankRec(),
-              code: v.code,
-              name: v.name,
-              phoneNo: v.phone,
-              openingAmount: v.balanceDue.toFixed(2)
-            }))
+          ? vendors.map(v => {
+              const addrParts = (v.address || '').split('|').map(s => s.trim());
+              return {
+                ...blankRec(),
+                code: v.code,
+                name: v.name,
+                address1: addrParts[0] || '',
+                address2: addrParts[1] || '',
+                address3: addrParts[2] || '',
+                pincode: v.pincode || '',
+                phoneNo: v.phone,
+                email: v.email || '',
+                gstin: v.gstin || '',
+                supplierType: v.supplierType || 'Credit',
+                dueDays: v.dueDays || '',
+                openingAmount: v.balanceDue.toFixed(2)
+              };
+            })
           : [blankRec()]
       );
     };
@@ -1253,18 +1384,26 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     if (!rec.code.trim() || !rec.name.trim()) {
       void posAlert(isEnglish ? 'Enter Supplier Code and Name.' : 'குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Supplier Validation' : 'சரிபார்ப்பு', tone: 'warning' }); return;
     }
+    const cleanCode = rec.code.trim().toUpperCase();
     setSupplierList(prev => {
-      const idx = prev.findIndex(s => s.code === rec.code);
-      if (idx >= 0) { const n=[...prev]; n[idx]={...rec}; return n; }
-      return [...prev, { ...rec }];
+      const idx = prev.findIndex(s => s.code.toUpperCase() === cleanCode);
+      const nextRec = { ...rec, code: cleanCode };
+      if (idx >= 0) { const n=[...prev]; n[idx]=nextRec; return n; }
+      return [...prev, nextRec];
     });
-    const existing = (loadAdminStore().vendors || []).find(v => v.code.toLowerCase() === rec.code.trim().toLowerCase());
+    const existing = (loadAdminStore().vendors || []).find(v => v.code.toLowerCase() === cleanCode.toLowerCase());
     upsertVendorInStore({
-      id: existing?.id || `ven-${rec.code.trim().toLowerCase()}-${Date.now()}`,
-      code: rec.code.trim().toUpperCase(),
+      id: existing?.id || `ven-${cleanCode.toLowerCase()}-${Date.now()}`,
+      code: cleanCode,
       name: rec.name.trim(),
       phone: rec.phoneNo.trim() || rec.cellNo.trim() || '',
       category: existing?.category || 'General',
+      address: [rec.address1, rec.address2, rec.address3].map(s => s.trim()).filter(Boolean).join(' | ') || undefined,
+      pincode: rec.pincode.trim() || undefined,
+      email: rec.email.trim() || undefined,
+      gstin: rec.gstin.trim().toUpperCase() || undefined,
+      supplierType: rec.supplierType,
+      dueDays: rec.dueDays.trim() || undefined,
       totalPurchased: existing?.totalPurchased || 0,
       totalPaid: existing?.totalPaid || 0,
       balanceDue: existing ? existing.balanceDue : (parseFloat(rec.openingAmount) || 0)
@@ -1314,6 +1453,7 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
           <div className="action-buttons-box">
             <div className="action-btn" onClick={handleNew}><span style={{ fontSize: 13 }}>📄</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>New</span></div>
             <div className="action-btn" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}><span style={{ fontSize: 13 }}>💾</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Save</span></div>
+            <div className="action-btn" onClick={() => void handleDelete()} title="Delete Supplier (CTRL+X)"><span style={{ fontSize: 13, color: '#B91C1C' }}>🗑</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Delete</span></div>
             <div className="action-btn" onClick={() => window.print()}><span style={{ fontSize: 13 }}>🖨</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Print</span></div>
             <div className="action-btn" onClick={onClose}><span style={{ fontSize: 13, color: '#B91C1C' }}>▲</span><span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>Close</span></div>
           </div>
@@ -1384,24 +1524,47 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
               </div>
             </div>
             <div style={{ flex: 1, border: '1px inset #808080', background: '#808080', overflowY: 'auto' }}>
-              <table className="vanigam-grid vanigam-grid-white" style={{ width: 'auto', minWidth: 560 }}>
+              <table className="vanigam-grid vanigam-grid-white" style={{ width: 'auto', minWidth: 610 }}>
                 <thead>
                   <tr>
-                    <th style={{ width: 55 }}>Code</th>
+                    <th style={{ width: 60 }}>Code</th>
                     <th style={{ width: 185 }}>Name</th>
-                    <th style={{ width: 195 }}>Address</th>
-                    <th style={{ width: 100 }}>Opening Amt</th>
+                    <th style={{ width: 205 }}>Address</th>
+                    <th style={{ width: 85, textAlign: 'right' }}>Credit</th>
+                    <th style={{ width: 80, textAlign: 'right' }}>Debit</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filtered.map(s => (
-                    <tr key={s.code} onClick={() => { setRec({ ...s }); setTab('info'); }} style={{ cursor: 'pointer' }}>
-                      <td><b>{s.code}</b></td>
-                      <td style={{ fontWeight: 'bold' }}>{s.name}</td>
-                      <td>{[s.address1, s.address2, s.address3].filter(Boolean).join(',')}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{parseFloat(s.openingAmount || '0').toFixed(2)}</td>
-                    </tr>
-                  ))}
+                  {filtered.map(s => {
+                    const amt = parseFloat(s.openingAmount || '0') || 0;
+                    const isCredit = s.supplierType !== 'Debit' && amt >= 0;
+                    return (
+                      <tr key={s.code} onClick={() => { setRec({ ...s }); setTab('info'); }} style={{ cursor: 'pointer' }}>
+                        <td><b>{s.code}</b></td>
+                        <td style={{ fontWeight: 'bold' }}>{s.name}</td>
+                        <td>{[s.address1, s.address2, s.address3].filter(Boolean).join(', ')}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{isCredit ? amt.toFixed(2) : '0.00'}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{!isCredit ? Math.abs(amt).toFixed(2) : '0.00'}</td>
+                      </tr>
+                    );
+                  })}
+                  <tr style={{ background: '#ECE9D8', fontWeight: 'bold' }}>
+                    <td></td>
+                    <td>Total ({filtered.length})</td>
+                    <td></td>
+                    <td style={{ textAlign: 'right' }}>
+                      {filtered.reduce((sum, s) => {
+                        const a = parseFloat(s.openingAmount || '0') || 0;
+                        return sum + (s.supplierType !== 'Debit' && a >= 0 ? a : 0);
+                      }, 0).toFixed(2)}
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      {filtered.reduce((sum, s) => {
+                        const a = parseFloat(s.openingAmount || '0') || 0;
+                        return sum + (s.supplierType === 'Debit' || a < 0 ? Math.abs(a) : 0);
+                      }, 0).toFixed(2)}
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -1694,7 +1857,7 @@ interface PaidInOutRecord {
 
 const today = () => {
   const d = new Date();
-  return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`;
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 };
 
 export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
@@ -2168,6 +2331,10 @@ export const LedgerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
             <div className="action-btn" title="Save Record (CTRL+S)" onClick={handleSave} style={{ opacity: tab === 'list' ? 0.55 : 1 }}>
               <span style={{ fontSize: 14 }}>💾</span>
               <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Save' : 'பதிவு'}</span>
+            </div>
+            <div className="action-btn" title="Delete Record (CTRL+X)" onClick={() => void handleDelete()}>
+              <span style={{ fontSize: 14, color: '#B91C1C' }}>🗑</span>
+              <span className={isEnglish ? 'action-btn-label-en' : 'action-btn-label-ta'}>{isEnglish ? 'Delete' : 'நீக்கு'}</span>
             </div>
             <div className="action-btn" title="Print" onClick={() => window.print()} style={{ opacity: tab === 'info' ? 0.55 : 1 }}>
               <span style={{ fontSize: 14 }}>🖨</span>

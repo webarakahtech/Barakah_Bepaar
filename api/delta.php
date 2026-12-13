@@ -1288,13 +1288,11 @@ if ($method === 'POST' && $action === 'upsert_customer') {
 }
 
 if ($method === 'POST' && $action === 'delete_customer') {
-    if ($auth['level'] !== 'Administrator') {
-        json_error('Administrator permission required.', 403);
-    }
+    require_permission($pdo, $auth, 'addCustomer');
     $body = read_json_body();
     $code = strtoupper(trim((string) ($body['code'] ?? '')));
-    if ($code === '') {
-        json_error('Missing customer code.', 400);
+    if ($code === '' || $code === 'F1') {
+        json_error('Missing or protected customer code.', 400);
     }
     $pdo->prepare('DELETE FROM customers WHERE UPPER(code) = ?')->execute([$code]);
     json_ok(['action' => 'delete_customer']);

@@ -718,12 +718,7 @@ function default_permission_map(bool $allEnabled): array
     ];
     $map = [];
     foreach ($keys as $k) {
-        $map[$k] = $allEnabled;
-    }
-    if (!$allEnabled) {
-        $map['addCustomer'] = true;
-        $map['salesInformation'] = true;
-        $map['salesReturnInformation'] = true;
+        $map[$k] = true;
     }
     return $map;
 }
@@ -753,6 +748,35 @@ function ensure_default_users_seeded(PDO $pdo): void
 
 function get_user_permissions(PDO $pdo, string $username, string $level = 'User'): array
 {
+    static $counterPermsUpgraded = false;
+    if (!$counterPermsUpgraded) {
+        $counterPermsUpgraded = true;
+        try {
+            $flag = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'counter_perms_v2_migrated' LIMIT 1")->fetchColumn();
+            if ($flag !== '1') {
+                $fullMapJson = json_encode(default_permission_map(false));
+                $rows = $pdo->query("SELECT up.username, up.permissions_json FROM user_permissions up INNER JOIN users u ON UPPER(u.username) = UPPER(up.username) WHERE u.level <> 'Administrator'")->fetchAll();
+                $upd = $pdo->prepare('UPDATE user_permissions SET permissions_json = ? WHERE username = ?');
+                foreach ($rows as $row) {
+                    $dec = json_decode((string) $row['permissions_json'], true);
+                    if (
+                        is_array($dec) &&
+                        !empty($dec['addCustomer']) &&
+                        !empty($dec['salesInformation']) &&
+                        empty($dec['salesReport']) &&
+                        empty($dec['purchaseInformation']) &&
+                        empty($dec['stockDetails'])
+                    ) {
+                        $upd->execute([$fullMapJson, $row['username']]);
+                    }
+                }
+                $pdo->prepare("INSERT INTO app_settings (setting_key, setting_value) VALUES ('counter_perms_v2_migrated', '1') ON DUPLICATE KEY UPDATE setting_value = '1'")->execute();
+            }
+        } catch (Throwable $e) {
+            error_log('Barakah counter perm upgrade skipped: ' . $e->getMessage());
+        }
+    }
+
     $upper = strtoupper(trim($username));
     $stmt = $pdo->prepare('SELECT permissions_json FROM user_permissions WHERE username = ? LIMIT 1');
     $stmt->execute([$upper]);

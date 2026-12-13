@@ -143,6 +143,12 @@ export interface AdminVendor {
   name: string;
   phone: string;
   category: string;
+  address?: string;
+  pincode?: string;
+  email?: string;
+  gstin?: string;
+  supplierType?: 'Credit' | 'Debit';
+  dueDays?: string;
   totalPurchased: number;
   totalPaid: number;
   balanceDue: number;
@@ -368,7 +374,14 @@ export interface CashDenominationLog {
 
 export interface AdminCustomer extends Customer {
   customerType?: 'Retail' | 'Wholesale';
+  billingType?: 'Debit' | 'Credit';
   creditLimit?: number;
+  creditDays?: number;
+  address?: string;
+  area?: string;
+  pincode?: string;
+  gstin?: string;
+  tamilAddress?: string;
   totalOrders?: number;
   totalSpent?: number;
 }
@@ -3005,6 +3018,25 @@ export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
       void sendAdminDeltaToApi('upsert_customer', payload).catch(() => enqueueAdminDeltaOp('upsert_customer', payload));
     } else {
       enqueueAdminDeltaOp('upsert_customer', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function deleteCustomerInStore(code: string): AdminStoreData {
+  const store = loadAdminStore();
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode || cleanCode === 'F1') return store;
+  const nextCusts = store.customers.filter(c => c.code.toUpperCase() !== cleanCode);
+  const nextStore = { ...store, customers: nextCusts };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  if (getApiToken()) {
+    const payload = { code: cleanCode };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('delete_customer', payload).catch(() => enqueueAdminDeltaOp('delete_customer', payload));
+    } else {
+      enqueueAdminDeltaOp('delete_customer', payload);
     }
   }
   return nextStore;
