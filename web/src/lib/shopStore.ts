@@ -283,6 +283,33 @@ export interface AdminLedgerAccount {
   type: 'Debit' | 'Credit' | '';
 }
 
+export interface PosVoucherRecord {
+  id: string;
+  voucherNo: string;
+  date: string;
+  type: 'Payment' | 'Receipt' | 'Contra' | 'Journal';
+  debitLedger: string;
+  creditLedger: string;
+  amount: number;
+  chequeNo?: string;
+  note?: string;
+}
+
+export interface StockConversionRecord {
+  id: string;
+  code: string;
+  date: string;
+  fromProductId: string;
+  fromCode: string;
+  fromName: string;
+  fromQty: number;
+  toProductId: string;
+  toCode: string;
+  toName: string;
+  toQty: number;
+  shopId?: string;
+}
+
 export const DEFAULT_LEDGER_GROUPS: AdminLedgerGroup[] = [
   { id: 'grp-1', code: 'G1', name: 'SUNDRY DEBTORS', nature: 'Assets' },
   { id: 'grp-2', code: 'G2', name: 'SUNDRY CREDITORS', nature: 'Liabilities' },
@@ -614,6 +641,8 @@ export interface AdminStoreData {
   schemes?: RetailSchemeRule[];
   ledgerGroups?: AdminLedgerGroup[];
   ledgers?: AdminLedgerAccount[];
+  vouchers?: PosVoucherRecord[];
+  stockConversions?: StockConversionRecord[];
   categoryPoints?: Record<string, number>;
   loyaltyEarnPer100?: number;
   schemaVersion?: number;
@@ -1281,6 +1310,8 @@ function buildInitialSeedData(): AdminStoreData {
     denominationLogs,
     ledgerGroups: [...DEFAULT_LEDGER_GROUPS],
     ledgers: [],
+    vouchers: [],
+    stockConversions: [],
     categoryPoints: {},
     shifts: [
       { id: 'shf-1', name: 'Morning Shift', startTime: '09:00', endTime: '18:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
@@ -1468,6 +1499,8 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
     parsed.ledgerGroups = DEFAULT_LEDGER_GROUPS;
   }
   if (!Array.isArray(parsed.ledgers)) parsed.ledgers = [];
+  if (!Array.isArray(parsed.vouchers)) parsed.vouchers = [];
+  if (!Array.isArray(parsed.stockConversions)) parsed.stockConversions = [];
   if (!parsed.categoryPoints || typeof parsed.categoryPoints !== 'object') parsed.categoryPoints = {};
   if (typeof parsed.loyaltyEarnPer100 !== 'number') parsed.loyaltyEarnPer100 = 1;
   // Ensure every active shop has a Cost Center & floor bin
@@ -2951,32 +2984,419 @@ export function recordPosStockAdjustToStore(params: {
 
 export function recordPosPurchaseToStore(params: {
   refNo: string;
+  invoiceNo?: string;
+  supplierCode?: string;
   supplierName: string;
   totalAmount: number;
   paidAmount: number;
   isReturn?: boolean;
   shopId?: string;
+  items?: {
+    code: string;
+    name: string;
+    qty: number;
+    free?: number;
+    prate: number;
+    nvalue?: number;
+  }[];
 }): void {
   const store = loadAdminStore();
   const activeShop = (params.shopId ? store.shops.find(s => s.id === params.shopId) : undefined) || store.shops[0];
-  const rec: AdminExpense = {
-    id: `pos-pur-${Date.now()}`,
-    date: todayStr(0),
-    title: `${params.isReturn ? 'POS Purchase Return' : 'POS Purchase'} ${params.refNo}: ${params.supplierName}`,
-    category: params.isReturn ? 'Purchase Return' : 'Purchase',
-    shopId: activeShop?.id || params.shopId || 'shop-1',
-    amount: Number(params.paidAmount || params.totalAmount || 0)
-  };
-  if (rec.amount > 0) {
-    saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
-    if (getApiToken() && navigator.onLine) {
-      void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() =>
-        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec })
-      );
-    } else if (getApiToken()) {
-      enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec });
+  const targetLoc = params.shopId || 'Central';
+  const cleanVCode = (params.supplierCode || '').trim().toUpperCase();
+  const matchedVendor = store.vendors.find(
+    v => (cleanVCode && v.code.toUpperCase() === cleanVCode) || v.name.toLowerCase() === params.supplierName.trim().toLowerCase()
+  );
+
+  if (params.isReturn) {
+    recordPosPurchaseReturnToStore({
+      returnNo: params.refNo,
+      originalInvoiceNo: params.invoiceNo || '',
+      vendorId: matchedVendor?.id || cleanVCode || 'ven-pos',
+      vendorCode: matchedVendor?.code || cleanVCode,
+      vendorName: matchedVendor?.name || params.supplierName,
+      amount: Number(params.totalAmount || 0),
+      shopId: params.shopId,
+      items: params.items || []
+    });
+    return;
+  }
+
+  let nextProducts = [...store.products];
+  const newPurchases: AdminPurchaseEntry[] = [...store.purchases];
+  const deltaOpsToSend: { product: AdminProduct; purchase: AdminPurchaseEntry }[] = [];
+
+  const vendorId = matchedVendor?.id || (cleanVCode ? `ven-${cleanVCode.toLowerCase()}` : 'ven-pos');
+  const vendorName = matchedVendor?.name || params.supplierName || 'CASH PURCHASE';
+  const lines = params.items && params.items.length > 0 ? params.items : [];
+  const totalLinesVal = lines.reduce((s, it) => s + (it.nvalue ?? it.prate * it.qty), 0) || Number(params.totalAmount || 0);
+
+  for (let i = 0; i < lines.length; i++) {
+    const it = lines[i];
+    const prod = nextProducts.find(p => p.code.toUpperCase() === it.code.trim().toUpperCase());
+    if (!prod) continue;
+    const addedQty = roundStock3((Number(it.qty) || 0) + (Number(it.free) || 0));
+    if (addedQty <= 0) continue;
+
+    const updatedProd: AdminProduct = { ...prod };
+    if (params.shopId && updatedProd.shopStocks[params.shopId] !== undefined) {
+      updatedProd.shopStocks = {
+        ...updatedProd.shopStocks,
+        [params.shopId]: addStock3(updatedProd.shopStocks[params.shopId] || 0, addedQty)
+      };
+      updatedProd.currentStock = sumShopStocks(updatedProd.shopStocks);
+    } else if (params.shopId) {
+      updatedProd.shopStocks = { ...updatedProd.shopStocks, [params.shopId]: addedQty };
+      updatedProd.currentStock = sumShopStocks(updatedProd.shopStocks);
+    } else {
+      updatedProd.centralStock = addStock3(updatedProd.centralStock || 0, addedQty);
+    }
+    if (it.prate > 0) updatedProd.purchasePrice = it.prate;
+    nextProducts = nextProducts.map(p => (p.id === prod.id ? updatedProd : p));
+
+    const lineTotal = Number(it.nvalue ?? it.prate * it.qty);
+    const apportionedPaid = totalLinesVal > 0 ? roundStock3((Number(params.paidAmount || 0) * lineTotal) / totalLinesVal) : 0;
+    const purEntry: AdminPurchaseEntry = {
+      id: `pur-${Date.now()}-${i}`,
+      invoiceNo: params.invoiceNo || params.refNo,
+      date: todayStr(0),
+      vendorId,
+      vendorName,
+      productId: prod.id,
+      productName: prod.name,
+      packType: 'Loose',
+      packCount: addedQty,
+      unitsPerPack: 1,
+      totalUnitsAdded: addedQty,
+      costPerUnit: it.prate || prod.purchasePrice,
+      totalAmount: lineTotal,
+      paidAmount: apportionedPaid,
+      targetLocation: targetLoc
+    };
+    newPurchases.unshift(purEntry);
+    deltaOpsToSend.push({ product: updatedProd, purchase: purEntry });
+  }
+
+  let updatedVendor: AdminVendor | undefined = matchedVendor;
+  let nextVendors = store.vendors;
+  if (matchedVendor) {
+    const dueDelta = Math.max(0, Number(params.totalAmount || 0) - Number(params.paidAmount || 0));
+    updatedVendor = {
+      ...matchedVendor,
+      totalPurchased: Number((matchedVendor.totalPurchased + Number(params.totalAmount || 0)).toFixed(2)),
+      totalPaid: Number((matchedVendor.totalPaid + Number(params.paidAmount || 0)).toFixed(2)),
+      balanceDue: Number((matchedVendor.balanceDue + dueDelta).toFixed(2))
+    };
+    nextVendors = store.vendors.map(v => (v.id === matchedVendor.id ? updatedVendor! : v));
+  }
+
+  let nextExpenses = store.expenses;
+  if (deltaOpsToSend.length === 0 && Number(params.paidAmount || params.totalAmount || 0) > 0) {
+    const rec: AdminExpense = {
+      id: `pos-pur-${Date.now()}`,
+      date: todayStr(0),
+      title: `POS Purchase ${params.refNo}: ${vendorName}`,
+      category: 'Purchase',
+      shopId: activeShop?.id || params.shopId || 'shop-1',
+      amount: Number(params.paidAmount || params.totalAmount || 0)
+    };
+    nextExpenses = [rec, ...store.expenses];
+    if (getApiToken()) {
+      if (navigator.onLine) {
+        void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() =>
+          enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec })
+        );
+      } else {
+        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec });
+      }
     }
   }
+
+  const nextStore = {
+    ...store,
+    products: nextProducts,
+    vendors: nextVendors,
+    purchases: newPurchases,
+    expenses: nextExpenses
+  };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+
+  if (getApiToken() && updatedVendor && deltaOpsToSend.length > 0) {
+    for (const op of deltaOpsToSend) {
+      const payload = { product: op.product, vendor: updatedVendor, purchase: op.purchase };
+      if (navigator.onLine) {
+        void sendAdminDeltaToApi('purchase_inward', payload).catch(() =>
+          enqueueAdminDeltaOp('purchase_inward', payload)
+        );
+      } else {
+        enqueueAdminDeltaOp('purchase_inward', payload);
+      }
+    }
+  }
+}
+
+export function recordPosPurchaseReturnToStore(params: {
+  returnNo: string;
+  originalInvoiceNo?: string;
+  vendorId?: string;
+  vendorCode?: string;
+  vendorName: string;
+  amount: number;
+  reason?: string;
+  shopId?: string;
+  items: { code: string; name: string; qty: number; free?: number }[];
+}): void {
+  const store = loadAdminStore();
+  const cleanVCode = (params.vendorCode || '').trim().toUpperCase();
+  const matchedVendor = store.vendors.find(
+    v =>
+      (params.vendorId && v.id === params.vendorId) ||
+      (cleanVCode && v.code.toUpperCase() === cleanVCode) ||
+      v.name.toLowerCase() === params.vendorName.trim().toLowerCase()
+  );
+  let nextProducts = [...store.products];
+  const resolvedItems: { productId: string; qty: number }[] = [];
+  let totalQty = 0;
+
+  for (const it of params.items || []) {
+    const prod = nextProducts.find(p => p.code.toUpperCase() === it.code.trim().toUpperCase());
+    const qty = roundStock3((Number(it.qty) || 0) + (Number(it.free) || 0));
+    if (!prod || qty <= 0) continue;
+    totalQty += qty;
+    resolvedItems.push({ productId: prod.id, qty });
+    const nextProd = { ...prod };
+    if (params.shopId && nextProd.shopStocks[params.shopId] !== undefined) {
+      nextProd.shopStocks = {
+        ...nextProd.shopStocks,
+        [params.shopId]: subStock3(nextProd.shopStocks[params.shopId] || 0, qty)
+      };
+      nextProd.currentStock = sumShopStocks(nextProd.shopStocks);
+    } else {
+      nextProd.centralStock = subStock3(nextProd.centralStock || 0, qty);
+    }
+    nextProducts = nextProducts.map(p => (p.id === prod.id ? nextProd : p));
+  }
+
+  const retRec: PurchaseReturnRecord = {
+    id: `pret-${Date.now()}`,
+    returnNo: params.returnNo,
+    originalInvoiceNo: params.originalInvoiceNo || '',
+    date: todayStr(0),
+    vendorId: matchedVendor?.id || cleanVCode || 'ven-pos',
+    vendorName: matchedVendor?.name || params.vendorName || 'Supplier',
+    productId: resolvedItems[0]?.productId || '',
+    productName: params.items?.[0]?.name || 'Purchase Return',
+    qty: totalQty || 1,
+    amount: Number(params.amount || 0),
+    reason: params.reason || 'POS Purchase Return'
+  };
+
+  let nextVendors = store.vendors;
+  if (matchedVendor && params.amount > 0) {
+    nextVendors = store.vendors.map(v =>
+      v.id === matchedVendor.id
+        ? { ...v, balanceDue: Math.max(0, Number((v.balanceDue - params.amount).toFixed(2))) }
+        : v
+    );
+  }
+
+  const nextStore = {
+    ...store,
+    products: nextProducts,
+    vendors: nextVendors,
+    purchaseReturns: [retRec, ...(store.purchaseReturns || [])]
+  };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+
+  if (getApiToken()) {
+    const payload = {
+      purchaseReturn: retRec,
+      vendorCode: matchedVendor?.code || cleanVCode,
+      shopId: params.shopId || '',
+      items: resolvedItems
+    };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('purchase_return', payload).catch(() =>
+        enqueueAdminDeltaOp('purchase_return', payload)
+      );
+    } else {
+      enqueueAdminDeltaOp('purchase_return', payload);
+    }
+  }
+}
+
+export function recordPosVendorPaymentToStore(params: {
+  paymentNo: string;
+  vendorCode: string;
+  vendorName: string;
+  amount: number;
+  method: 'CASH' | 'UPI' | 'BANK';
+  note?: string;
+}): void {
+  const store = loadAdminStore();
+  const cleanCode = params.vendorCode.trim().toUpperCase();
+  const matched = store.vendors.find(
+    v => v.code.toUpperCase() === cleanCode || v.name.toLowerCase() === params.vendorName.trim().toLowerCase()
+  );
+  const amt = Math.max(0, Number(params.amount || 0));
+  if (amt <= 0) return;
+
+  const balanceAfter = matched ? Math.max(0, Number((matched.balanceDue - amt).toFixed(2))) : 0;
+  const vpRec: VendorPaymentRecord = {
+    id: `vp-${params.paymentNo}-${Date.now()}`,
+    date: todayStr(0),
+    vendorId: matched?.id || cleanCode || 'ven-pos',
+    vendorName: matched?.name || params.vendorName || cleanCode,
+    amount: amt,
+    method: params.method,
+    balanceAfter,
+    note: params.note || `${params.paymentNo} · POS Supplier Payment`
+  };
+
+  const nextVendors = matched
+    ? store.vendors.map(v =>
+        v.id === matched.id
+          ? {
+              ...v,
+              totalPaid: Number((v.totalPaid + amt).toFixed(2)),
+              balanceDue: balanceAfter
+            }
+          : v
+      )
+    : store.vendors;
+
+  const nextStore = {
+    ...store,
+    vendors: nextVendors,
+    vendorPayments: [vpRec, ...(store.vendorPayments || [])]
+  };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+
+  if (getApiToken()) {
+    const payload = { payment: vpRec };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('vendor_payment', payload).catch(() =>
+        enqueueAdminDeltaOp('vendor_payment', payload)
+      );
+    } else {
+      enqueueAdminDeltaOp('vendor_payment', payload);
+    }
+  }
+}
+
+export function recordPosStockConversionToStore(params: {
+  code: string;
+  fromProductId: string;
+  toProductId: string;
+  fromQty: number;
+  toQty: number;
+  shopId?: string;
+}): AdminStoreData {
+  const store = loadAdminStore();
+  const fromProd = store.products.find(p => p.id === params.fromProductId);
+  const toProd = store.products.find(p => p.id === params.toProductId);
+  if (!fromProd || !toProd || params.fromQty <= 0 || params.toQty <= 0) return store;
+
+  const adjustOne = (p: AdminProduct, delta: number): AdminProduct => {
+    const shopId = params.shopId;
+    if (shopId && (p.shopStocks[shopId] !== undefined || p.centralStock <= 0)) {
+      const nextVal = delta < 0 ? subStock3(p.shopStocks[shopId] || 0, Math.abs(delta)) : addStock3(p.shopStocks[shopId] || 0, delta);
+      const nextShops = { ...p.shopStocks, [shopId]: nextVal };
+      return { ...p, shopStocks: nextShops, currentStock: sumShopStocks(nextShops) };
+    }
+    const nextCentral = delta < 0 ? subStock3(p.centralStock || 0, Math.abs(delta)) : addStock3(p.centralStock || 0, delta);
+    return { ...p, centralStock: nextCentral };
+  };
+
+  const nextProducts = store.products.map(p => {
+    if (p.id === fromProd.id) return adjustOne(p, -params.fromQty);
+    if (p.id === toProd.id) return adjustOne(p, params.toQty);
+    return p;
+  });
+
+  const convRec: StockConversionRecord = {
+    id: `conv-${Date.now()}`,
+    code: params.code,
+    date: todayStr(0),
+    fromProductId: fromProd.id,
+    fromCode: fromProd.code,
+    fromName: fromProd.name,
+    fromQty: roundStock3(params.fromQty),
+    toProductId: toProd.id,
+    toCode: toProd.code,
+    toName: toProd.name,
+    toQty: roundStock3(params.toQty),
+    shopId: params.shopId
+  };
+
+  const nextStore: AdminStoreData = {
+    ...store,
+    products: nextProducts,
+    stockConversions: [convRec, ...(store.stockConversions || [])]
+  };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+
+  if (getApiToken()) {
+    const payload = { conversion: convRec, shopId: params.shopId || '' };
+    if (navigator.onLine) {
+      void sendAdminDeltaToApi('convert_stock', payload).catch(() => enqueueAdminDeltaOp('convert_stock', payload));
+    } else {
+      enqueueAdminDeltaOp('convert_stock', payload);
+    }
+  }
+  return nextStore;
+}
+
+export function upsertPosVoucherToStore(voucher: PosVoucherRecord, shopId?: string): AdminStoreData {
+  const store = loadAdminStore();
+  const list = store.vouchers || [];
+  const idx = list.findIndex(v => v.voucherNo.toUpperCase() === voucher.voucherNo.toUpperCase());
+  const next = [...list];
+  if (idx >= 0) next[idx] = voucher;
+  else next.unshift(voucher);
+
+  let nextExpenses = store.expenses;
+  if (idx < 0 && voucher.type === 'Payment' && voucher.amount > 0) {
+    const exp: AdminExpense = {
+      id: `vexp-${voucher.voucherNo}-${Date.now()}`,
+      date: todayStr(0),
+      title: `${voucher.voucherNo}: ${voucher.debitLedger} → ${voucher.creditLedger}${voucher.note ? ` (${voucher.note})` : ''}`,
+      category: 'Voucher',
+      shopId: shopId || store.shops[0]?.id || 'shop-1',
+      amount: voucher.amount
+    };
+    nextExpenses = [exp, ...store.expenses];
+    if (getApiToken()) {
+      if (navigator.onLine) {
+        void recordPosEventToApi('expense', exp as unknown as Record<string, unknown>).catch(() =>
+          enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: exp })
+        );
+      } else {
+        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: exp });
+      }
+    }
+  }
+
+  const nextStore: AdminStoreData = { ...store, vouchers: next, expenses: nextExpenses };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  syncAccountingMastersToApi(nextStore);
+  return nextStore;
+}
+
+export function deletePosVoucherFromStore(voucherNo: string): AdminStoreData {
+  const store = loadAdminStore();
+  const clean = voucherNo.trim().toUpperCase();
+  const next = (store.vouchers || []).filter(v => v.voucherNo.toUpperCase() !== clean);
+  const nextStore: AdminStoreData = { ...store, vouchers: next };
+  saveAdminStore(nextStore);
+  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  syncAccountingMastersToApi(nextStore);
+  return nextStore;
 }
 
 export function upsertProductInStore(product: AdminProduct): AdminStoreData {
@@ -3186,7 +3606,9 @@ function syncAccountingMastersToApi(store: AdminStoreData): void {
   if (!getApiToken()) return;
   const payload = {
     ledgerGroups: store.ledgerGroups || [],
-    ledgers: store.ledgers || []
+    ledgers: store.ledgers || [],
+    vouchers: store.vouchers || [],
+    stockConversions: store.stockConversions || []
   };
   if (navigator.onLine) {
     void sendAdminDeltaToApi('save_accounting_masters', payload).catch(() =>

@@ -1,22 +1,31 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { GridNumericInput } from './GridCellInput';
 import {
+  DEFAULT_LEDGER_GROUPS,
+  PosVoucherRecord,
+  deletePosVoucherFromStore,
   getSharedCustomersForPos,
   getSharedProductsForPos,
   loadAdminStore,
+  localTodayStr,
   recordPosExpenseToStore,
   recordPosPurchaseToStore,
   recordPosReceiptToStore,
   recordPosSalesReturnToStore,
   recordPosStockAdjustToStore,
-  upsertCustomerInStore
+  recordPosStockConversionToStore,
+  recordPosVendorPaymentToStore,
+  upsertCustomerInStore,
+  upsertPosVoucherToStore
 } from '../lib/shopStore';
+import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { posAlert, posConfirm, posPrompt } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
 interface ScreenProps {
   onClose: () => void;
   isEnglish: boolean;
+  shopId?: string;
 }
 
 const ToolbarButton: React.FC<{
@@ -61,16 +70,47 @@ interface SavedSalesReturnRecord {
   net: number;
 }
 
-export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }) => {
+export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, shopId }) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
-  const [returnNo, setReturnNo] = useState('SR1');
+  const [returnNo, setReturnNo] = useState(() => `SR${(loadAdminStore().salesReturns || []).length + 1}`);
+  const [originalBillNo, setOriginalBillNo] = useState('');
   const [returnDate, setReturnDate] = useState(() => new Date().toLocaleDateString('en-GB'));
   const [custCode, setCustCode] = useState(() => getSharedCustomersForPos()[1]?.code || getSharedCustomersForPos()[0]?.code || 'F1');
   const [custName, setCustName] = useState(() => getSharedCustomersForPos()[1]?.name || getSharedCustomersForPos()[0]?.name || 'CASH');
   const [balance, setBalance] = useState('0.00');
   const [barcode, setBarcode] = useState('');
   const [rows, setRows] = useState<SalesReturnRow[]>([]);
-  const [savedReturns, setSavedReturns] = useState<SavedSalesReturnRecord[]>([]);
+  const [showBillLookup, setShowBillLookup] = useState(false);
+  const [billSearch, setBillSearch] = useState('');
+  const [savedReturns, setSavedReturns] = useState<SavedSalesReturnRecord[]>(() =>
+    (loadAdminStore().salesReturns || []).map(sr => ({
+      returnNo: sr.returnNo,
+      returnDate: sr.date,
+      custCode: sr.originalBillNo || 'CASH',
+      custName: sr.customerName,
+      balance: '0.00',
+      rows: [],
+      net: sr.amount
+    }))
+  );
+
+  useEffect(() => {
+    const refresh = () => {
+      setSavedReturns(
+        (loadAdminStore().salesReturns || []).map(sr => ({
+          returnNo: sr.returnNo,
+          returnDate: sr.date,
+          custCode: sr.originalBillNo || 'CASH',
+          custName: sr.customerName,
+          balance: '0.00',
+          rows: [],
+          net: sr.amount
+        }))
+      );
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
 
   const handleCloseSafe = React.useCallback(async () => {
     if (rows.length > 0 && !(await posConfirm(isEnglish ? 'Close Sales Return? Any unsaved items will be lost.' : 'விற்பனை திரும்பல் திரையை மூடவா? சேமிக்காதவை அழியும்.', { title: isEnglish ? 'Close Sales Return' : 'விற்பனை திரும்பல்', danger: true }))) {
@@ -86,11 +126,16 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
   const handleNewReturn = useCallback(async () => {
     if (rows.length > 0 && !(await posConfirm(isEnglish ? 'Start a new Sales Return? Current items will be cleared.' : 'புதிய விற்பனை திரும்பல் தொடங்கவா?', { title: isEnglish ? 'New Sales Return' : 'புதிய விற்பனை திரும்பல்', danger: true }))) return;
     setRows([]);
+    setOriginalBillNo('');
     setReturnNo(`SR${savedReturns.length + 2}`);
     setTab('info');
   }, [rows.length, savedReturns.length, isEnglish]);
 
   const handleSaveReturn = useCallback(() => {
+    if (rows.length === 0) {
+      void posAlert(isEnglish ? 'Add at least 1 returned item.' : 'குறைந்தது 1 பொருளைச் சேர்க்கவும்.', { title: isEnglish ? 'Empty Return' : 'காலி திரும்பல்', tone: 'warning' });
+      return;
+    }
     const rec: SavedSalesReturnRecord = { returnNo, returnDate, custCode, custName, balance, rows: [...rows], net };
     setSavedReturns(prev => {
       const idx = prev.findIndex(x => x.returnNo === returnNo);
@@ -99,13 +144,15 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
     });
     recordPosSalesReturnToStore({
       returnNo,
+      originalBillNo: originalBillNo || 'POS-RETURN',
       customerName: custName,
       amount: net,
-      reason: 'POS Sales Return'
+      reason: originalBillNo ? `Return against ${originalBillNo}` : 'POS Sales Return',
+      shopId
     });
     window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo, custCode, net });
-    void posAlert(isEnglish ? `Sales Return ${returnNo} saved!` : `விற்பனை திரும்பல் ${returnNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [returnNo, returnDate, custCode, custName, balance, rows, net, isEnglish]);
+    void posAlert(isEnglish ? `Sales Return ${returnNo} saved & synced!` : `விற்பனை திரும்பல் ${returnNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [returnNo, originalBillNo, returnDate, custCode, custName, balance, rows, net, shopId, isEnglish]);
 
   const handleDeleteReturnRow = useCallback(async () => {
     if (rows.length === 0) return;
@@ -115,14 +162,18 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNewReturn(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); void handleNewReturn(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveReturn(); }
-      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); handleDeleteReturnRow(); }
-      else if (e.key === 'Escape') { handleCloseSafe(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); void handleDeleteReturnRow(); }
+      else if (e.key === 'F6') { e.preventDefault(); setShowBillLookup(b => !b); }
+      else if (e.key === 'Escape') {
+        if (showBillLookup) setShowBillLookup(false);
+        else void handleCloseSafe();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleNewReturn, handleSaveReturn, handleDeleteReturnRow, handleCloseSafe]);
+  }, [handleNewReturn, handleSaveReturn, handleDeleteReturnRow, handleCloseSafe, showBillLookup]);
 
   const updateReturnCell = (
     rowIdx: number,
@@ -270,7 +321,76 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish })
             placeholder={isEnglish ? 'Scan or Enter...' : 'ஸ்கேன் செய்யவும்...'}
           />
           <button className="win-btn-classic" onClick={addSample}>{isEnglish ? '+ Add Return Item' : '+ சேர்'}</button>
+          <button className="win-btn-classic" style={{ fontWeight: 'bold', color: '#000080' }} onClick={() => setShowBillLookup(b => !b)}>
+            {isEnglish ? 'F6 — Load Old Bill' : 'F6 — பழைய பில்'}
+          </button>
+          {originalBillNo && <span style={{ fontSize: 11, fontWeight: 'bold', color: '#059669' }}>Ref: {originalBillNo}</span>}
         </div>
+        {showBillLookup && (
+          <div className="bevel-raised" style={{ padding: 8, background: '#EFF6FF', marginBottom: 4, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 165 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong style={{ color: '#000080', fontSize: 11 }}>{isEnglish ? 'Select Original Sales Bill (F6)' : 'பழைய விற்பனை பில்லைத் தேர்ந்தெடுக்கவும்'}</strong>
+              <input
+                className="win-input-classic"
+                placeholder="Search Bill No / Customer..."
+                value={billSearch}
+                onChange={e => setBillSearch(e.target.value)}
+                style={{ width: 200 }}
+              />
+              <button className="win-btn-classic" onClick={() => setShowBillLookup(false)}>✕</button>
+            </div>
+            <div className="bevel-sunken" style={{ flex: 1, overflowY: 'auto', background: '#FFF' }}>
+              <table className="vanigam-grid vanigam-grid-white">
+                <thead>
+                  <tr><th>Bill No</th><th>Date</th><th>Customer</th><th style={{ textAlign: 'right' }}>Items</th><th style={{ textAlign: 'right' }}>Net Amt</th></tr>
+                </thead>
+                <tbody>
+                  {(loadAdminStore().bills || [])
+                    .filter(b => b.status !== 'Cancelled' && (!shopId || b.shopId === shopId) && (!billSearch.trim() || b.billNo.toLowerCase().includes(billSearch.toLowerCase()) || b.customerName.toLowerCase().includes(billSearch.toLowerCase())))
+                    .slice(0, 25)
+                    .map(b => (
+                      <tr
+                        key={b.id}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setOriginalBillNo(b.billNo);
+                          setCustCode(b.customerCode || 'F1');
+                          setCustName(b.customerName || 'CASH');
+                          setBalance(b.pendingAmount.toFixed(2));
+                          const prods = loadAdminStore().products;
+                          const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
+                            const prod = prods.find(p => p.id === it.productId || p.code === it.code);
+                            const taxP = Number(it.taxPercent ?? 5);
+                            const val = it.rate * it.qty;
+                            const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
+                            return {
+                              code: it.code,
+                              name: it.name,
+                              rate: it.rate,
+                              qty: it.qty,
+                              mrp: prod?.mrp ?? it.rate,
+                              tamil: prod?.tamilName || '',
+                              tax,
+                              taxP,
+                              val
+                            };
+                          });
+                          setRows(loadedRows);
+                          setShowBillLookup(false);
+                        }}
+                      >
+                        <td><b>{b.billNo}</b></td>
+                        <td>{b.date}</td>
+                        <td>{b.customerName}</td>
+                        <td style={{ textAlign: 'right' }}>{b.itemsCount}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{b.netAmount.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         <div style={{ flex: 1, overflowY: 'auto', background: '#808080', border: '1px inset #808080' }}>
           <table className="vanigam-grid">
@@ -355,14 +475,18 @@ interface SavedPurchaseInvoice {
   paidAmount: number;
 }
 
-export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean }> = ({ onClose, isEnglish, isReturn = false }) => {
+export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean }> = ({ onClose, isEnglish, isReturn = false, shopId }) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
-  const [refNo, setRefNo] = useState(isReturn ? 'PR1' : 'PI2');
-  const [invDate, setInvDate] = useState(isReturn ? new Date().toLocaleDateString('en-GB') : '05/05/2018');
-  const [invNo, setInvNo] = useState(isReturn ? '' : '123');
-  const [supplierCode, setSupplierCode] = useState('');
-  const [supplierName, setSupplierName] = useState('');
-  const [addr1, setAddr1] = useState('');
+  const [storeVendors, setStoreVendors] = useState(() => loadAdminStore().vendors || []);
+  const [refNo, setRefNo] = useState(() => {
+    const st = loadAdminStore();
+    return isReturn ? `PR${(st.purchaseReturns || []).length + 1}` : `PI${(st.purchases || []).length + 1}`;
+  });
+  const [invDate, setInvDate] = useState(() => new Date().toLocaleDateString('en-GB'));
+  const [invNo, setInvNo] = useState('');
+  const [supplierCode, setSupplierCode] = useState(() => loadAdminStore().vendors[0]?.code || '');
+  const [supplierName, setSupplierName] = useState(() => loadAdminStore().vendors[0]?.name || '');
+  const [addr1, setAddr1] = useState(() => loadAdminStore().vendors[0]?.address || '');
   const [addr2, setAddr2] = useState('');
   const [addr3, setAddr3] = useState('');
 
@@ -401,25 +525,76 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
   const [cartageTotal, setCartageTotal] = useState('0.00');
   const [paidAmt, setPaidAmt] = useState('0.00');
 
-  // Saved invoices for Invoice List tab (Image 5)
-  const [savedList, setSavedList] = useState<SavedPurchaseInvoice[]>([
-    {
-      refNo: 'PI2',
-      invNo: '',
-      invDate: '05/05/2018',
-      supplierCode: 'S1',
-      supplierName: 'VANIGAM',
+  // Saved invoices / returns hydrated from live store
+  const buildSavedListFromStore = useCallback((): SavedPurchaseInvoice[] => {
+    const st = loadAdminStore();
+    if (isReturn) {
+      return (st.purchaseReturns || []).map(pr => ({
+        refNo: pr.returnNo,
+        invNo: pr.originalInvoiceNo || '',
+        invDate: pr.date,
+        supplierCode: st.vendors.find(v => v.id === pr.vendorId)?.code || '',
+        supplierName: pr.vendorName,
+        addr1: '',
+        addr2: '',
+        addr3: '',
+        items: [{
+          code: st.products.find(p => p.id === pr.productId)?.code || '',
+          name: pr.productName,
+          qty: pr.qty,
+          free: 0,
+          prate: pr.qty > 0 ? pr.amount / pr.qty : pr.amount,
+          value: pr.amount,
+          disc: 0,
+          tax: 0,
+          srate: 0,
+          mrp: 0,
+          scheme: 0,
+          nrate: pr.qty > 0 ? pr.amount / pr.qty : pr.amount,
+          nvalue: pr.amount
+        }],
+        nettAmount: pr.amount,
+        paidAmount: 0
+      }));
+    }
+    return (st.purchases || []).map(p => ({
+      refNo: p.invoiceNo || p.id.slice(-6),
+      invNo: p.invoiceNo,
+      invDate: p.date,
+      supplierCode: st.vendors.find(v => v.id === p.vendorId)?.code || '',
+      supplierName: p.vendorName,
       addr1: '',
       addr2: '',
       addr3: '',
       items: [{
-        code: '1', name: 'MANJAL', qty: 1, free: 0, prate: 787.50, value: 787.50,
-        disc: 0, tax: 0, srate: 820.00, mrp: 850.00, scheme: 0, nrate: 787.50, nvalue: 787.50
+        code: st.products.find(pr => pr.id === p.productId)?.code || '',
+        name: p.productName,
+        qty: p.totalUnitsAdded,
+        free: 0,
+        prate: p.costPerUnit,
+        value: p.totalAmount,
+        disc: 0,
+        tax: 0,
+        srate: 0,
+        mrp: 0,
+        scheme: 0,
+        nrate: p.costPerUnit,
+        nvalue: p.totalAmount
       }],
-      nettAmount: 787.50,
-      paidAmount: 0.00
-    }
-  ]);
+      nettAmount: p.totalAmount,
+      paidAmount: p.paidAmount
+    }));
+  }, [isReturn]);
+
+  const [savedList, setSavedList] = useState<SavedPurchaseInvoice[]>(() => buildSavedListFromStore());
+  useEffect(() => {
+    const refresh = () => {
+      setStoreVendors(loadAdminStore().vendors || []);
+      setSavedList(buildSavedListFromStore());
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, [buildSavedListFromStore]);
   const [listFilterRef, setListFilterRef] = useState('');
   const [listFilterSupplier, setListFilterSupplier] = useState('');
   const [listFilterDate, setListFilterDate] = useState('');
@@ -527,12 +702,16 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
   }, [isReturn, savedList.length]);
 
   const handleSaveInvoice = useCallback(() => {
+    if (items.length === 0) {
+      void posAlert(isEnglish ? 'Add at least 1 product line item.' : 'குறைந்தது 1 பொருளைச் சேர்க்கவும்.', { title: isEnglish ? 'Validation' : 'சரிபார்ப்பு', tone: 'warning' });
+      return;
+    }
     const rec: SavedPurchaseInvoice = {
       refNo,
       invNo,
       invDate,
       supplierCode,
-      supplierName: supplierName || 'VANIGAM',
+      supplierName: supplierName || 'CASH SUPPLIER',
       addr1,
       addr2,
       addr3,
@@ -547,18 +726,29 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
         next[idx] = rec;
         return next;
       }
-      return [...prev, rec];
+      return [rec, ...prev];
     });
     recordPosPurchaseToStore({
       refNo,
-      supplierName: supplierName || 'VANIGAM',
+      invoiceNo: invNo || refNo,
+      supplierCode,
+      supplierName: supplierName || 'CASH SUPPLIER',
       totalAmount: nettAmt,
       paidAmount: parseFloat(paidAmt) || 0,
-      isReturn
+      isReturn,
+      shopId,
+      items: items.map(it => ({
+        code: it.code,
+        name: it.name,
+        qty: it.qty,
+        free: it.free,
+        prate: it.prate,
+        nvalue: it.nvalue
+      }))
     });
     window.barakahFs?.appendTransaction({ type: isReturn ? 'PURCHASE_RETURN' : 'PURCHASE', refNo, nett: nettAmt });
-    void posAlert(isEnglish ? `${refNo} saved!` : `${refNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [refNo, invNo, invDate, supplierCode, supplierName, addr1, addr2, addr3, items, nettAmt, paidAmt, isReturn, isEnglish]);
+    void posAlert(isEnglish ? `${refNo} saved & stock synced!` : `${refNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [refNo, invNo, invDate, supplierCode, supplierName, addr1, addr2, addr3, items, nettAmt, paidAmt, isReturn, shopId, isEnglish]);
 
   const handleDeleteInvoice = useCallback(() => {
     if (items.length > 0) {
@@ -657,8 +847,16 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
                   className="win-input-classic"
                   value={supplierCode}
                   onChange={e => {
-                    setSupplierCode(e.target.value);
-                    if (e.target.value.toUpperCase() === 'S1') setSupplierName('VANIGAM');
+                    const vCode = e.target.value;
+                    setSupplierCode(vCode);
+                    const matched = storeVendors.find(v => v.code.toLowerCase() === vCode.trim().toLowerCase());
+                    if (matched) {
+                      setSupplierName(matched.name);
+                      const parts = (matched.address || '').split('|').map(s => s.trim());
+                      setAddr1(parts[0] || '');
+                      setAddr2(parts[1] || '');
+                      setAddr3(parts[2] || matched.phone || '');
+                    }
                   }}
                 />
               </div>
@@ -670,7 +868,28 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
 
               <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: '2px 6px', alignItems: 'center' }}>
                 <b style={{ color: '#000080', textAlign: 'right' }}>Supplier Name</b>
-                <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={supplierName} onChange={e => setSupplierName(e.target.value)} />
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <input className="win-input-classic" style={{ flex: 1, fontWeight: 'bold' }} value={supplierName} onChange={e => setSupplierName(e.target.value)} />
+                  <select
+                    className="win-input-classic"
+                    style={{ width: 145 }}
+                    value=""
+                    onChange={e => {
+                      const matched = storeVendors.find(v => v.code === e.target.value);
+                      if (matched) {
+                        setSupplierCode(matched.code);
+                        setSupplierName(matched.name);
+                        const parts = (matched.address || '').split('|').map(s => s.trim());
+                        setAddr1(parts[0] || '');
+                        setAddr2(parts[1] || '');
+                        setAddr3(parts[2] || matched.phone || '');
+                      }
+                    }}
+                  >
+                    <option value="">Pick Supplier...</option>
+                    {storeVendors.map(v => <option key={v.id} value={v.code}>{v.code} - {v.name}</option>)}
+                  </select>
+                </div>
                 <b style={{ color: '#000080', textAlign: 'right' }}>Supplier Address</b>
                 <input className="win-input-classic" value={addr1} onChange={e => setAddr1(e.target.value)} />
                 <span />
@@ -1138,107 +1357,171 @@ interface VoucherRecord {
   narration: string;
 }
 
-export const VoucherEntryScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }) => {
+export const VoucherEntryScreen: React.FC<ScreenProps & { onOpenLedger?: () => void }> = ({
+  onClose,
+  isEnglish,
+  shopId,
+  onOpenLedger
+}) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
-  const [vouchers, setVouchers] = useState<VoucherRecord[]>([
-    { voucherNo: 'V1', date: new Date().toLocaleDateString('en-GB'), type: 'Payment', ledgerName: 'CASH', amount: '500.00', narration: '' }
-  ]);
-  const [rec, setRec] = useState<VoucherRecord>({ ...vouchers[0] });
+  const buildLedgerNames = () => {
+    const st = loadAdminStore();
+    const custom = (st.ledgers || []).map(l => l.name).filter(Boolean);
+    const groups = (st.ledgerGroups || DEFAULT_LEDGER_GROUPS).map(g => g.name);
+    return Array.from(new Set(['CASH', 'BANK ACCOUNT', 'RENT', 'SALARY', 'ELECTRICITY', 'TRANSPORT', 'SALES ACCOUNT', 'PURCHASE ACCOUNT', ...custom, ...groups]));
+  };
+  const [ledgerNames, setLedgerNames] = useState<string[]>(buildLedgerNames);
+  const [vouchers, setVouchers] = useState<PosVoucherRecord[]>(() => loadAdminStore().vouchers || []);
+  const [voucherNo, setVoucherNo] = useState(() => `V${(loadAdminStore().vouchers || []).length + 1}`);
+  const [vDate, setVDate] = useState(() => localTodayStr());
+  const [vType, setVType] = useState<PosVoucherRecord['type']>('Payment');
+  const [debitLedger, setDebitLedger] = useState('CASH');
+  const [creditLedger, setCreditLedger] = useState('RENT');
+  const [amount, setAmount] = useState('0.00');
+  const [chequeNo, setChequeNo] = useState('');
+  const [note, setNote] = useState('');
+
+  useEffect(() => {
+    const refresh = () => {
+      setLedgerNames(buildLedgerNames());
+      setVouchers(loadAdminStore().vouchers || []);
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
 
   const handleNew = useCallback(() => {
-    setRec({
-      voucherNo: `V${vouchers.length + 1}`,
-      date: new Date().toLocaleDateString('en-GB'),
-      type: 'Payment',
-      ledgerName: '',
-      amount: '0.00',
-      narration: ''
-    });
+    setVoucherNo(`V${vouchers.length + 1}`);
+    setVDate(localTodayStr());
+    setVType('Payment');
+    setDebitLedger('CASH');
+    setCreditLedger('RENT');
+    setAmount('0.00');
+    setChequeNo('');
+    setNote('');
     setTab('info');
   }, [vouchers.length]);
 
   const handleSave = useCallback(() => {
-    if (!rec.voucherNo.trim() || !rec.ledgerName.trim()) {
-      void posAlert(isEnglish ? 'Enter Voucher No and Ledger Name.' : 'வவுச்சர் எண் மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Missing Fields' : 'தகவல் தேவை', tone: 'warning' });
+    const amt = parseFloat(amount) || 0;
+    if (!voucherNo.trim() || !debitLedger.trim() || !creditLedger.trim() || amt <= 0) {
+      void posAlert(isEnglish ? 'Enter Voucher Code, Debit/Credit ledgers, and valid Amount.' : 'வவுச்சர் எண், பற்று/வரவு மற்றும் தொகையை உள்ளிடவும்.', { title: isEnglish ? 'Missing Fields' : 'தகவல் தேவை', tone: 'warning' });
       return;
     }
-    setVouchers(prev => {
-      const idx = prev.findIndex(v => v.voucherNo === rec.voucherNo);
-      if (idx >= 0) { const n = [...prev]; n[idx] = { ...rec }; return n; }
-      return [...prev, { ...rec }];
-    });
-    const amt = parseFloat(rec.amount) || 0;
-    if (amt > 0) {
-      recordPosExpenseToStore({
-        title: `${rec.voucherNo}: ${rec.ledgerName}${rec.narration ? ` (${rec.narration})` : ''}`,
-        category: rec.type || 'Voucher',
-        amount: amt
-      });
-    }
-    window.barakahFs?.appendTransaction({ txnType: 'VOUCHER', ...rec });
-    void posAlert(isEnglish ? `Voucher ${rec.voucherNo} saved!` : `வவுச்சர் ${rec.voucherNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [rec, isEnglish]);
+    const vRec: PosVoucherRecord = {
+      id: `vch-${voucherNo.trim().toUpperCase()}`,
+      voucherNo: voucherNo.trim().toUpperCase(),
+      date: vDate,
+      type: vType,
+      debitLedger: debitLedger.trim(),
+      creditLedger: creditLedger.trim(),
+      amount: amt,
+      chequeNo: chequeNo.trim() || undefined,
+      note: note.trim() || undefined
+    };
+    upsertPosVoucherToStore(vRec, shopId);
+    window.barakahFs?.appendTransaction({ txnType: 'VOUCHER', ...vRec });
+    void posAlert(isEnglish ? `Voucher ${vRec.voucherNo} saved & synced!` : `வவுச்சர் ${vRec.voucherNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [voucherNo, vDate, vType, debitLedger, creditLedger, amount, chequeNo, note, shopId, isEnglish]);
+
+  const handleDelete = useCallback(async () => {
+    const clean = voucherNo.trim().toUpperCase();
+    if (!clean) return;
+    if (!(await posConfirm(isEnglish ? `Delete Voucher ${clean}?` : `வவுச்சர் ${clean} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Voucher' : 'வவுச்சர் நீக்கம்', danger: true }))) return;
+    deletePosVoucherFromStore(clean);
+    handleNew();
+  }, [voucherNo, isEnglish, handleNew]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); handleNew(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); void handleDelete(); }
+      else if (e.altKey && e.key.toLowerCase() === 'l' && onOpenLedger) { e.preventDefault(); onOpenLedger(); }
       else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleNew, handleSave, onClose]);
+  }, [handleNew, handleSave, handleDelete, onOpenLedger, onClose]);
 
   return (
-    <div className="win-child-window" style={{ width: 620, height: 420, margin: 'auto' }}>
+    <div className="win-child-window" style={{ width: 650, height: 450, margin: 'auto' }}>
       <div className="win-child-titlebar">
-        <span>{isEnglish ? 'VOUCHER ENTRY' : 'வவுச்சர் பதிவு'}</span>
+        <span>{isEnglish ? 'Voucher Information' : 'வவுச்சர் விவரம்'}</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '10px 14px', background: '#ECE9D8', overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-          <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>{isEnglish ? 'VOUCHER ENTRY' : 'வவுச்சர் பதிவு'}</span>
+          <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>{isEnglish ? 'VOUCHER DETAILS' : 'வவுச்சர் விவரம்'}</span>
           <div className="action-buttons-box">
             <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={handleNew} />
             <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={handleSave} disabled={tab === 'list'} />
+            <ToolbarButton icon="🗑" en="Delete" ta="நீக்கு" isEnglish={isEnglish} color="#DC2626" onClick={() => void handleDelete()} />
             <ToolbarButton icon="🖨" en="Print" ta="அச்சிடு" isEnglish={isEnglish} onClick={() => window.print()} />
             <ToolbarButton icon="▲" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#DC2626" onClick={onClose} />
           </div>
         </div>
         <div className="win-tabs-container">
           <div className={`win-tab ${tab === 'info' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('info')}>Voucher Details</div>
-          <div className={`win-tab ${tab === 'list' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('list')}>Voucher List</div>
+          <div className={`win-tab ${tab === 'list' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('list')}>Voucher List ({vouchers.length})</div>
         </div>
         <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 14, background: '#ECE9D8', overflowY: 'auto' }}>
           {tab === 'info' ? (
-            <div style={{ border: '1px solid #A0A0A0', padding: '18px 26px', background: '#ECE9D8' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr', gap: '8px 10px', alignItems: 'center', fontSize: 11.5 }}>
-                <b style={{ color: '#000080', textAlign: 'right' }}>Voucher No :</b>
-                <input className="win-input-classic" style={{ width: 120 }} value={rec.voucherNo} onChange={e => setRec(p => ({ ...p, voucherNo: e.target.value }))} />
-                <b style={{ color: '#000080', textAlign: 'right' }}>Voucher Date :</b>
-                <input className="win-input-classic" style={{ width: 120 }} value={rec.date} onChange={e => setRec(p => ({ ...p, date: e.target.value }))} />
-                <b style={{ color: '#000080', textAlign: 'right' }}>Voucher Type :</b>
-                <select className="win-input-classic" style={{ width: 160 }} value={rec.type} onChange={e => setRec(p => ({ ...p, type: e.target.value as VoucherRecord['type'] }))}>
-                  <option>Payment</option><option>Receipt</option><option>Contra</option><option>Journal</option>
+            <div style={{ border: '1px solid #A0A0A0', padding: '16px 26px', background: '#ECE9D8' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '115px 1fr', gap: '7px 10px', alignItems: 'center', fontSize: 11.5 }}>
+                <b style={{ color: '#000080', textAlign: 'right' }}>Voucher Code</b>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  <input className="win-input-classic" style={{ width: 110, fontWeight: 'bold' }} value={voucherNo} onChange={e => setVoucherNo(e.target.value)} />
+                  <b style={{ color: '#000080' }}>Type</b>
+                  <select className="win-input-classic" style={{ width: 120 }} value={vType} onChange={e => setVType(e.target.value as PosVoucherRecord['type'])}>
+                    <option value="Payment">Payment</option>
+                    <option value="Receipt">Receipt</option>
+                    <option value="Contra">Contra</option>
+                    <option value="Journal">Journal</option>
+                  </select>
+                </div>
+                <b style={{ color: '#000080', textAlign: 'right' }}>Date</b>
+                <input type="date" className="win-input-classic" style={{ width: 140, fontWeight: 'bold' }} value={vDate} onChange={e => setVDate(e.target.value)} />
+                <b style={{ color: '#000080', textAlign: 'right' }}>Debit</b>
+                <select className="win-input-classic" style={{ fontWeight: 'bold' }} value={debitLedger} onChange={e => setDebitLedger(e.target.value)}>
+                  {ledgerNames.map(n => <option key={`dr-${n}`} value={n}>{n}</option>)}
                 </select>
-                <b style={{ color: '#000080', textAlign: 'right' }}>Ledger Name :</b>
-                <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={rec.ledgerName} onChange={e => setRec(p => ({ ...p, ledgerName: e.target.value }))} />
-                <b style={{ color: '#000080', textAlign: 'right' }}>Amount :</b>
-                <input className="win-input-classic" style={{ width: 120, fontWeight: 'bold' }} value={rec.amount} onChange={e => setRec(p => ({ ...p, amount: e.target.value }))} />
-                <b style={{ color: '#000080', textAlign: 'right', alignSelf: 'start', paddingTop: 3 }}>Narration :</b>
-                <textarea className="win-input-classic" style={{ height: 46, resize: 'none' }} value={rec.narration} onChange={e => setRec(p => ({ ...p, narration: e.target.value }))} />
+                <b style={{ color: '#000080', textAlign: 'right' }}>Credit</b>
+                <select className="win-input-classic" style={{ fontWeight: 'bold' }} value={creditLedger} onChange={e => setCreditLedger(e.target.value)}>
+                  {ledgerNames.map(n => <option key={`cr-${n}`} value={n}>{n}</option>)}
+                </select>
+                <b style={{ color: '#000080', textAlign: 'right' }}>Amount</b>
+                <input className="win-input-barcode-yellow" style={{ width: 130, fontWeight: 'bold' }} value={amount} onChange={e => setAmount(e.target.value)} />
+                <b style={{ color: '#CC0000', textAlign: 'right' }}>Chk/Ref No:</b>
+                <input className="win-input-classic" style={{ width: 170 }} value={chequeNo} onChange={e => setChequeNo(e.target.value)} />
+                <b style={{ color: '#000080', textAlign: 'right', alignSelf: 'start', paddingTop: 3 }}>Note</b>
+                <textarea className="win-input-classic" style={{ height: 48, resize: 'none' }} value={note} onChange={e => setNote(e.target.value)} />
               </div>
             </div>
           ) : (
-            <div style={{ height: '100%', border: '1px inset #808080', background: '#808080', overflowY: 'auto' }}>
+            <div style={{ height: '100%', border: '1px inset #808080', background: '#FFFFFF', overflowY: 'auto' }}>
               <table className="vanigam-grid vanigam-grid-white">
                 <thead>
-                  <tr><th style={{ width: 70 }}>No</th><th style={{ width: 85 }}>Date</th><th style={{ width: 80 }}>Type</th><th>Ledger Name</th><th style={{ width: 90, textAlign: 'right' }}>Amount</th></tr>
+                  <tr><th style={{ width: 70 }}>No</th><th style={{ width: 90 }}>Date</th><th style={{ width: 75 }}>Type</th><th>Debit</th><th>Credit</th><th style={{ width: 95, textAlign: 'right' }}>Amount</th></tr>
                 </thead>
                 <tbody>
                   {vouchers.map(v => (
-                    <tr key={v.voucherNo} style={{ cursor: 'pointer' }} onClick={() => { setRec({ ...v }); setTab('info'); }}>
-                      <td><b>{v.voucherNo}</b></td><td>{v.date}</td><td>{v.type}</td><td>{v.ledgerName}</td><td style={{ textAlign: 'right', fontWeight: 'bold' }}>{v.amount}</td>
+                    <tr
+                      key={v.voucherNo}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => {
+                        setVoucherNo(v.voucherNo);
+                        setVDate(v.date);
+                        setVType(v.type);
+                        setDebitLedger(v.debitLedger);
+                        setCreditLedger(v.creditLedger);
+                        setAmount(v.amount.toFixed(2));
+                        setChequeNo(v.chequeNo || '');
+                        setNote(v.note || '');
+                        setTab('info');
+                      }}
+                    >
+                      <td><b>{v.voucherNo}</b></td><td>{v.date}</td><td>{v.type}</td><td>{v.debitLedger}</td><td>{v.creditLedger}</td><td style={{ textAlign: 'right', fontWeight: 'bold' }}>{v.amount.toFixed(2)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1246,7 +1529,14 @@ export const VoucherEntryScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
             </div>
           )}
         </div>
-        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 'bold' }}>CTRL+N - New Record ; CTRL+S - Save Record ; ESC - Exit</div>
+        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 'bold', display: 'flex', gap: 14 }}>
+          <span>CTRL+N - New Record ; CTRL+S - Save Record ; CTRL+X - Delete Record ; ESC - Exit</span>
+          {onOpenLedger && (
+            <span style={{ color: '#000080', cursor: 'pointer', textDecoration: 'underline' }} onClick={onOpenLedger}>
+              ALT+L - New Ledger
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1349,107 +1639,231 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
    ============================================================================ */
 export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'payment' }> = ({ onClose, isEnglish, mode }) => {
   const isRec = mode === 'receipt';
-  const liveCusts = getSharedCustomersForPos();
-  const defCust = liveCusts[1] || liveCusts[0] || { code: 'F1', name: 'CASH' };
-  const [docNo, setDocNo] = useState(isRec ? 'R2' : 'P1');
-  const [partyCode, setPartyCode] = useState(isRec ? defCust.code : (loadAdminStore().vendors[0]?.code || 'V1'));
-  const [partyName, setPartyName] = useState(isRec ? defCust.name : (loadAdminStore().vendors[0]?.name || 'Supplier'));
-  const [amount, setAmount] = useState('0.00');
-  const [payMode, setPayMode] = useState('CASH');
+  const [tab, setTab] = useState<'details' | 'list'>('details');
+  const [storeTick, setStoreTick] = useState(0);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const refresh = () => setStoreTick(t => t + 1);
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
+
+  const currentStore = React.useMemo(() => loadAdminStore(), [storeTick]);
+  const liveCusts = getSharedCustomersForPos();
+  const liveVendors = currentStore.vendors || [];
+  const defCust = liveCusts[1] || liveCusts[0] || { code: 'F1', name: 'CASH', balance: 0 };
+  const [docNo, setDocNo] = useState(() =>
+    isRec ? `R${(loadAdminStore().customerPayments || []).length + 1}` : `P${(loadAdminStore().vendorPayments || []).length + 1}`
+  );
+  const [payDate, setPayDate] = useState(() => new Date().toLocaleDateString('en-GB'));
+  const [partyCode, setPartyCode] = useState(isRec ? defCust.code : (liveVendors[0]?.code || 'S1'));
+  const [partyName, setPartyName] = useState(isRec ? defCust.name : (liveVendors[0]?.name || 'Supplier'));
+  const [partyAddr, setPartyAddr] = useState(isRec ? '' : (liveVendors[0]?.address || ''));
+  const [amount, setAmount] = useState('0.00');
+  const [payMode, setPayMode] = useState<'CASH' | 'UPI' | 'CARD' | 'BANK'>('CASH');
+  const [chequeNo, setChequeNo] = useState('');
+  const [infoNote, setInfoNote] = useState('');
+
+  const partyBalance = React.useMemo(() => {
+    if (isRec) {
+      const c = liveCusts.find(x => x.code.toUpperCase() === partyCode.trim().toUpperCase());
+      return c ? c.balance : 0;
+    }
+    const v = liveVendors.find(x => x.code.toUpperCase() === partyCode.trim().toUpperCase());
+    return v ? v.balanceDue : 0;
+  }, [isRec, liveCusts, liveVendors, partyCode]);
+
+  const unpaidPurchases = React.useMemo(() => {
+    if (isRec) return [];
+    const matchedV = liveVendors.find(v => v.code.toUpperCase() === partyCode.trim().toUpperCase());
+    return (currentStore.purchases || [])
+      .filter(p => !matchedV || p.vendorId === matchedV.id || p.vendorName.toLowerCase() === matchedV.name.toLowerCase())
+      .map(p => ({
+        no: p.invoiceNo,
+        date: p.date,
+        total: p.totalAmount,
+        balance: Math.max(0, p.totalAmount - p.paidAmount)
+      }))
+      .slice(0, 15);
+  }, [isRec, currentStore.purchases, liveVendors, partyCode]);
+
+  const selectPartyByCode = (codeVal: string) => {
+    setPartyCode(codeVal);
+    if (isRec) {
+      const c = liveCusts.find(x => x.code.toUpperCase() === codeVal.trim().toUpperCase());
+      if (c) {
+        setPartyName(c.name);
+        if (c.balance > 0) setAmount(c.balance.toFixed(2));
+      }
+    } else {
+      const v = liveVendors.find(x => x.code.toUpperCase() === codeVal.trim().toUpperCase());
+      if (v) {
+        setPartyName(v.name);
+        setPartyAddr(v.address || '');
+        if (v.balanceDue > 0) setAmount(v.balanceDue.toFixed(2));
+      }
+    }
+  };
+
+  const handleSave = useCallback(() => {
+    const numAmt = parseFloat(amount) || 0;
+    if (numAmt <= 0 || !partyCode.trim()) {
+      void posAlert(isEnglish ? 'Enter Party Code and valid Amount (> 0).' : 'குறியீடு மற்றும் தொகையை உள்ளிடவும்.', { title: isEnglish ? 'Validation' : 'சரிபார்ப்பு', tone: 'warning' });
+      return;
+    }
+    if (isRec) {
+      recordPosReceiptToStore({
+        customerCode: partyCode.trim().toUpperCase(),
+        amount: numAmt,
+        method: payMode === 'CARD' ? 'CARD' : payMode === 'UPI' ? 'UPI' : 'CASH',
+        note: `${docNo}${chequeNo ? ` · Ref:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
+      });
+    } else {
+      recordPosVendorPaymentToStore({
+        paymentNo: docNo.trim().toUpperCase(),
+        vendorCode: partyCode.trim().toUpperCase(),
+        vendorName: partyName.trim(),
+        amount: numAmt,
+        method: payMode === 'BANK' ? 'BANK' : payMode === 'UPI' ? 'UPI' : 'CASH',
+        note: `${docNo}${chequeNo ? ` · Chq:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
+      });
+    }
+    window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount: numAmt });
+    void posAlert(isEnglish ? `${docNo} saved & synced!` : `${docNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [amount, partyCode, partyName, isRec, payMode, docNo, chequeNo, infoNote, mode, isEnglish]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSave(); }
+      else if (e.ctrlKey && e.key.toLowerCase() === 'p') { e.preventDefault(); window.print(); }
+      else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [handleSave, onClose]);
 
   return (
-    <div className="win-child-window" style={{ width: 700, height: 470, margin: 'auto' }}>
+    <div className="win-child-window" style={{ width: 740, height: 500, margin: 'auto' }}>
       <div className="win-child-titlebar">
-        <span>{isRec ? (isEnglish ? 'RECEIPT ENTRY' : 'ரசீது பதிவு') : (isEnglish ? 'PAYMENT INFORMATION' : 'பணம் செலுத்தல்')}</span>
+        <span>{isRec ? (isEnglish ? 'RECEIPT INFORMATION' : 'ரசீது தகவல்') : (isEnglish ? 'PAYMENT INFORMATION' : 'பணம் செலுத்தல்')}</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 10, background: '#ECE9D8' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 10, background: '#ECE9D8', overflow: 'hidden' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
           <div style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>
-            {isRec
-              ? (isEnglish ? 'RECEIPT INFORMATION' : 'ரசீது தகவல்')
-              : (isEnglish ? 'PAYMENT INFORMATION' : 'பணம் செலுத்தல் விவரம்')}
+            {isRec ? (isEnglish ? 'RECEIPT DETAILS' : 'ரசீது விவரம்') : (isEnglish ? 'PAYMENT INFORMATION' : 'பணம் செலுத்தல் விவரம்')}
           </div>
           <div className="action-buttons-box">
-            <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={async () => {
-              if (parseFloat(amount) > 0 && !(await posConfirm(isEnglish ? 'Clear current amount and start new entry?' : 'தற்போதைய தொகையை அழித்து புதிய பதிவு தொடங்கவா?', { title: isEnglish ? 'New Entry' : 'புதிய பதிவு', danger: true }))) return;
-              setAmount('0.00');
-            }} />
-            <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => {
-              const numAmt = parseFloat(amount) || 0;
-              if (isRec && numAmt > 0) {
-                recordPosReceiptToStore({
-                  customerCode: partyCode,
-                  amount: numAmt,
-                  method: payMode === 'CARD' ? 'CARD' : 'CASH',
-                  note: `${docNo} · POS Receipt`
-                });
-              } else if (!isRec && numAmt > 0) {
-                recordPosExpenseToStore({
-                  title: `${docNo}: Supplier Payment (${partyName})`,
-                  category: 'Supplier Payment',
-                  amount: numAmt
-                });
-              }
-              window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount });
-              void posAlert(isEnglish ? `${docNo} saved!` : `${docNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-            }} />
-            <ToolbarButton icon="▲" en="Delete" ta="ரத்து" isEnglish={isEnglish} color="#DC2626" onClick={async () => {
-              if (!(await posConfirm(isEnglish ? `Cancel/delete voucher ${docNo}?` : `வவுச்சர் ${docNo} ஐ ரத்து செய்யவா?`, { title: isEnglish ? 'Delete Voucher' : 'வவுச்சர் ரத்து', danger: true }))) return;
-              setAmount('0.00');
-            }} />
+            <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={() => { setAmount('0.00'); setChequeNo(''); setInfoNote(''); setTab('details'); }} />
+            <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={handleSave} disabled={tab === 'list'} />
+            <ToolbarButton icon="▲" en="Delete" ta="ரத்து" isEnglish={isEnglish} color="#DC2626" onClick={() => setAmount('0.00')} />
             <ToolbarButton icon="🖨" en="Print" ta="அச்சிடு" isEnglish={isEnglish} onClick={() => window.print()} />
             <ToolbarButton icon="🛑" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#B91C1C" onClick={onClose} />
           </div>
         </div>
 
-        <div style={{ flex: 1, border: '1px solid #808080', padding: 14, display: 'grid', gridTemplateColumns: isRec ? '1fr' : '1fr 230px', gap: 12 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '125px 1fr', gap: 6, fontSize: 11.5, alignItems: 'center', alignContent: 'start' }}>
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Total Balance' : 'மொத்த பாக்கி'}</b>
-            <span style={{ fontSize: 18, fontWeight: 'bold', color: isRec ? '#000' : '#CC0000' }}>{amount}</span>
-
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? (isEnglish ? 'Receipt No' : 'ரசீது எண்') : (isEnglish ? 'Payment No' : 'வவுச்சர் எண்')}</b>
-            <input className="win-input-classic" style={{ width: 120 }} value={docNo} onChange={e => setDocNo(e.target.value)} />
-
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Date' : 'தேதி'}</b>
-            <input className="win-input-classic" style={{ width: 120 }} defaultValue={new Date().toLocaleDateString('en-GB')} />
-
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? (isEnglish ? 'Customer Code' : 'வாடிக்கையாளர் எண்') : (isEnglish ? 'Supplier Code' : 'விநியோகஸ்தர் எண்')}</b>
-            <input className="win-input-classic" style={{ width: 120 }} value={partyCode} onChange={e => setPartyCode(e.target.value)} />
-
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Name' : 'பெயர்'}</b>
-            <input className="win-input-classic" value={partyName} onChange={e => setPartyName(e.target.value)} />
-
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Mode' : 'முறை'}</b>
-            <select className="win-input-classic" value={payMode} onChange={e => setPayMode(e.target.value)}>
-              <option>CASH</option><option>CARD</option><option>CHEQUE / NEFT</option>
-            </select>
-
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? (isEnglish ? 'Received Amount' : 'பெற்ற தொகை') : (isEnglish ? 'Amount Paid' : 'செலுத்திய தொகை')}</b>
-            <input className="win-input-barcode-yellow" style={{ width: 130 }} value={amount} onChange={e => setAmount(e.target.value)} />
-
-            <b style={{ color: '#800000', textAlign: 'right' }}>{isEnglish ? 'Information' : 'குறிப்பு'}</b>
-            <textarea className="win-input-classic" style={{ height: 48 }} />
+        <div className="win-tabs-container">
+          <div className={`win-tab ${tab === 'details' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('details')}>
+            {isRec ? 'Receipt Details' : 'Payment Details'}
           </div>
+          <div className={`win-tab ${tab === 'list' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setTab('list')}>
+            {isRec ? `Receipt List (${(currentStore.customerPayments || []).length})` : `Payment List (${(currentStore.vendorPayments || []).length})`}
+          </div>
+        </div>
 
-          {!isRec && (
-            <div style={{ border: '1px inset #808080', background: '#808080', height: 150 }}>
-              <table className="vanigam-grid">
-                <thead>
-                  <tr><th>No.</th><th>Date</th><th style={{ textAlign: 'right' }}>Balance</th></tr>
-                </thead>
-                <tbody>
-                  <tr className="selected"><td>PI3</td><td>14/08/18</td><td style={{ textAlign: 'right' }}>{amount}</td></tr>
-                </tbody>
-              </table>
+        {tab === 'details' ? (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: 12, display: 'grid', gridTemplateColumns: isRec ? '1fr' : '1fr 270px', gap: 12, overflowY: 'auto' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '125px 1fr', gap: 5, fontSize: 11.5, alignItems: 'center', alignContent: 'start' }}>
+              <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Total Balance' : 'மொத்த பாக்கி'}</b>
+              <span style={{ fontSize: 20, fontWeight: 'bold', color: '#CC0000' }}>{partyBalance.toFixed(2)}</span>
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? 'Receipt No' : 'Payment No'}</b>
+              <input className="win-input-classic" style={{ width: 120 }} value={docNo} onChange={e => setDocNo(e.target.value)} />
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? 'Customer Code' : 'Supplier Code'}</b>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input className="win-input-classic" style={{ width: 90 }} value={partyCode} onChange={e => selectPartyByCode(e.target.value)} />
+                <select className="win-input-classic" style={{ flex: 1 }} value={partyCode} onChange={e => selectPartyByCode(e.target.value)}>
+                  {isRec
+                    ? liveCusts.map(c => <option key={c.code} value={c.code}>{c.code} - {c.name} (₹{c.balance.toFixed(2)})</option>)
+                    : liveVendors.map(v => <option key={v.id} value={v.code}>{v.code} - {v.name} (₹{v.balanceDue.toFixed(2)})</option>)}
+                </select>
+              </div>
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? 'Customer Address' : 'Supplier Address'}</b>
+              <input className="win-input-classic" value={partyAddr ? `${partyName} (${partyAddr})` : partyName} onChange={e => setPartyName(e.target.value)} />
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>Payment Mode</b>
+              <select className="win-input-classic" value={payMode} onChange={e => setPayMode(e.target.value as 'CASH' | 'UPI' | 'CARD' | 'BANK')}>
+                <option value="CASH">CASH</option>
+                <option value="UPI">UPI</option>
+                <option value="CARD">CARD</option>
+                <option value="BANK">CHEQUE / NEFT</option>
+              </select>
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? 'Received Amount' : 'Amount Paid'}</b>
+              <input className="win-input-barcode-yellow" style={{ width: 130, fontWeight: 'bold' }} value={amount} onChange={e => setAmount(e.target.value)} />
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>Information</b>
+              <textarea className="win-input-classic" style={{ height: 42 }} value={infoNote} onChange={e => setInfoNote(e.target.value)} />
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>{isRec ? 'Receipt Date' : 'Payment Date'}</b>
+              <input className="win-input-classic" style={{ width: 120 }} value={payDate} onChange={e => setPayDate(e.target.value)} />
+
+              <b style={{ color: '#000080', textAlign: 'right' }}>Cheque No :</b>
+              <input className="win-input-classic" style={{ width: 150 }} value={chequeNo} onChange={e => setChequeNo(e.target.value)} />
             </div>
-          )}
+
+            {!isRec && (
+              <div style={{ border: '1px inset #808080', background: '#808080', height: 210, overflowY: 'auto' }}>
+                <table className="vanigam-grid vanigam-grid-white">
+                  <thead>
+                    <tr><th>No.</th><th>Date</th><th style={{ textAlign: 'right' }}>Total</th><th style={{ textAlign: 'right' }}>Balance</th></tr>
+                  </thead>
+                  <tbody>
+                    {unpaidPurchases.length === 0 ? (
+                      <tr><td colSpan={4} style={{ textAlign: 'center', color: '#6B7280', padding: 12 }}>No purchase bills</td></tr>
+                    ) : (
+                      unpaidPurchases.map((p, idx) => (
+                        <tr key={idx} style={{ cursor: 'pointer' }} onClick={() => setAmount(p.balance > 0 ? p.balance.toFixed(2) : p.total.toFixed(2))}>
+                          <td><b>{p.no}</b></td>
+                          <td>{p.date}</td>
+                          <td style={{ textAlign: 'right' }}>{p.total.toFixed(2)}</td>
+                          <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{p.balance.toFixed(2)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', background: '#FFFFFF', overflowY: 'auto' }}>
+            <table className="vanigam-grid vanigam-grid-white">
+              <thead>
+                <tr><th>Date</th><th>Party</th><th>Method</th><th>Note</th><th style={{ textAlign: 'right' }}>Amount</th><th style={{ textAlign: 'right' }}>Balance After</th></tr>
+              </thead>
+              <tbody>
+                {(isRec
+                  ? (currentStore.customerPayments || []).map(p => ({ id: p.id, date: p.date, party: p.customerName, method: p.method, note: p.note, amt: p.amount, bal: p.balanceAfter }))
+                  : (currentStore.vendorPayments || []).map(v => ({ id: v.id, date: v.date, party: v.vendorName, method: v.method, note: v.note, amt: v.amount, bal: v.balanceAfter }))
+                ).map(row => (
+                  <tr key={row.id}>
+                    <td>{row.date}</td>
+                    <td><b>{row.party}</b></td>
+                    <td>{row.method}</td>
+                    <td>{row.note}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{row.amt.toFixed(2)}</td>
+                    <td style={{ textAlign: 'right' }}>{row.bal.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div style={{ marginTop: 4, fontSize: 11, fontWeight: 'bold' }}>
+          CTRL+N - New Record ; CTRL+S - Save Record ; CTRL+X - Delete Record ; ESC - Exit ; Ctrl+P-Print
         </div>
       </div>
     </div>
@@ -1459,9 +1873,26 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
 /* ============================================================================
    4. STOCK CONVERSION & STOCK UPDATE (Slides 48-49 / image49 & image50)
    ============================================================================ */
-export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | 'update' }> = ({ onClose, isEnglish, mode }) => {
+export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | 'update' }> = ({ onClose, isEnglish, mode, shopId }) => {
   const isConv = mode === 'conversion';
-  const liveProducts = getSharedProductsForPos();
+  const [storeTick, setStoreTick] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => setStoreTick(t => t + 1);
+    window.addEventListener(STORE_SYNCED_EVENT, refresh);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, refresh);
+  }, []);
+
+  const liveProducts = React.useMemo(() => getSharedProductsForPos(shopId).filter(p => !p.variantId), [shopId, storeTick]);
+  const [convTab, setConvTab] = useState<'info' | 'list'>('info');
+  const [convCode, setConvCode] = useState(() => `PC${(loadAdminStore().stockConversions || []).length + 1}`);
+  const [convDate, setConvDate] = useState(() => new Date().toLocaleDateString('en-GB'));
+  const [fromProd, setFromProd] = useState(() => liveProducts[0]);
+  const [toProd, setToProd] = useState(() => liveProducts[1] || liveProducts[0]);
+  const [convertQty, setConvertQty] = useState('1');
+  const [targetQty, setTargetQty] = useState('1');
+
+  // Stock Update mode state
   const [prod, setProd] = useState(() => liveProducts[0]);
   const [stock, setStock] = useState(() => String(liveProducts[0]?.currentStock ?? 0));
   const [retailRate, setRetailRate] = useState(() => (liveProducts[0]?.rate ?? 0).toFixed(2));
@@ -1472,18 +1903,131 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  if (isConv) {
+    const fQty = Math.max(0, parseFloat(convertQty) || 0);
+    const tQty = Math.max(0, parseFloat(targetQty) || 0);
+    const convHistory = loadAdminStore().stockConversions || [];
+
+    const handleSaveConv = () => {
+      if (!fromProd || !toProd || fQty <= 0 || tQty <= 0) {
+        void posAlert(isEnglish ? 'Select Source/Target products and valid conversion quantities.' : 'சரியான பொருட்கள் மற்றும் அளவுகளை உள்ளிடவும்.', { title: 'Validation', tone: 'warning' });
+        return;
+      }
+      if (fromProd.id === toProd.id) {
+        void posAlert(isEnglish ? 'Source and Target product must be different.' : 'இரண்டும் வெவ்வேறு பொருட்களாக இருக்க வேண்டும்.', { title: 'Validation', tone: 'warning' });
+        return;
+      }
+      recordPosStockConversionToStore({
+        code: convCode,
+        fromProductId: fromProd.id,
+        toProductId: toProd.id,
+        fromQty: fQty,
+        toQty: tQty,
+        shopId
+      });
+      void posAlert(isEnglish ? `Stock conversion ${convCode} saved & synced!` : `சரக்கு மாற்றம் ${convCode} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Converted' : 'சேமிக்கப்பட்டது', tone: 'success' });
+    };
+
+    return (
+      <div className="win-child-window" style={{ width: 640, height: 420, margin: 'auto' }}>
+        <div className="win-child-titlebar">
+          <span>{isEnglish ? 'STOCK TRANSFER / CONVERSION' : 'சரக்கு மாற்றம்'}</span>
+          <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+        </div>
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12, background: '#ECE9D8', overflow: 'hidden' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <span style={{ fontSize: 18, fontWeight: 'bold', color: '#000' }}>STOCK CONVERSION</span>
+            <div className="action-buttons-box">
+              <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={() => { setConvCode(`PC${convHistory.length + 2}`); setConvertQty('1'); setTargetQty('1'); setConvTab('info'); }} />
+              <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={handleSaveConv} disabled={convTab === 'list'} />
+              <ToolbarButton icon="🛑" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#B91C1C" onClick={onClose} />
+            </div>
+          </div>
+
+          <div className="win-tabs-container">
+            <div className={`win-tab ${convTab === 'info' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setConvTab('info')}>INFORMATION</div>
+            <div className={`win-tab ${convTab === 'list' ? 'active' : ''}`} style={{ color: '#000080' }} onClick={() => setConvTab('list')}>LIST ({convHistory.length})</div>
+          </div>
+
+          {convTab === 'info' ? (
+            <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', padding: '14px 20px', background: '#ECE9D8', overflowY: 'auto' }}>
+              <div style={{ border: '1px solid #A0A0A0', padding: '14px 20px', display: 'grid', gridTemplateColumns: '110px 1fr 70px 1fr', gap: '8px 8px', alignItems: 'center', fontSize: 11.5 }}>
+                <b style={{ color: '#000080', textAlign: 'right' }}>Code :</b>
+                <input className="win-input-classic" value={convCode} onChange={e => setConvCode(e.target.value)} />
+                <b style={{ color: '#000080', textAlign: 'right' }}>Date :</b>
+                <input className="win-input-classic" value={convDate} onChange={e => setConvDate(e.target.value)} />
+
+                <b style={{ color: '#000080', textAlign: 'right' }}>Source Code :</b>
+                <select
+                  className="win-input-classic"
+                  value={fromProd?.id || ''}
+                  onChange={e => setFromProd(liveProducts.find(x => x.id === e.target.value) || liveProducts[0])}
+                >
+                  {liveProducts.map(p => <option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}
+                </select>
+                <b style={{ color: '#000080', textAlign: 'right' }}>Deduct :</b>
+                <input type="number" step="0.001" className="win-input-barcode-yellow" value={convertQty} onChange={e => setConvertQty(e.target.value)} />
+
+                <b style={{ color: '#000080', textAlign: 'right' }}>Stock :</b>
+                <input className="win-input-classic" readOnly value={fromProd?.currentStock ?? 0} />
+                <b style={{ color: '#CC0000', textAlign: 'right' }}>C.Stock :</b>
+                <input className="win-input-classic" style={{ color: '#CC0000', fontWeight: 'bold' }} readOnly value={Math.max(0, (fromProd?.currentStock ?? 0) - fQty).toFixed(3)} />
+
+                <b style={{ color: '#CC0000', textAlign: 'right' }}>Target Code :</b>
+                <select
+                  className="win-input-classic"
+                  value={toProd?.id || ''}
+                  onChange={e => setToProd(liveProducts.find(x => x.id === e.target.value) || liveProducts[0])}
+                >
+                  {liveProducts.map(p => <option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}
+                </select>
+                <b style={{ color: '#CC0000', textAlign: 'right' }}>Add Qty :</b>
+                <input type="number" step="0.001" className="win-input-barcode-yellow" value={targetQty} onChange={e => setTargetQty(e.target.value)} />
+
+                <b style={{ color: '#CC0000', textAlign: 'right' }}>Stock :</b>
+                <input className="win-input-classic" readOnly value={toProd?.currentStock ?? 0} />
+                <b style={{ color: '#CC0000', textAlign: 'right' }}>C.Stock :</b>
+                <input className="win-input-classic" style={{ color: '#059669', fontWeight: 'bold' }} readOnly value={((toProd?.currentStock ?? 0) + tQty).toFixed(3)} />
+              </div>
+            </div>
+          ) : (
+            <div style={{ flex: 1, border: '1px solid #808080', borderTop: 'none', background: '#FFFFFF', overflowY: 'auto' }}>
+              <table className="vanigam-grid vanigam-grid-white">
+                <thead>
+                  <tr><th>Code</th><th>Date</th><th>From Product</th><th style={{ textAlign: 'right' }}>Deducted</th><th>To Product</th><th style={{ textAlign: 'right' }}>Added</th></tr>
+                </thead>
+                <tbody>
+                  {convHistory.map(c => (
+                    <tr key={c.id}>
+                      <td><b>{c.code}</b></td>
+                      <td>{c.date}</td>
+                      <td>{c.fromCode} - {c.fromName}</td>
+                      <td style={{ textAlign: 'right', color: '#B91C1C' }}>-{c.fromQty}</td>
+                      <td>{c.toCode} - {c.toName}</td>
+                      <td style={{ textAlign: 'right', color: '#059669', fontWeight: 'bold' }}>+{c.toQty}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const totalVal = (parseFloat(stock) || 0) * (parseFloat(retailRate) || 0);
 
   return (
     <div className="win-child-window" style={{ width: 560, height: 400, margin: 'auto' }}>
       <div className="win-child-titlebar">
-        <span>{isConv ? (isEnglish ? 'STOCK TRANSFER' : 'சரக்கு மாற்றம்') : (isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு')}</span>
+        <span>{isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு'}</span>
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: 12, background: '#ECE9D8' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-          <span style={{ fontSize: 18, fontWeight: 'bold', color: isConv ? '#000' : '#CC0000' }}>
-            {isConv ? (isEnglish ? 'STOCK TRANSFER' : 'சரக்கு மாற்றம்') : (isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு')}
+          <span style={{ fontSize: 18, fontWeight: 'bold', color: '#CC0000' }}>
+            {isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு'}
           </span>
           <div className="action-buttons-box">
             <ToolbarButton icon="📄" en="New" ta="சேர்ப்பு" isEnglish={isEnglish} onClick={async () => {
@@ -1494,7 +2038,8 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
               recordPosStockAdjustToStore({
                 productId: prod.id,
                 newStock: parseFloat(stock) || 0,
-                newRate: parseFloat(retailRate) || prod.rate
+                newRate: parseFloat(retailRate) || prod.rate,
+                shopId
               });
               void posAlert(isEnglish ? 'Stock updated!' : 'சரக்கு புதுப்பிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
             }} />

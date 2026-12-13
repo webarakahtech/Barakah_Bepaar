@@ -10,13 +10,19 @@ import {
   deleteVendorInStore,
   getSharedCustomersForPos,
   loadAdminStore,
+  recordPosPurchaseReturnToStore,
+  recordPosPurchaseToStore,
+  recordPosStockConversionToStore,
+  recordPosVendorPaymentToStore,
   upsertCategoryInStore,
   upsertCustomerInStore,
   upsertLedgerAccountInStore,
   upsertLedgerGroupInStore,
+  upsertPosVoucherToStore,
   upsertProductInStore,
   upsertTaxSlabInStore,
-  upsertVendorInStore
+  upsertVendorInStore,
+  deletePosVoucherFromStore
 } from '../shopStore';
 import { DEFAULT_USER_PERMISSIONS, getPermissionsForUser, loadAllPermissions } from '../userStore';
 
@@ -169,5 +175,167 @@ describe('v1.14.0 Classic POS Masters DB Persistence & Accounting Store Operatio
     expect(all.SHOP1.addProduct).toBe(true);
     expect(all.SHOP1.salesReport).toBe(true);
     expect(getPermissionsForUser('SHOP1', 'User').accountsReports).toBe(true);
+  });
+
+  it('records POS Purchase, Purchase Return, and Vendor Payment with accurate shop stock & vendor balances', () => {
+    const baseProd = loadAdminStore().products[0];
+    upsertVendorInStore({
+      id: 'ven-p2',
+      code: 'VP2',
+      name: 'PHASE 2 SUPPLIER',
+      phone: '9876543210',
+      category: 'Groceries',
+      totalPurchased: 0,
+      totalPaid: 0,
+      balanceDue: 0
+    });
+    upsertProductInStore({
+      ...baseProd,
+      id: 'prod-p2-a',
+      code: 'P2A',
+      name: 'Sugar Bulk',
+      tamilName: '',
+      barcode: '89020001',
+      category: 'Groceries',
+      unit: 'Kg',
+      purchasePrice: 40,
+      mrp: 50,
+      rate: 45,
+      wholesaleRate: 44,
+      branchRate: 43,
+      centralStock: 10,
+      currentStock: 5,
+      shopStocks: { 'shop-1': 5 },
+      lowStockThreshold: 2,
+      taxSlabId: 'gst-0',
+      variants: []
+    });
+
+    recordPosPurchaseToStore({
+      refNo: 'PUR-201',
+      invoiceNo: 'INV-201',
+      supplierCode: 'VP2',
+      supplierName: 'PHASE 2 SUPPLIER',
+      totalAmount: 400,
+      paidAmount: 150,
+      shopId: 'shop-1',
+      items: [{ code: 'P2A', name: 'Sugar Bulk', qty: 8, free: 2, prate: 40, nvalue: 400 }]
+    });
+
+    let afterPur = loadAdminStore();
+    let prod = afterPur.products.find(p => p.code === 'P2A')!;
+    let vendor = afterPur.vendors.find(v => v.code === 'VP2')!;
+    expect(prod.shopStocks['shop-1']).toBe(15); // 5 + 8 + 2 free
+    expect(vendor.balanceDue).toBe(250);
+    expect(afterPur.purchases.some(p => p.invoiceNo === 'INV-201')).toBe(true);
+
+    recordPosPurchaseReturnToStore({
+      returnNo: 'PR-201',
+      originalInvoiceNo: 'INV-201',
+      vendorCode: 'VP2',
+      vendorName: 'PHASE 2 SUPPLIER',
+      amount: 80,
+      shopId: 'shop-1',
+      items: [{ code: 'P2A', name: 'Sugar Bulk', qty: 2 }]
+    });
+
+    afterPur = loadAdminStore();
+    prod = afterPur.products.find(p => p.code === 'P2A')!;
+    vendor = afterPur.vendors.find(v => v.code === 'VP2')!;
+    expect(prod.shopStocks['shop-1']).toBe(13);
+    expect(vendor.balanceDue).toBe(170);
+    expect((afterPur.purchaseReturns || []).some(r => r.returnNo === 'PR-201')).toBe(true);
+
+    recordPosVendorPaymentToStore({
+      paymentNo: 'PAY-201',
+      vendorCode: 'VP2',
+      vendorName: 'PHASE 2 SUPPLIER',
+      amount: 70,
+      method: 'UPI'
+    });
+
+    afterPur = loadAdminStore();
+    vendor = afterPur.vendors.find(v => v.code === 'VP2')!;
+    expect(vendor.balanceDue).toBe(100);
+    expect(vendor.totalPaid).toBe(220);
+    expect((afterPur.vendorPayments || []).some(vp => vp.amount === 70 && vp.method === 'UPI')).toBe(true);
+  });
+
+  it('executes Stock Conversion and Voucher Upsert/Delete cleanly in store', () => {
+    const baseProd = loadAdminStore().products[0];
+    upsertProductInStore({
+      ...baseProd,
+      id: 'prod-bulk',
+      code: 'BULK1',
+      name: 'Oil Tin 15L',
+      tamilName: '',
+      barcode: '89030001',
+      category: 'Oils',
+      unit: 'Tin',
+      purchasePrice: 1800,
+      mrp: 2100,
+      rate: 2000,
+      wholesaleRate: 1950,
+      branchRate: 1900,
+      centralStock: 0,
+      currentStock: 4,
+      shopStocks: { 'shop-1': 4 },
+      lowStockThreshold: 1,
+      taxSlabId: 'gst-5',
+      variants: []
+    });
+    upsertProductInStore({
+      ...baseProd,
+      id: 'prod-pouch',
+      code: 'POUCH1',
+      name: 'Oil Pouch 1L',
+      tamilName: '',
+      barcode: '89030002',
+      category: 'Oils',
+      unit: 'Pcs',
+      purchasePrice: 120,
+      mrp: 150,
+      rate: 140,
+      wholesaleRate: 135,
+      branchRate: 130,
+      centralStock: 0,
+      currentStock: 10,
+      shopStocks: { 'shop-1': 10 },
+      lowStockThreshold: 5,
+      taxSlabId: 'gst-5',
+      variants: []
+    });
+
+    const convStore = recordPosStockConversionToStore({
+      code: 'SC-101',
+      fromProductId: 'prod-bulk',
+      toProductId: 'prod-pouch',
+      fromQty: 2,
+      toQty: 30,
+      shopId: 'shop-1'
+    });
+    expect(convStore.products.find(p => p.id === 'prod-bulk')!.shopStocks['shop-1']).toBe(2);
+    expect(convStore.products.find(p => p.id === 'prod-pouch')!.shopStocks['shop-1']).toBe(40);
+    expect((convStore.stockConversions || []).some(c => c.code === 'SC-101')).toBe(true);
+
+    upsertPosVoucherToStore(
+      {
+        id: 'vch-101',
+        voucherNo: 'V-101',
+        date: '13/12/2026',
+        type: 'Payment',
+        debitLedger: 'Tea Expense',
+        creditLedger: 'Cash In Hand',
+        amount: 250,
+        note: 'Evening snacks'
+      },
+      'shop-1'
+    );
+    let afterV = loadAdminStore();
+    expect((afterV.vouchers || []).some(v => v.voucherNo === 'V-101')).toBe(true);
+    expect(afterV.expenses.some(e => e.title.includes('V-101'))).toBe(true);
+
+    afterV = deletePosVoucherFromStore('V-101');
+    expect((afterV.vouchers || []).some(v => v.voucherNo === 'V-101')).toBe(false);
   });
 });

@@ -239,6 +239,8 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             ...(catRes.catalog.baseUnits ? { baseUnits: catRes.catalog.baseUnits } : {}),
             ...(catRes.catalog.ledgerGroups ? { ledgerGroups: catRes.catalog.ledgerGroups } : {}),
             ...(catRes.catalog.ledgers ? { ledgers: catRes.catalog.ledgers } : {}),
+            ...(catRes.catalog.vouchers ? { vouchers: catRes.catalog.vouchers } : {}),
+            ...(catRes.catalog.stockConversions ? { stockConversions: catRes.catalog.stockConversions } : {}),
             ...(catRes.catalog.categoryPoints ? { categoryPoints: catRes.catalog.categoryPoints } : {}),
             ...(typeof catRes.catalog.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: catRes.catalog.loyaltyEarnPer100 } : {}),
             ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})

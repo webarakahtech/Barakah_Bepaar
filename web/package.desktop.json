@@ -1,0 +1,36 @@
+{
+  "name": "barakah-bepaar-retail",
+  "private": true,
+  "version": "1.16.0",
+  "description": "Barakah Bepaar - Retail Management Software [GST Version]",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test": "vitest run",
+    "verify:version": "node scripts/verify-version-sync.mjs",
+    "verify:nav": "node scripts/verify-keyboard-nav.mjs",
+    "build": "node scripts/verify-version-sync.mjs && node scripts/verify-keyboard-nav.mjs && tsc && vite build",
+    "preview": "vite preview",
+    "electron:start": "node electron/launch.cjs",
+    "electron:dev": "node electron/launch.cjs --dev",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:installer": "npm run build && electron-builder --win nsis",
+    "dist:portable": "npm run build && electron-builder --win portable"
+  },
+  "dependencies": {
+    "lucide-react": "^0.475.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "recharts": "^3.11.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.0"
+  }
+}

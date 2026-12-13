@@ -132,6 +132,12 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['ledgers']) && is_array($erpState['ledgers'])) {
         $catalogPayload['ledgers'] = $erpState['ledgers'];
     }
+    if (isset($erpState['vouchers']) && is_array($erpState['vouchers'])) {
+        $catalogPayload['vouchers'] = $erpState['vouchers'];
+    }
+    if (isset($erpState['stockConversions']) && is_array($erpState['stockConversions'])) {
+        $catalogPayload['stockConversions'] = $erpState['stockConversions'];
+    }
     if (isset($erpState['categoryPoints']) && is_array($erpState['categoryPoints'])) {
         $catalogPayload['categoryPoints'] = $erpState['categoryPoints'];
     }

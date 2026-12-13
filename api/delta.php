@@ -295,7 +295,7 @@ if ($method === 'GET' && $action === 'poll_live') {
     if (!empty($companyCfg)) {
         $livePayload['company'] = $companyCfg;
     }
-    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits', 'ledgerGroups', 'ledgers'] as $erpKey) {
+    foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits', 'ledgerGroups', 'ledgers', 'vouchers', 'stockConversions'] as $erpKey) {
         if (isset($erpState[$erpKey]) && is_array($erpState[$erpKey])) {
             $livePayload[$erpKey] = $erpState[$erpKey];
         }
@@ -1475,7 +1475,7 @@ if ($method === 'POST' && $action === 'delete_tax_slab') {
 }
 
 if ($method === 'POST' && $action === 'save_accounting_masters') {
-    require_permission($pdo, $auth, 'addLedger');
+    require_permission($pdo, $auth, 'voucherInformation', 'addLedger', 'stockConvertor');
     $body = read_json_body();
     $erpState = load_app_setting_json($pdo, 'erp_state');
     if (!is_array($erpState)) {
@@ -1487,8 +1487,208 @@ if ($method === 'POST' && $action === 'save_accounting_masters') {
     if (isset($body['ledgers']) && is_array($body['ledgers'])) {
         $erpState['ledgers'] = $body['ledgers'];
     }
+    if (isset($body['vouchers']) && is_array($body['vouchers'])) {
+        $erpState['vouchers'] = $body['vouchers'];
+    }
+    if (isset($body['stockConversions']) && is_array($body['stockConversions'])) {
+        $erpState['stockConversions'] = $body['stockConversions'];
+    }
     save_app_setting_json($pdo, 'erp_state', $erpState);
     json_ok(['action' => 'save_accounting_masters']);
+}
+
+if ($method === 'POST' && $action === 'purchase_return') {
+    require_permission($pdo, $auth, 'purchaseReturnInformation');
+    $body = read_json_body();
+    $ret = $body['purchaseReturn'] ?? null;
+    if (!is_array($ret) || empty($ret['id']) || empty($ret['returnNo'])) {
+        json_error('Invalid purchase return payload.', 400);
+    }
+    $shopId = trim((string) ($body['shopId'] ?? ($auth['shopId'] ?? '')));
+    $vendorCode = strtoupper(trim((string) ($body['vendorCode'] ?? '')));
+    $vendorId = trim((string) ($ret['vendorId'] ?? ''));
+    $items = is_array($body['items'] ?? null) ? $body['items'] : [];
+
+    ensure_relational_stock_tables($pdo);
+    $pdo->beginTransaction();
+    try {
+        $updProd = $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+        foreach ($items as $it) {
+            if (!is_array($it) || empty($it['productId'])) continue;
+            $pid = (string) $it['productId'];
+            $rQty = max(0.0, (float) ($it['qty'] ?? 0));
+            if ($rQty <= 0) continue;
+
+            $selP = $pdo->prepare('SELECT central_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+            $selP->execute([$pid]);
+            $pRow = $selP->fetch();
+            if ($pRow) {
+                $central = (float) $pRow['central_stock'];
+                $shops = json_decode((string) ($pRow['shop_stocks_json'] ?? '{}'), true);
+                if (!is_array($shops)) $shops = [];
+                if ($shopId !== '' && array_key_exists($shopId, $shops)) {
+                    $shops[$shopId] = from_milli(max(0, to_milli((float) $shops[$shopId]) - to_milli($rQty)));
+                    sync_relational_shop_balance($pdo, $shopId, $pid, (float) $shops[$shopId]);
+                    $fromLoc = $shopId;
+                } else {
+                    $central = from_milli(max(0, to_milli($central) - to_milli($rQty)));
+                    $fromLoc = 'HQ';
+                }
+                $allShop = sum_shop_stocks($shops);
+                $updProd->execute([
+                    $central,
+                    $allShop,
+                    json_encode(!empty($shops) ? $shops : new stdClass(), JSON_UNESCAPED_UNICODE),
+                    $pid,
+                ]);
+                record_stock_movement(
+                    $pdo,
+                    'PURCHASE_RETURN',
+                    $pid,
+                    $fromLoc,
+                    'SUPPLIER:' . ($vendorId ?: $vendorCode),
+                    $rQty,
+                    (string) $ret['id'],
+                    (string) $auth['username'],
+                    'Purchase Return #' . (string) $ret['returnNo']
+                );
+            }
+        }
+
+        $retAmt = max(0.0, (float) ($ret['amount'] ?? 0));
+        if ($vendorId !== '' || $vendorCode !== '') {
+            if ($vendorId !== '') {
+                $selV = $pdo->prepare('SELECT id, balance_due FROM vendors WHERE id = ? FOR UPDATE');
+                $selV->execute([$vendorId]);
+            } else {
+                $selV = $pdo->prepare('SELECT id, balance_due FROM vendors WHERE UPPER(code) = ? FOR UPDATE');
+                $selV->execute([$vendorCode]);
+            }
+            $vRow = $selV->fetch();
+            if ($vRow) {
+                $nextDue = max(0.0, round((float) $vRow['balance_due'] - $retAmt, 2));
+                $pdo->prepare('UPDATE vendors SET balance_due = ? WHERE id = ?')->execute([$nextDue, $vRow['id']]);
+            }
+        }
+
+        $pdo->prepare(
+            'INSERT INTO purchase_returns (id, return_no, original_invoice_no, date, vendor_id, vendor_name, product_id, product_name, qty, amount, reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount), qty = VALUES(qty)'
+        )->execute([
+            (string) $ret['id'],
+            (string) $ret['returnNo'],
+            (string) ($ret['originalInvoiceNo'] ?? ''),
+            (string) ($ret['date'] ?? date('Y-m-d')),
+            $vendorId !== '' ? $vendorId : $vendorCode,
+            (string) ($ret['vendorName'] ?? ''),
+            (string) ($ret['productId'] ?? ''),
+            (string) ($ret['productName'] ?? ''),
+            (float) ($ret['qty'] ?? 0),
+            $retAmt,
+            (string) ($ret['reason'] ?? 'Purchase Return'),
+        ]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah purchase return error: ' . $e->getMessage());
+        json_error('Failed to process purchase return.', 500);
+    }
+    json_ok(['action' => 'purchase_return']);
+}
+
+if ($method === 'POST' && $action === 'convert_stock') {
+    require_permission($pdo, $auth, 'stockConvertor');
+    $body = read_json_body();
+    $conv = $body['conversion'] ?? null;
+    if (!is_array($conv) || empty($conv['fromProductId']) || empty($conv['toProductId'])) {
+        json_error('Invalid stock conversion payload.', 400);
+    }
+    $fromPid = (string) $conv['fromProductId'];
+    $toPid = (string) $conv['toProductId'];
+    $fromQty = max(0.0, (float) ($conv['fromQty'] ?? 0));
+    $toQty = max(0.0, (float) ($conv['toQty'] ?? 0));
+    $shopId = trim((string) ($body['shopId'] ?? ($auth['shopId'] ?? '')));
+    if ($fromQty <= 0 || $toQty <= 0) {
+        json_error('Conversion quantities must be positive.', 400);
+    }
+
+    ensure_relational_stock_tables($pdo);
+    $pdo->beginTransaction();
+    try {
+        $selP = $pdo->prepare('SELECT id, central_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $updP = $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+
+        $selP->execute([$fromPid]);
+        $fromRow = $selP->fetch();
+        $selP->execute([$toPid]);
+        $toRow = $selP->fetch();
+        if (!$fromRow || !$toRow) {
+            $pdo->rollBack();
+            json_error('Source or target product not found.', 404);
+        }
+
+        $applyAdjust = static function (array $row, string $pid, float $delta) use ($pdo, $updP, $shopId): string {
+            $central = (float) $row['central_stock'];
+            $shops = json_decode((string) ($row['shop_stocks_json'] ?? '{}'), true);
+            if (!is_array($shops)) $shops = [];
+            if ($shopId !== '' && (array_key_exists($shopId, $shops) || $central <= 0)) {
+                $cur = (float) ($shops[$shopId] ?? 0);
+                $shops[$shopId] = from_milli(max(0, to_milli($cur) + to_milli($delta)));
+                sync_relational_shop_balance($pdo, $shopId, $pid, (float) $shops[$shopId]);
+                $loc = $shopId;
+            } else {
+                $central = from_milli(max(0, to_milli($central) + to_milli($delta)));
+                $loc = 'HQ';
+            }
+            $updP->execute([
+                $central,
+                sum_shop_stocks($shops),
+                json_encode(!empty($shops) ? $shops : new stdClass(), JSON_UNESCAPED_UNICODE),
+                $pid,
+            ]);
+            return $loc;
+        };
+
+        $fromLoc = $applyAdjust($fromRow, $fromPid, -$fromQty);
+        $toLoc = $applyAdjust($toRow, $toPid, $toQty);
+
+        record_stock_movement(
+            $pdo,
+            'CONVERSION',
+            $fromPid,
+            $fromLoc,
+            $toLoc,
+            $fromQty,
+            (string) ($conv['code'] ?? ''),
+            (string) $auth['username'],
+            'Converted to ' . $toPid
+        );
+        record_stock_movement(
+            $pdo,
+            'CONVERSION',
+            $toPid,
+            $fromLoc,
+            $toLoc,
+            $toQty,
+            (string) ($conv['code'] ?? ''),
+            (string) $auth['username'],
+            'Converted from ' . $fromPid
+        );
+
+        $erpState = load_app_setting_json($pdo, 'erp_state');
+        if (!is_array($erpState)) $erpState = [];
+        $list = is_array($erpState['stockConversions'] ?? null) ? $erpState['stockConversions'] : [];
+        array_unshift($list, $conv);
+        $erpState['stockConversions'] = array_slice($list, 0, 200);
+        save_app_setting_json($pdo, 'erp_state', $erpState);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah convert stock error: ' . $e->getMessage());
+        json_error('Failed to convert stock.', 500);
+    }
+    json_ok(['action' => 'convert_stock']);
 }
 
 if ($method === 'POST' && $action === 'save_erp_state') {

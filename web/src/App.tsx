@@ -155,16 +155,23 @@ export const App: React.FC = () => {
         return <DayEndReportScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'sales_return':
-        return <SalesReturnScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return <SalesReturnScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
 
       case 'purchase_invoice':
-        return <PurchaseInvoiceScreen key="purchase_invoice" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return <PurchaseInvoiceScreen key="purchase_invoice" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
 
       case 'purchase_return':
-        return <PurchaseInvoiceScreen key="purchase_return" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isReturn />;
+        return <PurchaseInvoiceScreen key="purchase_return" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isReturn shopId={currentUser?.shopId} />;
 
       case 'voucher_entry':
-        return <VoucherEntryScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (
+          <VoucherEntryScreen
+            onClose={() => setActiveModule('sales_billing')}
+            isEnglish={isEnglish}
+            shopId={currentUser?.shopId}
+            onOpenLedger={() => setActiveModule('ledger_master')}
+          />
+        );
 
       case 'redeem_points':
         return <RedeemPointsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
@@ -176,10 +183,10 @@ export const App: React.FC = () => {
         return <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" />;
 
       case 'stock_conversion':
-        return <StockUtilityScreen key="stock_conversion" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="conversion" />;
+        return <StockUtilityScreen key="stock_conversion" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="conversion" shopId={currentUser?.shopId} />;
 
       case 'stock_update':
-        return <StockUtilityScreen key="stock_update" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="update" />;
+        return <StockUtilityScreen key="stock_update" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="update" shopId={currentUser?.shopId} />;
 
       case 'shop_transfer':
         return (

@@ -162,6 +162,8 @@ export async function fetchCatalogFromApi(): Promise<{
     baseUnits?: AdminStoreData['baseUnits'];
     ledgerGroups?: AdminStoreData['ledgerGroups'];
     ledgers?: AdminStoreData['ledgers'];
+    vouchers?: AdminStoreData['vouchers'];
+    stockConversions?: AdminStoreData['stockConversions'];
     categoryPoints?: AdminStoreData['categoryPoints'];
     ownerWhatsapp?: string;
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
@@ -306,6 +308,8 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     baseUnits?: AdminStoreData['baseUnits'];
     ledgerGroups?: AdminStoreData['ledgerGroups'];
     ledgers?: AdminStoreData['ledgers'];
+    vouchers?: AdminStoreData['vouchers'];
+    stockConversions?: AdminStoreData['stockConversions'];
     categoryPoints?: AdminStoreData['categoryPoints'];
     ownerWhatsapp?: string;
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
@@ -343,7 +347,9 @@ export type AdminDeltaAction =
   | 'delete_vendor'
   | 'upsert_tax_slab'
   | 'delete_tax_slab'
-  | 'save_accounting_masters';
+  | 'save_accounting_masters'
+  | 'purchase_return'
+  | 'convert_stock';
 
 export async function verifyStaffPinFromApi(staffId: string, pin: string): Promise<boolean> {
   try {
