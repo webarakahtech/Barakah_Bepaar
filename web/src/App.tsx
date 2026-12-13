@@ -32,6 +32,10 @@ const StockUtilityScreen = lazy(() => import('./components/TransactionScreens').
 const ShopTransferScreen = lazy(() => import('./components/ShopTransferScreen').then(m => ({ default: m.ShopTransferScreen })));
 const PosAttendanceScreen = lazy(() => import('./components/PosAttendanceScreen').then(m => ({ default: m.PosAttendanceScreen })));
 const ReportsScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.ReportsScreen })));
+const CompanyInfoScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CompanyInfoScreen })));
+const CalculatorScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CalculatorScreen })));
+const CalendarScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CalendarScreen })));
+const RepairDatabaseScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.RepairDatabaseScreen })));
 
 const DEFAULT_SETTINGS: AppSettings = {
   language: 'tamil',
@@ -191,6 +195,31 @@ export const App: React.FC = () => {
 
       case 'config':
         return <UserConfigurationScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+
+      case 'company_info':
+        return (
+          <CompanyInfoScreen
+            onClose={() => setActiveModule('sales_billing')}
+            isEnglish={isEnglish}
+            isAdmin={currentUser?.role === 'Administrator'}
+            shopId={currentUser?.shopId}
+          />
+        );
+
+      case 'calculator':
+        return <CalculatorScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+
+      case 'calendar':
+        return (
+          <CalendarScreen
+            onClose={() => setActiveModule('sales_billing')}
+            isEnglish={isEnglish}
+            shopId={currentUser?.role === 'Administrator' ? undefined : currentUser?.shopId}
+          />
+        );
+
+      case 'repair_db':
+        return <RepairDatabaseScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'paid_in_out':
         return <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} />;

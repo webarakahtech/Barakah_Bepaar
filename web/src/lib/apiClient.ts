@@ -364,3 +364,18 @@ export async function recordPosEventToApi(
     body: JSON.stringify({ type, data })
   });
 }
+
+export interface ApiHealthResult {
+  service: string;
+  phpVersion: string;
+  dbConnected: boolean;
+  counts?: {
+    users: number;
+    shops: number;
+    products: number;
+  };
+}
+
+export async function checkHealthFromApi(): Promise<ApiHealthResult> {
+  return apiRequest<ApiHealthResult>('/api/health.php', { method: 'GET' });
+}

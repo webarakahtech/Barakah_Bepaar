@@ -48,7 +48,11 @@ const MODULE_LABELS: Record<string, string> = {
   supplier_reports: 'Supplier Reports',
   profit_reports: 'Profit Reports',
   user_master: 'User Information',
-  config: 'Configuration'
+  config: 'Configuration',
+  company_info: 'Company Information',
+  calculator: 'Calculator',
+  calendar: 'Calendar',
+  repair_db: 'Repair Database'
 };
 
 export const MdiShell: React.FC<MdiShellProps> = ({
@@ -197,12 +201,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {isEnglish ? <><u>F</u>ile</> : 'கோப்பு'}
           {openMenu === 'file' && (
             <div className="win-dropdown-menu">
-              <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Company Information' : 'நிறுவன விவரம்'}</div>
-              <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Calculator' : 'கணிப்பான்'}</div>
-              <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Calendar' : 'நாட்காட்டி'}</div>
+              <div className="win-dropdown-item" onClick={() => handleSelect('company_info')}>{isEnglish ? 'Company Information' : 'நிறுவன விவரம்'}</div>
+              <div className="win-dropdown-item" onClick={() => handleSelect('calculator')}>{isEnglish ? 'Calculator' : 'கணிப்பான்'}</div>
+              <div className="win-dropdown-item" onClick={() => handleSelect('calendar')}>{isEnglish ? 'Calendar' : 'நாட்காட்டி'}</div>
               {isAdmin && <div className="win-dropdown-item" onClick={() => handleSelect('user_master')}>{isEnglish ? 'User Information' : 'பயனர் விவரம்'}</div>}
               {isAdmin && <div className="win-dropdown-item" onClick={() => handleSelect('config')}>{isEnglish ? 'Configuration' : 'பயனர் அமைப்பு'}</div>}
-              <div className="win-dropdown-item" style={{ color: '#888' }}>{isEnglish ? 'Repair Database' : 'தரவுத்தளம் சரிசெய்'}</div>
+              <div className="win-dropdown-item" onClick={() => handleSelect('repair_db')}>{isEnglish ? 'Repair Database' : 'தரவுத்தளம் சரிசெய்'}</div>
               {(perms.editProduct || perms.addProduct) && <div className="win-dropdown-item" onClick={() => handleSelect('product_master')}>{isEnglish ? 'Edit Product' : 'பொருள் திருத்து'}</div>}
               <div className="win-dropdown-item" onClick={() => handleSelect('denomination')}>{isEnglish ? 'Denomination' : 'பண மதிப்பு'}</div>
               {perms.barcodeGenerator && <div className="win-dropdown-item" onClick={() => handleSelect('barcode_gen')}>{isEnglish ? 'Edit Barcode' : 'பார்கோடு திருத்து'}</div>}
