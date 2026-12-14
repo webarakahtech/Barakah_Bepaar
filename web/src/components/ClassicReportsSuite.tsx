@@ -440,7 +440,15 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         headers = ['Date', 'Bills', 'Qty', 'Cash', 'UPI', 'Card', 'Credit Due', 'Net Sales'];
         const byDate = new Map<string, { bills: number; qty: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = { ...getBillPaymentTotals(b) };
+          const accountedPaid = sp.cash + sp.upi + sp.card;
+          if ((b.paidAmount || 0) > accountedPaid + 0.01) {
+            const extraPaid = Number((b.paidAmount - accountedPaid).toFixed(2));
+            const matchingPay = (store.customerPayments || []).find(cp => cp.billNo === b.billNo);
+            if (matchingPay?.method === 'UPI') sp.upi += extraPaid;
+            else if (matchingPay?.method === 'CARD') sp.card += extraPaid;
+            else sp.cash += extraPaid;
+          }
           const cur = byDate.get(b.date) || { bills: 0, qty: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.qty += b.totalQty || 0;

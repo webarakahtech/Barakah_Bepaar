@@ -831,6 +831,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setMiscAmt((inv.miscAmount || 0).toFixed(2));
     setOtherAmt('0.00');
     setPointsUsed((inv.pointsRedeemed || 0).toFixed(2));
+    setSummaryPaidAmt((inv.payment.paidAmount ?? 0).toFixed(2));
     setChangeReturnedAmt(inv.payment.changeAmount.toFixed(2));
     setLatestInvoice(inv);
     setSelectedRowIndex(inv.items.length > 0 ? 0 : -1);
@@ -988,6 +989,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setSavePayMode(inv.payment.mode || 'CASH');
     setSaveUpiSlot(inv.payment.upiSlot || 'UPI_1');
     setSavePaidAmt(String(inv.payment.paidAmount ?? inv.netAmount));
+    setSummaryPaidAmt((inv.payment.paidAmount ?? inv.netAmount).toFixed(2));
     if (inv.payment.split) {
       setSaveSplitCash(String(inv.payment.split.cashAmount || 0));
       setSaveSplitUpi(String(inv.payment.split.upiAmount || 0));
@@ -3111,12 +3113,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
           <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'ROff' : 'ரவுண்ட்'}</span>
-            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={(Math.round(totalNetAmt) - totalNetAmt).toFixed(2)} />
+            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={((totalNetAmt >= 1 ? Math.round(totalNetAmt) : totalNetAmt) - totalNetAmt).toFixed(2)} />
           </div>
 
           <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</span>
-            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold', background: '#F0FDF4', color: '#14532D' }} value={totalNetAmt.toFixed(2)} />
+            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold', background: '#F0FDF4', color: '#14532D' }} value={(totalNetAmt >= 1 ? Math.round(totalNetAmt) : totalNetAmt).toFixed(2)} />
           </div>
 
           <div className="pos-summary-cell">

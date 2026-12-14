@@ -69,6 +69,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const [openReportSub, setOpenReportSub] = useState<string | null>(null);
+  const [flyoutTopByKey, setFlyoutTopByKey] = useState<Record<string, number>>({});
   const [appExited, setAppExited] = useState(false);
   const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
   const perms = getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel);
@@ -413,31 +414,48 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                 }
               ]
                 .filter(grp => grp.visible)
-                .map((grp, grpIdx, visibleGrps) => (
-                  <div
-                    key={grp.key}
-                    className={`win-dropdown-item has-submenu ${openReportSub === grp.key ? 'submenu-open' : ''}`}
-                    onMouseEnter={() => setOpenReportSub(grp.key)}
-                    onClick={() => setOpenReportSub(prev => (prev === grp.key ? null : grp.key))}
-                  >
-                    <span>{isEnglish ? grp.labelEn : grp.labelTa}</span>
-                    <span style={{ fontSize: 10 }}>▶</span>
+                .map(grp => {
+                  const updateFlyoutTop = (el: HTMLElement) => {
+                    const rect = el.getBoundingClientRect();
+                    const estH = Math.min(grp.items.length * 24 + 8, window.innerHeight - 16);
+                    const minTop = 4 - rect.top;
+                    const maxTop = window.innerHeight - 8 - rect.top - estH;
+                    const topOffset = Math.max(minTop, Math.min(-2, maxTop));
+                    setFlyoutTopByKey(prev => (prev[grp.key] === topOffset ? prev : { ...prev, [grp.key]: topOffset }));
+                  };
+                  return (
                     <div
-                      className={`win-flyout-submenu ${grpIdx >= visibleGrps.length - 2 ? 'flyout-up' : ''}`}
-                      onClick={e => e.stopPropagation()}
+                      key={grp.key}
+                      className={`win-dropdown-item has-submenu ${openReportSub === grp.key ? 'submenu-open' : ''}`}
+                      onMouseEnter={e => {
+                        setOpenReportSub(grp.key);
+                        updateFlyoutTop(e.currentTarget);
+                      }}
+                      onClick={e => {
+                        updateFlyoutTop(e.currentTarget);
+                        setOpenReportSub(prev => (prev === grp.key ? null : grp.key));
+                      }}
                     >
-                      {grp.items.map(sub => (
-                        <div
-                          key={sub.mod}
-                          className="win-dropdown-item"
-                          onClick={() => handleSelect(sub.mod)}
-                        >
-                          {isEnglish ? sub.en : sub.ta}
-                        </div>
-                      ))}
+                      <span>{isEnglish ? grp.labelEn : grp.labelTa}</span>
+                      <span style={{ fontSize: 10 }}>▶</span>
+                      <div
+                        className="win-flyout-submenu"
+                        style={{ top: flyoutTopByKey[grp.key] ?? -2 }}
+                        onClick={e => e.stopPropagation()}
+                      >
+                        {grp.items.map(sub => (
+                          <div
+                            key={sub.mod}
+                            className="win-dropdown-item"
+                            onClick={() => handleSelect(sub.mod)}
+                          >
+                            {isEnglish ? sub.en : sub.ta}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               {!perms.salesReport && !perms.salesReturnReport && !perms.purchaseReport && !perms.purchaseReturnReport && !perms.stockDetails && !perms.customerReport && !perms.supplierReport && !perms.accountsReports && (
                 <div className="win-dropdown-item" style={{ color: '#6B7280', cursor: 'default' }}>
                   {isEnglish ? 'No reports enabled for user' : 'பயனருக்கு அறிக்கைகள் இல்லை'}
