@@ -40,7 +40,9 @@ import {
   applyShopToHqReturn,
   computeSoldPriceAnalytics,
   resolveShopSubMasterRate,
-  validateShopRateOverride
+  validateShopRateOverride,
+  collectCustomerUdharPayment,
+  hydrateAdminStoreDefaults
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, subStock3, sumShopStocks, toMilliUnits } from '../../lib/uom';
 import {
@@ -49,6 +51,7 @@ import {
   UserAccount,
   getPermissionsForUser,
   savePermissionsForUser,
+  createAllPermissions,
   UserPermissions
 } from '../../lib/userStore';
 import {
@@ -153,7 +156,7 @@ export const AdminShopsView: React.FC<{
     }
 
     const baseEach = Math.floor((totalQty / targetShops.length) * 1000) / 1000;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localTodayStr(0);
     const nextShopStocks = { ...prod.shopStocks };
     const newAllocations = targetShops.map((sh, idx) => {
       const share = idx === 0
@@ -227,7 +230,7 @@ export const AdminShopsView: React.FC<{
     const nextCentral = subStock3(prevCentral, qty);
     const nextShopQty = addStock3(prevShopQty, qty);
     const refNo = `ALLOC-${String(store.allocations.length + 101)}`;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localTodayStr(0);
 
     let updatedProduct: AdminProduct | undefined;
     const updatedProducts = store.products.map(p => {
@@ -300,7 +303,7 @@ export const AdminShopsView: React.FC<{
         icon: 'whatsapp',
         onClick: () => {
           const msg = encodeURIComponent(
-            `*Deen Stores Stock Allocation (${refNo})*\nShop: ${shop.name}\nItem: ${prod.name}\nQty Issued: *${qty} ${prod.unit}*\nNew Shop Stock: ${nextShopQty} ${prod.unit}`
+            `*${store.company?.name || 'Barakah Bepaar'} Stock Allocation (${refNo})*\nShop: ${shop.name}\nItem: ${prod.name}\nQty Issued: *${qty} ${prod.unit}*\nNew Shop Stock: ${nextShopQty} ${prod.unit}`
           );
           window.open(`https://wa.me/?text=${msg}`, '_blank');
         }
@@ -326,7 +329,6 @@ export const AdminShopsView: React.FC<{
       });
       return;
     }
-    onUpdateStore(res.store);
 
     const slip: DispatchSlipData = {
       refNo: res.transfer.transferNo,
@@ -356,7 +358,6 @@ export const AdminShopsView: React.FC<{
       onNotify?.({ type: 'error', title: 'Receive Failed', message: res.error });
       return;
     }
-    onUpdateStore(res.store);
     onNotify?.({
       type: 'success',
       title: `Ticket ${res.transfer.transferNo} Received`,
@@ -375,7 +376,6 @@ export const AdminShopsView: React.FC<{
       onNotify?.({ type: 'error', title: 'Settlement Failed', message: res.error });
       return;
     }
-    onUpdateStore(res.store);
     setSettleTargetId(null);
     setSettleAmt('');
     setSettleNote('');
@@ -1021,7 +1021,7 @@ export const AdminInventoryView: React.FC<{
               style={{ fontSize: 12 }}
               onClick={() => {
                 exportRowsToCSV(
-                  `Barakah_Stock_${new Date().toISOString().slice(0, 10)}.csv`,
+                  `Barakah_Stock_${localTodayStr(0)}.csv`,
                   ['Code', 'Product', 'Category', 'Unit', 'Box Size', 'Shop Stock', 'HQ Central Stock', 'Retail Rate', 'Wholesale Rate', 'Stock Value'],
                   filteredProducts.map(p => {
                     const qty = shopFilter === 'all' ? p.currentStock : p.shopStocks[shopFilter] ?? 0;
@@ -1144,21 +1144,24 @@ export const AdminInventoryView: React.FC<{
                     const delta = Number(adjustDelta) || 0;
                     if (delta === 0) return;
                     const shopId = shopFilter === 'all' ? (store.shops[0]?.id || 'shop-1') : shopFilter;
-                    const nextQty = Math.max(0, adjustProd.currentStock + delta);
-                    const nextProducts = store.products.map(pr =>
-                      pr.id === adjustProd.id
-                        ? {
-                            ...pr,
-                            currentStock: nextQty,
-                            shopStocks: { ...pr.shopStocks, [shopId]: Math.max(0, (pr.shopStocks[shopId] ?? pr.currentStock) + delta) }
-                          }
-                        : pr
-                    );
+                    let nextShopStock = adjustProd.shopStocks[shopId] ?? 0;
+                    const nextProducts = store.products.map(pr => {
+                      if (pr.id !== adjustProd.id) return pr;
+                      const prevS = pr.shopStocks[shopId] ?? 0;
+                      nextShopStock = Math.max(0, roundStock3(prevS + delta));
+                      const nextShops = { ...pr.shopStocks, [shopId]: nextShopStock };
+                      return {
+                        ...pr,
+                        currentStock: sumShopStocks(nextShops),
+                        shopStocks: nextShops
+                      };
+                    });
+                    const updatedProd = nextProducts.find(pr => pr.id === adjustProd.id);
                     onUpdateStore({ ...store, products: nextProducts });
                     onNotify?.({
                       type: 'success',
                       title: isEnglish ? 'Inventory Stock Updated' : 'சரக்கு இருப்பு புதுப்பிக்கப்பட்டது',
-                      message: `${adjustProd.name}: ${adjustProd.currentStock} → ${nextQty} ${adjustProd.unit}`,
+                      message: `${adjustProd.name}: ${adjustProd.currentStock} → ${updatedProd?.currentStock ?? adjustProd.currentStock} ${adjustProd.unit}`,
                       meta: adjustReason
                     });
                     setAdjustProd(null);
@@ -1275,6 +1278,16 @@ export const AdminOrdersView: React.FC<{
   const [printMode, setPrintMode] = useState<'A4' | 'Thermal'>('A4');
   const pageSize = 7;
 
+  useEffect(() => {
+    if (initialBillLookup) {
+      setBillLookupInput(initialBillLookup);
+    }
+  }, [initialBillLookup]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [activeTab, fromDate, toDate, searchQuery]);
+
   const matchedBill = useMemo(() => {
     const q = billLookupInput.trim().toLowerCase();
     if (!q) return null;
@@ -1305,13 +1318,44 @@ export const AdminOrdersView: React.FC<{
 
   const handleSettleBillPayment = (billId: string, payAmt: number) => {
     if (!payAmt || payAmt <= 0) return;
+    const targetBill = store.bills.find(b => b.id === billId);
+    if (!targetBill) return;
+    const matchedCust = store.customers.find(c => c.code.toUpperCase() === (targetBill.customerCode || '').toUpperCase());
+    if (matchedCust && onDeltaUpdate) {
+      const nextStore = collectCustomerUdharPayment(store, {
+        customerCode: matchedCust.code,
+        amount: payAmt,
+        method: 'CASH',
+        specificBillNo: targetBill.billNo,
+        note: `Settled from Orders (${targetBill.billNo})`
+      });
+      const updatedCust = nextStore.customers.find(c => c.code === matchedCust.code);
+      const updatedBill = nextStore.bills.find(b => b.id === billId);
+      const payment = (nextStore.customerPayments || [])[0];
+      if (updatedCust && updatedBill && payment) {
+        onDeltaUpdate(nextStore, 'collect_udhar', {
+          customerCode: matchedCust.code,
+          balance: updatedCust.balance,
+          billUpdates: [{
+            id: updatedBill.id,
+            paidAmount: updatedBill.paidAmount,
+            pendingAmount: updatedBill.pendingAmount,
+            status: updatedBill.status
+          }],
+          payment
+        });
+        setPayAmountInput('');
+        return;
+      }
+    }
+
     onUpdateStore({
       ...store,
       bills: store.bills.map(b => {
         if (b.id !== billId) return b;
         const applied = Math.min(payAmt, b.pendingAmount);
         const nextPaid = b.paidAmount + applied;
-        const nextPending = Math.max(0, b.netAmount - nextPaid);
+        const nextPending = Math.max(0, Number((b.netAmount - nextPaid).toFixed(2)));
         return {
           ...b,
           paidAmount: nextPaid,
@@ -1342,7 +1386,7 @@ export const AdminOrdersView: React.FC<{
         id: `sr-${Date.now()}`,
         returnNo: `SR-${String((store.salesReturns?.length || 0) + 1).padStart(3, '0')}`,
         originalBillNo: bill.billNo,
-        date: new Date().toISOString().slice(0, 10),
+        date: localTodayStr(0),
         shopId: bill.shopId,
         shopName: bill.shopName,
         customerName: bill.customerName,
@@ -1353,16 +1397,18 @@ export const AdminOrdersView: React.FC<{
       const nextProducts =
         bill.items && bill.items.length > 0
           ? store.products.map(p => {
-              const returnedQty = bill.items!
-                .filter(it => it.productId === p.id || it.code === p.code)
-                .reduce((s, it) => s + it.qty, 0);
+              const returnedQty = roundStock3(
+                bill.items!
+                  .filter(it => it.productId === p.id || it.code === p.code)
+                  .reduce((s, it) => s + Number(it.baseQtyDeducted ?? it.qty), 0)
+              );
               if (returnedQty <= 0) return p;
-              const prevShopQty = p.shopStocks[bill.shopId] ?? p.currentStock;
-              const nextCur = Number((p.currentStock + returnedQty).toFixed(2));
+              const prevShopQty = p.shopStocks[bill.shopId] ?? 0;
               const nextShops = {
                 ...p.shopStocks,
-                [bill.shopId]: Number((prevShopQty + returnedQty).toFixed(2))
+                [bill.shopId]: addStock3(prevShopQty, returnedQty)
               };
+              const nextCur = sumShopStocks(nextShops);
               changedProducts.push({ id: p.id, currentStock: nextCur, shopStocks: nextShops });
               return {
                 ...p,
@@ -1776,6 +1822,7 @@ export const AdminOrdersView: React.FC<{
         )}
 
         {/* Pagination Bar matching Screenshots 3 & 4 */}
+        {activeTab !== 'sales_orders' && activeTab !== 'summary' && (
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 10, marginTop: 18 }}>
           <button
             className="bb-btn-outline"
@@ -1812,6 +1859,7 @@ export const AdminOrdersView: React.FC<{
             ›
           </button>
         </div>
+        )}
       </div>
 
       {/* Thermal 80mm / A4 GST Tax Invoice Printable Modal */}
@@ -1916,12 +1964,24 @@ export const AdminOrdersView: React.FC<{
                 {printBill.discountAmount > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{isEnglish ? 'Discount:' : 'தள்ளுபடி:'}</span><span>-{formatINR(printBill.discountAmount)}</span></div>
                 )}
-                {printMode === 'A4' && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748B', fontSize: 11.5 }}>
-                    <span>{isEnglish ? 'Included GST (CGST 2.5% + SGST 2.5%):' : 'உள்ளடக்கிய GST (CGST 2.5% + SGST 2.5%):'}</span>
-                    <span>{formatINR(Math.round(printBill.netAmount * 0.05))}</span>
-                  </div>
-                )}
+                {printMode === 'A4' && printBill.isGstBill !== false && (() => {
+                  const computedTax =
+                    typeof printBill.taxAmount === 'number'
+                      ? printBill.taxAmount
+                      : Number(
+                          (printBill.items || [])
+                            .reduce((s, it) => s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0), 0)
+                            .toFixed(2)
+                        );
+                  if (computedTax <= 0) return null;
+                  const halfTax = (computedTax / 2).toFixed(2);
+                  return (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#64748B', fontSize: 11.5 }}>
+                      <span>{isEnglish ? `Included GST (CGST ₹${halfTax} + SGST ₹${halfTax}):` : `உள்ளடக்கிய GST (CGST ₹${halfTax} + SGST ₹${halfTax}):`}</span>
+                      <span>{formatINR(computedTax)}</span>
+                    </div>
+                  );
+                })()}
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 800, borderTop: '1px solid #94A3B8', paddingTop: 6, marginTop: 4 }}>
                   <span>{isEnglish ? 'Net Total:' : 'நிகர மொத்தம்:'}</span><span>{formatINR(printBill.netAmount)}</span>
                 </div>
@@ -1959,11 +2019,31 @@ export const AdminPurchaseView: React.FC<{
   const [vendorId, setVendorId] = useState(store.vendors[0]?.id || '');
   const [productId, setProductId] = useState(initialProductId || store.products[0]?.id || '');
   const [packType, setPackType] = useState<'Box' | 'Bag' | 'Loose'>('Box');
+  const initialPurProd = store.products.find(p => p.id === (initialProductId || store.products[0]?.id));
   const [packCount, setPackCount] = useState('2');
-  const [unitsPerPack, setUnitsPerPack] = useState('40');
-  const [costPerUnit, setCostPerUnit] = useState('45');
-  const [paidAmount, setPaidAmount] = useState('3600');
+  const [unitsPerPack, setUnitsPerPack] = useState(String(initialPurProd?.boxSize || 1));
+  const [costPerUnit, setCostPerUnit] = useState(String(initialPurProd?.purchasePrice || 0));
+  const [paidAmount, setPaidAmount] = useState(
+    String(Math.round(2 * (initialPurProd?.boxSize || 1) * (initialPurProd?.purchasePrice || 0)))
+  );
   const [targetLoc, setTargetLoc] = useState<'Central' | string>('Central');
+
+  useEffect(() => {
+    if (initialProductId && store.products.some(p => p.id === initialProductId)) {
+      setProductId(initialProductId);
+    }
+  }, [initialProductId, store.products]);
+
+  useEffect(() => {
+    const selected = store.products.find(p => p.id === productId);
+    if (!selected) return;
+    const perPack = packType === 'Loose' ? 1 : selected.boxSize || 1;
+    const unitCost = selected.purchasePrice || 0;
+    const count = Number(packCount) || 1;
+    setUnitsPerPack(String(perPack));
+    setCostPerUnit(String(unitCost));
+    setPaidAmount(String(Math.round(count * perPack * unitCost)));
+  }, [productId, packType]);
 
   // Supplier Partial Payment Modal
   const [payVendorId, setPayVendorId] = useState<string | null>(null);
@@ -2109,15 +2189,16 @@ export const AdminPurchaseView: React.FC<{
     const updatedProducts = store.products.map(p => {
       if (p.id !== prod.id) return p;
       const isDirectShop = targetLoc !== 'Central';
-      const prevShopStock = isDirectShop ? (p.shopStocks[targetLoc] ?? p.currentStock) : 0;
+      const prevShopStock = isDirectShop ? (p.shopStocks[targetLoc] ?? 0) : 0;
+      const nextShops = isDirectShop
+        ? { ...p.shopStocks, [targetLoc]: addStock3(prevShopStock, totalUnits) }
+        : p.shopStocks;
       updatedProd = {
         ...p,
         purchasePrice: Number(costPerUnit) || p.purchasePrice,
-        centralStock: !isDirectShop ? p.centralStock + totalUnits : p.centralStock,
-        currentStock: isDirectShop ? p.currentStock + totalUnits : p.currentStock,
-        shopStocks: isDirectShop
-          ? { ...p.shopStocks, [targetLoc]: prevShopStock + totalUnits }
-          : p.shopStocks
+        centralStock: !isDirectShop ? addStock3(p.centralStock, totalUnits) : p.centralStock,
+        currentStock: isDirectShop ? sumShopStocks(nextShops) : p.currentStock,
+        shopStocks: nextShops
       };
       return updatedProd;
     });
@@ -2137,7 +2218,7 @@ export const AdminPurchaseView: React.FC<{
     const newPurchase = {
       id: `pur-${Date.now()}`,
       invoiceNo: `PINV-${100 + store.purchases.length}`,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       vendorId: vendor.id,
       vendorName: vendor.name,
       productId: prod.id,
@@ -2190,7 +2271,7 @@ export const AdminPurchaseView: React.FC<{
       vendorPayments: [
         {
           id: `vpay-${Date.now()}`,
-          date: new Date().toISOString().slice(0, 10),
+          date: localTodayStr(0),
           vendorId: vendor.id,
           vendorName: vendor.name,
           amount: amt,
@@ -2215,12 +2296,20 @@ export const AdminPurchaseView: React.FC<{
     const prod = store.products.find(p => p.id === pretProdId);
     const qty = Number(pretQty) || 0;
     if (!vendor || !prod || qty <= 0) return;
+    if (qty > (prod.centralStock || 0)) {
+      onNotify?.({
+        type: 'error',
+        title: 'Insufficient HQ Stock',
+        message: `Cannot return ${qty} ${prod.unit} from HQ Warehouse — available HQ stock is ${prod.centralStock} ${prod.unit}.`
+      });
+      return;
+    }
     const returnAmt = Math.round(qty * prod.purchasePrice);
     const prRecord = {
       id: `pret-${Date.now()}`,
       returnNo: `PR-${String((store.purchaseReturns?.length || 0) + 1).padStart(3, '0')}`,
       originalInvoiceNo: `PINV-${100 + store.purchases.length - 1}`,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       vendorId: vendor.id,
       vendorName: vendor.name,
       productId: prod.id,
@@ -2255,7 +2344,7 @@ export const AdminPurchaseView: React.FC<{
       expenses: [
         {
           id: `exp-${Date.now()}`,
-          date: new Date().toISOString().slice(0, 10),
+          date: localTodayStr(0),
           title: expTitle.trim(),
           category: expCategory,
           shopId: expShopId,
@@ -2287,7 +2376,7 @@ export const AdminPurchaseView: React.FC<{
             style={{ fontSize: 12 }}
             onClick={() => {
               exportRowsToCSV(
-                `Barakah_Purchases_${new Date().toISOString().slice(0, 10)}.csv`,
+                `Barakah_Purchases_${localTodayStr(0)}.csv`,
                 ['Invoice No', 'Date', 'Supplier', 'Product', 'Pack Type', 'Packs', 'Units Added', 'Cost/Unit', 'Total', 'Paid', 'Destination'],
                 store.purchases.map(p => [p.invoiceNo, p.date, p.vendorName, p.productName, p.packType, p.packCount, p.totalUnitsAdded, p.costPerUnit, p.totalAmount, p.paidAmount, p.targetLocation])
               );
@@ -2854,7 +2943,14 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   const marginPct   = netSales > 0 ? ((netProfit / netSales) * 100).toFixed(1) : '0.0';
   const totalOrders = periodBills.length;
   const avgOrderVal = totalOrders > 0 ? Math.round(netSales / totalOrders) : 0;
-  const totalCustomers = new Set(periodBills.map(b => b.customerName).filter(n => n && n !== 'Walk-in')).size;
+  const totalCustomers = new Set(
+    periodBills
+      .map(b => b.customerName)
+      .filter(n => {
+        const norm = (n || '').trim().toUpperCase();
+        return norm && norm !== 'WALK-IN' && norm !== 'CASH WALK-IN' && norm !== 'CASH';
+      })
+  ).size;
 
   // Cash in period (including Split breakdown)
   const cashCollected = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
@@ -2895,26 +2991,47 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         )
       }));
     }
-    const days: { label: string; value: number }[] = [];
-    for (let i = 6; i >= 0; i--) {
-      const iso = localTodayStr(-i);
-      const val = store.bills
-        .filter(b => b.status !== 'Cancelled' && b.date === iso && (selectedShopId === 'all' || b.shopId === selectedShopId))
-        .reduce((s, b) => s + b.netAmount, 0);
-      days.push({ label: iso.slice(5), value: Math.round(val) });
+    if (periodMode === 'yearly') {
+      const yr = todayIso.slice(0, 4);
+      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      return months.map((mLabel, mIdx) => {
+        const prefix = `${yr}-${String(mIdx + 1).padStart(2, '0')}`;
+        const val = periodBills
+          .filter(b => b.date.startsWith(prefix))
+          .reduce((s, b) => s + b.netAmount, 0);
+        return { label: mLabel, value: Math.round(val) };
+      });
     }
-    return days;
-  }, [periodMode, periodBills, store.bills, selectedShopId]);
+    const points: { label: string; value: number }[] = [];
+    const startMs = new Date(`${periodBounds.from}T00:00:00`).getTime();
+    const endMs = new Date(`${periodBounds.to}T00:00:00`).getTime();
+    const spanDays = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs
+      ? Math.min(31, Math.round((endMs - startMs) / 86400000) + 1)
+      : 7;
+    const baseEnd = Number.isFinite(endMs) ? new Date(endMs) : new Date();
+    for (let i = spanDays - 1; i >= 0; i--) {
+      const dt = new Date(baseEnd);
+      dt.setDate(dt.getDate() - i);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const val = periodBills
+        .filter(b => b.date === iso)
+        .reduce((s, b) => s + b.netAmount, 0);
+      points.push({ label: iso.slice(5), value: Math.round(val) });
+    }
+    return points;
+  }, [periodMode, periodBills, periodBounds, todayIso]);
 
   const maxTrend = Math.max(...trendPoints.map(p => p.value), 1);
   const sparkW = 560; const sparkH = 110;
   const sparkPts = trendPoints.map((p, i) => {
-    const x = (i / (trendPoints.length - 1)) * (sparkW - 32) + 16;
+    const x = (i / Math.max(trendPoints.length - 1, 1)) * (sparkW - 32) + 16;
     const y = sparkH - 24 - ((p.value / maxTrend) * (sparkH - 36));
     return { x, y, ...p };
   });
   const polyline = sparkPts.map(p => `${p.x},${p.y}`).join(' ');
-  const fillPath = `M${sparkPts[0].x},${sparkH - 24} ` + sparkPts.map(p => `L${p.x},${p.y}`).join(' ') + ` L${sparkPts[sparkPts.length - 1].x},${sparkH - 24} Z`;
+  const fillPath = sparkPts.length > 0
+    ? `M${sparkPts[0].x},${sparkH - 24} ` + sparkPts.map(p => `L${p.x},${p.y}`).join(' ') + ` L${sparkPts[sparkPts.length - 1].x},${sparkH - 24} Z`
+    : '';
 
   // ── Shop matrix ────────────────────────────────────────────────────────────
   const shopSummaryRows = store.shops.map(shop => {
@@ -3071,10 +3188,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           hCur.total += lineTotal;
           hsnMap.set(hsnKey, hCur);
         });
+      } else if (b.isGstBill === false) {
+        taxable = b.netAmount;
+        cgst = 0;
+        sgst = 0;
       } else {
-        taxable = b.netAmount / 1.05;
-        cgst = (b.netAmount - taxable) / 2;
-        sgst = (b.netAmount - taxable) / 2;
+        const storedTax = typeof b.taxAmount === 'number' ? b.taxAmount : (b.netAmount - b.netAmount / 1.05);
+        taxable = b.netAmount - storedTax;
+        cgst = storedTax / 2;
+        sgst = storedTax / 2;
       }
       return {
         supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
@@ -3359,7 +3481,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                         style={{ width: '100%', justifyContent: 'center', fontSize: 11.5 }}
                         onClick={() => {
                           exportRowsToCSV(
-                            `Barakah_CA_Accounting_Ledger_${new Date().toISOString().slice(0, 10)}.csv`,
+                            `Barakah_CA_Accounting_Ledger_${localTodayStr(0)}.csv`,
                             ['Doc No', 'Date', 'Source', 'Ref', 'Debit Account', 'Credit Account', 'Amount', 'Shop/Branch', 'Details'],
                             entries.map(j => [
                               j.docNo, j.date, j.module, j.referenceDoc,
@@ -3621,7 +3743,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                 <div>
                   <div style={{ fontSize: 15, fontWeight: 700 }}>{isEnglish ? 'Day-End Z-Report' : 'நாள் இறுதி Z-அறிக்கை'} · {todayIso}</div>
-                  <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{store.company?.name || 'Deen Stores'} · {isEnglish ? 'Cash Drawer Reconciliation' : 'பணப் பெட்டி கணக்கு'}</div>
+                  <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{store.company?.name || 'Barakah Bepaar'} · {isEnglish ? 'Cash Drawer Reconciliation' : 'பணப் பெட்டி கணக்கு'}</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button className="bb-btn-outline" style={{ fontSize: 12 }}
@@ -3708,25 +3830,82 @@ export const AdminSettingsView: React.FC<{
     setUpiAccounts(getConfiguredUpiAccounts(store));
   }, [store.company, store.ownerWhatsapp]);
 
-  const handleAddShopInSettings = (e: React.FormEvent) => {
+  const handleAddShopInSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canAddMoreShops || !newShopName.trim()) return;
     const seq = store.shops.length + 1;
+    const shopId = `shop-${Date.now()}`;
+    const cashierUsername = `SHOP${seq}`;
+    const defaultCashierPass = `shop${seq}`;
     const shop: ShopProfile = {
-      id: `shop-${Date.now()}`,
+      id: shopId,
       code: `SH${seq}`,
       name: newShopName.trim(),
       location: newShopLocation.trim() || 'Branch Location',
       phone: '98400 0000' + seq,
       gstin: '33AAACB1234F1Z' + seq,
-      cashierUsername: `SHOP${seq}`,
+      cashierUsername,
       status: 'Active',
-      createdAt: new Date().toISOString().slice(0, 10)
+      createdAt: localTodayStr(0)
     };
-    onUpdateStore({ ...store, shops: [...store.shops, shop] });
+    const nextCostCenters = [
+      ...(store.costCenters || []),
+      {
+        id: `cc-${shopId}`,
+        code: `CC-${shop.code}`,
+        name: `${shop.name} Branch Profit Center`,
+        department: 'Retail Store (SD)' as const,
+        shopId,
+        profitCenterCode: `PC-${shop.code}`,
+        budgetMonthly: 200000
+      }
+    ];
+    const nextEwmBins = [
+      ...(store.ewmBins || []),
+      {
+        id: `bin-${shopId}`,
+        binCode: `${shop.code}-FLOOR-01`,
+        zone: 'Picking Shelf' as const,
+        locationId: shopId,
+        capacityUnits: 1500,
+        description: `${shop.name} Shop Floor Shelf`
+      }
+    ];
+    onUpdateStore({
+      ...store,
+      shops: [...store.shops, shop],
+      costCenters: nextCostCenters,
+      ewmBins: nextEwmBins
+    });
+
+    // Provision Shop Cashier account locally & in DB if authenticated
+    const defaultPerms = createAllPermissions(true);
+    savePermissionsForUser(cashierUsername, defaultPerms);
+    if (!users.some(u => u.username.toUpperCase() === cashierUsername)) {
+      const updatedUsers = [...users, { username: cashierUsername, password: defaultCashierPass, level: 'User' as const }];
+      saveUsers(updatedUsers);
+      setUsers(updatedUsers);
+    }
+    if (getApiToken() && navigator.onLine) {
+      void createUserInApi({
+        username: cashierUsername,
+        password: defaultCashierPass,
+        level: 'User',
+        shopId
+      })
+        .then(res => {
+          if (res.permissions) savePermissionsForUser(cashierUsername, res.permissions);
+        })
+        .catch(() => { /* offline / duplicate safe */ });
+    }
+
     setNewShopName('');
     setNewShopLocation('');
-    onNotify?.({ type: 'success', title: 'New Branch Added', message: `${shop.code} — ${shop.name} added.` });
+    onNotify?.({
+      type: 'success',
+      title: 'New Branch & Cashier Provisioned',
+      message: `${shop.code} — ${shop.name} added with Cashier "${cashierUsername}" (Password: ${defaultCashierPass}), Cost Center, and Floor Bin.`
+    });
   };
 
   const handleRenameShopInSettings = (id: string) => {
@@ -3775,11 +3954,12 @@ export const AdminSettingsView: React.FC<{
           return;
         }
         const applyRestore = () => {
-          onUpdateStore(parsed);
+          const hydrated = hydrateAdminStoreDefaults(parsed);
+          onUpdateStore(hydrated);
           onNotify?.({
             type: 'success',
             title: 'Backup Restored Successfully',
-            message: `Loaded ${parsed.shops.length} shop(s), ${parsed.products.length} products, and ${parsed.bills.length} bills.`
+            message: `Loaded ${hydrated.shops.length} shop(s), ${hydrated.products.length} products, and ${hydrated.bills.length} bills.`
           });
         };
         if (onConfirm) {
@@ -3882,7 +4062,7 @@ export const AdminSettingsView: React.FC<{
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `barakah_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `barakah_backup_${localTodayStr(0)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onNotify?.({ type: 'success', title: 'JSON Backup Downloaded', message: 'Full HQ & multi-shop snapshot exported.' });
@@ -4189,7 +4369,7 @@ export const AdminSettingsView: React.FC<{
             onClick={() => {
               if (onConfirm) {
                 onConfirm({
-                  title: isEnglish ? 'Reset Demo Store Data' : 'டெமோ கடை தரவை மீட்டமை',
+                  title: isEnglish ? 'Factory Reset Store Data' : 'கடை தரவை மீட்டமை',
                   message: isEnglish
                     ? 'Restore all HQ Admin shops, inventory, Udhar bills, and master records back to initial seeded demo state?'
                     : 'அனைத்து கடைகள், சரக்கு, கடன் பில்கள் மற்றும் முதன்மைப் பதிவுகளை ஆரம்ப டெமோ நிலைக்கு மீட்டமைக்கவா?',
@@ -4209,7 +4389,7 @@ export const AdminSettingsView: React.FC<{
               }
             }}
           >
-            <RefreshCw size={15} /> {isEnglish ? 'Reset Demo Store Data' : 'டெமோ கடை தரவை மீட்டமை'}
+            <RefreshCw size={15} /> {isEnglish ? 'Factory Reset Store Data' : 'கடை தரவை மீட்டமை'}
           </button>
           <button className="bb-btn-outline" style={{ justifyContent: 'center', fontSize: 12, color: 'var(--bb-text-muted)' }} onClick={onPreviewClassicPos}>
             <Monitor size={14} /> {isEnglish ? 'Switch to Shop Classic POS Terminal' : 'கடை கிளாசிக் POS திரையைத் திற'}

@@ -310,13 +310,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 slices={[
                   {
                     label: isEnglish ? 'UPI / Digital' : 'UPI / டிஜிட்டல்',
-                    value: Math.max(upiTotal, 1),
+                    value: Math.max(upiTotal, 0),
                     color: '#BACCD7',
                     amountText: formatINR(upiTotal)
                   },
                   {
                     label: isEnglish ? 'Cash + Card' : 'பணம் + கார்டு',
-                    value: Math.max(cashTotal + cardCreditTotal, 1),
+                    value: Math.max(cashTotal + cardCreditTotal, 0),
                     color: '#5B7B8B',
                     amountText: formatINR(cashTotal + cardCreditTotal)
                   }

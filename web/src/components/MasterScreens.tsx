@@ -7,6 +7,7 @@ import {
   deleteCustomerInStore,
   deleteLedgerAccountInStore,
   deleteLedgerGroupInStore,
+  deletePaidInOutRecordFromStore,
   deleteProductInStore,
   deleteTaxSlabInStore,
   deleteVendorInStore,
@@ -17,11 +18,11 @@ import {
   loadAdminStore,
   localTodayStr,
   recordPosDenominationToStore,
-  recordPosExpenseToStore,
   upsertCategoryInStore,
   upsertCustomerInStore,
   upsertLedgerAccountInStore,
   upsertLedgerGroupInStore,
+  upsertPaidInOutRecordToStore,
   upsertProductInStore,
   upsertTaxSlabInStore,
   upsertVendorInStore
@@ -36,6 +37,9 @@ import '../styles/classicTheme.css';
 interface MasterScreenProps {
   onClose: () => void;
   isEnglish: boolean;
+  shopId?: string;
+  cashierUsername?: string;
+  isAdmin?: boolean;
 }
 
 /* ============================================================================
@@ -43,11 +47,6 @@ interface MasterScreenProps {
    ============================================================================ */
 export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
-  const [code, setCode] = useState('61');
-  const [name, setName] = useState('OIL');
-  const [points, setPoints] = useState('0');
-  const [filterCode, setFilterCode] = useState('');
-  const [filterName, setFilterName] = useState('');
   const [categories, setCategories] = useState<{ code: string; name: string; points: number }[]>(() => {
     const st = loadAdminStore();
     return (st.categories || []).map(c => ({
@@ -56,6 +55,15 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       points: c.pointsPer100 ?? st.categoryPoints?.[c.code.toUpperCase()] ?? 0
     }));
   });
+  const [code, setCode] = useState(() => loadAdminStore().categories?.[0]?.code || '');
+  const [name, setName] = useState(() => loadAdminStore().categories?.[0]?.name || '');
+  const [points, setPoints] = useState(() => {
+    const st = loadAdminStore();
+    const first = st.categories?.[0];
+    return String(first?.pointsPer100 ?? (first ? st.categoryPoints?.[first.code.toUpperCase()] : undefined) ?? 0);
+  });
+  const [filterCode, setFilterCode] = useState('');
+  const [filterName, setFilterName] = useState('');
 
   useEffect(() => {
     const refresh = () => {
@@ -97,12 +105,15 @@ export const CategoryMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       }
       return [...prev, item];
     });
+    const existingCat = (loadAdminStore().categories || []).find(
+      c => c.code.toUpperCase() === cleanCode
+    );
     upsertCategoryInStore({
-      id: `cat-${cleanCode.toLowerCase()}`,
+      id: existingCat?.id || `cat-${cleanCode.toLowerCase()}`,
       code: cleanCode,
       name: cleanName,
-      tamilName: cleanName,
-      description: `${cleanName} category`,
+      tamilName: existingCat?.tamilName || cleanName,
+      description: existingCat?.description || `${cleanName} category`,
       pointsPer100: pts
     });
     void posAlert(isEnglish ? 'Category saved & synced!' : 'பிரிவு சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
@@ -287,7 +298,7 @@ interface BarcodeBatch {
   rate: string;
 }
 
-export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, isAdmin = true }) => {
   const [tab, setTab] = useState<'details' | 'list'>('details');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [storeTick, setStoreTick] = useState(0);
@@ -354,24 +365,30 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const [location, setLocation] = useState('HQ');
 
   const [isDec, setIsDec] = useState(prod.isDecimal);
-  const [isRateAlter, setIsRateAlter] = useState(false);
+  const [isRateAlter, setIsRateAlter] = useState(Boolean(initialAdminProd?.isRateAlter || prod.isRateAlter));
   const [isWm, setIsWm] = useState(prod.isWeighingMachine);
   const [freeText, setFreeText] = useState('');
-  const [supplier, setSupplier] = useState(availableVendors[0] ? `${availableVendors[0].name} - ${availableVendors[0].code}` : 'CASH - F1');
+  const [supplier, setSupplier] = useState(
+    initialAdminProd?.supplier || prod.supplier || (availableVendors[0] ? `${availableVendors[0].name} - ${availableVendors[0].code}` : 'CASH - F1')
+  );
   const [hsnCode, setHsnCode] = useState(prod.hsnCode || initialAdminProd?.hsnCode || '');
 
   const [newBarcode, setNewBarcode] = useState('');
   const [newPrate, setNewPrate] = useState('0.00');
   const [newMrp, setNewMrp] = useState('0.00');
   const [newRate, setNewRate] = useState('0.00');
-  const [barcodeRows, setBarcodeRows] = useState<BarcodeBatch[]>([
-    {
-      barcode: prod.barcode,
-      prate: initPrate.toFixed(2),
-      mrp: prod.mrp.toFixed(2),
-      rate: prod.rate.toFixed(2)
-    }
-  ]);
+  const [barcodeRows, setBarcodeRows] = useState<BarcodeBatch[]>(() =>
+    initialAdminProd?.extraBarcodes && initialAdminProd.extraBarcodes.length > 0
+      ? initialAdminProd.extraBarcodes
+      : [
+          {
+            barcode: prod.barcode,
+            prate: initPrate.toFixed(2),
+            mrp: prod.mrp.toFixed(2),
+            rate: prod.rate.toFixed(2)
+          }
+        ]
+  );
 
   const recalcProfitFromRates = (pRateStr: string, rRateStr: string) => {
     const pVal = parseFloat(pRateStr) || 0;
@@ -406,17 +423,23 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     setRetailMargin(pPct);
     setReorderLevel(String(ap?.lowStockThreshold ?? 10));
     setHsnCode(ap?.hsnCode || p.hsnCode || '');
-    setIsDec(p.isDecimal);
-    setIsWm(p.isWeighingMachine);
-    setBarcodeRows([
-      {
-        barcode: p.barcode,
-        prate: pCost.toFixed(2),
-        mrp: p.mrp.toFixed(2),
-        rate: p.rate.toFixed(2)
-      }
-    ]);
-  }, [liveProducts]);
+    setIsDec(ap?.isDecimal ?? p.isDecimal);
+    setIsRateAlter(Boolean(ap?.isRateAlter ?? p.isRateAlter));
+    setIsWm(ap?.isWeighingMachine ?? p.isWeighingMachine);
+    setSupplier(ap?.supplier || p.supplier || (availableVendors[0] ? `${availableVendors[0].name} - ${availableVendors[0].code}` : 'CASH - F1'));
+    setBarcodeRows(
+      ap?.extraBarcodes && ap.extraBarcodes.length > 0
+        ? ap.extraBarcodes
+        : [
+            {
+              barcode: p.barcode,
+              prate: pCost.toFixed(2),
+              mrp: p.mrp.toFixed(2),
+              rate: p.rate.toFixed(2)
+            }
+          ]
+    );
+  }, [liveProducts, availableVendors]);
 
   const handleNewProduct = useCallback(() => {
     setProdCode(String(10500 + liveProducts.length));
@@ -435,6 +458,9 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     setLocation('HQ');
     setHsnCode('');
     setFreeText('');
+    setIsDec(false);
+    setIsRateAlter(false);
+    setIsWm(false);
     setNewBarcode('');
     setNewPrate('0.00');
     setNewMrp('0.00');
@@ -445,6 +471,15 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   }, [liveProducts.length]);
 
   const handleSaveProduct = useCallback(() => {
+    if (!isAdmin) {
+      void posAlert(
+        isEnglish
+          ? 'Only Administrator HQ can add or edit Master Products. Please ask Admin to update catalog items.'
+          : 'முதன்மை பொருட்களை நிர்வாகி (Admin HQ) மட்டுமே சேர்க்க அல்லது திருத்த முடியும்.',
+        { title: isEnglish ? 'Admin Only' : 'நிர்வாக அனுமதி தேவை', tone: 'warning' }
+      );
+      return;
+    }
     if (!prodCode.trim() || !prodName.trim()) {
       void posAlert(isEnglish ? 'Please enter Product Code and Product Name.' : 'பொருள் குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Product Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
@@ -461,11 +496,25 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     const wrateNum = Number(wRate) || rateNum;
     const stockNum = Number(openingStock) || 0;
     const existing = existingIdx >= 0 ? store.products[existingIdx] : undefined;
+
+    const subMasterCollision = store.products.find(
+      p => p.id !== existing?.id && (p.variants || []).some(v => (v.code || '').toLowerCase() === codeStr.toLowerCase())
+    );
+    if (subMasterCollision) {
+      void posAlert(
+        isEnglish
+          ? `Code #${codeStr} collides with a Sub-Master under "${subMasterCollision.name}". Please use a unique code.`
+          : `குறியீடு #${codeStr} ஏற்கனவே பயன்பாட்டில் உள்ளது.`,
+        { title: isEnglish ? 'Duplicate Code' : 'நகல் குறியீடு', tone: 'warning' }
+      );
+      return;
+    }
+
     const productToSave = existing
       ? {
         ...existing,
         name: cleanUnifiedName,
-        tamilName: extractedTamil || existing.tamilName || '',
+        tamilName: extractedTamil || '',
         category,
         unit,
         purchasePrice: prateNum,
@@ -476,7 +525,12 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         taxSlabId: taxSlabId || existing.taxSlabId || 'TAX-5',
         lowStockThreshold: Number(reorderLevel) || existing.lowStockThreshold || 10,
         centralStock: stockNum,
-        hsnCode: hsnCode.trim() || undefined
+        hsnCode: hsnCode.trim() || undefined,
+        isDecimal: isDec,
+        isRateAlter,
+        isWeighingMachine: isWm,
+        supplier,
+        extraBarcodes: barcodeRows
       }
       : {
         id: `prod-${Date.now()}`,
@@ -499,11 +553,16 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         barcode: primaryBarcode,
         taxSlabId: taxSlabId || 'TAX-5',
         hsnCode: hsnCode.trim() || undefined,
+        isDecimal: isDec,
+        isRateAlter,
+        isWeighingMachine: isWm,
+        supplier,
+        extraBarcodes: barcodeRows,
         lastSoldDaysAgo: 0
       };
     upsertProductInStore(productToSave);
     void posAlert(isEnglish ? 'Product saved & synced to cloud!' : 'பொருள் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [prodCode, prodName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, taxSlabId, hsnCode, barcodeRows, isEnglish]);
+  }, [prodCode, prodName, category, unit, purchaseRate, mrp, rate, wRate, openingStock, reorderLevel, taxSlabId, hsnCode, barcodeRows, isDec, isRateAlter, isWm, supplier, isEnglish]);
 
   const handleAddBarcodeRow = useCallback(() => {
     const codeVal = newBarcode.trim();
@@ -529,6 +588,15 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveProduct(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 'x') {
         e.preventDefault();
+        if (!isAdmin) {
+          void posAlert(
+            isEnglish
+              ? 'Only Administrator HQ can delete Master Products.'
+              : 'முதன்மை பொருட்களை நிர்வாகி (Admin HQ) மட்டுமே நீக்க முடியும்.',
+            { title: isEnglish ? 'Admin Only' : 'நிர்வாக அனுமதி தேவை', tone: 'warning' }
+          );
+          return;
+        }
         void posConfirm(isEnglish ? `Delete product ${prodCode}?` : `பொருள் ${prodCode} ஐ நீக்கவா?`, { title: isEnglish ? 'Delete Product' : 'பொருளை நீக்குக', danger: true }).then(ok => {
           if (ok) {
             deleteProductInStore(prodCode);
@@ -1073,7 +1141,7 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     setCustomerList(prev => {
       const idx = prev.findIndex(c => c.code.toUpperCase() === cleanCode);
       const nextRec = { ...rec, code: cleanCode, balance: balNum };
-      if (idx >= 0) { const n=[...prev]; n[idx]=nextRec; return n; }
+      if (idx >= 0) { const n = [...prev]; n[idx] = nextRec; return n; }
       return [...prev, nextRec];
     });
     const store = loadAdminStore();
@@ -1091,8 +1159,18 @@ export const CustomerMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       pincode: rec.pincode.trim() || undefined,
       gstin: rec.gstin.trim().toUpperCase() || undefined,
       billingType: rec.customerType,
-      creditLimit: parseFloat(rec.maxCredit) || existingCust?.creditLimit || 0,
-      creditDays: parseInt(rec.creditDays, 10) || existingCust?.creditDays || 0,
+      creditLimit:
+        rec.maxCredit.trim() === ''
+          ? 0
+          : Number.isFinite(parseFloat(rec.maxCredit))
+            ? parseFloat(rec.maxCredit)
+            : (existingCust?.creditLimit || 0),
+      creditDays:
+        rec.creditDays.trim() === ''
+          ? 0
+          : Number.isFinite(parseInt(rec.creditDays, 10))
+            ? parseInt(rec.creditDays, 10)
+            : (existingCust?.creditDays || 0),
       balance: balNum,
       points: ptsNum,
       customerType: existingCust?.customerType || 'Retail'
@@ -1351,23 +1429,23 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       setSupplierList(
         vendors.length > 0
           ? vendors.map(v => {
-              const addrParts = (v.address || '').split('|').map(s => s.trim());
-              return {
-                ...blankRec(),
-                code: v.code,
-                name: v.name,
-                address1: addrParts[0] || '',
-                address2: addrParts[1] || '',
-                address3: addrParts[2] || '',
-                pincode: v.pincode || '',
-                phoneNo: v.phone,
-                email: v.email || '',
-                gstin: v.gstin || '',
-                supplierType: v.supplierType || 'Credit',
-                dueDays: v.dueDays || '',
-                openingAmount: v.balanceDue.toFixed(2)
-              };
-            })
+            const addrParts = (v.address || '').split('|').map(s => s.trim());
+            return {
+              ...blankRec(),
+              code: v.code,
+              name: v.name,
+              address1: addrParts[0] || '',
+              address2: addrParts[1] || '',
+              address3: addrParts[2] || '',
+              pincode: v.pincode || '',
+              phoneNo: v.phone,
+              email: v.email || '',
+              gstin: v.gstin || '',
+              supplierType: v.supplierType || 'Credit',
+              dueDays: v.dueDays || '',
+              openingAmount: v.balanceDue.toFixed(2)
+            };
+          })
           : [blankRec()]
       );
     };
@@ -1388,7 +1466,7 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
     setSupplierList(prev => {
       const idx = prev.findIndex(s => s.code.toUpperCase() === cleanCode);
       const nextRec = { ...rec, code: cleanCode };
-      if (idx >= 0) { const n=[...prev]; n[idx]=nextRec; return n; }
+      if (idx >= 0) { const n = [...prev]; n[idx] = nextRec; return n; }
       return [...prev, nextRec];
     });
     const existing = (loadAdminStore().vendors || []).find(v => v.code.toLowerCase() === cleanCode.toLowerCase());
@@ -1406,7 +1484,9 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
       dueDays: rec.dueDays.trim() || undefined,
       totalPurchased: existing?.totalPurchased || 0,
       totalPaid: existing?.totalPaid || 0,
-      balanceDue: existing ? existing.balanceDue : (parseFloat(rec.openingAmount) || 0)
+      balanceDue: Number.isFinite(parseFloat(rec.openingAmount))
+        ? Number(parseFloat(rec.openingAmount).toFixed(2))
+        : existing?.balanceDue || 0
     });
     void posAlert(isEnglish ? 'Supplier saved & synced!' : 'விநியோகஸ்தர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
   }, [rec, isEnglish]);
@@ -1586,7 +1666,13 @@ export const SupplierMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isE
 interface DenomScreenProps extends MasterScreenProps {
   onOpenPaidInOut?: () => void;
 }
-export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEnglish, onOpenPaidInOut }) => {
+export const DenominationScreen: React.FC<DenomScreenProps> = ({
+  onClose,
+  isEnglish,
+  onOpenPaidInOut,
+  shopId,
+  cashierUsername
+}) => {
   const DENOMS = [2000, 500, 100, 50, 20, 10, 5] as const;
   const [counts, setCounts] = useState<Record<number, number>>({
     2000: 1,
@@ -1607,7 +1693,8 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
   const today = localTodayStr();
   const shiftSummary = React.useMemo(() => {
     const st = loadAdminStore();
-    const todayBills = (st.bills || []).filter(b => b.date === today);
+    const inShop = (sid?: string) => !shopId || !sid || sid === shopId;
+    const todayBills = (st.bills || []).filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
     let cashSales = 0;
     let upiSales = 0;
     let cardSales = 0;
@@ -1618,19 +1705,19 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({ onClose, isEngl
       cardSales += t.card;
     });
     const expenses = (st.expenses || [])
-      .filter(e => e.date === today)
+      .filter(e => e.date === today && inShop(e.shopId))
       .reduce((s, e) => s + (e.amount || 0), 0);
     const returns = (st.salesReturns || [])
-      .filter(r => r.date === today)
+      .filter(r => r.date === today && inShop(r.shopId))
       .reduce((s, r) => s + (r.amount || 0), 0);
     const expectedCash = Math.max(0, Number((cashSales - expenses - returns).toFixed(2)));
     const variance = Number((total - expectedCash).toFixed(2));
     return { cashSales, upiSales, cardSales, expenses, returns, expectedCash, variance, billCount: todayBills.length };
-  }, [today, total]);
+  }, [today, total, shopId]);
 
   const handleSave = useCallback(() => {
     recordPosDenominationToStore({
-      cashier: 'SHOP1',
+      cashier: cashierUsername || 'SHOP1',
       notesTotal: total,
       paidIn: 0,
       paidOut: shiftSummary.expenses,
@@ -1862,10 +1949,50 @@ const today = () => {
 
 export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
-  const [records, setRecords] = useState<PaidInOutRecord[]>([
-    { code: 'S1', date: '22/08/2018', partyName: 'Vanigam', amount: '1000.00', type: 'PAID OUT', info: '' }
-  ]);
-  const [current, setCurrent] = useState<PaidInOutRecord>({ ...records[0] });
+
+  const hydrateRecordsFromStore = (): PaidInOutRecord[] => {
+    const st = loadAdminStore();
+    const out: PaidInOutRecord[] = [];
+    for (const e of st.expenses || []) {
+      if (e.id.startsWith('exp-pio-') || e.category === 'Paid Out') {
+        const m = e.title.match(/^Paid Out \(([^)]+)\):\s*(.*?)(?:\s+-\s+(.*))?$/);
+        const code = e.id.startsWith('exp-pio-') ? e.id.replace('exp-pio-', '') : m?.[1] || e.id;
+        out.push({
+          code,
+          date: e.date.includes('-') ? e.date.split('-').reverse().join('/') : e.date,
+          partyName: m?.[2] || e.title,
+          amount: Number(e.amount || 0).toFixed(2),
+          type: 'PAID OUT',
+          info: m?.[3] || ''
+        });
+      }
+    }
+    for (const v of st.vouchers || []) {
+      if (v.id.startsWith('vch-pio-')) {
+        const code = v.id.replace('vch-pio-', '');
+        out.push({
+          code,
+          date: v.date,
+          partyName: v.creditLedger,
+          amount: Number(v.amount || 0).toFixed(2),
+          type: 'PAID IN',
+          info: v.note || ''
+        });
+      }
+    }
+    return out.length > 0
+      ? out
+      : [{ code: 'S1', date: today(), partyName: '', amount: '0.00', type: 'PAID OUT', info: '' }];
+  };
+
+  const [records, setRecords] = useState<PaidInOutRecord[]>(hydrateRecordsFromStore);
+  const [current, setCurrent] = useState<PaidInOutRecord>(() => ({ ...hydrateRecordsFromStore()[0] }));
+
+  useEffect(() => {
+    const sync = () => setRecords(hydrateRecordsFromStore());
+    window.addEventListener(STORE_SYNCED_EVENT, sync);
+    return () => window.removeEventListener(STORE_SYNCED_EVENT, sync);
+  }, []);
 
   const handleNew = useCallback(() => {
     const nextCode = `S${records.length + 1}`;
@@ -1886,33 +2013,35 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
       void posAlert(isEnglish ? 'Please enter Party Name.' : 'தரப்பு பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
+    const cleanCode = current.code.trim().toUpperCase() || `S${records.length + 1}`;
+    const savedRec: PaidInOutRecord = { ...current, code: cleanCode };
     setRecords(prev => {
-      const idx = prev.findIndex(r => r.code === current.code);
+      const idx = prev.findIndex(r => r.code.toUpperCase() === cleanCode);
       if (idx >= 0) {
         const next = [...prev];
-        next[idx] = { ...current };
+        next[idx] = savedRec;
         return next;
       }
-      return [...prev, { ...current }];
+      return [...prev, savedRec];
     });
     const amt = parseFloat(current.amount) || 0;
-    if (amt > 0 && current.type === 'PAID OUT') {
-      recordPosExpenseToStore({
-        title: `Paid Out (${current.code}): ${current.partyName}${current.info ? ` - ${current.info}` : ''}`,
-        category: 'Paid Out',
-        amount: amt
-      });
-    }
-    void posAlert(isEnglish ? 'Saved!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [current, isEnglish]);
+    upsertPaidInOutRecordToStore({
+      code: cleanCode,
+      date: current.date,
+      partyName: current.partyName,
+      amount: amt,
+      type: current.type,
+      info: current.info
+    });
+    setCurrent(savedRec);
+    void posAlert(isEnglish ? 'Saved & synced to Admin Ledger!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [current, records.length, isEnglish]);
 
   const handleDelete = useCallback(async () => {
     if (!current.code) return;
     if (!(await posConfirm(isEnglish ? `Delete record ${current.code}?` : `${current.code} நீக்கவா?`, { title: isEnglish ? 'Delete Record' : 'பதிவு நீக்கம்', danger: true }))) return;
-    setRecords(prev => {
-      const next = prev.filter(r => r.code !== current.code);
-      return next;
-    });
+    deletePaidInOutRecordFromStore(current.code);
+    setRecords(prev => prev.filter(r => r.code.toUpperCase() !== current.code.trim().toUpperCase()));
     handleNew();
   }, [current, isEnglish, handleNew]);
 
@@ -2111,10 +2240,12 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
 /* ============================================================================
    5. DAY-END CASH REPORT RECEIPT (Slide 9)
    ============================================================================ */
-export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, shopId }) => {
   const store = loadAdminStore();
   const today = localTodayStr(0);
-  const todayBills = store.bills.filter(b => b.status !== 'Cancelled' && b.date === today);
+  const inShop = (sid?: string) => !shopId || !sid || sid === shopId;
+  const activeShop = (shopId ? store.shops.find(s => s.id === shopId) : undefined) || store.shops[0];
+  const todayBills = store.bills.filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
   const creditBills = todayBills.filter(b => b.paymentMode === 'CREDIT' || b.pendingAmount > 0);
   const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillPaymentTotals(b).card > 0);
   const cashSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
@@ -2122,8 +2253,8 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
   const cardSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const creditSales = todayBills.reduce((s, b) => s + b.pendingAmount, 0);
   const totalSales = todayBills.reduce((s, b) => s + b.netAmount, 0);
-  const cashReturns = (store.salesReturns || []).filter(r => r.date === today).reduce((s, r) => s + r.amount, 0);
-  const todayExpenses = store.expenses.filter(e => e.date === today).reduce((s, e) => s + e.amount, 0);
+  const cashReturns = (store.salesReturns || []).filter(r => r.date === today && inShop(r.shopId)).reduce((s, r) => s + r.amount, 0);
+  const todayExpenses = store.expenses.filter(e => e.date === today && inShop(e.shopId)).reduce((s, e) => s + e.amount, 0);
   const latestTally = (store.denominationLogs || []).find(d => d.date === today) || (store.denominationLogs || [])[0];
   const cashOnHand = latestTally?.closingNet ?? 0;
   const expectedNetCash = cashSales - cashReturns - todayExpenses + (latestTally ? latestTally.paidIn - latestTally.paidOut : 0);
@@ -2136,8 +2267,8 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
         <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
       <div style={{ flex: 1, overflowY: 'auto', background: '#FFF', margin: 8, padding: 12, border: '1px solid #808080', fontFamily: "'Courier New', monospace", fontSize: 11.5, lineHeight: 1.35 }}>
-        <div style={{ fontWeight: 'bold', fontSize: 14 }}>DAYEND Z-REPORT · {store.shops[0]?.code || 'SH1'}</div>
-        <div style={{ fontWeight: 'bold' }}>{store.shops[0]?.name || 'Barakah Store'} &nbsp; {new Date().toLocaleDateString('en-GB')}</div>
+        <div style={{ fontWeight: 'bold', fontSize: 14 }}>DAYEND Z-REPORT · {activeShop?.code || 'ALL'}</div>
+        <div style={{ fontWeight: 'bold' }}>{activeShop?.name || store.company?.name || 'Barakah Store'} &nbsp; {new Date().toLocaleDateString('en-GB')}</div>
 
         <div style={{ textAlign: 'center', marginTop: 6, fontWeight: 'bold' }}>Credit Bills ({creditBills.length})</div>
         <div>--------------------------------------</div>

@@ -30,7 +30,10 @@ export interface Product {
   unit: string;
   boxSize?: number;
   isDecimal: boolean;
+  isRateAlter?: boolean;
   isWeighingMachine: boolean;
+  supplier?: string;
+  extraBarcodes?: { barcode: string; prate: string; mrp: string; rate: string }[];
   taxSlabId: string;
   hsnCode?: string;
   barcode: string;
@@ -127,6 +130,8 @@ export interface Invoice {
   additionalCess: number;
   discountAmount: number;
   deliveryCharge: number;
+  miscAmount?: number;
+  isGstBill?: boolean;
   roundOff: number;
   netAmount: number;
   payment: PaymentDetails;

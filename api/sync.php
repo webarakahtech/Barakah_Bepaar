@@ -161,6 +161,7 @@ if ($method === 'POST') {
     }
 
     $syncedBillIds = [];
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
         foreach ($bills as $b) {
@@ -173,10 +174,10 @@ if ($method === 'POST') {
 
         $pdo->commit();
     } catch (InvalidArgumentException $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah sync error: ' . $e->getMessage());
         json_error('Bulk sync failed.', 500);
     }

@@ -21,6 +21,7 @@ export const STORE_SYNCED_EVENT = 'barakah:store-synced';
 
 let engineStarted = false;
 let isSyncInProgress = false;
+let activeSyncPromise: Promise<{ synced: number; remaining: number }> | null = null;
 
 export interface QueuedDeltaOp {
   action: AdminDeltaAction;
@@ -136,8 +137,8 @@ export function clearPendingAdminSync(): void {
 }
 
 export async function syncOfflineData(): Promise<{ synced: number; remaining: number }> {
-  if (isSyncInProgress) {
-    return { synced: 0, remaining: getPendingOutboxCount() };
+  if (activeSyncPromise) {
+    return activeSyncPromise;
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { synced: 0, remaining: getPendingOutboxCount() };
@@ -146,8 +147,9 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
     return { synced: 0, remaining: getPendingOutboxCount() };
   }
 
-  isSyncInProgress = true;
-  emitSyncState();
+  activeSyncPromise = (async () => {
+    isSyncInProgress = true;
+    emitSyncState();
 
   let syncedCount = 0;
   try {
@@ -167,6 +169,7 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
 
     outbox = readOutbox();
     if (outbox.deltaOps && outbox.deltaOps.length > 0) {
+      const initialDeltaCount = outbox.deltaOps.length;
       const remainingOps: QueuedDeltaOp[] = [...outbox.deltaOps];
       const failedRetryable: QueuedDeltaOp[] = [];
       while (remainingOps.length > 0) {
@@ -184,23 +187,58 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
           }
           if (err instanceof ApiError && err.status === 401) {
             failedRetryable.push(nextOp, ...remainingOps);
-            writeOutbox({ ...readOutbox(), deltaOps: failedRetryable });
+            const latestOutbox = readOutbox();
+            writeOutbox({
+              ...latestOutbox,
+              deltaOps: [...failedRetryable, ...(latestOutbox.deltaOps || []).slice(initialDeltaCount)]
+            });
             throw err;
           }
         }
-        writeOutbox({ ...readOutbox(), deltaOps: [...failedRetryable, ...remainingOps] });
+        const latestOutbox = readOutbox();
+        writeOutbox({
+          ...latestOutbox,
+          deltaOps: [...failedRetryable, ...remainingOps, ...(latestOutbox.deltaOps || []).slice(initialDeltaCount)]
+        });
       }
     }
 
-    // 2. Push any pending Shop POS bills
+    // 2. Push any pending Shop POS bills (preserve newly queued bills & isolate poison-pill 4xx failures)
     outbox = readOutbox();
     if (outbox.bills.length > 0) {
-      const res = await syncBatchToApi({ bills: outbox.bills });
-      const syncedSet = new Set(res.syncedBillIds || []);
-      syncedCount += syncedSet.size;
+      const snapshotBills = [...outbox.bills];
+      const syncedSet = new Set<string>();
+      const permanentFailedIds = new Set<string>();
 
-      const remainingBills = outbox.bills.filter(b => !syncedSet.has(b.id));
-      writeOutbox({ ...readOutbox(), bills: remainingBills });
+      try {
+        const res = await syncBatchToApi({ bills: snapshotBills });
+        (res.syncedBillIds || []).forEach(id => syncedSet.add(id));
+      } catch (batchErr) {
+        if (batchErr instanceof ApiError && batchErr.status === 401) {
+          throw batchErr;
+        }
+        // Fallback per-bill so a single rejected 422/400 bill never blocks later valid bills
+        for (const bill of snapshotBills) {
+          try {
+            const singleRes = await syncBatchToApi({ bills: [bill] });
+            (singleRes.syncedBillIds || []).forEach(id => syncedSet.add(id));
+          } catch (singleErr) {
+            if (singleErr instanceof ApiError && singleErr.status === 401) {
+              throw singleErr;
+            }
+            if (singleErr instanceof ApiError && singleErr.status >= 400 && singleErr.status < 500) {
+              permanentFailedIds.add(bill.id);
+            }
+          }
+        }
+      }
+
+      syncedCount += syncedSet.size;
+      const latestAfterBills = readOutbox();
+      const remainingBills = latestAfterBills.bills.filter(
+        b => !syncedSet.has(b.id) && !permanentFailedIds.has(b.id)
+      );
+      writeOutbox({ ...latestAfterBills, bills: remainingBills });
 
       const store = loadAdminStore();
       let changed = false;
@@ -260,10 +298,13 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
     // Keep pending items safely in outbox for next retry
   } finally {
     isSyncInProgress = false;
+    activeSyncPromise = null;
     emitSyncState();
   }
 
   return { synced: syncedCount, remaining: getPendingOutboxCount() };
+  })();
+  return activeSyncPromise;
 }
 
 export function initOfflineSyncEngine(): void {

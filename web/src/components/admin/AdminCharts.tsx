@@ -46,7 +46,8 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
     return () => obs.disconnect();
   }, []);
 
-  const total = slices.reduce((s, x) => s + x.value, 0) || 1;
+  const rawTotal = slices.reduce((s, x) => s + Math.max(0, x.value), 0);
+  const total = rawTotal > 0 ? rawTotal : 1;
   const cx = size / 2;
   const cy = size / 2;
   const r = size * 0.34;
@@ -58,8 +59,18 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
       <svg ref={svgRef} width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        {slices.map((slice, idx) => {
-          const pct = slice.value / total;
+        {rawTotal === 0 && (
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke="#E2E8F0"
+            strokeWidth={strokeWidth}
+          />
+        )}
+        {rawTotal > 0 && slices.map((slice, idx) => {
+          const pct = Math.max(0, slice.value) / total;
           const dashLen = pct * circumference;
           const gap = slices.length > 1 ? 3 : 0;
           const currentOffset = offsetAcc;
@@ -225,7 +236,7 @@ export const ExpenseProfitAreaChart: React.FC<{ data: ExpenseProfitPoint[] }> = 
                 fontSize={11}
                 tickLine={false}
                 axisLine={false}
-                tickFormatter={v => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
+                tickFormatter={v => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : String(v))}
               />
               <Tooltip
                 content={({ active, payload, label }) => {
@@ -307,6 +318,7 @@ export const ExpenseProfitAreaChart: React.FC<{ data: ExpenseProfitPoint[] }> = 
    ============================================================================ */
 export const TurnoverSplineChart: React.FC<{ data: { label: string; value: number }[] }> = ({ data }) => {
   const [hoverIdx, setHoverIdx] = useState<number>(() => {
+    if (!data || data.length === 0) return 0;
     let maxI = 0;
     data.forEach((d, i) => {
       if (d.value > data[maxI].value) maxI = i;

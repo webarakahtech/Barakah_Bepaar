@@ -35,14 +35,19 @@ export const PosDialogHost: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         dismissPosDialog(
           current.id,
           current.kind === 'confirm' ? false : current.kind === 'prompt' ? null : undefined
         );
-      } else if (e.key === 'Enter' && current.kind === 'prompt') {
+      } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        dismissPosDialog(current.id, promptValue);
+        e.stopImmediatePropagation();
+        dismissPosDialog(
+          current.id,
+          current.kind === 'prompt' ? promptValue : current.kind === 'confirm' ? true : undefined
+        );
       }
     };
     window.addEventListener('keydown', onKeyDown, true);

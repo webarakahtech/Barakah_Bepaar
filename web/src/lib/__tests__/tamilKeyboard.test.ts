@@ -33,5 +33,8 @@ describe('Unified Product Name & In-App Tamil Keyboard', () => {
     expect(transliterateTanglishToTamil('manjal')).toBe('மஞ்சள்');
     expect(transliterateTanglishToTamil('paruppu')).toBe('பருப்பு');
     expect(transliterateTanglishToTamil('kaapi')).toBe('காபி');
+    expect(transliterateTanglishToTamil('Ra')).toBe('ற');
+    expect(transliterateTanglishToTamil('La')).toBe('ள');
+    expect(transliterateTanglishToTamil('THa')).toBe('த');
   });
 });

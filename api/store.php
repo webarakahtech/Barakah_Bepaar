@@ -368,10 +368,18 @@ if ($method === 'POST') {
     ensure_bill_metadata_table($pdo);
     ensure_shop_transfer_meta_table($pdo);
     ensure_relational_stock_tables($pdo);
+
+    $existingStaffPins = [];
+    foreach ($pdo->query('SELECT id, pin_fallback FROM staff')->fetchAll() as $pinRow) {
+        if (!empty($pinRow['id']) && !empty($pinRow['pin_fallback'])) {
+            $existingStaffPins[(string) $pinRow['id']] = (string) $pinRow['pin_fallback'];
+        }
+    }
+
     $pdo->beginTransaction();
     try {
         $tablesToReset = [
-            'stock_movements', 'shop_stock_balances',
+            'shop_stock_balances',
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
             'sales_returns', 'customer_payments', 'expenses', 'stock_allocations',
             'shop_transfer_meta', 'shop_transfers', 'denomination_logs', 'attendance_logs', 'staff_advances',
@@ -640,11 +648,14 @@ if ($method === 'POST') {
         );
         $staffBioMap = [];
         foreach ($store['staff'] ?? [] as $st) {
+            $sid = (string) ($st['id'] ?? '');
+            $incomingPin = isset($st['pinFallback']) && $st['pinFallback'] !== '' ? (string) $st['pinFallback'] : null;
+            $preservedPin = $incomingPin ?? ($existingStaffPins[$sid] ?? null);
             $stmtStf->execute([
-                $st['id'], $st['empCode'], $st['deviceUserId'], $st['name'], $st['phone'] ?? '',
+                $sid, $st['empCode'], $st['deviceUserId'], $st['name'], $st['phone'] ?? '',
                 $st['shopId'], $st['role'], $st['shiftId'], $st['payType'] ?? 'Monthly', $st['basePay'] ?? 0,
                 !empty($st['fingerEnrolled']) ? 1 : 0, $st['enrolledFingers'] ?? 0,
-                $st['rfidCardNo'] ?? null, $st['pinFallback'] ?? null, $st['status'] ?? 'Active', $st['joinedDate'] ?? date('Y-m-d'),
+                $st['rfidCardNo'] ?? null, $preservedPin, $st['status'] ?? 'Active', $st['joinedDate'] ?? date('Y-m-d'),
             ]);
             if (!empty($st['biometricCredentialId']) || !empty($st['biometricTemplateHash'])) {
                 $staffBioMap[$st['id']] = array_filter([

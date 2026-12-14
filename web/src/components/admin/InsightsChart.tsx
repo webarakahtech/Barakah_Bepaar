@@ -116,7 +116,6 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
 
   const { hourly, daily, hourlyBillsTotal, hourlySalesTotal, dailyBillsTotal, dailySalesTotal } = useMemo(() => {
     const todayIso = getLocalISODate(0);
-    const utcTodayIso = new Date().toISOString().slice(0, 10);
 
     // 1. Hourly (12 x 2-hr slots: 00, 02, ..., 22)
     const hourlyMap: Record<string, { count: number; sales: number }> = {};
@@ -127,7 +126,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
     let hBills = 0;
     let hSales = 0;
     scopedBills.forEach(bill => {
-      if (bill.date === todayIso || bill.date === utcTodayIso) {
+      if (bill.date === todayIso) {
         const h = parseBillHour(bill.time);
         const slotHour = String(Math.floor(h / 2) * 2).padStart(2, '0');
         if (hourlyMap[slotHour]) {
@@ -145,19 +144,15 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
       sales: Math.round(v.sales)
     }));
 
-    // 2. Day-wise (7 days or 14 days)
+    // 2. Day-wise (7 days or 14 days) using local calendar dates
     const daysCount = trafficView === 'daily14' ? 14 : 7;
     const dailyMap: Record<string, { dateLabel: string; count: number; sales: number }> = {};
     for (let i = daysCount - 1; i >= 0; i--) {
       const d = new Date();
       d.setDate(d.getDate() - i);
       const localKey = getLocalISODate(-i);
-      const utcKey = d.toISOString().slice(0, 10);
       const label = `${d.getDate()} ${MONTH_SHORT[d.getMonth()]}`;
       dailyMap[localKey] = { dateLabel: label, count: 0, sales: 0 };
-      if (utcKey !== localKey) {
-        dailyMap[utcKey] = dailyMap[localKey];
-      }
     }
 
     let dBills = 0;

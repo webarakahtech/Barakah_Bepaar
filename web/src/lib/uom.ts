@@ -78,6 +78,8 @@ export function getUomFamily(unit: string): 'weight' | 'volume' | 'count' {
 }
 
 export function getCompatibleUnits(baseUnit: string): string[] {
+  const b = (baseUnit || '').trim().toLowerCase();
+  if (b === 'bag') return ['Bag', 'Kg', 'g', 'Nos', 'Pack'];
   const fam = getUomFamily(baseUnit);
   if (fam === 'weight') return ['Kg', 'g', 'Bag', 'Box'];
   if (fam === 'volume') return ['L', 'ml', 'Box'];
@@ -105,10 +107,12 @@ export function getUnitFactorToBase(selectedUnit: string, baseUnit: string, boxS
     return base === 'bag' || base === 'box' ? 1 : pack;
   }
   if (sel === 'pack') {
+    if (base === 'box' || base === 'bag') return Number((1 / pack).toFixed(6));
     return 1;
   }
   if (sel === 'dozen') {
-    return base === 'nos' || base === 'pack' ? 12 : 12;
+    if (base === 'bag' || base === 'box') return Number((12 / pack).toFixed(6));
+    return 12;
   }
 
   // Weight conversions
@@ -127,9 +131,15 @@ export function getUnitFactorToBase(selectedUnit: string, baseUnit: string, boxS
     if (sel === 'l' || sel === 'ltr' || sel === 'litre' || sel === 'liter') return 1000;
   }
 
-  // Fallback if base is Bag/Box and selling in Kg/Nos
+  // Splitting from Dozen/Bag/Box into individual/weight units
+  if (base === 'dozen' && (sel === 'nos' || sel === 'pack')) {
+    return Number((1 / 12).toFixed(6));
+  }
   if ((base === 'bag' || base === 'box') && (sel === 'kg' || sel === 'nos' || sel === 'l')) {
     return Number((1 / pack).toFixed(6));
+  }
+  if ((base === 'bag' || base === 'box') && (sel === 'g' || sel === 'ml')) {
+    return Number((0.001 / pack).toFixed(6));
   }
 
   return 1;

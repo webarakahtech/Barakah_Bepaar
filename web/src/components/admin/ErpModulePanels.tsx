@@ -17,8 +17,10 @@ import {
   StockBatchRecord,
   WarehouseBin,
   WarehouseTaskRecord,
-  formatINR
+  formatINR,
+  localTodayStr
 } from '../../lib/shopStore';
+import { addStock3, subStock3, sumShopStocks } from '../../lib/uom';
 import { AdminNotifyFn } from './AdminNotifications';
 
 interface PanelProps {
@@ -74,7 +76,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
     const newPo: PurchaseOrderRecord = {
       id: `po-${Date.now()}`,
       poNumber,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       expectedDate,
       vendorId: vendor.id,
       vendorName: vendor.name,
@@ -132,15 +134,16 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
 
     const nextProducts = store.products.map(p => {
       if (p.id !== prod.id) return p;
-      const prevShopQty = isDirectShop ? (p.shopStocks[grnPo.targetLocation] ?? p.currentStock) : 0;
+      const prevShopQty = isDirectShop ? (p.shopStocks[grnPo.targetLocation] ?? 0) : 0;
+      const nextShops = isDirectShop
+        ? { ...p.shopStocks, [grnPo.targetLocation]: addStock3(prevShopQty, recQty) }
+        : p.shopStocks;
       return {
         ...p,
         purchasePrice: grnPo.unitCost,
-        centralStock: !isDirectShop ? p.centralStock + recQty : p.centralStock,
-        currentStock: isDirectShop ? p.currentStock + recQty : p.currentStock,
-        shopStocks: isDirectShop
-          ? { ...p.shopStocks, [grnPo.targetLocation]: prevShopQty + recQty }
-          : p.shopStocks
+        centralStock: !isDirectShop ? addStock3(p.centralStock, recQty) : p.centralStock,
+        currentStock: isDirectShop ? sumShopStocks(nextShops) : p.currentStock,
+        shopStocks: nextShops
       };
     });
 
@@ -158,7 +161,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
     const newPurchase = {
       id: `pur-grn-${Date.now()}`,
       invoiceNo: grnNo,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       vendorId: vendor.id,
       vendorName: vendor.name,
       productId: prod.id,
@@ -182,7 +185,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
       binCode: grnBinCode,
       qty: recQty,
       unit: prod.unit,
-      mfgDate: new Date().toISOString().slice(0, 10),
+      mfgDate: localTodayStr(0),
       expiryDate: grnExpiry || undefined,
       unitCost: grnPo.unitCost,
       sourceGrnNo: grnNo,
@@ -193,7 +196,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
       id: `wt-put-${Date.now()}`,
       taskNo: `WT-${String((store.warehouseTasks?.length || 0) + 101)}`,
       type: 'Putaway',
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       productId: prod.id,
       productName: prod.name,
       qty: recQty,
@@ -268,7 +271,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
     }
 
     const baseSeq = orders.length + 1;
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localTodayStr(0);
     const createdPos: PurchaseOrderRecord[] = lowStockReorderItems.map((prod, idx) => {
       const matchedVendor =
         store.vendors.find(v => v.category.toLowerCase() === prod.category.toLowerCase()) || store.vendors[0];
@@ -529,7 +532,7 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
 
   const selectedCycleProd = store.products.find(p => p.id === cycleProdId);
   const bookStockForCycle = selectedCycleProd
-    ? (cycleLoc === 'Central' ? selectedCycleProd.centralStock : (selectedCycleProd.shopStocks[cycleLoc] ?? selectedCycleProd.currentStock))
+    ? (cycleLoc === 'Central' ? selectedCycleProd.centralStock : (selectedCycleProd.shopStocks[cycleLoc] ?? 0))
     : 0;
 
   const handleCompleteTask = (taskId: string) => {
@@ -547,12 +550,13 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
         nextProducts = store.products.map(p => {
           if (p.id !== target.productId) return p;
           const move = Math.min(p.centralStock, target.qty);
-          const prevShop = p.shopStocks[destShop.id] ?? p.currentStock;
+          const prevShop = p.shopStocks[destShop.id] ?? 0;
+          const nextShops = { ...p.shopStocks, [destShop.id]: addStock3(prevShop, move) };
           return {
             ...p,
-            centralStock: Math.max(0, p.centralStock - move),
-            currentStock: p.currentStock + move,
-            shopStocks: { ...p.shopStocks, [destShop.id]: prevShop + move }
+            centralStock: subStock3(p.centralStock, move),
+            currentStock: sumShopStocks(nextShops),
+            shopStocks: nextShops
           };
         });
       }
@@ -573,16 +577,18 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
 
     const nextProducts = store.products.map(p => {
       if (p.id !== batch.productId) return p;
-      return isCentral
-        ? { ...p, centralStock: Math.max(0, p.centralStock - batch.qty) }
-        : {
-            ...p,
-            currentStock: Math.max(0, p.currentStock - batch.qty),
-            shopStocks: {
-              ...p.shopStocks,
-              [batch.locationId]: Math.max(0, (p.shopStocks[batch.locationId] ?? p.currentStock) - batch.qty)
-            }
-          };
+      if (isCentral) {
+        return { ...p, centralStock: subStock3(p.centralStock, batch.qty) };
+      }
+      const nextShops = {
+        ...p.shopStocks,
+        [batch.locationId]: subStock3(p.shopStocks[batch.locationId] ?? 0, batch.qty)
+      };
+      return {
+        ...p,
+        currentStock: sumShopStocks(nextShops),
+        shopStocks: nextShops
+      };
     });
 
     const nextBatches = (store.stockBatches || []).map(b =>
@@ -593,7 +599,7 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       id: `wt-wo-${Date.now()}`,
       taskNo: `WT-${String(tasks.length + 101)}`,
       type: 'Wastage Write-Off',
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       productId: batch.productId,
       productName: batch.productName,
       qty: batch.qty,
@@ -653,20 +659,22 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
 
     const nextProducts = store.products.map(p => {
       if (p.id !== selectedCycleProd.id) return p;
-      return isCentral
-        ? { ...p, centralStock: counted }
-        : {
-            ...p,
-            currentStock: Math.max(0, p.currentStock + diff),
-            shopStocks: { ...p.shopStocks, [cycleLoc]: counted }
-          };
+      if (isCentral) {
+        return { ...p, centralStock: counted };
+      }
+      const nextShops = { ...p.shopStocks, [cycleLoc]: counted };
+      return {
+        ...p,
+        currentStock: sumShopStocks(nextShops),
+        shopStocks: nextShops
+      };
     });
 
     const ccTask: WarehouseTaskRecord = {
       id: `wt-cc-${Date.now()}`,
       taskNo: `WT-${String(tasks.length + 101)}`,
       type: 'Cycle Count',
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       productId: selectedCycleProd.id,
       productName: selectedCycleProd.name,
       qty: Math.abs(diff),
@@ -674,7 +682,7 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       fromBin: isCentral ? 'CENTRAL-RACK' : `${cycleLoc}-FLOOR`,
       toBin: 'AUDIT-ADJ',
       locationId: cycleLoc,
-      referenceDoc: `AUDIT-${new Date().toISOString().slice(0, 10)}`,
+      referenceDoc: `AUDIT-${localTodayStr(0)}`,
       varianceQty: diff,
       varianceValue,
       status: 'Completed',
@@ -926,7 +934,7 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
     const newSo: SalesOrderRecord = {
       id: `so-${Date.now()}`,
       orderNo: soNo,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       shopId: shop.id,
       shopName: shop.name,
       customerCode: cust.code,
@@ -963,7 +971,7 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       id: `wt-pick-${Date.now()}`,
       taskNo: `WT-${String((store.warehouseTasks?.length || 0) + 101)}`,
       type: 'Picking',
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       productId: first.productId,
       productName: first.name,
       qty: first.qty,
@@ -1000,7 +1008,7 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       billNo,
       shopId: so.shopId,
       shopName: so.shopName,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
       customerCode: so.customerCode,
       customerName: so.customerName,
@@ -1032,11 +1040,12 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
     const nextProducts = store.products.map(p => {
       const line = so.items.find(it => it.productId === p.id);
       if (!line) return p;
-      const prevShop = p.shopStocks[so.shopId] ?? p.currentStock;
+      const prevShop = p.shopStocks[so.shopId] ?? 0;
+      const nextShops = { ...p.shopStocks, [so.shopId]: subStock3(prevShop, line.qty) };
       return {
         ...p,
-        currentStock: Math.max(0, p.currentStock - line.qty),
-        shopStocks: { ...p.shopStocks, [so.shopId]: Math.max(0, prevShop - line.qty) }
+        currentStock: sumShopStocks(nextShops),
+        shopStocks: nextShops
       };
     });
 

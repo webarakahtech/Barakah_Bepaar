@@ -202,17 +202,24 @@ export function transliterateTanglishToTamil(input: string): string {
       const lower = token.toLowerCase();
       if (COMMON_GROCERY_WORDS[lower]) return COMMON_GROCERY_WORDS[lower];
 
+      const findCons = (s: string) =>
+        CONS_MAP.find(([pat]) => s.startsWith(pat)) ||
+        CONS_MAP.find(([pat]) => pat === pat.toLowerCase() && s.toLowerCase().startsWith(pat));
+      const findVowel = (s: string) =>
+        VOWEL_MAP.find(([vPat]) => s.startsWith(vPat)) ||
+        VOWEL_MAP.find(([vPat]) => vPat === vPat.toLowerCase() && s.toLowerCase().startsWith(vPat));
+
       let out = '';
       let i = 0;
       while (i < token.length) {
         const rest = token.slice(i);
-        // Handle consonant + vowel
-        const cons = CONS_MAP.find(([pat]) => rest.startsWith(pat) || rest.toLowerCase().startsWith(pat));
+        // Handle consonant + vowel (exact case first so 'R' -> 'ற' & 'L' -> 'ள')
+        const cons = findCons(rest);
         if (cons) {
           const [cPat, cTamil] = cons;
           i += cPat.length;
           const afterCons = token.slice(i);
-          const vow = VOWEL_MAP.find(([vPat]) => afterCons.startsWith(vPat));
+          const vow = findVowel(afterCons);
           if (vow) {
             out += cTamil + vow[2];
             i += vow[0].length;
@@ -222,7 +229,7 @@ export function transliterateTanglishToTamil(input: string): string {
           continue;
         }
         // Standalone vowel
-        const vow = VOWEL_MAP.find(([vPat]) => rest.startsWith(vPat));
+        const vow = findVowel(rest);
         if (vow) {
           out += vow[1];
           i += vow[0].length;

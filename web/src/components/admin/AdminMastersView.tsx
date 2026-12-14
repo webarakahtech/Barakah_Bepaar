@@ -96,6 +96,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pHsnCode, setPHsnCode] = useState('');
   const [pTaxSlabId, setPTaxSlabId] = useState('TAX-5');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
+  const [sizeDrafts, setSizeDrafts] = useState<Record<string, string>>({});
   const [expandedSubRates, setExpandedSubRates] = useState<Record<string, boolean>>({});
   const [showArchivedSubs, setShowArchivedSubs] = useState(false);
   const [pricingShopId, setPricingShopId] = useState(store.shops[0]?.id || 'shop-1');
@@ -199,7 +200,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   );
 
   const openNewProductModal = () => {
-    const nextNum = 502 + store.products.length;
+    const used = new Set(
+      store.products.flatMap(p => [
+        p.code.trim().toUpperCase(),
+        ...(p.variants || []).map(v => (v.code || '').trim().toUpperCase())
+      ])
+    );
+    let nextNum = 502 + store.products.length;
+    while (used.has(String(nextNum))) nextNum += 1;
     setEditingProdId(null);
     setPCode(String(nextNum));
     setPName('');
@@ -300,22 +308,88 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       return;
     }
 
+    const trimmedCode = pCode.trim();
+    const codeUpper = trimmedCode.toUpperCase();
     const cleanName = pName.trim();
     const derivedTamil = extractTamilSegment(cleanName) || cleanName;
     const rateVal = Number(pRate) || 0;
     const wsVal = Number(pWholesaleRate) || Number((rateVal * 0.94).toFixed(2));
     const brVal = Number(pBranchRate) || Number((rateVal * 0.9).toFixed(2));
     const hqQty = Math.max(0, roundStock3(Number(pCentralStock) || 0));
-    const cleanVariants = finalizeSubMastersForSave(pVariants, pCode.trim());
+    const cleanVariants = finalizeSubMastersForSave(pVariants, trimmedCode);
+
+    // Duplicate Master & Sub-Master Code enforcement across catalog
+    const collidingOwner = store.products.find(p => {
+      if (editingProdId && p.id === editingProdId) return false;
+      if (p.code.trim().toUpperCase() === codeUpper) return true;
+      return (p.variants || []).some(v => (v.code || '').trim().toUpperCase() === codeUpper);
+    });
+    if (collidingOwner) {
+      onNotify({
+        type: 'error',
+        title: 'Duplicate Product Code',
+        message: `Code #${trimmedCode} is already used by ${collidingOwner.name}.`
+      });
+      return;
+    }
+    const seenVariantCodes = new Set<string>([codeUpper]);
+    for (const v of cleanVariants) {
+      const vc = (v.code || '').trim().toUpperCase();
+      if (!vc) continue;
+      if (seenVariantCodes.has(vc)) {
+        onNotify({
+          type: 'error',
+          title: 'Duplicate Sub-Master Code',
+          message: `Sub-Master "${v.label}" code #${v.code} collides with another code in this product.`
+        });
+        return;
+      }
+      seenVariantCodes.add(vc);
+      const extCollision = store.products.find(p => {
+        if (editingProdId && p.id === editingProdId) return false;
+        return (
+          p.code.trim().toUpperCase() === vc ||
+          (p.variants || []).some(ov => (ov.code || '').trim().toUpperCase() === vc)
+        );
+      });
+      if (extCollision) {
+        onNotify({
+          type: 'error',
+          title: 'Duplicate Sub-Master Code',
+          message: `Sub-Master code #${v.code} is already used by ${extCollision.name}.`
+        });
+        return;
+      }
+    }
 
     if (editingProdId) {
       let updatedProd: AdminProduct | undefined;
+      let floorAdjustedCount = 0;
       const nextProducts = store.products.map(p => {
         if (p.id !== editingProdId) return p;
         const keptShopStocks = { ...(p.shopStocks || {}) };
+        const nextShopRates: Record<string, Record<string, number>> = {};
+        for (const [sid, subMap] of Object.entries(p.shopRates || {})) {
+          const cleanSubMap: Record<string, number> = {};
+          for (const [subKey, overridePrice] of Object.entries(subMap || {})) {
+            const minFloor =
+              subKey === '__base__'
+                ? rateVal
+                : (cleanVariants.find(v => v.id === subKey)?.rate ?? rateVal);
+            if (overridePrice > 0 && overridePrice < minFloor) {
+              cleanSubMap[subKey] = minFloor;
+              floorAdjustedCount++;
+            } else if (overridePrice > 0) {
+              cleanSubMap[subKey] = overridePrice;
+            }
+          }
+          if (Object.keys(cleanSubMap).length > 0) {
+            nextShopRates[sid] = cleanSubMap;
+          }
+        }
         updatedProd = {
           ...p,
-          code: pCode.trim(),
+          code: trimmedCode,
           name: cleanName,
           tamilName: derivedTamil,
           category: pCategory,
@@ -333,6 +407,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           hsnCode: pHsnCode.trim() || undefined,
           taxSlabId: pTaxSlabId,
           shopStocks: keptShopStocks,
+          shopRates: nextShopRates,
           variants: cleanVariants,
           extraRates: [
             { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
@@ -352,7 +427,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({
         type: 'success',
         title: 'Product Master Updated',
-        message: `${cleanName} (#${pCode.trim()}) HQ Stock & Sub-Masters synced to Shop POS.`
+        message: `${cleanName} (#${trimmedCode}) HQ Stock & Sub-Masters synced to Shop POS.${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
       });
     } else {
       const newProd: AdminProduct = {
@@ -396,6 +471,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         message: `${newProd.name} created with ${hqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated).`
       });
     }
+    setSizeDrafts({});
     setProdModalOpen(false);
   };
 
@@ -1704,11 +1780,30 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                 step="0.001"
                                 min="0.001"
                                 disabled={v.archived}
-                                value={displaySize}
+                                value={sizeDrafts[v.id] !== undefined ? sizeDrafts[v.id] : String(displaySize)}
                                 onChange={e => {
-                                  const sz = Math.max(0.001, Number(e.target.value) || 0.001);
-                                  const f = roundStock3(sz * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
-                                  setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
+                                  const raw = e.target.value;
+                                  setSizeDrafts(prev => ({ ...prev, [v.id]: raw }));
+                                  const parsed = parseFloat(raw);
+                                  if (Number.isFinite(parsed) && parsed > 0) {
+                                    const f = roundStock3(parsed * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                    setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
+                                  }
+                                }}
+                                onBlur={() => {
+                                  const raw = sizeDrafts[v.id];
+                                  if (raw !== undefined) {
+                                    const parsed = parseFloat(raw);
+                                    if (!Number.isFinite(parsed) || parsed <= 0) {
+                                      const f = roundStock3(1 * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                      setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
+                                    }
+                                    setSizeDrafts(prev => {
+                                      const next = { ...prev };
+                                      delete next[v.id];
+                                      return next;
+                                    });
+                                  }
                                 }}
                                 style={{ width: 68, minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid #CBD5E1', fontSize: 12 }}
                               />
@@ -1717,6 +1812,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                 disabled={v.archived}
                                 onChange={e => {
                                   const nextUnit = e.target.value;
+                                  setSizeDrafts(prev => {
+                                    const next = { ...prev };
+                                    delete next[v.id];
+                                    return next;
+                                  });
                                   const f = roundStock3(displaySize * getUnitFactorToBase(nextUnit, pUnit, Number(pBoxSize) || 1));
                                   setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: nextUnit, factorToBase: f } : x));
                                 }}

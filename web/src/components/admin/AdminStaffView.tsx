@@ -26,8 +26,10 @@ import {
   AdminExpense,
   formatINR,
   exportRowsToCSV,
-  recordStaffAttendancePunch
+  recordStaffAttendancePunch,
+  localTodayStr
 } from '../../lib/shopStore';
+import { STORE_SYNCED_EVENT } from '../../lib/offlineSync';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 
@@ -63,7 +65,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   isEnglish = true
 }) => {
   const [subTab, setSubTab] = useState<'attendance' | 'directory' | 'shifts' | 'payroll'>('attendance');
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState(() => localTodayStr(0));
   const [shopFilter, setShopFilter] = useState<string>('ALL');
 
   const staffList = store.staff || [];
@@ -139,6 +141,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
       const presentDays = mLogs.filter(l => l.status === 'Present' || l.status === 'Late').length;
       const halfDays = mLogs.filter(l => l.status === 'Half Day').length;
       const leaveDays = mLogs.filter(l => l.status === 'Leave').length;
+      const absentDays = mLogs.filter(l => l.status === 'Absent').length;
       const lateMins = mLogs.reduce((s, l) => s + (l.lateMinutes || 0), 0);
       const otMins = mLogs.reduce((s, l) => s + (l.overtimeMinutes || 0), 0);
       const shift = shifts.find(sh => sh.id === member.shiftId);
@@ -152,9 +155,10 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
           : member.basePay * 8;
 
       const hourlyRate = dailyEquivalent / 8;
+      const unpaidDays = absentDays + leaveDays + halfDays * 0.5;
       const earnedBase =
         member.payType === 'Monthly'
-          ? member.basePay
+          ? Math.max(0, Number((member.basePay - unpaidDays * dailyEquivalent).toFixed(0)))
           : Number(((presentDays + halfDays * 0.5) * dailyEquivalent).toFixed(0));
 
       const otPay = Number(((otMins / 60) * hourlyRate * otMult).toFixed(0));
@@ -169,6 +173,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         presentDays,
         halfDays,
         leaveDays,
+        absentDays,
         lateMins,
         otMins,
         earnedBase,
@@ -181,7 +186,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   }, [filteredStaff, logs, advances, shifts, monthPrefix]);
 
   // KPI Metrics for today
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = localTodayStr(0);
   const todayLogs = logs.filter(l => l.date === todayStr);
   const onDutyCount = todayLogs.filter(l => l.status === 'Present' || l.status === 'Late').length;
   const lateCount = todayLogs.filter(l => l.status === 'Late').length;
@@ -207,7 +212,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
       });
       return;
     }
-    onUpdateStore(res.store);
+    window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: res.store }));
     onNotify?.({
       type: res.record.status === 'Late' ? 'warning' : 'success',
       title: action === 'IN' ? `${simMethod} Check-In Recorded` : `${simMethod} Check-Out Recorded`,
@@ -320,7 +325,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         enrolledFingers: stfFingerEnrolled ? 2 : 0,
         rfidCardNo: stfRfid.trim() || undefined,
         status: 'Active',
-        joinedDate: new Date().toISOString().slice(0, 10)
+        joinedDate: localTodayStr(0)
       };
       const nextStore = { ...store, staff: [...staffList, newMember] };
       if (onDeltaUpdate) {
@@ -383,7 +388,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
 
     const newAdv: StaffAdvanceRecord = {
       id: `adv-${Date.now()}`,
-      date: new Date().toISOString().slice(0, 10),
+      date: localTodayStr(0),
       staffId: member.id,
       staffName: member.name,
       amount: amt,
@@ -702,6 +707,11 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                               {isEnglish ? 'Late' : 'தாமதம்'}
                             </span>
                           )}
+                          {log?.status === 'Half Day' && (
+                            <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#FFEDD5', color: '#C2410C', fontWeight: 700 }}>
+                              {isEnglish ? 'Half Day' : 'அரை நாள்'}
+                            </span>
+                          )}
                           {log?.status === 'Leave' && (
                             <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#E0E7FF', color: '#3730A3', fontWeight: 700 }}>
                               {isEnglish ? 'Leave' : 'விடுப்பு'}
@@ -723,8 +733,14 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                           <button className="bb-btn bb-btn-outline" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 4 }} onClick={() => handleMarkStatus(member, 'Present')}>
                             {isEnglish ? 'Present' : 'வருகை'}
                           </button>
-                          <button className="bb-btn bb-btn-outline" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => handleMarkStatus(member, 'Leave')}>
+                          <button className="bb-btn bb-btn-outline" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 4 }} onClick={() => handleMarkStatus(member, 'Half Day')}>
+                            {isEnglish ? 'Half Day' : 'அரை நாள்'}
+                          </button>
+                          <button className="bb-btn bb-btn-outline" style={{ padding: '4px 8px', fontSize: 11.5, marginRight: 4 }} onClick={() => handleMarkStatus(member, 'Leave')}>
                             {isEnglish ? 'Leave' : 'விடுப்பு'}
+                          </button>
+                          <button className="bb-btn bb-btn-outline" style={{ padding: '4px 8px', fontSize: 11.5 }} onClick={() => handleMarkStatus(member, 'Absent')}>
+                            {isEnglish ? 'Absent' : 'வரவில்லை'}
                           </button>
                         </td>
                       </tr>
@@ -960,12 +976,15 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                   onClick={() =>
                     exportRowsToCSV(
                       `payroll_${monthPrefix}.csv`,
-                      ['Emp Code', 'Name', 'Pay Type', 'Present Days', 'OT (m)', 'Base Pay', 'OT Pay', 'Late Ded.', 'Advances', 'Net Payable'],
+                      ['Emp Code', 'Name', 'Pay Type', 'Present Days', 'Half Days', 'Leave Days', 'Absent Days', 'OT (m)', 'Base Pay', 'OT Pay', 'Late Ded.', 'Advances', 'Net Payable'],
                       payrollRows.map(r => [
                         r.member.empCode,
                         r.member.name,
                         r.member.payType,
                         r.presentDays,
+                        r.halfDays,
+                        r.leaveDays,
+                        r.absentDays,
                         r.otMins,
                         r.earnedBase,
                         r.otPay,
@@ -1003,7 +1022,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                         <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{r.member.empCode} · {r.member.payType}</div>
                       </td>
                       <td style={{ fontSize: 12 }}>
-                        {r.presentDays}{isEnglish ? 'P' : 'வ'} · {r.leaveDays}{isEnglish ? 'L' : 'வி'} · {r.otMins}{isEnglish ? 'm OT' : 'நி OT'}
+                        {r.presentDays}{isEnglish ? 'P' : 'வ'} · {r.halfDays}{isEnglish ? 'H' : 'அ'} · {r.leaveDays}{isEnglish ? 'L' : 'வி'} · {r.absentDays}{isEnglish ? 'A' : 'இ'} · {r.otMins}{isEnglish ? 'm OT' : 'நி OT'}
                       </td>
                       <td>{formatINR(r.earnedBase)}</td>
                       <td style={{ color: '#15803D', fontWeight: 600 }}>+{formatINR(r.otPay)}</td>

@@ -1,29 +1,36 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LEDGER_GROUPS,
+  collectCustomerUdharPayment,
   deleteCategoryInStore,
   deleteCustomerInStore,
   deleteLedgerAccountInStore,
   deleteLedgerGroupInStore,
+  deletePaidInOutRecordFromStore,
   deleteProductInStore,
   deleteTaxSlabInStore,
   deleteVendorInStore,
   getSharedCustomersForPos,
   loadAdminStore,
+  recordPosInvoiceToAdminStore,
   recordPosPurchaseReturnToStore,
   recordPosPurchaseToStore,
+  recordPosSalesReturnToStore,
   recordPosStockConversionToStore,
   recordPosVendorPaymentToStore,
+  saveAdminStore,
   upsertCategoryInStore,
   upsertCustomerInStore,
   upsertLedgerAccountInStore,
   upsertLedgerGroupInStore,
+  upsertPaidInOutRecordToStore,
   upsertPosVoucherToStore,
   upsertProductInStore,
   upsertTaxSlabInStore,
   upsertVendorInStore,
   deletePosVoucherFromStore
 } from '../shopStore';
+import { getCompatibleUnits, getUnitFactorToBase } from '../uom';
 import { DEFAULT_USER_PERMISSIONS, getPermissionsForUser, loadAllPermissions } from '../userStore';
 import { filterReportColumns, parseReportRoute, REPORT_GROUPS } from '../../components/ClassicReportsSuite';
 import { scrollActiveRowIntoView } from '../keyboardNav';
@@ -412,5 +419,196 @@ describe('v1.14.0 Classic POS Masters DB Persistence & Accounting Store Operatio
     mockRow.getBoundingClientRect = () => ({ top: 110, bottom: 135, height: 25 } as DOMRect);
     scrollActiveRowIntoView(container);
     expect(container.scrollTop).toBe(23);
+  });
+
+  it('handles Phase B-E UOM Bag/Dozen/Box conversions, PaidInOut edit/delete, and SalesReturn restock idempotency', () => {
+    expect(getCompatibleUnits('Bag')).toContain('Kg');
+    expect(getUnitFactorToBase('Dozen', 'Nos', 1)).toBe(12);
+    expect(getUnitFactorToBase('Pack', 'Box', 10)).toBeCloseTo(0.1, 4);
+
+    // Paid In / Paid Out edit & delete sync
+    upsertPaidInOutRecordToStore({
+      code: 'P99',
+      date: '2026-12-14',
+      partyName: 'Tea Petty Cash',
+      amount: 120,
+      type: 'PAID OUT',
+      info: 'Morning shift'
+    });
+    expect(loadAdminStore().expenses.some(e => e.id === 'exp-pio-P99' && e.amount === 120)).toBe(true);
+
+    upsertPaidInOutRecordToStore({
+      code: 'P99',
+      date: '2026-12-14',
+      partyName: 'Opening Float',
+      amount: 500,
+      type: 'PAID IN',
+      info: 'Switched to Paid In'
+    });
+    expect(loadAdminStore().expenses.some(e => e.id === 'exp-pio-P99')).toBe(false);
+    expect((loadAdminStore().vouchers || []).some(v => v.id === 'vch-pio-P99' && v.amount === 500)).toBe(true);
+
+    deletePaidInOutRecordFromStore('P99');
+    expect((loadAdminStore().vouchers || []).some(v => v.id === 'vch-pio-P99')).toBe(false);
+
+    // Sales return restocks target shop idempotently and reverses credit bill customer swap
+    const baseProd = loadAdminStore().products[0];
+    upsertProductInStore({
+      ...baseProd,
+      id: 'prod-qa-sr',
+      code: 'QASR1',
+      name: 'QA Test Rice',
+      tamilName: '',
+      unit: 'Kg',
+      centralStock: 20,
+      currentStock: 10,
+      shopStocks: { 'shop-1': 10 }
+    });
+    upsertCustomerInStore({ code: 'CQA1', name: 'QA Cust 1', phone1: '9000000001', balance: 0, points: 0 });
+    upsertCustomerInStore({ code: 'CQA2', name: 'QA Cust 2', phone1: '9000000002', balance: 0, points: 0 });
+
+    const posProd = {
+      id: 'prod-qa-sr',
+      code: 'QASR1',
+      name: 'QA Test Rice',
+      tamilName: '',
+      mrp: 100,
+      rate: 100,
+      unit: 'Kg',
+      isDecimal: true,
+      isWeighingMachine: false,
+      taxSlabId: 'TAX-5',
+      barcode: '890999',
+      currentStock: 10
+    };
+
+    const bill1 = recordPosInvoiceToAdminStore(
+      {
+        id: 'bill-qa-1',
+        invoiceNo: 'SI-QA-1',
+        date: '14/12/2026',
+        time: '12:00 PM',
+        customer: { code: 'CQA1', name: 'QA Cust 1', phone1: '9000000001', balance: 0, points: 0 },
+        rateType: '1 RRate',
+        items: [
+          {
+            serialNo: 1,
+            product: posProd,
+            rate: 100,
+            quantity: 2,
+            unit: 'Kg',
+            factorToBase: 1,
+            baseQtyDeducted: 2,
+            lineValue: 200,
+            mrp: 100,
+            taxPercent: 0,
+            taxAmount: 0,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            cessAmount: 0,
+            additionalCess: 0
+          }
+        ],
+        itemsCount: 1,
+        grossAmount: 200,
+        pointsRedeemed: 0,
+        taxAmount: 0,
+        cessAmount: 0,
+        additionalCess: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        miscAmount: 0,
+        isGstBill: false,
+        roundOff: 0,
+        netAmount: 200,
+        payment: { mode: 'CREDIT', amount: 200, paidAmount: 0, changeAmount: 0 },
+        isEstimate: false,
+        createdAt: '2026-12-14T12:00:00Z'
+      },
+      'SHOP1',
+      'shop-1'
+    );
+
+    expect(loadAdminStore().products.find(p => p.id === 'prod-qa-sr')!.shopStocks['shop-1']).toBe(8);
+    expect(loadAdminStore().customers.find(c => c.code === 'CQA1')!.balance).toBe(200);
+
+    // Editing bill to swap customer CQA1 -> CQA2 must reverse CQA1 pending balance
+    recordPosInvoiceToAdminStore(
+      {
+        id: 'bill-qa-1',
+        invoiceNo: 'SI-QA-1',
+        date: '14/12/2026',
+        time: '12:01 PM',
+        customer: { code: 'CQA2', name: 'QA Cust 2', phone1: '9000000002', balance: 0, points: 0 },
+        rateType: '1 RRate',
+        items: [
+          {
+            serialNo: 1,
+            product: posProd,
+            rate: 100,
+            quantity: 2,
+            unit: 'Kg',
+            factorToBase: 1,
+            baseQtyDeducted: 2,
+            lineValue: 200,
+            mrp: 100,
+            taxPercent: 0,
+            taxAmount: 0,
+            cgstAmount: 0,
+            sgstAmount: 0,
+            cessAmount: 0,
+            additionalCess: 0
+          }
+        ],
+        itemsCount: 1,
+        grossAmount: 200,
+        pointsRedeemed: 0,
+        taxAmount: 0,
+        cessAmount: 0,
+        additionalCess: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        miscAmount: 0,
+        isGstBill: false,
+        roundOff: 0,
+        netAmount: 200,
+        payment: { mode: 'CREDIT', amount: 200, paidAmount: 0, changeAmount: 0 },
+        isEstimate: false,
+        createdAt: '2026-12-14T12:01:00Z'
+      },
+      'SHOP1',
+      'shop-1',
+      bill1.id
+    );
+
+    expect(loadAdminStore().customers.find(c => c.code === 'CQA1')!.balance).toBe(0);
+    expect(loadAdminStore().customers.find(c => c.code === 'CQA2')!.balance).toBe(200);
+
+    // Case-insensitive udhar collection + advance payment
+    const paidStore = collectCustomerUdharPayment(loadAdminStore(), { customerCode: 'cqa2', amount: 250, method: 'UPI' });
+    saveAdminStore(paidStore);
+    expect(loadAdminStore().customers.find(c => c.code === 'CQA2')!.balance).toBe(0);
+    expect((loadAdminStore().customerPayments || []).some(cp => cp.customerCode === 'CQA2' && cp.amount === 250)).toBe(true);
+
+    // Idempotent sales return restocks shop-1
+    recordPosSalesReturnToStore({
+      returnNo: 'SR-QA-1',
+      originalBillNo: 'SI-QA-1',
+      customerCode: 'CQA2',
+      customerName: 'QA Cust 2',
+      amount: 100,
+      shopId: 'shop-1',
+      items: [{ code: 'QASR1', name: 'QA Test Rice', qty: 1 }]
+    });
+    recordPosSalesReturnToStore({
+      returnNo: 'SR-QA-1',
+      originalBillNo: 'SI-QA-1',
+      customerCode: 'CQA2',
+      customerName: 'QA Cust 2',
+      amount: 100,
+      shopId: 'shop-1',
+      items: [{ code: 'QASR1', name: 'QA Test Rice', qty: 1 }]
+    });
+    expect(loadAdminStore().products.find(p => p.id === 'prod-qa-sr')!.shopStocks['shop-1']).toBe(9);
   });
 });

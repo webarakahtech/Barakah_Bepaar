@@ -10,6 +10,7 @@ interface GridNumericInputProps {
   onFocusCell?: () => void;
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
   onCommit: (rawVal: string) => void;
+  commitOnBlur?: boolean;
 }
 
 /**
@@ -25,7 +26,8 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
   style,
   onFocusCell,
   onKeyDown,
-  onCommit
+  onCommit,
+  commitOnBlur = false
 }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState('');
@@ -51,10 +53,22 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
       onChange={e => {
         const raw = e.target.value;
         setDraft(raw);
-        onCommit(raw);
+        if (!commitOnBlur) {
+          onCommit(raw);
+        }
       }}
-      onKeyDown={onKeyDown}
-      onBlur={() => setIsFocused(false)}
+      onKeyDown={e => {
+        if (commitOnBlur && e.key === 'Enter') {
+          onCommit(draft);
+        }
+        onKeyDown?.(e);
+      }}
+      onBlur={() => {
+        setIsFocused(false);
+        if (commitOnBlur) {
+          onCommit(draft);
+        }
+      }}
     />
   );
 };

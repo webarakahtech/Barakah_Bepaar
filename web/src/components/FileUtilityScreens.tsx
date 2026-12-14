@@ -55,10 +55,12 @@ export const CompanyInfoScreen: React.FC<CompanyInfoScreenProps> = ({
   const [receiptFooter, setReceiptFooter] = useState<string>(
     () => loadAdminStore().company?.receiptFooter || 'Thank you! Visit Again.'
   );
-  const [upiAccounts, setUpiAccounts] = useState<UpiAccountConfig[]>(() => {
-    const existing = loadAdminStore().company?.upiAccounts;
-    return existing && existing.length === 3 ? existing : DEFAULT_UPI_ACCOUNTS;
-  });
+  const mergeUpiAccounts = (existing?: UpiAccountConfig[]): UpiAccountConfig[] =>
+    DEFAULT_UPI_ACCOUNTS.map(def => existing?.find(u => u.id === def.id) || def);
+
+  const [upiAccounts, setUpiAccounts] = useState<UpiAccountConfig[]>(() =>
+    mergeUpiAccounts(loadAdminStore().company?.upiAccounts)
+  );
   const [isSaving, setIsSaving] = useState(false);
 
   const hydrateFromStore = useCallback((st: AdminStoreData) => {
@@ -69,8 +71,7 @@ export const CompanyInfoScreen: React.FC<CompanyInfoScreenProps> = ({
     setPhone(st.company?.phone || '');
     setOwnerWhatsapp(st.ownerWhatsapp || '');
     setReceiptFooter(st.company?.receiptFooter || 'Thank you! Visit Again.');
-    const existing = st.company?.upiAccounts;
-    setUpiAccounts(existing && existing.length === 3 ? existing : DEFAULT_UPI_ACCOUNTS);
+    setUpiAccounts(mergeUpiAccounts(st.company?.upiAccounts));
   }, []);
 
   useEffect(() => {
@@ -392,13 +393,13 @@ export const CalculatorScreen: React.FC<FileScreenProps> = ({ onClose, isEnglish
 
   const backspace = useCallback(() => {
     setDisplay(prev => {
-      if (prev === 'Cannot divide by zero' || replaceNext) return '0';
+      if (prev === 'Cannot divide by zero' || prev === 'Invalid input' || replaceNext) return '0';
       return prev.length <= 1 ? '0' : prev.slice(0, -1);
     });
   }, [replaceNext]);
 
   const handleOperator = useCallback((op: CalcOp) => {
-    if (display === 'Cannot divide by zero') {
+    if (display === 'Cannot divide by zero' || display === 'Invalid input') {
       clearAll();
       return;
     }
@@ -483,14 +484,17 @@ export const CalculatorScreen: React.FC<FileScreenProps> = ({ onClose, isEnglish
       } else if (e.key === 'Backspace') {
         e.preventDefault();
         backspace();
-      } else if (e.key === 'Delete' || e.key.toLowerCase() === 'c') {
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        navigator.clipboard?.writeText(display).catch(() => {});
+      } else if (e.key === 'Delete' || (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c')) {
         e.preventDefault();
         clearAll();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, inputDigit, handleOperator, handleEquals, backspace, clearAll]);
+  }, [onClose, inputDigit, handleOperator, handleEquals, backspace, clearAll, display]);
 
   const calcBtnStyle = (color = '#000080'): React.CSSProperties => ({
     height: 30,

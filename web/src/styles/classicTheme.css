@@ -133,14 +133,49 @@ body, html {
   padding: 2px 0;
 }
 
+.win-flyout-submenu.flyout-up {
+  top: auto;
+  bottom: -2px;
+}
+
 .win-dropdown-item.has-submenu:hover > .win-flyout-submenu,
 .win-dropdown-item.has-submenu.submenu-open > .win-flyout-submenu {
   display: block;
 }
 
 @media print {
-  .no-print {
+  .no-print,
+  .win-parent-titlebar,
+  .win-menubar,
+  .action-buttons-box,
+  .win-tabs-container,
+  .win-child-titlebar {
     display: none !important;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+  }
+  .win-child-window,
+  .win-child-window.maximized,
+  .win-child-window.restored,
+  .bevel-sunken {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+  }
+  .print-only-header {
+    display: block !important;
   }
 }
 

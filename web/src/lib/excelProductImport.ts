@@ -182,18 +182,35 @@ export function parseProductImportWorkbook(
   const newCategoriesSet = new Set<string>();
   const newBaseUnitsSet = new Set<string>();
 
+  // Reserve all Master Product codes in sheet BEFORE assigning Sub-Master codes
+  const usedAllCodes = new Set(existingCodes);
+  for (const p of existingStore.products) {
+    for (const v of p.variants || []) {
+      if (v.code) usedAllCodes.add(v.code.trim().toUpperCase());
+    }
+  }
+  for (const r of normalizedMain) {
+    const mc = cleanLeadingZeroEng(pickStr(r, 'productcode', 'code'));
+    if (mc) usedAllCodes.add(mc.toUpperCase());
+  }
+
   // Parse optional SubMasters sheet
   const subMastersByParentCode = new Map<string, ProductVariant[]>();
-  const usedAllCodes = new Set(existingCodes);
+  const subMasterWarningsByParent = new Map<string, string[]>();
   for (const rawSub of subRaw.map(normalizeRowKeys)) {
     const parentCode = pickStr(rawSub, 'parentproductcode', 'parentcode');
     const label = pickStr(rawSub, 'submastername', 'name', 'label');
     if (!parentCode || !label) continue;
     const rawSubCode = pickStr(rawSub, 'submastercode', 'code');
-    const subCode =
-      rawSubCode && !usedAllCodes.has(rawSubCode.toUpperCase())
-        ? rawSubCode
-        : generateUniqueSubMasterCode(usedAllCodes, parentCode);
+    let subCode = rawSubCode;
+    if (!subCode || usedAllCodes.has(subCode.toUpperCase())) {
+      subCode = generateUniqueSubMasterCode(usedAllCodes, parentCode);
+      if (rawSubCode) {
+        const listW = subMasterWarningsByParent.get(parentCode.toUpperCase()) || [];
+        listW.push(`Sub-Master "${label}" code #${rawSubCode} collided; reassigned to #${subCode}`);
+        subMasterWarningsByParent.set(parentCode.toUpperCase(), listW);
+      }
+    }
     usedAllCodes.add(subCode.toUpperCase());
     const unit = pickStr(rawSub, 'packunit', 'unit') || 'Nos';
     const packSize = Math.max(0.001, pickNum(rawSub, 'packsize', 'size') || 1);
@@ -224,18 +241,27 @@ export function parseProductImportWorkbook(
     subMastersByParentCode.set(parentCode.toUpperCase(), list);
   }
 
-  // Parse optional ShopOpeningStock sheet
-  const shopMapByCode = new Map<string, { stocks: Record<string, number>; rates: Record<string, number> }>();
+  // Parse optional ShopOpeningStock sheet (strictly validate Shop Code)
+  const shopMapByCode = new Map<
+    string,
+    { stocks: Record<string, number>; rates: Record<string, number>; shopLabels: Record<string, string>; unknownShops: string[] }
+  >();
   const shopsByCode = new Map(existingStore.shops.map(s => [s.code.trim().toUpperCase(), s.id]));
   for (const rawSh of shopRaw.map(normalizeRowKeys)) {
     const prodCode = pickStr(rawSh, 'productcode', 'code').toUpperCase();
     const shopCode = pickStr(rawSh, 'shopcode', 'shop').toUpperCase();
-    const shopId = shopsByCode.get(shopCode) || existingStore.shops[0]?.id || 'shop-1';
-    if (!prodCode || !shopId) continue;
+    if (!prodCode || !shopCode) continue;
+    const entry = shopMapByCode.get(prodCode) || { stocks: {}, rates: {}, shopLabels: {}, unknownShops: [] };
+    const shopId = shopsByCode.get(shopCode);
+    if (!shopId) {
+      if (!entry.unknownShops.includes(shopCode)) entry.unknownShops.push(shopCode);
+      shopMapByCode.set(prodCode, entry);
+      continue;
+    }
     const qty = Math.max(0, roundStock3(pickNum(rawSh, 'shopstock', 'stock', 'assignedstock')));
     const customRate = pickNum(rawSh, 'shopretailprice', 'shopprice', 'rate');
-    const entry = shopMapByCode.get(prodCode) || { stocks: {}, rates: {} };
     entry.stocks[shopId] = qty;
+    entry.shopLabels[shopId] = shopCode;
     if (customRate > 0) entry.rates[shopId] = customRate;
     shopMapByCode.set(prodCode, entry);
   }
@@ -294,8 +320,11 @@ export function parseProductImportWorkbook(
     const boxSize = Math.max(1, pickNum(r, 'packboxsize', 'boxsize', 'packsize') || 1);
     const hqStock = Math.max(0, roundStock3(pickNum(r, 'hqstock', 'centralstock', 'openingstock')));
     const lowThresh = Math.max(0, pickNum(r, 'lowstockthreshold', 'lowstock') || 10);
+    const hasExplicitGst = ['gstpercent', 'gst', 'taxpercent'].some(
+      k => r[k] !== undefined && String(r[k]).trim() !== ''
+    );
     const gstPct = pickNum(r, 'gstpercent', 'gst', 'taxpercent');
-    const taxSlabId = gstPct > 0 || pickStr(r, 'gstpercent') === '0' ? gstPercentToSlabId(gstPct) : 'TAX-5';
+    const taxSlabId = hasExplicitGst ? gstPercentToSlabId(gstPct) : 'TAX-5';
     const hsnCode = pickStr(r, 'hsncode', 'hsn', 'hsnsac');
     const barcode = pickStr(r, 'barcode') || (code ? `890100000${code.replace(/\D/g, '').padStart(4, '0')}` : '');
 
@@ -392,6 +421,27 @@ export function parseProductImportWorkbook(
     if (existsInCatalog) {
       msgs.push(`Code #${d.code} already exists in Masters`);
       hasWarning = true;
+    }
+
+    const subWarns = d.code ? subMasterWarningsByParent.get(codeUpper) : undefined;
+    if (subWarns && subWarns.length > 0) {
+      msgs.push(...subWarns);
+      hasWarning = true;
+    }
+
+    const shopExtraPreview = shopMapByCode.get(codeUpper);
+    if (shopExtraPreview) {
+      if (shopExtraPreview.unknownShops.length > 0) {
+        msgs.push(`Unknown Shop Code(s) in ShopOpeningStock: ${shopExtraPreview.unknownShops.join(', ')} (ignored)`);
+        hasWarning = true;
+      }
+      for (const [sid, rVal] of Object.entries(shopExtraPreview.rates)) {
+        if (rVal > 0 && rVal < finalRet) {
+          const sLabel = shopExtraPreview.shopLabels[sid] || sid;
+          msgs.push(`Shop ${sLabel} Retail ₹${rVal} < HQ Retail ₹${finalRet} (ignored below floor)`);
+          hasWarning = true;
+        }
+      }
     }
 
     if (d.cat && !existingCatNames.has(d.cat.toLowerCase())) {
@@ -498,8 +548,27 @@ export function parseProductImportWorkbook(
               ? 'Cover'
               : ch.baseUnit || inferUnitFromName(ch.eng, base.baseUnit);
         let factor = 1;
-        if (baseRate > 0 && chRate > baseRate * 1.5) {
-          factor = Math.max(1, Math.round(chRate / baseRate));
+        const unitMatch = ch.eng.match(/(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|ml|l|ltr|pcs|nos|pack)/i);
+        if (unitMatch) {
+          const parsedAmt = parseFloat(unitMatch[1]) || 1;
+          const rawUnitTok = unitMatch[2].toLowerCase();
+          const normUnit =
+            rawUnitTok === 'gm' || rawUnitTok === 'gms'
+              ? 'g'
+              : rawUnitTok === 'ltr'
+                ? 'L'
+                : rawUnitTok === 'kg'
+                  ? 'Kg'
+                  : rawUnitTok === 'ml'
+                    ? 'ml'
+                    : rawUnitTok === 'l'
+                      ? 'L'
+                      : rawUnitTok === 'pack'
+                        ? 'Pack'
+                        : 'Nos';
+          factor = roundStock3(parsedAmt * getUnitFactorToBase(normUnit, base.baseUnit, base.boxSize));
+        } else if (baseRate > 0 && Math.abs(chRate - baseRate) > 0.01) {
+          factor = Math.max(0.001, roundStock3(chRate / baseRate));
         }
         const subCode =
           ch.code && ch.code !== base.code
@@ -591,26 +660,47 @@ export function applyImportedProductsToStore(
         skippedCount += 1;
         continue;
       }
-      nextProducts = nextProducts.map(p =>
-        p.id === existing.id
-          ? {
-              ...p,
-              name: imp.name,
-              tamilName: imp.tamilName,
-              category: imp.category,
-              unit: imp.unit,
-              boxSize: imp.boxSize,
-              purchasePrice: imp.purchasePrice,
-              mrp: imp.mrp,
-              rate: imp.rate,
-              wholesaleRate: imp.wholesaleRate,
-              branchRate: imp.branchRate,
-              taxSlabId: imp.taxSlabId,
-              ...(imp.hsnCode ? { hsnCode: imp.hsnCode } : {}),
-              variants: imp.variants && imp.variants.length > 0 ? imp.variants : p.variants
+      nextProducts = nextProducts.map(p => {
+        if (p.id !== existing.id) return p;
+        const mergedVariants = imp.variants && imp.variants.length > 0 ? imp.variants : p.variants;
+        const nextShopRates: Record<string, Record<string, number>> = {};
+        for (const [sid, subMap] of Object.entries(p.shopRates || {})) {
+          const cleaned: Record<string, number> = {};
+          for (const [subKey, overridePrice] of Object.entries(subMap || {})) {
+            const minFloor =
+              subKey === '__base__'
+                ? imp.rate
+                : (mergedVariants?.find(v => v.id === subKey)?.rate ?? imp.rate);
+            if (overridePrice > 0) {
+              cleaned[subKey] = Math.max(minFloor, overridePrice);
             }
-          : p
-      );
+          }
+          if (Object.keys(cleaned).length > 0) nextShopRates[sid] = cleaned;
+        }
+        return {
+          ...p,
+          name: imp.name,
+          tamilName: imp.tamilName,
+          category: imp.category,
+          unit: imp.unit,
+          boxSize: imp.boxSize,
+          purchasePrice: imp.purchasePrice,
+          mrp: imp.mrp,
+          rate: imp.rate,
+          wholesaleRate: imp.wholesaleRate,
+          branchRate: imp.branchRate,
+          taxSlabId: imp.taxSlabId,
+          ...(imp.hsnCode ? { hsnCode: imp.hsnCode } : {}),
+          shopRates: nextShopRates,
+          extraRates: [
+            { id: 'r1', label: 'Retail Rate', rate: imp.rate, unitNote: `Per ${imp.unit}` },
+            { id: 'r2', label: 'Wholesale Rate', rate: imp.wholesaleRate, unitNote: 'Wholesale Buyer' },
+            { id: 'r3', label: 'Branch / Bulk', rate: imp.branchRate, unitNote: 'Bulk Pack' },
+            ...(p.extraRates || []).filter(r => !['r1', 'r2', 'r3'].includes(r.id))
+          ],
+          variants: mergedVariants
+        };
+      });
       updatedCount += 1;
     } else {
       nextProducts.push(imp);

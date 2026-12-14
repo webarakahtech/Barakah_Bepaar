@@ -45,7 +45,7 @@ function tagTableCellsIfNeeded(container: HTMLElement) {
   tables.forEach(table => {
     const tbody = table.querySelector('tbody');
     if (!tbody) return;
-    const rows = Array.from(tbody.querySelectorAll('tr'));
+    const rows = Array.from(tbody.querySelectorAll('tr')).filter(tr => !tr.hasAttribute('data-nav-skip'));
     rows.forEach((tr, rIdx) => {
       const cells = Array.from(tr.children).filter((c): c is HTMLElement => c.tagName === 'TD');
       cells.forEach((td, cIdx) => {
@@ -216,8 +216,11 @@ function tryLogicalOrderMove(
 
   if (ordered.length === 0) return null;
 
-  // Exiting from top or bottom of a grid into the ordered form chain
+  // Exiting from top or bottom of the Sales Cart grid into the ordered form chain
   if (activeEl.hasAttribute('data-grid-cell')) {
+    if (!activeEl.closest('[data-nav-grid="cart"]')) {
+      return null;
+    }
     const r = Number(activeEl.getAttribute('data-row') ?? '0');
     const c = Number(activeEl.getAttribute('data-col') ?? '0');
     if (dir === 'up' && r === 0) {
@@ -359,8 +362,9 @@ export function handleGlobalSpatialKeyboardNav(e: KeyboardEvent): void {
       return;
     }
     if (e.key === 'Escape' || e.key === 'Enter' || e.key === 'Tab') {
+      const wasOpen = activeEl.dataset.selectOpen === 'true';
       delete activeEl.dataset.selectOpen;
-      if (activeEl.dataset.selectOpen) return;
+      if (e.key === 'Escape' && wasOpen) return;
     }
   }
 

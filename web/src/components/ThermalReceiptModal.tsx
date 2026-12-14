@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Invoice } from '../types';
+import { extractTamilSegment } from '../lib/tamilKeyboard';
 import { loadAdminStore } from '../lib/shopStore';
 import '../styles/classicTheme.css';
 
@@ -16,18 +17,30 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   invoice,
   isEnglish = true
 }) => {
-  if (!isOpen || !invoice) return null;
-
   const handlePrint = () => {
     document.body.classList.add('bb-printing-receipt');
+    const cleanup = () => document.body.classList.remove('bb-printing-receipt');
+    window.addEventListener('afterprint', cleanup, { once: true });
     window.print();
-    window.setTimeout(() => {
-      document.body.classList.remove('bb-printing-receipt');
-    }, 500);
+    window.setTimeout(cleanup, 4000);
   };
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        handlePrint();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen]);
+
+  if (!isOpen || !invoice) return null;
+
   const totalSavings = invoice.items.reduce((sum, item) => {
-    const mrp = item.product.mrp || item.rate;
+    const mrp = item.mrp || item.product.mrp || item.rate;
     if (mrp > item.rate) {
       return sum + ((mrp - item.rate) * item.quantity);
     }
@@ -70,7 +83,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             const cessPct = slab ? slab.cess : 0;
             const totalPct = cgstPct + sgstPct + cessPct;
             const lineVal = Number(item.lineValue) || 0;
-            if (totalPct > 0 && !invoice.isEstimate) {
+            if (totalPct > 0 && !invoice.isEstimate && invoice.isGstBill !== false) {
               const taxable = lineVal / (1 + totalPct / 100);
               totalTaxable += taxable;
               totalCgst += taxable * (cgstPct / 100);
@@ -132,16 +145,25 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 <span style={{ width: '16%', textAlign: 'right' }}>
                   {item.quantity % 1 === 0 ? item.quantity : item.quantity.toFixed(2)}{item.unit ? ` ${item.unit}` : ''}
                 </span>
-                <span style={{ width: '15%', textAlign: 'right' }}>{item.product.mrp.toFixed(2)}</span>
+                <span style={{ width: '15%', textAlign: 'right' }}>{(item.mrp || item.product.mrp || item.rate).toFixed(2)}</span>
                 <span style={{ width: '14%', textAlign: 'right' }}>{item.rate.toFixed(2)}</span>
                 <span style={{ width: '15%', textAlign: 'right' }}>{item.lineValue.toFixed(2)}</span>
               </div>
-              {item.product.tamilName && (
-                <div style={{ fontSize: 10, color: '#222', fontFamily: "'Noto Sans Tamil', sans-serif" }}>
-                  {item.product.tamilName}
-                  {item.product.hsnCode ? ` · HSN:${item.product.hsnCode}` : ''}
-                </div>
-              )}
+              {(() => {
+                const embeddedTa = extractTamilSegment(item.product.name);
+                const cleanTa = item.product.tamilName && !embeddedTa && item.product.tamilName.trim() !== item.product.name.trim()
+                  ? item.product.tamilName
+                  : '';
+                const hsnText = item.product.hsnCode ? `HSN:${item.product.hsnCode}` : '';
+                if (!cleanTa && !hsnText) return null;
+                return (
+                  <div style={{ fontSize: 10, color: '#222', fontFamily: "'Noto Sans Tamil', sans-serif" }}>
+                    {cleanTa}
+                    {cleanTa && hsnText ? ' · ' : ''}
+                    {hsnText}
+                  </div>
+                );
+              })()}
             </div>
           ))}
 
@@ -149,7 +171,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
           {/* Totals row */}
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, fontWeight: 'bold' }}>
-            <span>Total : {invoice.itemsCount} &nbsp; Qty: &nbsp; {invoice.items.reduce((s, i) => s + i.quantity, 0)}</span>
+            <span>Total : {invoice.itemsCount} &nbsp; Qty: &nbsp; {Number(invoice.items.reduce((s, i) => s + i.quantity, 0).toFixed(3))}</span>
             <span>{invoice.grossAmount.toFixed(2)}</span>
           </div>
 
@@ -199,7 +221,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             Mode: {invoice.payment.mode}
             {invoice.payment.upiLabel ? ` (${invoice.payment.upiLabel})` : ''}
             {invoice.payment.split
-              ? ` [Cash ₹${invoice.payment.split.cashAmount.toFixed(0)} + UPI ₹${invoice.payment.split.upiAmount.toFixed(0)}${invoice.payment.split.cardAmount > 0 ? ` + Card ₹${invoice.payment.split.cardAmount.toFixed(0)}` : ''}]`
+              ? ` [Cash ₹${invoice.payment.split.cashAmount.toFixed(2)} + UPI ₹${invoice.payment.split.upiAmount.toFixed(2)}${invoice.payment.split.cardAmount > 0 ? ` + Card ₹${invoice.payment.split.cardAmount.toFixed(2)}` : ''}${invoice.payment.split.creditAmount > 0 ? ` + Credit ₹${invoice.payment.split.creditAmount.toFixed(2)}` : ''}]`
               : ''}
             {invoice.isEdited ? ' · [REVISED BILL]' : ''}
           </div>

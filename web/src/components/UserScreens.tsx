@@ -48,7 +48,7 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
     setTimeout(() => userNameInputRef.current?.focus(), 0);
   }, []);
 
-  const handleSave = useCallback(() => {
+  const handleSave = useCallback(async () => {
     const cleanName = userName.trim().toUpperCase();
     if (!cleanName) {
       void posAlert(isEnglish ? 'Please enter User Name.' : 'பயனர் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'User Validation' : 'சரிபார்ப்பு', tone: 'warning' });
@@ -60,18 +60,55 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
       return;
     }
 
+    const prevKey = selectedUsername?.trim().toUpperCase() || '';
+    const isExisting = Boolean(
+      prevKey && users.some(u => u.username.toUpperCase() === prevKey)
+    );
+    if (isExisting && prevKey !== cleanName) {
+      void posAlert(
+        isEnglish
+          ? `Cannot rename existing user "${prevKey}" to "${cleanName}". Click New to create a new account.`
+          : `ஏற்கனவே உள்ள பயனர் "${prevKey}" பெயரை மாற்ற முடியாது. புதியதை சேர்க்கவும்.`,
+        { title: isEnglish ? 'User Validation' : 'சரிபார்ப்பு', tone: 'warning' }
+      );
+      return;
+    }
+    if (!isExisting && users.some(u => u.username.toUpperCase() === cleanName)) {
+      void posAlert(
+        isEnglish ? `User "${cleanName}" already exists.` : `பயனர் "${cleanName}" ஏற்கனவே உள்ளார்.`,
+        { title: isEnglish ? 'Duplicate User' : 'நகல் பயனர்', tone: 'warning' }
+      );
+      return;
+    }
+
+    const effectiveLevel: UserLevel = cleanName === 'ADMIN' ? 'Administrator' : userLevel;
+    if (getApiToken() && navigator.onLine) {
+      try {
+        if (isExisting) {
+          await updateUserPasswordInApi(cleanName, password);
+        } else {
+          const created = await createUserInApi({ username: cleanName, password, level: effectiveLevel });
+          if (created.permissions) {
+            savePermissionsForUser(cleanName, created.permissions);
+          }
+        }
+      } catch (err) {
+        void posAlert(
+          err instanceof Error ? err.message : (isEnglish ? 'Failed to save user in database.' : 'தரவுத்தளத்தில் பயனரைச் சேமிக்க முடியவில்லை.'),
+          { title: isEnglish ? 'API Error' : 'பிழை', tone: 'error' }
+        );
+        return;
+      }
+    }
+
     const updatedRecord: UserAccount = {
       username: cleanName,
       password,
-      level: userLevel
+      level: effectiveLevel
     };
 
-    const isExisting = Boolean(
-      selectedUsername && users.some(u => u.username.toUpperCase() === selectedUsername.toUpperCase())
-    );
     setUsers(prev => {
-      const targetKey = selectedUsername || cleanName;
-      const idx = prev.findIndex(u => u.username.toUpperCase() === targetKey.toUpperCase());
+      const idx = prev.findIndex(u => u.username.toUpperCase() === cleanName);
       let next: UserAccount[];
       if (idx >= 0) {
         next = [...prev];
@@ -83,18 +120,11 @@ export const UserMasterScreen: React.FC<UserScreenProps> = ({ onClose, isEnglish
       return next;
     });
 
-    if (getApiToken() && navigator.onLine) {
-      if (isExisting) {
-        void updateUserPasswordInApi(cleanName, password).catch(() => {});
-      } else {
-        void createUserInApi({ username: cleanName, password, level: userLevel }).catch(() => {});
-      }
-    }
-
+    setUserLevel(effectiveLevel);
     setSelectedUsername(cleanName);
     setUserName(cleanName);
     void posAlert(isEnglish ? 'User saved & synced!' : 'பயனர் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [userName, password, userLevel, selectedUsername, isEnglish]);
+  }, [userName, password, userLevel, selectedUsername, users, isEnglish]);
 
   const canDelete = Boolean(
     selectedUsername &&

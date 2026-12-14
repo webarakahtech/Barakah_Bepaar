@@ -17,6 +17,7 @@ import {
 import { APP_VERSION_TAG } from '../lib/version';
 import { posConfirm } from '../lib/posDialog';
 import { findStoredUser, savePermissionsForUser } from '../lib/userStore';
+import { loadAdminStore } from '../lib/shopStore';
 import {
   ApiError,
   cacheOfflineCredential,
@@ -262,7 +263,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
       rememberAdminIfNeeded();
       setFailedAttempts([]);
-      onLogin({ username: storedUser.username, role: storedUser.level });
+      const matchedShop =
+        storedUser.level === 'User'
+          ? loadAdminStore().shops.find(
+              s => s.cashierUsername.trim().toUpperCase() === storedUser.username.trim().toUpperCase()
+            )
+          : undefined;
+      onLogin({ username: storedUser.username, role: storedUser.level, shopId: matchedShop?.id });
       return;
     }
 

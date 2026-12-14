@@ -21,7 +21,8 @@ import {
   AdminBill,
   formatINR,
   exportRowsToCSV,
-  collectCustomerUdharPayment
+  collectCustomerUdharPayment,
+  localTodayStr
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
@@ -243,7 +244,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         phone1: cleanPhone,
         balance: 0,
         points: Math.max(0, Number(newPoints) || 0),
-        previousPurchase: new Date().toISOString().slice(0, 10),
+        previousPurchase: localTodayStr(0),
         customerType: newType,
         creditLimit: Number(newLimit) || 5000,
         totalOrders: 0,
@@ -291,7 +292,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         billNo: `SH1-0${nextSeq}`,
         shopId: store.shops[0]?.id || 'shop-1',
         shopName: store.shops[0]?.name || 'Barakah Main Store',
-        date: now.toISOString().slice(0, 10),
+        date: localTodayStr(0),
         time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
         customerCode: cust.code,
         customerName: cust.name,
@@ -392,7 +393,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
 
   const handleExportCustomersCSV = () => {
     exportRowsToCSV(
-      `Barakah_Customers_Udhar_${new Date().toISOString().slice(0, 10)}.csv`,
+      `Barakah_Customers_Udhar_${localTodayStr(0)}.csv`,
       ['Code', 'Customer Name', 'Phone', 'Type', 'Credit Limit', 'Pending Udhar (₹)', 'Last Purchase'],
       store.customers.map(c => [
         c.code,
@@ -693,7 +694,9 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                       <button
                         className="bb-btn-primary"
                         onClick={() => {
-                          const cust = store.customers.find(c => c.code === matchedBill.customerCode);
+                          const cust = store.customers.find(
+                            c => c.code.trim().toLowerCase() === (matchedBill.customerCode || '').trim().toLowerCase()
+                          );
                           if (cust) openCollectDialog(cust, matchedBill.billNo);
                         }}
                       >

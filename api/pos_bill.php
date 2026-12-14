@@ -17,15 +17,16 @@ if (empty($b['id']) || empty($b['billNo'])) {
     json_error('Invalid bill payload.', 400);
 }
 
+ensure_relational_stock_tables($pdo);
 $pdo->beginTransaction();
 try {
     upsert_pos_bill_record($pdo, $b, $auth);
     $pdo->commit();
 } catch (InvalidArgumentException $e) {
-    $pdo->rollBack();
+    if ($pdo->inTransaction()) $pdo->rollBack();
     json_error($e->getMessage(), 422);
 } catch (Throwable $e) {
-    $pdo->rollBack();
+    if ($pdo->inTransaction()) $pdo->rollBack();
     error_log('Barakah POS bill error: ' . $e->getMessage());
     json_error('Failed to commit POS bill.', 500);
 }

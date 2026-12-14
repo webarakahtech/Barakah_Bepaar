@@ -91,6 +91,7 @@ export const App: React.FC = () => {
   // Global Ctrl+I returns to Sales Terminal (closes any overlay), Esc closes active overlay back to Sales Terminal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.ctrlKey && e.key.toLowerCase() === 'i') {
         e.preventDefault();
         setActiveModule('sales_billing');
@@ -129,7 +130,7 @@ export const App: React.FC = () => {
 
   const renderOverlayModule = () => {
     if (activeModule.startsWith('report:')) {
-      return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} />;
+      return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} currentUser={currentUser} />;
     }
     switch (activeModule) {
       case 'none':
@@ -140,7 +141,7 @@ export const App: React.FC = () => {
         return <CategoryMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'product_master':
-        return <ProductMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return <ProductMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isAdmin={currentUser?.role === 'Administrator'} />;
 
       case 'customer_master':
         return <CustomerMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
@@ -150,12 +151,20 @@ export const App: React.FC = () => {
           <DenominationScreen
             onClose={() => setActiveModule('sales_billing')}
             isEnglish={isEnglish}
+            shopId={currentUser?.shopId}
+            cashierUsername={currentUser?.username}
             onOpenPaidInOut={() => setActiveModule('paid_in_out')}
           />
         );
 
       case 'day_end_report':
-        return <DayEndReportScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (
+          <DayEndReportScreen
+            onClose={() => setActiveModule('sales_billing')}
+            isEnglish={isEnglish}
+            shopId={currentUser?.role === 'Administrator' ? undefined : currentUser?.shopId}
+          />
+        );
 
       case 'sales_return':
         return <SalesReturnScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
@@ -221,7 +230,7 @@ export const App: React.FC = () => {
       case 'supplier_reports':
       case 'profit_reports':
       case 'accounts_reports':
-        return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} />;
+        return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} currentUser={currentUser} />;
 
       case 'user_master':
         return <UserMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;

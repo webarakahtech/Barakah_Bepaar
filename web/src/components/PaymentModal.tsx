@@ -56,6 +56,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       setCardNumber(initialPayment?.cardNumber || '');
       setCardBank(initialPayment?.bankName || '');
       setCardSurcharge(String(initialPayment?.cardSurchargePercent ?? '0.0'));
+      setCoupons(
+        initialPayment?.sodexhoCoupons
+          ? { 5: 0, 10: 0, 20: 0, 30: 0, 50: 0, 100: 0, 150: 0, 500: 0, ...initialPayment.sodexhoCoupons }
+          : { 5: 0, 10: 0, 20: 0, 30: 0, 50: 0, 100: 0, 150: 0, 500: 0 }
+      );
     }
   }, [isOpen, netAmount, initialPayment]);
 
@@ -134,7 +139,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         changeAmount: 0
       };
     } else {
-      const paidNum = parseFloat(paidCash) || netAmount;
+      const parsed = parseFloat(paidCash);
+      const paidNum = Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
       payment = {
         mode: tenderMode,
         amount: netAmount,

@@ -82,7 +82,10 @@ export const PosAttendanceScreen: React.FC<PosAttendanceScreenProps> = ({
   }, []);
 
   const selectedMember = shopStaff.find(s => s.id === selectedStaffId) || shopStaff[0];
-  const today = new Date().toISOString().slice(0, 10);
+  const today = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
   const todayLogs = useMemo(
     () =>
       (store.attendanceLogs || []).filter(
@@ -175,7 +178,11 @@ export const PosAttendanceScreen: React.FC<PosAttendanceScreenProps> = ({
     } else if (selectedMember.pinConfigured && getApiToken() && navigator.onLine) {
       pinValid = await verifyStaffPinFromApi(selectedMember.id, pin);
     } else {
-      pinValid = pin === selectedMember.deviceUserId;
+      setStatusMsg({
+        type: 'warn',
+        text: 'Staff PIN is not available offline. Please verify via Fingerprint, RFID Badge, or connect online.'
+      });
+      return;
     }
     if (!pinValid) {
       setStatusMsg({ type: 'err', text: `Invalid Staff PIN for ${selectedMember.name}.` });

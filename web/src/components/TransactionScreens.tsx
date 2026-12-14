@@ -93,17 +93,18 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       net: sr.amount
     }))
   );
+  const [returnHistIdx, setReturnHistIdx] = useState<number | null>(null);
 
   useEffect(() => {
     const refresh = () => {
-      setSavedReturns(
+      setSavedReturns(prev =>
         (loadAdminStore().salesReturns || []).map(sr => ({
           returnNo: sr.returnNo,
           returnDate: sr.date,
           custCode: sr.originalBillNo || 'CASH',
           custName: sr.customerName,
           balance: '0.00',
-          rows: [],
+          rows: prev.find(p => p.returnNo === sr.returnNo)?.rows || [],
           net: sr.amount
         }))
       );
@@ -136,23 +137,30 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       void posAlert(isEnglish ? 'Add at least 1 returned item.' : 'குறைந்தது 1 பொருளைச் சேர்க்கவும்.', { title: isEnglish ? 'Empty Return' : 'காலி திரும்பல்', tone: 'warning' });
       return;
     }
-    const rec: SavedSalesReturnRecord = { returnNo, returnDate, custCode, custName, balance, rows: [...rows], net };
+    const cleanRetNo = returnNo.trim().toUpperCase();
+    if (savedReturns.some(x => x.returnNo.toUpperCase() === cleanRetNo && (loadAdminStore().salesReturns || []).some(sr => sr.returnNo.toUpperCase() === cleanRetNo))) {
+      void posAlert(isEnglish ? `${cleanRetNo} is already saved. Click New to record another return.` : `${cleanRetNo} ஏற்கனவே சேமிக்கப்பட்டது.`, { title: isEnglish ? 'Duplicate Return' : 'நகல் திரும்பல்', tone: 'info' });
+      return;
+    }
+    const rec: SavedSalesReturnRecord = { returnNo: cleanRetNo, returnDate, custCode, custName, balance, rows: [...rows], net };
     setSavedReturns(prev => {
-      const idx = prev.findIndex(x => x.returnNo === returnNo);
+      const idx = prev.findIndex(x => x.returnNo.toUpperCase() === cleanRetNo);
       if (idx >= 0) { const n = [...prev]; n[idx] = rec; return n; }
       return [rec, ...prev];
     });
     recordPosSalesReturnToStore({
-      returnNo,
+      returnNo: cleanRetNo,
       originalBillNo: originalBillNo || 'POS-RETURN',
+      customerCode: custCode,
       customerName: custName,
       amount: net,
       reason: originalBillNo ? `Return against ${originalBillNo}` : 'POS Sales Return',
-      shopId
+      shopId,
+      items: rows.map(r => ({ code: r.code, name: r.name, qty: r.qty }))
     });
-    window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo, custCode, net });
-    void posAlert(isEnglish ? `Sales Return ${returnNo} saved & synced!` : `விற்பனை திரும்பல் ${returnNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [returnNo, originalBillNo, returnDate, custCode, custName, balance, rows, net, shopId, isEnglish]);
+    window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo: cleanRetNo, custCode, net });
+    void posAlert(isEnglish ? `Sales Return ${cleanRetNo} saved & restocked!` : `விற்பனை திரும்பல் ${cleanRetNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
+  }, [returnNo, originalBillNo, returnDate, custCode, custName, balance, rows, net, shopId, isEnglish, savedReturns]);
 
   const handleDeleteReturnRow = useCallback(async () => {
     if (rows.length === 0) return;
@@ -162,11 +170,14 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.ctrlKey && e.key.toLowerCase() === 'n') { e.preventDefault(); void handleNewReturn(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); handleSaveReturn(); }
       else if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); void handleDeleteReturnRow(); }
       else if (e.key === 'F6') { e.preventDefault(); setShowBillLookup(b => !b); }
       else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
         if (showBillLookup) setShowBillLookup(false);
         else void handleCloseSafe();
       }
@@ -296,10 +307,36 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
             <div className="nav-btn-group">
-              <div className="nav-btn-col"><button className="nav-btn">|&lt;</button></div>
-              <div className="nav-btn-col"><button className="nav-btn">&lt;&lt;</button><span className="nav-btn-subtext">F8</span></div>
-              <div className="nav-btn-col"><button className="nav-btn">&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
-              <div className="nav-btn-col"><button className="nav-btn">&gt;|</button></div>
+              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                if (savedReturns.length > 0) {
+                  const idx = savedReturns.length - 1;
+                  const r = savedReturns[idx];
+                  setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                }
+              }}>|&lt;</button></div>
+              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                if (savedReturns.length > 0) {
+                  const idx = returnHistIdx === null ? 0 : Math.min(savedReturns.length - 1, returnHistIdx + 1);
+                  const r = savedReturns[idx];
+                  setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                }
+              }}>&lt;&lt;</button><span className="nav-btn-subtext">F8</span></div>
+              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                if (returnHistIdx !== null && returnHistIdx > 0) {
+                  const idx = returnHistIdx - 1;
+                  const r = savedReturns[idx];
+                  setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                } else {
+                  void handleNewReturn();
+                  setReturnHistIdx(null);
+                }
+              }}>&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
+              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                if (savedReturns.length > 0) {
+                  const r = savedReturns[0];
+                  setReturnHistIdx(0); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                }
+              }}>&gt;|</button></div>
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: 3, fontSize: 11, alignItems: 'center' }}>
@@ -706,6 +743,15 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
       void posAlert(isEnglish ? 'Add at least 1 product line item.' : 'குறைந்தது 1 பொருளைச் சேர்க்கவும்.', { title: isEnglish ? 'Validation' : 'சரிபார்ப்பு', tone: 'warning' });
       return;
     }
+    const cleanKey = (invNo || refNo).trim().toUpperCase();
+    const stNow = loadAdminStore();
+    const alreadySavedInStore = isReturn
+      ? (stNow.purchaseReturns || []).some(pr => pr.returnNo.toUpperCase() === refNo.trim().toUpperCase())
+      : stNow.purchases.some(p => p.invoiceNo.toUpperCase() === cleanKey);
+    if (alreadySavedInStore) {
+      void posAlert(isEnglish ? `${refNo} is already posted to stock. Click New to record another entry.` : `${refNo} ஏற்கனவே பதிவு செய்யப்பட்டுள்ளது.`, { title: isEnglish ? 'Already Saved' : 'ஏற்கனவே உள்ளது', tone: 'info' });
+      return;
+    }
     const rec: SavedPurchaseInvoice = {
       refNo,
       invNo,
@@ -775,18 +821,28 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
         });
       }
       else if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
         if (showDropdown) { setShowDropdown(false); }
-        else { onClose(); }
+        else { void handleClosePurchase(); }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleNewInvoice, handleSaveInvoice, handleDeleteInvoice, tab, listFilterDate, showDropdown, onClose]);
+  }, [handleNewInvoice, handleSaveInvoice, handleDeleteInvoice, handleClosePurchase, tab, listFilterDate, showDropdown]);
+
+  const normalizeDateForMatch = (s: string) => {
+    const dmy = s.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (dmy) return `${dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    return s.trim();
+  };
+  const normFilterDate = normalizeDateForMatch(listFilterDate);
 
   const filteredInvoices = savedList.filter(inv =>
     (!listFilterRef.trim() || inv.refNo.toLowerCase().includes(listFilterRef.trim().toLowerCase())) &&
     (!listFilterSupplier.trim() || inv.supplierName.toLowerCase().includes(listFilterSupplier.trim().toLowerCase())) &&
-    (!listFilterDate.trim() || inv.invDate.includes(listFilterDate.trim()))
+    (!normFilterDate || inv.invDate.includes(normFilterDate) || inv.invDate.includes(listFilterDate.trim()))
   );
 
   return (
@@ -809,7 +865,7 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
             <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={handleSaveInvoice} disabled={tab === 'list'} />
             <ToolbarButton icon="▲" en="Delete" ta="ரத்து" isEnglish={isEnglish} onClick={handleDeleteInvoice} disabled={items.length === 0 || tab === 'list'} />
             <ToolbarButton icon="🖨" en="Print" ta="அச்சிடு" isEnglish={isEnglish} onClick={() => window.print()} />
-            <ToolbarButton icon="▲" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#DC2626" onClick={onClose} />
+            <ToolbarButton icon="▲" en="Close" ta="முற்றும்" isEnglish={isEnglish} color="#DC2626" onClick={handleClosePurchase} />
           </div>
         </div>
 
@@ -840,7 +896,7 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
                 <input className="win-input-classic" value={refNo} onChange={e => setRefNo(e.target.value)} />
                 <b style={{ color: '#000080', textAlign: 'right' }}>Invoice Date :</b>
                 <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={invDate} onChange={e => setInvDate(e.target.value)} />
-                <b style={{ color: '#000080', textAlign: 'right' }}>{isReturn ? 'Refernce :' : 'Invoice No:'}</b>
+                <b style={{ color: '#000080', textAlign: 'right' }}>{isReturn ? 'Reference :' : 'Invoice No:'}</b>
                 <input className="win-input-classic" style={{ fontWeight: 'bold' }} value={invNo} onChange={e => setInvNo(e.target.value)} />
                 <b style={{ color: '#000080', textAlign: 'right' }}>Supplier Code :</b>
                 <input
@@ -1222,8 +1278,26 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
                 <div>
                   <div style={{ color: '#000080', fontWeight: 'bold', textAlign: 'center' }}>Bill Discount</div>
                   <div style={{ display: 'flex', gap: 2 }}>
-                    <input className="win-input-classic" style={{ width: '44%', fontWeight: 'bold' }} value={billDiscPct} onChange={e => setBillDiscPct(e.target.value)} />
-                    <input className="win-input-classic" style={{ width: '56%', fontWeight: 'bold' }} value={billDiscAmt} onChange={e => setBillDiscAmt(e.target.value)} />
+                    <input
+                      className="win-input-classic"
+                      style={{ width: '44%', fontWeight: 'bold' }}
+                      value={billDiscPct}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setBillDiscPct(val);
+                        const pct = parseFloat(val) || 0;
+                        setBillDiscAmt(((grossAmt * pct) / 100).toFixed(2));
+                      }}
+                    />
+                    <input
+                      className="win-input-classic"
+                      style={{ width: '56%', fontWeight: 'bold' }}
+                      value={billDiscAmt}
+                      onChange={e => {
+                        setBillDiscPct('0');
+                        setBillDiscAmt(e.target.value);
+                      }}
+                    />
                   </div>
                 </div>
                 <div>
@@ -1557,7 +1631,17 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
   const [remarks, setRemarks] = useState('');
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -1574,6 +1658,11 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
     const existing = loadAdminStore().customers.find(c => c.code.toUpperCase() === custCode.toUpperCase());
     if (existing) {
       upsertCustomerInStore({ ...existing, points: balancePts });
+    } else {
+      const seedCust = getSharedCustomersForPos().find(c => c.code.toUpperCase() === custCode.toUpperCase());
+      if (seedCust) {
+        upsertCustomerInStore({ ...seedCust, points: balancePts });
+      }
     }
     setAvailPoints(String(balancePts));
     setRedeemPts('0');
@@ -1715,7 +1804,7 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
       recordPosReceiptToStore({
         customerCode: partyCode.trim().toUpperCase(),
         amount: numAmt,
-        method: payMode === 'CARD' ? 'CARD' : payMode === 'UPI' ? 'UPI' : 'CASH',
+        method: payMode === 'CARD' ? 'CARD' : payMode === 'UPI' || payMode === 'BANK' ? 'UPI' : 'CASH',
         note: `${docNo}${chequeNo ? ` · Ref:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
       });
     } else {
@@ -1724,7 +1813,7 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
         vendorCode: partyCode.trim().toUpperCase(),
         vendorName: partyName.trim(),
         amount: numAmt,
-        method: payMode === 'BANK' ? 'BANK' : payMode === 'UPI' ? 'UPI' : 'CASH',
+        method: payMode === 'BANK' || payMode === 'CARD' ? 'BANK' : payMode === 'UPI' ? 'UPI' : 'CASH',
         note: `${docNo}${chequeNo ? ` · Chq:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
       });
     }
@@ -1898,7 +1987,17 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
   const [retailRate, setRetailRate] = useState(() => (liveProducts[0]?.rate ?? 0).toFixed(2));
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
@@ -2089,7 +2188,17 @@ export const ReportsScreen: React.FC<ScreenProps & { reportType: string }> = ({ 
   const [selectedIdx, setSelectedIdx] = useState(0);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);

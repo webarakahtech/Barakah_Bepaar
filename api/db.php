@@ -99,6 +99,10 @@ function ensure_relational_stock_tables(PDO $pdo): void
     if ($ensured) {
         return;
     }
+    if ($pdo->inTransaction()) {
+        // Avoid implicit commit inside active MySQL transactions; tables are created pre-transaction.
+        return;
+    }
     $pdo->exec(
         "CREATE TABLE IF NOT EXISTS shop_stock_balances (
             shop_id VARCHAR(64) NOT NULL,
@@ -651,12 +655,25 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
     $newPending = (float) ($b['pendingAmount'] ?? 0);
     $newNet = (float) ($b['netAmount'] ?? 0);
     $custCode = strtoupper(trim((string) ($b['customerCode'] ?? 'F1')));
+    $oldCustCode = $existingRow ? strtoupper(trim((string) ($existingRow['customer_code'] ?? ''))) : '';
+    $oldPending = $existingRow ? (float) $existingRow['pending_amount'] : 0.0;
+    $oldNet = $existingRow ? (float) $existingRow['net_amount'] : 0.0;
+    $customerSwapped = !$isNewBill && $oldCustCode !== '' && $oldCustCode !== $custCode;
+
+    if ($customerSwapped && $oldCustCode !== 'F1') {
+        $pdo->prepare(
+            'UPDATE customers
+             SET balance = GREATEST(0, balance - ?),
+                 total_orders = GREATEST(0, total_orders - 1),
+                 total_spent = GREATEST(0, total_spent - ?)
+             WHERE UPPER(code) = ?'
+        )->execute([$oldPending, $oldNet, $oldCustCode]);
+    }
+
     if ($custCode !== '' && $custCode !== 'F1') {
-        $oldPending = $existingRow ? (float) $existingRow['pending_amount'] : 0.0;
-        $oldNet = $existingRow ? (float) $existingRow['net_amount'] : 0.0;
-        $pendingDelta = round($newPending - $oldPending, 2);
-        $spentDelta = round($newNet - $oldNet, 2);
-        $orderInc = $isNewBill ? 1 : 0;
+        $pendingDelta = $customerSwapped ? $newPending : round($newPending - $oldPending, 2);
+        $spentDelta = $customerSwapped ? $newNet : round($newNet - $oldNet, 2);
+        $orderInc = ($isNewBill || $customerSwapped) ? 1 : 0;
 
         $selCust = $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
         $selCust->execute([$custCode]);
@@ -666,6 +683,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $ptsEarned = ($isNewBill && (string) ($b['paymentMode'] ?? '') !== 'CREDIT' && $earnRate > 0 && $newNet > 0)
             ? (int) floor(($newNet / 100.0) * $earnRate)
             : 0;
+        $ptsRedeemed = $isNewBill ? max(0.0, (float) ($b['pointsRedeemed'] ?? 0)) : 0.0;
 
         if (!$custExists) {
             $insCust = $pdo->prepare(
@@ -678,18 +696,18 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 (string) ($b['customerPhone'] ?? ''),
                 max(0.0, $newPending),
                 (string) ($b['date'] ?? date('Y-m-d')),
-                (float) $ptsEarned,
+                max(0.0, (float) $ptsEarned - $ptsRedeemed),
                 (string) ($b['saleType'] ?? 'Retail'),
                 $orderInc,
                 max(0.0, $newNet),
             ]);
-        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01 || $ptsEarned > 0) {
+        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.01 || abs($spentDelta) > 0.01 || $ptsEarned > 0 || $ptsRedeemed > 0) {
             $updCust = $pdo->prepare(
                 'UPDATE customers
                  SET balance = GREATEST(0, balance + ?),
                      total_orders = total_orders + ?,
                      total_spent = GREATEST(0, total_spent + ?),
-                     points = points + ?,
+                     points = GREATEST(0, points - ? + ?),
                      previous_purchase = ?
                  WHERE UPPER(code) = ?'
             );
@@ -697,6 +715,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 $pendingDelta,
                 $orderInc,
                 $spentDelta,
+                $ptsRedeemed,
                 (float) $ptsEarned,
                 (string) ($b['date'] ?? date('Y-m-d')),
                 $custCode,
@@ -718,7 +737,7 @@ function default_permission_map(bool $allEnabled): array
     ];
     $map = [];
     foreach ($keys as $k) {
-        $map[$k] = true;
+        $map[$k] = $allEnabled;
     }
     return $map;
 }

@@ -75,7 +75,7 @@ export const ShopTransferScreen: React.FC<ShopTransferScreenProps> = ({
 
   const selectedProduct = store.products.find(p => p.id === selProdId);
   const availAtSource = selectedProduct
-    ? (selectedProduct.shopStocks[fromShopId] ?? selectedProduct.currentStock)
+    ? (selectedProduct.shopStocks[fromShopId] ?? 0)
     : 0;
 
   const selectedTicket: ShopTransferRecord | undefined =
@@ -263,7 +263,14 @@ export const ShopTransferScreen: React.FC<ShopTransferScreenProps> = ({
                       style={{ width: '100%' }}
                       value={fromShopId}
                       disabled={!isAdmin}
-                      onChange={e => setFromShopId(e.target.value)}
+                      onChange={e => {
+                        const nextFrom = e.target.value;
+                        setFromShopId(nextFrom);
+                        if (toShopId === nextFrom) {
+                          const alt = store.shops.find(s => s.id !== nextFrom);
+                          if (alt) setToShopId(alt.id);
+                        }
+                      }}
                     >
                       {store.shops.map(s => (
                         <option key={s.id} value={s.id}>{s.code} - {s.name}</option>

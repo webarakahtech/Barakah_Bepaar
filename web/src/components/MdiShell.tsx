@@ -258,7 +258,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               {perms.receiptInformation && <div className="win-dropdown-item" onClick={() => handleSelect('receipt_entry')}>{isEnglish ? 'Receipt Details' : 'ரசீது விவரம்'}</div>}
               {perms.paymentInformation && <div className="win-dropdown-item" onClick={() => handleSelect('payment_entry')}>{isEnglish ? 'Payment Details' : 'பணம் செலுத்தல்'}</div>}
               {perms.redemption && <div className="win-dropdown-item" onClick={() => handleSelect('redeem_points')}>{isEnglish ? 'Redeem Points' : 'புள்ளிகள் மீட்பு'}</div>}
-              {perms.stockConvertor && <div className="win-dropdown-item" onClick={() => handleSelect('stock_conversion')}>{isEnglish ? 'Stock Convertion' : 'சரக்கு மாற்றம்'}</div>}
+              {perms.stockConvertor && <div className="win-dropdown-item" onClick={() => handleSelect('stock_conversion')}>{isEnglish ? 'Stock Conversion' : 'சரக்கு மாற்றம்'}</div>}
               {perms.stockUpdate && <div className="win-dropdown-item" onClick={() => handleSelect('stock_update')}>{isEnglish ? 'Stock Update' : 'சரக்கு புதுப்பிப்பு'}</div>}
               <div className="win-dropdown-item" style={{ borderTop: '1px solid #C0C0C0', fontWeight: 'bold', color: '#000080' }} onClick={() => handleSelect('shop_transfer')}>
                 {isEnglish ? 'Shop-to-Shop Transfer (Send / Receive)' : 'கடைக்கு கடை சரக்கு மாற்றம்'}
@@ -356,7 +356,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                 },
                 {
                   key: 'sales_return',
-                  visible: perms.salesReport,
+                  visible: perms.salesReturnReport,
                   labelEn: 'Sales Return',
                   labelTa: 'விற்பனை திரும்பல்',
                   items: [
@@ -366,7 +366,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                 },
                 {
                   key: 'purchase',
-                  visible: perms.stockDetails,
+                  visible: perms.purchaseReport,
                   labelEn: 'Purchase',
                   labelTa: 'கொள்முதல்',
                   items: [
@@ -378,7 +378,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                 },
                 {
                   key: 'purchase_return',
-                  visible: perms.stockDetails,
+                  visible: perms.purchaseReturnReport,
                   labelEn: 'Purchase Return',
                   labelTa: 'கொள்முதல் திரும்பல்',
                   items: [
@@ -413,7 +413,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                 }
               ]
                 .filter(grp => grp.visible)
-                .map(grp => (
+                .map((grp, grpIdx, visibleGrps) => (
                   <div
                     key={grp.key}
                     className={`win-dropdown-item has-submenu ${openReportSub === grp.key ? 'submenu-open' : ''}`}
@@ -422,7 +422,10 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                   >
                     <span>{isEnglish ? grp.labelEn : grp.labelTa}</span>
                     <span style={{ fontSize: 10 }}>▶</span>
-                    <div className="win-flyout-submenu" onClick={e => e.stopPropagation()}>
+                    <div
+                      className={`win-flyout-submenu ${grpIdx >= visibleGrps.length - 2 ? 'flyout-up' : ''}`}
+                      onClick={e => e.stopPropagation()}
+                    >
                       {grp.items.map(sub => (
                         <div
                           key={sub.mod}
@@ -435,7 +438,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
                     </div>
                   </div>
                 ))}
-              {!perms.salesReport && !perms.stockDetails && !perms.customerReport && !perms.supplierReport && !perms.accountsReports && (
+              {!perms.salesReport && !perms.salesReturnReport && !perms.purchaseReport && !perms.purchaseReturnReport && !perms.stockDetails && !perms.customerReport && !perms.supplierReport && !perms.accountsReports && (
                 <div className="win-dropdown-item" style={{ color: '#6B7280', cursor: 'default' }}>
                   {isEnglish ? 'No reports enabled for user' : 'பயனருக்கு அறிக்கைகள் இல்லை'}
                 </div>

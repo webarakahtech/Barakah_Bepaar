@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Package,
@@ -127,6 +127,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     setConfirmReq(req);
   };
 
+  const inFlightSaveCountRef = useRef(0);
+
   const handleUpdateStore = (next: AdminStoreData) => {
     setStore(next);
     saveAdminStore(next);
@@ -137,6 +139,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       return;
     }
 
+    inFlightSaveCountRef.current += 1;
     void saveStoreToApi(next)
       .then(() => {
         clearPendingAdminSync();
@@ -152,6 +155,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           title: isEnglish ? 'Queued for Cloud Sync' : 'கிளவுட் ஒத்திசைவுக்கு வரிசைப்படுத்தப்பட்டது',
           message: err instanceof Error ? err.message : 'Saved locally; will auto-sync when connection stabilizes.'
         });
+      })
+      .finally(() => {
+        inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       });
   };
 
@@ -169,9 +175,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       return;
     }
 
-    void sendAdminDeltaToApi(action, data).catch(() => {
-      enqueueAdminDeltaOp(action, data);
-    });
+    inFlightSaveCountRef.current += 1;
+    void sendAdminDeltaToApi(action, data)
+      .catch(() => {
+        enqueueAdminDeltaOp(action, data);
+      })
+      .finally(() => {
+        inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
+      });
   };
 
   const handleResetDemo = () => {
@@ -206,6 +217,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     if (!token) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
+    const onStoreSynced = (e: Event) => {
+      const detail = (e as CustomEvent<AdminStoreData>).detail;
+      if (detail) setStore(hydrateAdminStoreDefaults(detail));
+    };
+    window.addEventListener(STORE_SYNCED_EVENT, onStoreSynced);
+
     let cancelled = false;
     const hydrate = async () => {
       if (hasPendingAdminSync()) {
@@ -215,7 +232,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       if (cancelled) return;
       if (res.empty) {
         await saveStoreToApi(store);
-      } else if (res.store && !hasPendingAdminSync()) {
+      } else if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
         const hydrated = hydrateAdminStoreDefaults(res.store);
         setStore(hydrated);
         saveAdminStore(hydrated);
@@ -232,11 +249,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         !cancelled &&
         navigator.onLine &&
         document.visibilityState === 'visible' &&
-        !hasPendingAdminSync()
+        !hasPendingAdminSync() &&
+        inFlightSaveCountRef.current === 0
       ) {
         pollLiveAdminUpdatesFromApi()
           .then((res) => {
-            if (cancelled || !res?.live || hasPendingAdminSync()) return;
+            if (cancelled || !res?.live || hasPendingAdminSync() || inFlightSaveCountRef.current > 0) return;
             setStore((prev) => {
               const merged: AdminStoreData = {
                 ...prev,
@@ -289,6 +307,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     return () => {
       cancelled = true;
       window.clearInterval(pollTimer);
+      window.removeEventListener(STORE_SYNCED_EVENT, onStoreSynced);
     };
   }, []);
 
@@ -310,7 +329,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const lowOrOutCount = store.products.filter(p => p.currentStock <= p.lowStockThreshold).length;
   const udhaarCount = store.bills.filter(b => b.pendingAmount > 0 && b.status !== 'Cancelled').length;
   const editedBillsCount = store.bills.filter(b => b.isEdited).length;
-  const totalAlerts = lowOrOutCount + udhaarCount + editedBillsCount;
+  const totalAlerts = lowOrOutCount + udhaarCount;
 
   const navItems: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
     { id: 'dashboard', label: isEnglish ? 'Dashboard' : 'முகப்பு', icon: <LayoutDashboard size={17} /> },
@@ -351,10 +370,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </div>
             <div className="bb-sidebar-identity">
               <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: 0.2 }}>
-                Deen Stores ({currentUser.username})
+                {store.company?.name || 'Barakah Bepaar'} ({currentUser.username})
               </div>
               <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.72)', marginTop: 2 }}>
-                admin@barakahbepaar.in · {APP_VERSION_TAG}
+                {store.shops[0]?.code || 'HQ'} · {APP_VERSION_TAG}
               </div>
             </div>
           </div>
@@ -385,7 +404,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             className="bb-logout-btn"
             onClick={() =>
               handleConfirm({
-                title: isEnglish ? 'Sign Out of Deen Stores?' : 'தீன் ஸ்டோர்ஸ்-லிருந்து வெளியேறவா?',
+                title: isEnglish ? `Sign Out of ${store.company?.name || 'Barakah Bepaar'}?` : `${store.company?.name || 'Barakah Bepaar'}-லிருந்து வெளியேறவா?`,
                 message: isEnglish
                   ? 'Are you sure you want to exit the Admin HQ Dashboard and return to the Login screen?'
                   : 'நிர்வாக முகப்பிலிருந்து வெளியேறி உள்நுழைவுத் திரைக்குச் செல்ல விரும்புகிறீர்களா?',
@@ -434,7 +453,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </h1>
             ) : (
               <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-text-secondary)' }}>
-                {isEnglish ? 'Deen Stores HQ' : 'தீன் ஸ்டோர்ஸ் தலைமையகம்'} &nbsp;/&nbsp; {navItems.find(n => n.id === activeTab)?.label}
+                {store.company?.name || 'Barakah Bepaar'} {isEnglish ? 'HQ' : 'தலைமையகம்'} &nbsp;/&nbsp; {navItems.find(n => n.id === activeTab)?.label}
               </span>
             )}
           </div>

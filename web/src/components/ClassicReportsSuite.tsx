@@ -9,6 +9,7 @@ import {
   localTodayStr
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { getPermissionsForUser, UserLevel, UserPermissions } from '../lib/userStore';
 import '../styles/classicTheme.css';
 
 export type ReportGroupId =
@@ -240,16 +241,45 @@ interface ClassicReportsSuiteProps {
   onClose: () => void;
   isEnglish: boolean;
   reportType: string;
+  currentUser?: { username: string; role: string } | null;
 }
+
+const REPORT_GROUP_PERM_KEY: Record<ReportGroupId, keyof UserPermissions> = {
+  supplier: 'supplierReport',
+  customer: 'customerReport',
+  stock: 'stockDetails',
+  sales: 'salesReport',
+  sales_return: 'salesReturnReport',
+  purchase: 'purchaseReport',
+  purchase_return: 'purchaseReturnReport',
+  accounts: 'accountsReports'
+};
 
 export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
   onClose,
   isEnglish,
-  reportType
+  reportType,
+  currentUser
 }) => {
+  const perms = useMemo(
+    () => getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel),
+    [currentUser?.username, currentUser?.role]
+  );
+  const permittedGroups = useMemo(
+    () => REPORT_GROUPS.filter(g => perms[REPORT_GROUP_PERM_KEY[g.id]]),
+    [perms]
+  );
+  const visibleGroups = permittedGroups.length > 0 ? permittedGroups : REPORT_GROUPS;
+
   const initSel = parseReportRoute(reportType);
-  const [groupId, setGroupId] = useState<ReportGroupId>(initSel.group);
-  const [subId, setSubId] = useState<string>(initSel.sub);
+  const initialPermittedGroup = visibleGroups.some(g => g.id === initSel.group)
+    ? initSel.group
+    : visibleGroups[0].id;
+  const initialPermittedSub = visibleGroups.some(g => g.id === initSel.group)
+    ? initSel.sub
+    : visibleGroups[0].items[0].id;
+  const [groupId, setGroupId] = useState<ReportGroupId>(initialPermittedGroup);
+  const [subId, setSubId] = useState<string>(initialPermittedSub);
   const [viewMode, setViewMode] = useState<'brief' | 'full'>(() => initSel.sub.endsWith('_full') || initSel.sub.endsWith('_elaborate') ? 'full' : 'brief');
   const [startDate, setStartDate] = useState<string>(() => localTodayStr(-30));
   const [endDate, setEndDate] = useState<string>(() => localTodayStr());
@@ -263,10 +293,13 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
 
   useEffect(() => {
     const mapped = parseReportRoute(reportType);
-    setGroupId(mapped.group);
-    setSubId(mapped.sub);
-    setViewMode(mapped.sub.endsWith('_full') || mapped.sub.endsWith('_elaborate') ? 'full' : 'brief');
-  }, [reportType]);
+    const allowed = visibleGroups.some(g => g.id === mapped.group);
+    const targetGroup = allowed ? mapped.group : visibleGroups[0].id;
+    const targetSub = allowed ? mapped.sub : visibleGroups[0].items[0].id;
+    setGroupId(targetGroup);
+    setSubId(targetSub);
+    setViewMode(targetSub.endsWith('_full') || targetSub.endsWith('_elaborate') ? 'full' : 'brief');
+  }, [reportType, visibleGroups]);
 
   useEffect(() => {
     const refresh = () => setStore(loadAdminStore());
@@ -276,13 +309,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
         e.preventDefault();
+        e.stopPropagation();
         setShowReportSettings(prev => !prev);
         return;
       }
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         if (showReportSettings) setShowReportSettings(false);
         else onClose();
       }
@@ -291,55 +328,54 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, showReportSettings]);
 
-  const activeGroup = REPORT_GROUPS.find(g => g.id === groupId) || REPORT_GROUPS[0];
+  const activeGroup = visibleGroups.find(g => g.id === groupId) || visibleGroups[0];
 
   const handleGroupChange = (nextGroup: ReportGroupId) => {
     setGroupId(nextGroup);
-    const grp = REPORT_GROUPS.find(g => g.id === nextGroup);
+    const grp = visibleGroups.find(g => g.id === nextGroup);
     if (grp && grp.items.length > 0) {
       setSubId(grp.items[0].id);
-      setViewMode(grp.items[0].id.endsWith('_full') ? 'full' : 'brief');
+      setViewMode(grp.items[0].id.endsWith('_full') || grp.items[0].id.endsWith('_elaborate') ? 'full' : 'brief');
     }
     setSelectedIdx(0);
   };
 
-  const inRange = (isoDate?: string): boolean => {
-    const d = (isoDate || '').slice(0, 10);
-    if (!d) return true;
+  const inRange = (rawDate?: string): boolean => {
+    const raw = (rawDate || '').trim();
+    if (!raw) return true;
+    const dmy = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+    const d = dmy
+      ? `${dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`
+      : raw.slice(0, 10);
     if (startDate && d < startDate) return false;
     if (endDate && d > endDate) return false;
     return true;
   };
 
   const effectiveSubId = useMemo(() => {
-    if (viewMode === 'full') {
-      if (subId === 'sales_brief') return 'sales_full';
-      if (subId === 'customer_wise_sales') return 'customer_sales_full';
-      if (subId === 'deleted_sales_brief') return 'deleted_sales_full';
-      if (subId === 'credit_sales') return 'credit_sales_full';
-      if (subId === 'sales_return_brief') return 'sales_return_full';
-      if (subId === 'purchase_brief') return 'purchase_full';
-      if (subId === 'purchase_return_brief' || subId === 'purchase_return') return 'purchase_return_full';
-      if (subId === 'profit_brief') return 'profit_full';
-      if (subId === 'output_tax_gstr1') return 'output_tax_elaborate';
-      if (subId === 'input_tax_gstr2') return 'input_tax_elaborate';
-    }
-    if (viewMode === 'brief') {
-      if (subId === 'sales_full') return 'sales_brief';
-      if (subId === 'customer_sales_full') return 'customer_wise_sales';
-      if (subId === 'deleted_sales_full') return 'deleted_sales_brief';
-      if (subId === 'credit_sales_full') return 'credit_sales';
-      if (subId === 'sales_return_full') return 'sales_return_brief';
-      if (subId === 'purchase_full') return 'purchase_brief';
-      if (subId === 'purchase_return_full' || subId === 'purchase_return') return 'purchase_return_brief';
-      if (subId === 'profit_full') return 'profit_brief';
-      if (subId === 'output_tax_elaborate') return 'output_tax_gstr1';
-      if (subId === 'input_tax_elaborate') return 'input_tax_gstr2';
-    }
+    const fullPairs: Record<string, string> = {
+      sales_brief: 'sales_full',
+      customer_wise_sales: 'customer_sales_full',
+      deleted_sales_brief: 'deleted_sales_full',
+      credit_sales: 'credit_sales_full',
+      sales_return_brief: 'sales_return_full',
+      purchase_brief: 'purchase_full',
+      purchase_return_brief: 'purchase_return_full',
+      purchase_return: 'purchase_return_full',
+      profit_brief: 'profit_full',
+      output_tax_gstr1: 'output_tax_elaborate',
+      input_tax_gstr2: 'input_tax_elaborate'
+    };
+    const briefPairs: Record<string, string> = Object.fromEntries(
+      Object.entries(fullPairs).map(([b, f]) => [f, b])
+    );
+    if (viewMode === 'full' && fullPairs[subId]) return fullPairs[subId];
+    if (viewMode === 'brief' && briefPairs[subId]) return briefPairs[subId];
     return subId;
   }, [subId, viewMode]);
 
   const tableData: ReportTableData = useMemo(() => {
+    const inShop = (sid?: string) => shopFilter === 'ALL' || !sid || sid === shopFilter;
     const activeBills: AdminBill[] = (store.bills || []).filter(
       b =>
         b.status !== 'Cancelled' &&
@@ -743,7 +779,8 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'today_purchase': {
         const today = localTodayStr();
         const list = (store.purchases || []).filter(p =>
-          effectiveSubId === 'today_purchase' ? p.date.slice(0, 10) === today : inRange(p.date)
+          (effectiveSubId === 'today_purchase' ? p.date.slice(0, 10) === today : inRange(p.date)) &&
+          (shopFilter === 'ALL' || p.targetLocation === shopFilter || p.targetLocation === 'Central')
         );
         if (effectiveSubId === 'purchase_full') {
           headers = ['Date', 'Inv No', 'Supplier', 'Product', 'Pack', 'Count', 'Units/Pack', 'Total Units', 'Cost/Unit', 'Total Amt', 'Paid'];
@@ -764,7 +801,9 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'product_wise_purchase': {
         headers = ['Product Name', 'Invoices', 'Total Units Added', 'Avg Cost/Unit', 'Total Purchase Amt'];
         const byP = new Map<string, { name: string; count: number; units: number; total: number }>();
-        (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
+        (store.purchases || [])
+          .filter(p => inRange(p.date) && (shopFilter === 'ALL' || p.targetLocation === shopFilter || p.targetLocation === 'Central'))
+          .forEach(p => {
           const cur = byP.get(p.productId || p.productName) || { name: p.productName, count: 0, units: 0, total: 0 };
           cur.count += 1;
           cur.units += p.totalUnitsAdded || 0;
@@ -1086,7 +1125,9 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         });
         const totRev = activeBills.reduce((s, b) => s + b.netAmount, 0);
         const totCost = activeBills.reduce((s, b) => s + b.costTotal, 0);
-        const totExp = (store.expenses || []).filter(e => inRange(e.date)).reduce((s, e) => s + e.amount, 0);
+        const totExp = (store.expenses || [])
+          .filter(e => inRange(e.date) && inShop(e.shopId))
+          .reduce((s, e) => s + e.amount, 0);
         totalsRow = ['SUMMARY', `Expenses: ${formatINR(totExp)}`, 'Net Operating Profit:', formatINR(totRev - totCost - totExp), totRev.toFixed(2), totCost.toFixed(2), (totRev - totCost).toFixed(2), totRev > 0 ? `${(((totRev - totCost) / totRev) * 100).toFixed(1)}%` : '0%'];
         break;
       }
@@ -1121,8 +1162,8 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'day_book': {
         headers = ['Date', 'Type', 'Ref No', 'Particulars', 'Inflow (Cr)', 'Outflow (Dr)'];
         activeBills.forEach(b => rawRows.push([b.date, 'SALES', b.billNo, `${b.shopName} — ${b.customerName}`, b.paidAmount.toFixed(2), '0.00']));
-        (store.customerPayments || []).filter(c => inRange(c.date)).forEach(c => rawRows.push([c.date, 'RECEIPT', c.billNo, `${c.customerName} (${c.method})`, c.amount.toFixed(2), '0.00']));
-        (store.expenses || []).filter(e => inRange(e.date)).forEach(e => rawRows.push([e.date, 'EXPENSE', e.category, e.title, '0.00', e.amount.toFixed(2)]));
+        (store.customerPayments || []).filter(c => inRange(c.date) && !(c.note || '').toLowerCase().includes('at billing')).forEach(c => rawRows.push([c.date, 'RECEIPT', c.billNo, `${c.customerName} (${c.method})`, c.amount.toFixed(2), '0.00']));
+        (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).forEach(e => rawRows.push([e.date, 'EXPENSE', e.category, e.title, '0.00', e.amount.toFixed(2)]));
         (store.vendorPayments || []).filter(v => inRange(v.date)).forEach(v => rawRows.push([v.date, 'SUPPLIER PAY', v.method, v.vendorName, '0.00', v.amount.toFixed(2)]));
         rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
         break;
@@ -1137,7 +1178,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         (store.customerPayments || []).filter(c => inRange(c.date) && c.method === 'CASH').forEach(c => {
           rawRows.push([c.date, c.billNo, `Udhar Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
         });
-        (store.expenses || []).filter(e => inRange(e.date)).forEach(e => {
+        (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).forEach(e => {
           rawRows.push([e.date, 'EXP', e.title, '0.00', e.amount.toFixed(2)]);
         });
         (store.vendorPayments || []).filter(v => inRange(v.date) && v.method === 'CASH').forEach(v => {
@@ -1216,9 +1257,11 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         (store.vouchers || []).filter(v => inRange(v.date)).forEach(v => {
           rawRows.push([v.date, v.voucherNo, v.type, v.debitLedger, v.creditLedger, v.amount.toFixed(2), v.chequeNo || '-', v.note || '-']);
         });
-        (store.expenses || []).filter(e => inRange(e.date)).forEach(e => {
-          rawRows.push([e.date, e.id.slice(-6), 'Expense', e.category, 'Cash In Hand', e.amount.toFixed(2), '-', e.title]);
-        });
+        (store.expenses || [])
+          .filter(e => inRange(e.date) && inShop(e.shopId) && !String(e.id || '').startsWith('vexp-'))
+          .forEach(e => {
+            rawRows.push([e.date, e.id.slice(-6), 'Expense', e.category, 'Cash In Hand', e.amount.toFixed(2), '-', e.title]);
+          });
         rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
         break;
       }
@@ -1382,7 +1425,27 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
 
   return (
     <div className="win-child-window" style={{ width: '94vw', maxWidth: 1120, height: '86vh', maxHeight: 720, margin: 'auto', display: 'flex', flexDirection: 'column' }}>
-      <div className="win-child-titlebar">
+      <style>{`@media print { @page { size: ${
+        reportSettings.paperSize === 'A4 Landscape'
+          ? 'A4 landscape'
+          : reportSettings.paperSize === 'A4 Portrait'
+            ? 'A4 portrait'
+            : reportSettings.paperSize === 'Legal'
+              ? 'legal landscape'
+              : '80mm auto'
+      }; margin: 8mm; } }`}</style>
+      <div className="print-only-header" style={{ display: 'none', padding: '4px 0 8px', borderBottom: '2px solid #000', marginBottom: 8 }}>
+        {reportSettings.printHeader && (
+          <div style={{ fontSize: 16, fontWeight: 'bold', color: '#000' }}>
+            {store.company?.name || 'BARAKAH BEPAAR'}
+            {store.company?.gstin ? ` · GSTIN: ${store.company.gstin}` : ''}
+          </div>
+        )}
+        <div style={{ fontSize: 12, fontWeight: 'bold', marginTop: 2 }}>
+          {currentSubLabel} ({startDate} → {endDate})
+        </div>
+      </div>
+      <div className="win-child-titlebar no-print">
         <span>{isEnglish ? `REPORT PRINTING INFORMATION — ${currentSubLabel}` : `அறிக்கைகள் — ${currentSubLabel}`}</span>
         <button type="button" className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
       </div>
@@ -1431,9 +1494,9 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         </div>
       </div>
 
-      {/* Group Tabs (8 Vanigam Report Categories) */}
-      <div className="win-tabs-container" style={{ background: '#ECE9D8', paddingTop: 4 }}>
-        {REPORT_GROUPS.map(g => (
+      {/* Group Tabs (8 Vanigam Report Categories filtered by RBAC) */}
+      <div className="win-tabs-container no-print" style={{ background: '#ECE9D8', paddingTop: 4 }}>
+        {visibleGroups.map(g => (
           <div
             key={g.id}
             className={`win-tab ${groupId === g.id ? 'active' : ''}`}
@@ -1446,7 +1509,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       </div>
 
       {/* Filters + Sub-Report Selector Bar */}
-      <div style={{ padding: '8px 12px', background: '#ECE9D8', borderBottom: '1px solid #9CA3AF', display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="no-print" style={{ padding: '8px 12px', background: '#ECE9D8', borderBottom: '1px solid #9CA3AF', display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 11.5 }}>
           <label style={{ fontWeight: 'bold', color: '#000080' }}>{isEnglish ? 'Start Date:' : 'தொடக்க தேதி:'}</label>
           <input type="date" className="win-input-classic" value={startDate} onChange={e => setStartDate(e.target.value)} />
@@ -1494,8 +1557,8 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
                 type="button"
                 onClick={() => {
                   setSubId(item.id);
-                  if (item.id.endsWith('_full')) setViewMode('full');
-                  else if (item.id.endsWith('_brief')) setViewMode('brief');
+                  if (item.id.endsWith('_full') || item.id.endsWith('_elaborate')) setViewMode('full');
+                  else setViewMode('brief');
                   setSelectedIdx(0);
                 }}
                 style={{
@@ -1581,9 +1644,13 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               )}
               {visibleTableData.totalsRow && (
                 <tr style={{ fontWeight: 'bold', background: '#FEF3C7', borderTop: '2px solid #92400E' }}>
-                  {visibleTableData.totalsRow.map((cell, idx) => (
-                    <td key={idx} style={{ textAlign: idx >= 4 ? 'right' : 'left' }}>{cell}</td>
-                  ))}
+                  {visibleTableData.totalsRow.map((cell, idx) => {
+                    const hdr = visibleTableData.headers[idx] || '';
+                    const isRightHdr = /Amt|Amount|Total|Rate|Qty|Stock|Tax|CGST|SGST|Value|Balance|Due|Paid|Profit|Margin|Count|Points|Cash|UPI|Card|Gross|Disc|Inflow|Outflow|Debit|Credit|Net|Expense/i.test(hdr);
+                    return (
+                      <td key={idx} style={{ textAlign: isRightHdr ? 'right' : 'left' }}>{cell}</td>
+                    );
+                  })}
                 </tr>
               )}
             </tbody>
