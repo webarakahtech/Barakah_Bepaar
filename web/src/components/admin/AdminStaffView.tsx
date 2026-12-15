@@ -495,11 +495,11 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         <div className="bb-kpi-tile" style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--bb-text-muted)' }}>
             <span style={{ fontSize: 12 }}>{isEnglish ? 'Late / On Leave' : 'தாமதம் / விடுப்பு'}</span>
-            <Clock size={18} color="#D97706" />
+            <Clock size={18} color="var(--bb-status-amber)" />
           </div>
           <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6, color: 'var(--bb-text-primary)' }}>
-            {lateCount} <span style={{ fontSize: 13, fontWeight: 600, color: '#D97706' }}>{isEnglish ? 'Late' : 'தாமதம்'}</span> · {leaveCount}{' '}
-            <span style={{ fontSize: 13, fontWeight: 600, color: '#64748B' }}>{isEnglish ? 'Leave' : 'விடுப்பு'}</span>
+            {lateCount} <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-status-amber)' }}>{isEnglish ? 'Late' : 'தாமதம்'}</span> · {leaveCount}{' '}
+            <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Leave' : 'விடுப்பு'}</span>
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 4 }}>{isEnglish ? 'Auto-evaluated against shift grace' : 'ஷிப்ட் நேரத்தின்படி கணக்கிடப்பட்டது'}</div>
         </div>
@@ -507,7 +507,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         <div className="bb-kpi-tile" style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--bb-text-muted)' }}>
             <span style={{ fontSize: 12 }}>{isEnglish ? 'Biometric Enrolled' : 'பயோமெட்ரிக் பதிவு'}</span>
-            <Fingerprint size={18} color="#0D9488" />
+            <Fingerprint size={18} color="var(--bb-status-teal)" />
           </div>
           <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6, color: 'var(--bb-text-primary)' }}>
             {enrolledCount} / {staffList.length}
@@ -518,7 +518,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
         <div className="bb-kpi-tile" style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--bb-text-muted)' }}>
             <span style={{ fontSize: 12 }}>{isEnglish ? `Est. Net Payroll (${monthPrefix})` : `நிகர சம்பளம் (${monthPrefix})`}</span>
-            <IndianRupee size={18} color="#2D6A4F" />
+            <IndianRupee size={18} color="var(--bb-status-green)" />
           </div>
           <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6, color: 'var(--bb-text-primary)' }}>
             {formatINR(totalNetPayroll)}
@@ -613,7 +613,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                   <div key={sh.id} style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)', fontSize: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
                       <span>{sh.code} · {sh.name}</span>
-                      <span style={{ color: '#0D9488' }}>{shTodayPunches.length}/{shStaff.length} In</span>
+                      <span style={{ color: 'var(--bb-status-teal)' }}>{shTodayPunches.length}/{shStaff.length} In</span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', marginTop: 2 }}>
                       Scanner: {sh.biometricDriver || 'RD_SERVICE'}{sh.biometricDeviceUrl ? ` (${sh.biometricDeviceUrl})` : ' (127.0.0.1:11100)'}
@@ -693,7 +693,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                         <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{log?.checkOut || '—'}</td>
                         <td>
                           {log ? (
-                            <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: 'rgba(13,148,136,0.12)', color: '#0F766E', fontWeight: 600 }}>
+                            <span className="bb-badge bb-badge-teal">
                               {log.method}
                             </span>
                           ) : (
@@ -703,30 +703,30 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                         <td>
                           {log?.status === 'Present' && <span className="bb-status-badge-green">{isEnglish ? 'Present' : 'வருகை'}</span>}
                           {log?.status === 'Late' && (
-                            <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#FEF3C7', color: '#B45309', fontWeight: 700 }}>
+                            <span className="bb-badge bb-badge-amber">
                               {isEnglish ? 'Late' : 'தாமதம்'}
                             </span>
                           )}
                           {log?.status === 'Half Day' && (
-                            <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#FFEDD5', color: '#C2410C', fontWeight: 700 }}>
+                            <span className="bb-badge bb-badge-orange">
                               {isEnglish ? 'Half Day' : 'அரை நாள்'}
                             </span>
                           )}
                           {log?.status === 'Leave' && (
-                            <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#E0E7FF', color: '#3730A3', fontWeight: 700 }}>
+                            <span className="bb-badge bb-badge-indigo">
                               {isEnglish ? 'Leave' : 'விடுப்பு'}
                             </span>
                           )}
                           {(!log || log.status === 'Absent') && (
-                            <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#FEE2E2', color: '#B91C1C', fontWeight: 700 }}>
+                            <span className="bb-badge bb-badge-red">
                               {isEnglish ? 'Absent' : 'வரவில்லை'}
                             </span>
                           )}
                         </td>
                         <td style={{ fontSize: 12 }}>
-                          {log?.lateMinutes ? <span style={{ color: '#B45309', fontWeight: 600 }}>{log.lateMinutes}m {isEnglish ? 'late' : 'தாமதம்'}</span> : null}
+                          {log?.lateMinutes ? <span style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>{log.lateMinutes}m {isEnglish ? 'late' : 'தாமதம்'}</span> : null}
                           {log?.lateMinutes && log?.overtimeMinutes ? ' · ' : null}
-                          {log?.overtimeMinutes ? <span style={{ color: '#15803D', fontWeight: 600 }}>+{log.overtimeMinutes}m OT</span> : null}
+                          {log?.overtimeMinutes ? <span style={{ color: 'var(--bb-status-green)', fontWeight: 600 }}>+{log.overtimeMinutes}m OT</span> : null}
                           {!log?.lateMinutes && !log?.overtimeMinutes ? '—' : null}
                         </td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -818,7 +818,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                             <ShieldCheck size={12} /> {m.enrolledFingers} {isEnglish ? 'Finger(s)' : 'விரல்(கள்)'} {m.rfidCardNo ? `+ ${m.rfidCardNo}` : ''}
                           </span>
                         ) : (
-                          <span style={{ fontSize: 11.5, padding: '2px 8px', borderRadius: 99, background: '#FEF3C7', color: '#B45309', fontWeight: 600 }}>
+                          <span className="bb-badge bb-badge-amber">
                             {isEnglish ? 'Pending Enrollment' : 'பதிவு நிலுவை'}
                           </span>
                         )}
@@ -828,8 +828,8 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                           <Edit3 size={12} /> {isEnglish ? 'Edit' : 'திருத்து'}
                         </button>
                         <button
-                          className="bb-btn bb-btn-outline"
-                          style={{ padding: '4px 8px', fontSize: 11.5, color: '#DC2626', borderColor: '#FCA5A5' }}
+                          className="bb-btn bb-btn-outline bb-btn-danger-outline"
+                          style={{ padding: '4px 8px', fontSize: 11.5 }}
                           onClick={() =>
                             onConfirm?.({
                               title: isEnglish ? 'Remove Staff Member' : 'ஊழியரை நீக்கு',
@@ -1025,9 +1025,9 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                         {r.presentDays}{isEnglish ? 'P' : 'வ'} · {r.halfDays}{isEnglish ? 'H' : 'அ'} · {r.leaveDays}{isEnglish ? 'L' : 'வி'} · {r.absentDays}{isEnglish ? 'A' : 'இ'} · {r.otMins}{isEnglish ? 'm OT' : 'நி OT'}
                       </td>
                       <td>{formatINR(r.earnedBase)}</td>
-                      <td style={{ color: '#15803D', fontWeight: 600 }}>+{formatINR(r.otPay)}</td>
-                      <td style={{ color: '#B45309' }}>-{formatINR(r.lateDeduction)}</td>
-                      <td style={{ color: '#DC2626' }}>-{formatINR(r.staffAdv)}</td>
+                      <td style={{ color: 'var(--bb-status-green)', fontWeight: 600 }}>+{formatINR(r.otPay)}</td>
+                      <td style={{ color: 'var(--bb-status-amber)' }}>-{formatINR(r.lateDeduction)}</td>
+                      <td style={{ color: 'var(--bb-status-red)' }}>-{formatINR(r.staffAdv)}</td>
                       <td style={{ fontWeight: 800, color: 'var(--bb-text-primary)' }}>{formatINR(r.netPayable)}</td>
                       <td style={{ textAlign: 'right' }}>
                         <button className="bb-btn bb-btn-outline" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => handlePrintPayslip(r)}>

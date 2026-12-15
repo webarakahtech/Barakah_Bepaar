@@ -65,7 +65,7 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
             cy={cy}
             r={r}
             fill="none"
-            stroke="#E2E8F0"
+            stroke="var(--bb-grid-stroke)"
             strokeWidth={strokeWidth}
           />
         )}
@@ -130,7 +130,7 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
             <div>
               <div style={{ fontSize: 12.5, fontWeight: 600 }}>{s.label}</div>
               {s.amountText && (
-                <div style={{ fontSize: 11, color: '#64748B' }}>{s.amountText}</div>
+                <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{s.amountText}</div>
               )}
             </div>
           </div>
@@ -215,12 +215,12 @@ export const ExpenseProfitAreaChart: React.FC<{ data: ExpenseProfitPoint[] }> = 
             <AreaChart data={data} margin={{ top: 10, right: 12, left: -14, bottom: 0 }}>
               <defs>
                 <linearGradient id="bbProfitGradAnim" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#2D6A4F" stopOpacity={0.35} />
-                  <stop offset="100%" stopColor="#2D6A4F" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="var(--bb-chart-profit)" stopOpacity={0.35} />
+                  <stop offset="100%" stopColor="var(--bb-chart-profit)" stopOpacity={0.02} />
                 </linearGradient>
                 <linearGradient id="bbExpGradAnim" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#C26D4A" stopOpacity={0.32} />
-                  <stop offset="100%" stopColor="#C26D4A" stopOpacity={0.02} />
+                  <stop offset="0%" stopColor="var(--bb-chart-expense)" stopOpacity={0.32} />
+                  <stop offset="100%" stopColor="var(--bb-chart-expense)" stopOpacity={0.02} />
                 </linearGradient>
               </defs>
               <CartesianGrid stroke="var(--bb-grid-stroke)" strokeDasharray="3 3" vertical={false} />
@@ -283,11 +283,11 @@ export const ExpenseProfitAreaChart: React.FC<{ data: ExpenseProfitPoint[] }> = 
                 type="monotone"
                 dataKey="expense"
                 name="Expense"
-                stroke="#C26D4A"
+                stroke="var(--bb-chart-expense)"
                 strokeWidth={2.4}
                 fill="url(#bbExpGradAnim)"
-                dot={{ r: 3.5, fill: '#C26D4A', strokeWidth: 0 }}
-                activeDot={{ r: 6, fill: '#C26D4A', stroke: '#FFFFFF', strokeWidth: 2 }}
+                dot={{ r: 3.5, fill: 'var(--bb-chart-expense)', strokeWidth: 0 }}
+                activeDot={{ r: 6, fill: 'var(--bb-chart-expense)', stroke: 'var(--bb-surface)', strokeWidth: 2 }}
                 isAnimationActive={true}
                 animationDuration={2100}
                 animationEasing="ease-out"
@@ -296,11 +296,11 @@ export const ExpenseProfitAreaChart: React.FC<{ data: ExpenseProfitPoint[] }> = 
                 type="monotone"
                 dataKey="profit"
                 name="Profit"
-                stroke="#2D6A4F"
+                stroke="var(--bb-chart-profit)"
                 strokeWidth={2.6}
                 fill="url(#bbProfitGradAnim)"
-                dot={{ r: 3.5, fill: '#2D6A4F', strokeWidth: 0 }}
-                activeDot={{ r: 6, fill: '#2D6A4F', stroke: '#FFFFFF', strokeWidth: 2 }}
+                dot={{ r: 3.5, fill: 'var(--bb-chart-profit)', strokeWidth: 0 }}
+                activeDot={{ r: 6, fill: 'var(--bb-chart-profit)', stroke: 'var(--bb-surface)', strokeWidth: 2 }}
                 isAnimationActive={true}
                 animationDuration={2400}
                 animationEasing="ease-out"
@@ -396,7 +396,7 @@ export const TurnoverSplineChart: React.FC<{ data: { label: string; value: numbe
       <path
         d={path}
         fill="none"
-        stroke="#3D6B5E"
+        stroke="var(--bb-chart-teal)"
         strokeWidth="2.8"
         strokeDasharray="900"
         strokeDashoffset={revealed ? 0 : 900}
@@ -409,8 +409,8 @@ export const TurnoverSplineChart: React.FC<{ data: { label: string; value: numbe
             cx={pt.x}
             cy={pt.y}
             r={revealed ? (hoverIdx === i ? 6.5 : 4.5) : 0}
-            fill="#FFFFFF"
-            stroke="#3D6B5E"
+            fill="var(--bb-surface)"
+            stroke="var(--bb-chart-teal)"
             strokeWidth="2.5"
             style={{ transition: `r 0.55s ease ${i * 220}ms` }}
           />
@@ -428,7 +428,7 @@ export const TurnoverSplineChart: React.FC<{ data: { label: string; value: numbe
             width="72"
             height="20"
             rx="4"
-            fill="#3D6B5E"
+            fill="#1F4E63"
           />
           <text
             x={Math.min(Math.max(pts[hoverIdx].x, padL + 36), width - 42)}

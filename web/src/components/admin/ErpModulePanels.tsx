@@ -320,7 +320,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
             {isEnglish ? 'Purchase Orders & Goods Receipt (Order → Receive → Bill Check)' : 'கொள்முதல் ஆணை & சரக்கு வரவு (ஆணை → வரவு → பில் சரிபார்ப்பு)'}
           </h3>
-          <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
             {isEnglish ? 'Track supplier orders before stock arrives, record batch expiry on receipt, and verify bills.' : 'சரக்கு வருவதற்கு முன் ஆர்டர்களைப் பதிவு செய்து, பேட்ச் மற்றும் காலாவதி தேதியுடன் சரக்கைப் பெறவும்.'}
           </div>
         </div>
@@ -336,7 +336,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
               ? `Auto-Create Low-Stock Orders (${lowStockReorderItems.length})`
               : `குறைந்த இருப்பு ஆர்டர் (${lowStockReorderItems.length})`}
           </button>
-          <span style={{ fontSize: 12, color: '#475569', background: '#F1F5F9', padding: '4px 10px', borderRadius: 99, fontWeight: 600 }}>
+          <span className="bb-badge bb-badge-neutral" style={{ fontSize: 12, padding: '4px 10px' }}>
             {orders.filter(o => o.status === 'Ordered' || o.status === 'Partial GRN').length} {isEnglish ? 'Open Orders' : 'திறந்த ஆர்டர்கள்'}
           </span>
         </div>
@@ -346,7 +346,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
       <form onSubmit={handleCreatePo} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 16, padding: 12, borderRadius: 10, background: 'var(--bb-surface-soft)' }}>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Supplier' : 'சப்ளையர்'}</label>
-          <select value={vendorId} onChange={e => setVendorId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }}>
+          <select value={vendorId} onChange={e => setVendorId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }}>
             {store.vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select>
         </div>
@@ -359,33 +359,33 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
               const found = store.products.find(p => p.id === e.target.value);
               if (found) setUnitCost(String(found.purchasePrice));
             }}
-            style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }}
+            style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }}
           >
             {store.products.map(p => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
           </select>
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Order Qty' : 'ஆர்டர் அளவு'}</label>
-          <input type="number" min="1" value={orderedQty} onChange={e => setOrderedQty(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }} />
+          <input type="number" min="1" value={orderedQty} onChange={e => setOrderedQty(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Cost / Unit (₹)' : 'அலகு விலை (₹)'}</label>
-          <input type="number" min="1" step="0.01" value={unitCost} onChange={e => setUnitCost(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }} />
+          <input type="number" min="1" step="0.01" value={unitCost} onChange={e => setUnitCost(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'GST %' : 'வரி %'}</label>
-          <input type="number" min="0" value={taxRatePct} onChange={e => setTaxRatePct(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }} />
+          <input type="number" min="0" value={taxRatePct} onChange={e => setTaxRatePct(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Store Stock At' : 'பெறும் இடம்'}</label>
-          <select value={targetLoc} onChange={e => setTargetLoc(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }}>
+          <select value={targetLoc} onChange={e => setTargetLoc(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }}>
             <option value="Central">{isEnglish ? 'HQ Central Warehouse' : 'தலைமை கிடங்கு'}</option>
             {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Expected Date' : 'எதிர்பார்க்கும் தேதி'}</label>
-          <input type="date" value={expectedDate} onChange={e => setExpectedDate(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3, fontSize: 12.5 }} />
+          <input type="date" value={expectedDate} onChange={e => setExpectedDate(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
         </div>
         <div style={{ display: 'flex', alignItems: 'flex-end' }}>
           <button type="submit" className="bb-btn-primary" style={{ width: '100%', justifyContent: 'center' }}>
@@ -420,23 +420,16 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
                       : (isEnglish ? 'Ordered' : 'ஆர்டர் செய்யப்பட்டது');
               return (
               <tr key={po.id}>
-                <td style={{ fontWeight: 700, color: '#1F4E63' }}>
+                <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
                   {po.poNumber}
-                  <div style={{ fontSize: 11, color: '#64748B', fontWeight: 400 }}>{po.date} · {isEnglish ? 'Due' : 'வரவு'}: {po.expectedDate}</div>
+                  <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400 }}>{po.date} · {isEnglish ? 'Due' : 'வரவு'}: {po.expectedDate}</div>
                 </td>
                 <td>{po.vendorName}</td>
                 <td style={{ fontWeight: 600 }}>{po.productName}</td>
                 <td>{po.receivedQty} / {po.orderedQty} {po.unit}</td>
                 <td style={{ fontWeight: 700 }}>{formatINR(po.totalAmount)}</td>
                 <td>
-                  <span style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    padding: '2px 8px',
-                    borderRadius: 99,
-                    background: po.status === 'Invoiced' ? '#DCFCE7' : po.status === 'GRN Completed' ? '#DBEAFE' : '#FEF3C7',
-                    color: po.status === 'Invoiced' ? '#166534' : po.status === 'GRN Completed' ? '#1E40AF' : '#92400E'
-                  }}>
+                  <span className={`bb-badge ${po.status === 'Invoiced' ? 'bb-badge-green' : po.status === 'GRN Completed' ? 'bb-badge-blue' : 'bb-badge-amber'}`}>
                     {friendlyStatus}
                   </span>
                 </td>
@@ -448,12 +441,12 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
                       </button>
                     )}
                     {po.status === 'GRN Completed' && (
-                      <button className="bb-btn-outline" style={{ padding: '4px 10px', fontSize: 11.5, color: '#15803D', borderColor: '#86EFAC' }} onClick={() => handleVerifyInvoice(po)}>
+                      <button className="bb-btn-outline bb-btn-success-outline" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => handleVerifyInvoice(po)}>
                         <CheckCircle2 size={13} /> {isEnglish ? 'Mark Bill Checked' : 'பில் சரிபார்'}
                       </button>
                     )}
                     {po.status === 'Invoiced' && (
-                      <span style={{ fontSize: 11.5, color: '#15803D', fontWeight: 600 }}>✓ {po.grnNumber || 'Completed'}</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--bb-status-green)', fontWeight: 600 }}>✓ {po.grnNumber || 'Completed'}</span>
                     )}
                   </div>
                 </td>
@@ -468,29 +461,29 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80 }} onClick={() => setGrnPo(null)}>
           <form className="bb-card" style={{ width: 'min(480px, 94vw)', display: 'flex', flexDirection: 'column', gap: 10 }} onClick={e => e.stopPropagation()} onSubmit={handleConfirmGrn}>
             <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{isEnglish ? 'Receive Stock Against Order' : 'சரக்கு வரவு பதிவு'} — {grnPo.poNumber}</h3>
-            <div style={{ fontSize: 12.5, color: '#475569' }}>
+            <div style={{ fontSize: 12.5, color: 'var(--bb-text-secondary)' }}>
               {grnPo.productName} · Ordered: <strong>{grnPo.orderedQty} {grnPo.unit}</strong> @ {formatINR(grnPo.unitCost)}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Received Qty ({grnPo.unit})</label>
-                <input type="number" min="1" max={grnPo.orderedQty - grnPo.receivedQty} value={grnQty} onChange={e => setGrnQty(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                <input type="number" min="1" max={grnPo.orderedQty - grnPo.receivedQty} value={grnQty} onChange={e => setGrnQty(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Paid Now (₹)</label>
-                <input type="number" min="0" value={grnPaidNow} onChange={e => setGrnPaidNow(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                <input type="number" min="0" value={grnPaidNow} onChange={e => setGrnPaidNow(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Batch / Lot No</label>
-                <input value={grnBatchNo} onChange={e => setGrnBatchNo(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                <input value={grnBatchNo} onChange={e => setGrnBatchNo(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Expiry Date</label>
-                <input type="date" value={grnExpiry} onChange={e => setGrnExpiry(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                <input type="date" value={grnExpiry} onChange={e => setGrnExpiry(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div style={{ gridColumn: '1 / -1' }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Store in Rack / Shelf</label>
-                <select value={grnBinCode} onChange={e => setGrnBinCode(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                <select value={grnBinCode} onChange={e => setGrnBinCode(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
                   {bins.map(b => <option key={b.id} value={b.binCode}>{b.binCode} — {b.description}</option>)}
                 </select>
               </div>
@@ -710,7 +703,7 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
             {isEnglish ? 'Expiry Tracker, Warehouse Tasks & Physical Stock Count' : 'காலாவதி கண்காணிப்பு, கிடங்கு பணிகள் & சரக்கு தணிக்கை'}
           </h3>
-          <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
             {isEnglish ? 'Prioritize oldest expiry stock first, track shelf putaway/picking, and log audit differences.' : 'விரைவில் காலாவதியாகும் பொருட்களை முதலில் விற்கவும், கிடங்கு பணிகள் மற்றும் இருப்பை சரிபார்க்கவும்.'}
           </div>
         </div>
@@ -759,22 +752,17 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
                     <td style={{ fontWeight: 600 }}>{b.productName}</td>
                     <td><code>{b.binCode}</code> ({b.locationId})</td>
                     <td>{b.qty} {b.unit}</td>
-                    <td style={{ color: isSoon ? '#B91C1C' : 'inherit', fontWeight: isSoon ? 700 : 400 }}>
+                    <td style={{ color: isSoon ? 'var(--bb-status-red)' : 'inherit', fontWeight: isSoon ? 700 : 400 }}>
                       {b.expiryDate || 'No Expiry'}{daysLeft < 60 && b.status !== 'Written Off' ? ` (${daysLeft}d left)` : ''}
                     </td>
                     <td>
-                      <span style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: 99,
-                        background: b.status === 'Written Off' ? '#E2E8F0' : isSoon ? '#FEE2E2' : '#DCFCE7',
-                        color: b.status === 'Written Off' ? '#475569' : isSoon ? '#B91C1C' : '#166534'
-                      }}>{isSoon && daysLeft <= 0 ? 'Expired' : b.status}</span>
+                      <span className={`bb-badge ${b.status === 'Written Off' ? 'bb-badge-neutral' : isSoon ? 'bb-badge-red' : 'bb-badge-green'}`}>
+                        {isSoon && daysLeft <= 0 ? 'Expired' : b.status}
+                      </span>
                     </td>
                     <td>
                       {b.status !== 'Written Off' && b.qty > 0 && (
-                        <button className="bb-btn-outline" style={{ padding: '3px 9px', fontSize: 11.5, color: '#B91C1C', borderColor: '#FCA5A5' }} onClick={() => handleWriteOffBatch(b)}>
+                        <button className="bb-btn-outline bb-btn-danger-outline" style={{ padding: '3px 9px', fontSize: 11.5 }} onClick={() => handleWriteOffBatch(b)}>
                           <Trash2 size={12} /> Write Off Loss
                         </button>
                       )}
@@ -804,20 +792,13 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
             <tbody>
               {tasks.map(t => (
                 <tr key={t.id}>
-                  <td style={{ fontWeight: 700 }}>{t.taskNo}<div style={{ fontSize: 11, color: '#64748B', fontWeight: 400 }}>{t.date}</div></td>
-                  <td><span style={{ fontSize: 11.5, fontWeight: 700, color: '#1F4E63' }}>{t.type}</span></td>
+                  <td style={{ fontWeight: 700 }}>{t.taskNo}<div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400 }}>{t.date}</div></td>
+                  <td><span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--bb-accent-link)' }}>{t.type}</span></td>
                   <td style={{ fontWeight: 600 }}>{t.productName} ({t.qty} {t.unit})</td>
                   <td><code>{t.fromBin}</code> → <code>{t.toBin}</code></td>
                   <td style={{ fontSize: 12 }}>{t.referenceDoc || '—'}</td>
                   <td>
-                    <span style={{
-                      fontSize: 11,
-                      fontWeight: 700,
-                      padding: '2px 8px',
-                      borderRadius: 99,
-                      background: t.status === 'Completed' ? '#DCFCE7' : '#FEF3C7',
-                      color: t.status === 'Completed' ? '#166534' : '#92400E'
-                    }}>{t.status}</span>
+                    <span className={`bb-badge ${t.status === 'Completed' ? 'bb-badge-green' : 'bb-badge-amber'}`}>{t.status}</span>
                   </td>
                   <td>
                     {t.status === 'Pending' ? (
@@ -825,7 +806,7 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
                         Mark Done
                       </button>
                     ) : (
-                      <span style={{ fontSize: 11.5, color: '#15803D' }}>{t.varianceValue ? `Diff ${formatINR(t.varianceValue)}` : '✓ Done'}</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--bb-status-green)' }}>{t.varianceValue ? `Diff ${formatINR(t.varianceValue)}` : '✓ Done'}</span>
                     )}
                   </td>
                 </tr>
@@ -838,15 +819,15 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       {ewmTab === 'bins' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <form onSubmit={handleAddBin} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input value={newBinCode} onChange={e => setNewBinCode(e.target.value)} placeholder="New Rack/Shelf Code (e.g. C2-COLD)" style={{ padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }} />
-            <select value={newBinZone} onChange={e => setNewBinZone(e.target.value as WarehouseBin['zone'])} style={{ padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+            <input value={newBinCode} onChange={e => setNewBinCode(e.target.value)} placeholder="New Rack/Shelf Code (e.g. C2-COLD)" style={{ padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }} />
+            <select value={newBinZone} onChange={e => setNewBinZone(e.target.value as WarehouseBin['zone'])} style={{ padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
               <option value="Bulk Rack">Bulk Rack</option>
               <option value="Picking Shelf">Shop Shelf</option>
               <option value="Chiller/Cold">Chiller / Cold Storage</option>
               <option value="Receiving">Receiving Dock</option>
               <option value="Dispatch Dock">Dispatch Area</option>
             </select>
-            <select value={newBinLoc} onChange={e => setNewBinLoc(e.target.value)} style={{ padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+            <select value={newBinLoc} onChange={e => setNewBinLoc(e.target.value)} style={{ padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
               <option value="Central">HQ Central Warehouse</option>
               {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
             </select>
@@ -856,10 +837,10 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
             {bins.map(bin => (
               <div key={bin.id} style={{ padding: 10, borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 13.5, color: '#1F4E63' }}>{bin.binCode}</strong>
-                  <span style={{ fontSize: 10.5, padding: '1px 7px', borderRadius: 99, background: '#E0F2FE', color: '#0369A1', fontWeight: 700 }}>{bin.zone}</span>
+                  <strong style={{ fontSize: 13.5, color: 'var(--bb-accent-link)' }}>{bin.binCode}</strong>
+                  <span className="bb-badge bb-badge-info" style={{ fontSize: 10.5 }}>{bin.zone}</span>
                 </div>
-                <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 4 }}>{bin.description}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 4 }}>{bin.description}</div>
               </div>
             ))}
           </div>
@@ -870,26 +851,26 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
         <form onSubmit={handlePostCycleCount} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, padding: 12, borderRadius: 10, background: 'var(--bb-surface-soft)' }}>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>Warehouse / Shop</label>
-            <select value={cycleLoc} onChange={e => setCycleLoc(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }}>
+            <select value={cycleLoc} onChange={e => setCycleLoc(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }}>
               <option value="Central">HQ Central Warehouse</option>
               {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
             </select>
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>Product</label>
-            <select value={cycleProdId} onChange={e => setCycleProdId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }}>
+            <select value={cycleProdId} onChange={e => setCycleProdId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }}>
               {store.products.map(p => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
             </select>
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>System Stock</label>
-            <div style={{ padding: '7px 10px', fontWeight: 700, fontSize: 14, color: '#1F4E63' }}>
+            <div style={{ padding: '7px 10px', fontWeight: 700, fontSize: 14, color: 'var(--bb-accent-link)' }}>
               {bookStockForCycle} {selectedCycleProd?.unit}
             </div>
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>Actual Counted Stock</label>
-            <input type="number" step="0.01" min="0" value={countedQty} onChange={e => setCountedQty(e.target.value)} placeholder={String(bookStockForCycle)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }} />
+            <input type="number" step="0.01" min="0" value={countedQty} onChange={e => setCountedQty(e.target.value)} placeholder={String(bookStockForCycle)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }} />
           </div>
           <div style={{ display: 'flex', alignItems: 'flex-end' }}>
             <button type="submit" className="bb-btn-primary" style={{ width: '100%', justifyContent: 'center' }}>
@@ -1087,29 +1068,29 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       <form onSubmit={handleCreateSo} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, padding: 12, borderRadius: 10, background: 'var(--bb-surface-soft)' }}>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>Dispatch Store</label>
-          <select value={shopId} onChange={e => setShopId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }}>
+          <select value={shopId} onChange={e => setShopId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }}>
             {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
           </select>
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>Customer</label>
-          <select value={custCode} onChange={e => setCustCode(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }}>
+          <select value={custCode} onChange={e => setCustCode(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }}>
             {store.customers.map(c => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
           </select>
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>Product (Wholesale Rate)</label>
-          <select value={prodId} onChange={e => setProdId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }}>
+          <select value={prodId} onChange={e => setProdId(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }}>
             {store.products.map(p => <option key={p.id} value={p.id}>{p.name} ({formatINR(p.wholesaleRate || p.rate)}/{p.unit})</option>)}
           </select>
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>Qty</label>
-          <input type="number" min="1" value={qty} onChange={e => setQty(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }} />
+          <input type="number" min="1" value={qty} onChange={e => setQty(e.target.value)} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }} />
         </div>
         <div>
           <label style={{ fontSize: 11.5, fontWeight: 600 }}>Payment Mode</label>
-          <select value={payMode} onChange={e => setPayMode(e.target.value as 'CASH' | 'UPI' | 'CARD' | 'CREDIT')} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 3 }}>
+          <select value={payMode} onChange={e => setPayMode(e.target.value as 'CASH' | 'UPI' | 'CARD' | 'CREDIT')} style={{ width: '100%', padding: 7, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 3 }}>
             <option value="CREDIT">Credit / Udhaar</option>
             <option value="UPI">UPI</option>
             <option value="CASH">Cash</option>
@@ -1145,22 +1126,15 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
                     : (isEnglish ? 'Open' : 'திறந்த');
               return (
               <tr key={so.id}>
-                <td style={{ fontWeight: 700, color: '#1F4E63' }}>
+                <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
                   {so.orderNo}
-                  <div style={{ fontSize: 11, color: '#64748B', fontWeight: 400 }}>{so.date}</div>
+                  <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400 }}>{so.date}</div>
                 </td>
-                <td>{so.customerName}<div style={{ fontSize: 11, color: '#64748B' }}>{so.shopName}</div></td>
+                <td>{so.customerName}<div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{so.shopName}</div></td>
                 <td>{so.items.map(i => `${i.qty} ${i.unit} ${i.name}`).join(', ')}</td>
                 <td style={{ fontWeight: 700 }}>{formatINR(so.totalAmount)} ({so.paymentMode})</td>
                 <td>
-                  <span style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    padding: '2px 8px',
-                    borderRadius: 99,
-                    background: so.status === 'Invoiced (PGI)' ? '#DCFCE7' : so.status === 'Picked (EWM)' ? '#DBEAFE' : '#FEF3C7',
-                    color: so.status === 'Invoiced (PGI)' ? '#166534' : so.status === 'Picked (EWM)' ? '#1E40AF' : '#92400E'
-                  }}>{friendlyStatus}</span>
+                  <span className={`bb-badge ${so.status === 'Invoiced (PGI)' ? 'bb-badge-green' : so.status === 'Picked (EWM)' ? 'bb-badge-blue' : 'bb-badge-amber'}`}>{friendlyStatus}</span>
                 </td>
                 <td>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1175,7 +1149,7 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
                       </button>
                     )}
                     {so.status === 'Invoiced (PGI)' && (
-                      <span style={{ fontSize: 11.5, fontWeight: 700, color: '#15803D' }}>✓ Bill {so.invoiceNo}</span>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--bb-status-green)' }}>✓ Bill {so.invoiceNo}</span>
                     )}
                   </div>
                 </td>

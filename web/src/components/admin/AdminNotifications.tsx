@@ -58,10 +58,10 @@ export const AdminToastViewport: React.FC<{
   if (toasts.length === 0) return null;
 
   const palette = {
-    success: { bg: '#FFFFFF', border: '#86EFAC', accent: '#15803D', badgeBg: '#DCFCE7', Icon: CheckCircle2 },
-    error: { bg: '#FFFFFF', border: '#FCA5A5', accent: '#B91C1C', badgeBg: '#FEE2E2', Icon: XCircle },
-    warning: { bg: '#FFFFFF', border: '#FCD34D', accent: '#B45309', badgeBg: '#FEF3C7', Icon: AlertTriangle },
-    info: { bg: '#FFFFFF', border: '#93C5FD', accent: '#1F4E63', badgeBg: '#E0F2FE', Icon: Info }
+    success: { accent: 'var(--bb-status-green)', badgeCls: 'bb-toast-badge--success', toastCls: 'bb-toast--success', Icon: CheckCircle2 },
+    error: { accent: 'var(--bb-status-red)', badgeCls: 'bb-toast-badge--error', toastCls: 'bb-toast--error', Icon: XCircle },
+    warning: { accent: 'var(--bb-status-amber)', badgeCls: 'bb-toast-badge--warning', toastCls: 'bb-toast--warning', Icon: AlertTriangle },
+    info: { accent: 'var(--bb-accent-link)', badgeCls: 'bb-toast-badge--info', toastCls: 'bb-toast--info', Icon: Info }
   };
 
   return (
@@ -85,10 +85,9 @@ export const AdminToastViewport: React.FC<{
         return (
           <div
             key={t.id}
+            className={`bb-toast ${cfg.toastCls}`}
             style={{
               pointerEvents: 'auto',
-              background: cfg.bg,
-              border: `1.5px solid ${cfg.border}`,
               borderLeft: `5px solid ${cfg.accent}`,
               borderRadius: 12,
               padding: '12px 14px',
@@ -101,12 +100,11 @@ export const AdminToastViewport: React.FC<{
           >
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
               <div
+                className={cfg.badgeCls}
                 style={{
                   width: 30,
                   height: 30,
                   borderRadius: 8,
-                  background: cfg.badgeBg,
-                  color: cfg.accent,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -117,18 +115,18 @@ export const AdminToastViewport: React.FC<{
                 <Icon size={17} />
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 700, color: '#0F172A' }}>{t.title}</div>
-                <div style={{ fontSize: 12.5, color: '#334155', marginTop: 2, lineHeight: 1.4 }}>{t.message}</div>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--bb-text-primary)' }}>{t.title}</div>
+                <div style={{ fontSize: 12.5, color: 'var(--bb-text-secondary)', marginTop: 2, lineHeight: 1.4 }}>{t.message}</div>
                 {t.meta && (
                   <div
                     style={{
                       marginTop: 6,
                       padding: '4px 8px',
                       borderRadius: 6,
-                      background: '#F1F5F9',
+                      background: 'var(--bb-surface-soft)',
                       fontSize: 11.5,
                       fontWeight: 600,
-                      color: '#1F4E63'
+                      color: 'var(--bb-accent-link)'
                     }}
                   >
                     {t.meta}
@@ -140,7 +138,7 @@ export const AdminToastViewport: React.FC<{
                 style={{
                   border: 'none',
                   background: 'transparent',
-                  color: '#64748B',
+                  color: 'var(--bb-text-muted)',
                   cursor: 'pointer',
                   padding: 2
                 }}
@@ -175,7 +173,7 @@ export const AdminToastViewport: React.FC<{
                       onDismiss(t.id);
                     }}
                   >
-                    {t.secondaryAction.icon === 'whatsapp' && <MessageCircle size={12} color="#16A34A" />}
+                    {t.secondaryAction.icon === 'whatsapp' && <MessageCircle size={12} color="var(--bb-status-green)" />}
                     {t.secondaryAction.icon === 'print' && <Printer size={12} />}
                     {t.secondaryAction.label}
                   </button>
@@ -233,7 +231,7 @@ export const AdminConfirmModal: React.FC<{
           </button>
         </div>
         <div style={{ padding: 18 }}>
-          <p style={{ margin: '0 0 18px 0', fontSize: 13.5, color: '#334155', lineHeight: 1.5 }}>
+          <p style={{ margin: '0 0 18px 0', fontSize: 13.5, color: 'var(--bb-text-secondary)', lineHeight: 1.5 }}>
             {request.message}
           </p>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
@@ -290,10 +288,10 @@ export const DispatchSlipModal: React.FC<{
           className="bb-no-print"
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}
         >
-          <strong style={{ fontSize: 15, color: '#1F4E63' }}>Stock Transfer / Allocation Voucher</strong>
+          <strong style={{ fontSize: 15, color: 'var(--bb-accent-link)' }}>Stock Transfer / Allocation Voucher</strong>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="bb-btn-outline" onClick={handleWhatsApp}>
-              <MessageCircle size={14} color="#16A34A" /> WhatsApp
+              <MessageCircle size={14} color="var(--bb-status-green)" /> WhatsApp
             </button>
             <button className="bb-btn-primary" onClick={() => window.print()}>
               <Printer size={14} /> Print Slip
@@ -304,10 +302,10 @@ export const DispatchSlipModal: React.FC<{
           </div>
         </div>
 
-        <div style={{ border: '1.5px solid #CBD5E1', borderRadius: 10, padding: 18 }}>
-          <div style={{ textAlign: 'center', borderBottom: '1px dashed #94A3B8', paddingBottom: 10, marginBottom: 12 }}>
+        <div style={{ border: '1.5px solid var(--bb-border)', borderRadius: 10, padding: 18 }}>
+          <div style={{ textAlign: 'center', borderBottom: '1px dashed var(--bb-border)', paddingBottom: 10, marginBottom: 12 }}>
             <div style={{ fontSize: 17, fontWeight: 800 }}>BARAKAH BEPAAR HQ</div>
-            <div style={{ fontSize: 12, color: '#475569' }}>STOCK DISPATCH & TRANSFER VOUCHER</div>
+            <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>STOCK DISPATCH & TRANSFER VOUCHER</div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 12.5, marginBottom: 12 }}>
             <div><strong>Voucher Ref:</strong> {slip.refNo}</div>
@@ -315,13 +313,13 @@ export const DispatchSlipModal: React.FC<{
             <div><strong>From:</strong> {slip.fromLocation}</div>
             <div style={{ textAlign: 'right' }}><strong>To:</strong> {slip.toLocation}</div>
           </div>
-          <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: 12, marginBottom: 10 }}>
+          <div style={{ background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border)', borderRadius: 8, padding: 12, marginBottom: 10 }}>
             <div style={{ fontSize: 13.5, fontWeight: 700 }}>{slip.productName}</div>
-            <div style={{ fontSize: 18, fontWeight: 800, color: '#1F4E63', marginTop: 4 }}>
+            <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--bb-accent-link)', marginTop: 4 }}>
               Issued Qty: {slip.qty} {slip.unit}
             </div>
             {(slip.afterFrom !== undefined || slip.afterTo !== undefined) && (
-              <div style={{ fontSize: 11.5, color: '#475569', marginTop: 6 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--bb-text-secondary)', marginTop: 6 }}>
                 {slip.beforeFrom !== undefined && slip.afterFrom !== undefined && (
                   <span>Source Balance: {slip.beforeFrom} → <strong>{slip.afterFrom} {slip.unit}</strong> &nbsp;|&nbsp; </span>
                 )}
@@ -331,7 +329,7 @@ export const DispatchSlipModal: React.FC<{
               </div>
             )}
           </div>
-          {slip.note && <div style={{ fontSize: 12, color: '#64748B' }}>Note: {slip.note}</div>}
+          {slip.note && <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>Note: {slip.note}</div>}
         </div>
       </div>
     </div>

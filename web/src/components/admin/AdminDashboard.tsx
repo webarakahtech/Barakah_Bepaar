@@ -133,7 +133,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="bb-btn-outline" onClick={handleWhatsAppClosingReport}>
-              <MessageCircle size={14} color="#16A34A" />
+              <MessageCircle size={14} color="var(--bb-status-green)" />
               {isEnglish ? 'WhatsApp Daily Summary' : 'வாட்ஸ்அப் தினசரி சுருக்கம்'}
             </button>
             <button className="bb-btn-primary" onClick={() => onNavigate('shops')}>
@@ -153,40 +153,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         >
           {/* 1. Today Sales */}
           <div className="bb-kpi-tile clickable" onClick={() => onNavigate('orders')}>
-            <div className="bb-kpi-icon-box" style={{ background: '#DCFCE7', color: '#15803D' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-green">
               <IndianRupee size={19} />
             </div>
             <div>
               <div style={{ fontSize: 18, fontWeight: 700 }}>{formatINR(todaySales)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? `Today Sales (${todayBills.length} bills)` : `இன்றைய விற்பனை (${todayBills.length} பில்கள்)`}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? `Today Sales (${todayBills.length} bills)` : `இன்றைய விற்பனை (${todayBills.length} பில்கள்)`}</div>
             </div>
           </div>
 
           {/* 2. Week Sales */}
           <div className="bb-kpi-tile clickable" onClick={() => onNavigate('reporting')}>
-            <div className="bb-kpi-icon-box" style={{ background: '#E0F2FE', color: '#0369A1' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-blue">
               <TrendingUp size={19} />
             </div>
             <div>
               <div style={{ fontSize: 18, fontWeight: 700 }}>{formatINR(weekSales)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Week Sales (7 Days)' : 'வார விற்பனை (7 நாட்கள்)'}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Week Sales (7 Days)' : 'வார விற்பனை (7 நாட்கள்)'}</div>
             </div>
           </div>
 
           {/* 3. Today Profit */}
           <div className="bb-kpi-tile">
             <div
-              className="bb-kpi-icon-box"
-              style={{
-                background: todayProfit >= 0 ? '#D1FAE5' : '#FEE2E2',
-                color: todayProfit >= 0 ? '#047857' : '#B91C1C'
-              }}
+              className={`bb-kpi-icon-box ${todayProfit >= 0 ? 'bb-kpi-icon-green' : 'bb-kpi-icon-red'}`}
             >
               <TrendingUp size={19} />
             </div>
             <div>
               <div style={{ fontSize: 18, fontWeight: 700 }}>{formatINR(todayProfit)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
                 Today Profit ({todayProfit >= 0 ? (isEnglish ? 'Positive' : 'லாபம்') : (isEnglish ? 'Deficit' : 'நட்டம்')})
               </div>
             </div>
@@ -194,40 +190,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {/* 4. Today Expenses */}
           <div className="bb-kpi-tile clickable" onClick={() => onNavigate('purchase')}>
-            <div className="bb-kpi-icon-box" style={{ background: '#FEE2E2', color: '#DC2626' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-red">
               <Wallet size={19} />
             </div>
             <div>
               <div style={{ fontSize: 18, fontWeight: 700 }}>{formatINR(todayExpenses)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Today Expenses' : 'இன்றைய செலவுகள்'}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Today Expenses' : 'இன்றைய செலவுகள்'}</div>
             </div>
           </div>
 
           {/* 5. Stock Value */}
           <div className="bb-kpi-tile clickable" onClick={() => onNavigate('inventory')}>
-            <div className="bb-kpi-icon-box" style={{ background: '#E6F4F1', color: '#1F4E63' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-teal">
               <Package size={19} />
             </div>
             <div>
               <div style={{ fontSize: 18, fontWeight: 700 }}>{formatINR(stockValue, true)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? `Cost: ${formatINR(stockCost, true)}` : `செலவு: ${formatINR(stockCost, true)}`}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? `Cost: ${formatINR(stockCost, true)}` : `செலவு: ${formatINR(stockCost, true)}`}</div>
             </div>
           </div>
 
           {/* 6. Low Stock */}
           <div
-            className="bb-kpi-tile clickable"
-            style={{ borderColor: lowStockCount > 0 ? '#FCD34D' : undefined }}
+            className={`bb-kpi-tile clickable ${lowStockCount > 0 ? 'bb-kpi-tile-warn' : ''}`}
             onClick={() => onOpenAlertDrawer('low')}
           >
-            <div className="bb-kpi-icon-box" style={{ background: '#FEF3C7', color: '#B45309' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-amber">
               <AlertTriangle size={19} />
             </div>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 18, fontWeight: 700 }}>{lowStockCount}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Low Stock' : 'குறைந்த இருப்பு'}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Low Stock' : 'குறைந்த இருப்பு'}</div>
             </div>
-            <ArrowUpRight size={14} color="#B45309" />
+            <ArrowUpRight size={14} color="var(--bb-status-amber)" />
           </div>
 
           {/* 7. Out of Stock (Peach alert styling matching Screenshot 1 right tile) */}
@@ -235,14 +230,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             className={`bb-kpi-tile clickable ${outOfStockCount > 0 ? 'bb-kpi-tile-alert' : ''}`}
             onClick={() => onOpenAlertDrawer('out')}
           >
-            <div className="bb-kpi-icon-box" style={{ background: '#F7D7CC', color: '#9A3412' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-peach">
               <PackageX size={19} />
             </div>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--bb-text-primary)' }}>{outOfStockCount}</div>
               <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Out of Stock' : 'இருப்பு இல்லை'}</div>
             </div>
-            <ArrowUpRight size={14} color="#9A3412" />
+            <ArrowUpRight size={14} color="var(--bb-alert-text)" />
           </div>
         </div>
       </div>
@@ -274,7 +269,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <span style={{ fontSize: 15, fontWeight: 600 }}>{isEnglish ? 'Customers & Udhaar' : 'வாடிக்கையாளர்கள் & உதார்'}</span>
                 <button
                   onClick={() => onOpenAlertDrawer('udhaar')}
-                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}
+                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}
                   title="View Pending Udhaar"
                 >
                   <MoreVertical size={16} />
@@ -286,8 +281,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <Users size={19} />
                 </div>
                 <div style={{ fontSize: 22, fontWeight: 800 }}>{store.customers.length} {isEnglish ? 'Active' : 'செயலில்'}</div>
-                <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 2 }}>
-                  {isEnglish ? 'Pending Udhaar:' : 'நிலுவை உதார்:'} <strong style={{ color: '#B45309' }}>{formatINR(totalPendingUdhaar)}</strong>
+                <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
+                  {isEnglish ? 'Pending Udhaar:' : 'நிலுவை உதார்:'} <strong style={{ color: 'var(--bb-status-amber)' }}>{formatINR(totalPendingUdhaar)}</strong>
                 </div>
               </div>
 
@@ -304,7 +299,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="bb-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <span style={{ fontSize: 15, fontWeight: 600 }}>{isEnglish ? 'Sales by Payment Mix' : 'கட்டண முறை வாரியாக விற்பனை'}</span>
-                <span style={{ fontSize: 11.5, color: '#64748B' }}>{isEnglish ? 'All Active Bills' : 'அனைத்து பில்கள்'}</span>
+                <span style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'All Active Bills' : 'அனைத்து பில்கள்'}</span>
               </div>
               <DonutChart
                 slices={[
@@ -329,7 +324,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="bb-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
               <span style={{ fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Expense vs Profit' : 'செலவு மற்றும் லாபம்'}</span>
-              <span style={{ fontSize: 12.5, color: '#64748B' }}>{isEnglish ? 'Last 6 months · Interactive Hover' : 'கடந்த 6 மாதங்கள் · ஊடாடும்'}</span>
+              <span style={{ fontSize: 12.5, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Last 6 months · Interactive Hover' : 'கடந்த 6 மாதங்கள் · ஊடாடும்'}</span>
             </div>
             <ExpenseProfitAreaChart data={expenseProfitTrend} />
           </div>
@@ -412,12 +407,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             }}
           >
             <div>
-              <div style={{ color: '#64748B' }}>{isEnglish ? 'Primary Store Active' : 'முதன்மை கடை செயலில்'}</div>
+              <div style={{ color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Primary Store Active' : 'முதன்மை கடை செயலில்'}</div>
               <div style={{ fontWeight: 700 }}>{store.shops[0]?.name}</div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div style={{ color: '#64748B' }}>{isEnglish ? 'Vendor Payables' : 'சப்ளையர் நிலுவைகள்'}</div>
-              <div style={{ fontWeight: 700, color: '#B91C1C' }}>{formatINR(vendorDuesTotal)}</div>
+              <div style={{ color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Vendor Payables' : 'சப்ளையர் நிலுவைகள்'}</div>
+              <div style={{ fontWeight: 700, color: 'var(--bb-status-red)' }}>{formatINR(vendorDuesTotal)}</div>
             </div>
           </div>
         </div>
@@ -467,12 +462,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 <div>
                   <div style={{ fontSize: 13, fontWeight: 700 }}>{bill.billNo} · {bill.customerName}</div>
-                  <div style={{ fontSize: 11.5, color: '#64748B' }}>{bill.date} · {bill.paymentMode} ({bill.saleType})</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{bill.date} · {bill.paymentMode} ({bill.saleType})</div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 700, color: '#15803D' }}>{formatINR(bill.netAmount)}</div>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(bill.netAmount)}</div>
                   {bill.pendingAmount > 0 && (
-                    <div style={{ fontSize: 11, fontWeight: 600, color: '#B45309' }}>{isEnglish ? 'Due:' : 'நிலுவை:'} {formatINR(bill.pendingAmount)}</div>
+                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--bb-status-amber)' }}>{isEnglish ? 'Due:' : 'நிலுவை:'} {formatINR(bill.pendingAmount)}</div>
                   )}
                 </div>
               </div>
@@ -484,7 +479,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="bb-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <span style={{ fontSize: 15, fontWeight: 700 }}>{isEnglish ? 'Credit (Udhaar) & Vendor Monitoring' : 'கடன் (உதார்) & சப்ளையர் கண்காணிப்பு'}</span>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#B45309' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--bb-status-amber)' }}>
               {isEnglish ? 'Receivable:' : 'வசூலிக்க:'} {formatINR(totalPendingUdhaar)}
             </span>
           </div>
@@ -498,7 +493,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 700 }}>{b.billNo} — {b.customerName}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>
                       {isEnglish ? 'Bill:' : 'பில்:'} {formatINR(b.netAmount)} | {isEnglish ? 'Paid:' : 'செலுத்தியது:'} {formatINR(b.paidAmount)}
                     </div>
                   </div>
@@ -520,9 +515,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 >
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 700 }}>{isEnglish ? 'Vendor:' : 'சப்ளையர்:'} {v.name}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>{v.category} · {isEnglish ? 'Ph:' : 'தொ:'} {v.phone}</div>
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{v.category} · {isEnglish ? 'Ph:' : 'தொ:'} {v.phone}</div>
                   </div>
-                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#B91C1C' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--bb-status-red)' }}>
                     {isEnglish ? 'Payable' : 'செலுத்த வேண்டியது'} {formatINR(v.balanceDue)}
                   </span>
                 </div>

@@ -39,17 +39,17 @@ interface AdminCustomersViewProps {
 }
 
 /* Skywalk Severity Color Coding (>= 2000 Red, >= 500 Amber, < 500 Dark Orange) */
-function getCreditSeverity(balance: number, isEnglish = true): { label: string; bg: string; color: string; border: string } {
+function getCreditSeverity(balance: number, isEnglish = true): { label: string; badgeClass: string } {
   if (balance >= 2000) {
-    return { label: `${isEnglish ? 'Udhar:' : 'உதார்:'} ${formatINR(balance)}`, bg: '#FEE2E2', color: '#B91C1C', border: '#FCA5A5' };
+    return { label: `${isEnglish ? 'Udhar:' : 'உதார்:'} ${formatINR(balance)}`, badgeClass: 'bb-badge-red' };
   }
   if (balance >= 500) {
-    return { label: `${isEnglish ? 'Pending:' : 'நிலுவை:'} ${formatINR(balance)}`, bg: '#FEF3C7', color: '#B45309', border: '#FCD34D' };
+    return { label: `${isEnglish ? 'Pending:' : 'நிலுவை:'} ${formatINR(balance)}`, badgeClass: 'bb-badge-amber' };
   }
   if (balance > 0) {
-    return { label: `${isEnglish ? 'Pending:' : 'நிலுவை:'} ${formatINR(balance)}`, bg: '#FFEDD5', color: '#C2410C', border: '#FDBA74' };
+    return { label: `${isEnglish ? 'Pending:' : 'நிலுவை:'} ${formatINR(balance)}`, badgeClass: 'bb-badge-orange' };
   }
-  return { label: isEnglish ? 'Settled' : 'தீர்வு', bg: '#DCFCE7', color: '#15803D', border: '#86EFAC' };
+  return { label: isEnglish ? 'Settled' : 'தீர்வு', badgeClass: 'bb-badge-green' };
 }
 
 export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
@@ -416,7 +416,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
           <div>
             <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>{isEnglish ? 'Customers & Udhar Khata Ledger' : 'வாடிக்கையாளர்கள் & உதார் கணக்கு'}</h2>
-            <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 2 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
               {isEnglish ? 'Phone-first customer tracking · Credit limits · Bill-wise Udhar settlement & Cash/UPI recovery log' : 'தொலைபேசி வாரியான வாடிக்கையாளர் கணக்கு · கடன் வரம்பு · பில் வாரியான உதார் வசூல்'}
             </div>
           </div>
@@ -436,42 +436,42 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))', gap: 12 }}>
           <div className="bb-kpi-tile">
-            <div className="bb-kpi-icon-box" style={{ background: '#E0F2FE', color: '#0369A1' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-blue">
               <Users size={19} />
             </div>
             <div>
               <div style={{ fontSize: 19, fontWeight: 800 }}>{store.customers.length}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Registered Customers' : 'பதிவு செய்யப்பட்ட வாடிக்கையாளர்கள்'}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Registered Customers' : 'பதிவு செய்யப்பட்ட வாடிக்கையாளர்கள்'}</div>
             </div>
           </div>
 
           <div className="bb-kpi-tile clickable" onClick={() => setFilterChip('udhar')}>
-            <div className="bb-kpi-icon-box" style={{ background: '#FEF3C7', color: '#B45309' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-amber">
               <AlertTriangle size={19} />
             </div>
             <div>
               <div style={{ fontSize: 19, fontWeight: 800 }}>{customersWithDues.length}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Customers with Udhar' : 'உதார் உள்ள வாடிக்கையாளர்கள்'}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Customers with Udhar' : 'உதார் உள்ள வாடிக்கையாளர்கள்'}</div>
             </div>
           </div>
 
           <div className="bb-kpi-tile">
-            <div className="bb-kpi-icon-box" style={{ background: '#FEE2E2', color: '#B91C1C' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-red">
               <IndianRupee size={19} />
             </div>
             <div>
-              <div style={{ fontSize: 19, fontWeight: 800, color: '#B91C1C' }}>{formatINR(totalCustomerDues)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Total Receivable Udhar' : 'மொத்த வரவேண்டிய உதார்'}</div>
+              <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--bb-status-red)' }}>{formatINR(totalCustomerDues)}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Receivable Udhar' : 'மொத்த வரவேண்டிய உதார்'}</div>
             </div>
           </div>
 
           <div className="bb-kpi-tile clickable" onClick={() => setSubTab('payments')}>
-            <div className="bb-kpi-icon-box" style={{ background: '#DCFCE7', color: '#15803D' }}>
+            <div className="bb-kpi-icon-box bb-kpi-icon-green">
               <CheckCircle2 size={19} />
             </div>
             <div>
-              <div style={{ fontSize: 19, fontWeight: 800, color: '#15803D' }}>{formatINR(totalRecovered)}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? `Recovered (${paymentsLog.length} entries)` : `வசூலிக்கப்பட்டது (${paymentsLog.length} பதிவுகள்)`}</div>
+              <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--bb-status-green)' }}>{formatINR(totalRecovered)}</div>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? `Recovered (${paymentsLog.length} entries)` : `வசூலிக்கப்பட்டது (${paymentsLog.length} பதிவுகள்)`}</div>
             </div>
           </div>
         </div>
@@ -518,7 +518,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
               <select
                 value={sortMode}
                 onChange={e => setSortMode(e.target.value as typeof sortMode)}
-                style={{ padding: '5px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12 }}
+                style={{ padding: '5px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12 }}
               >
                 <option value="highest_udhar">{isEnglish ? 'Sort: Highest Udhar First' : 'வரிசை: அதிக உதார் முதல்'}</option>
                 <option value="name">{isEnglish ? 'Sort: Name (A–Z)' : 'வரிசை: பெயர் (A–Z)'}</option>
@@ -548,47 +548,27 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                     <td>
                       <div style={{ fontWeight: 700, fontSize: 13.5 }}>
                         {c.name}{' '}
-                        <span style={{ fontSize: 11, color: '#64748B', fontWeight: 500 }}>({c.code})</span>
+                        <span style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 500 }}>({c.code})</span>
                       </div>
-                      <div style={{ fontSize: 12, color: '#64748B', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                      <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
                         <Phone size={11} /> {c.phone1} {c.tamilName ? `· ${c.tamilName}` : ''} · {c.points || 0} {isEnglish ? 'pts' : 'புள்ளிகள்'}
                       </div>
                     </td>
                     <td>
-                      <span
-                        style={{
-                          padding: '3px 9px',
-                          borderRadius: 999,
-                          fontSize: 11.5,
-                          fontWeight: 600,
-                          background: c.customerType === 'Wholesale' ? '#EDE9FE' : '#F1F5F9',
-                          color: c.customerType === 'Wholesale' ? '#5B21B6' : '#475569'
-                        }}
-                      >
+                      <span className={`bb-badge ${c.customerType === 'Wholesale' ? 'bb-badge-purple' : 'bb-badge-neutral'}`}>
                         {c.customerType === 'Wholesale' ? (isEnglish ? 'Wholesale' : 'மொத்தம்') : (isEnglish ? 'Retail' : 'சில்லறை')}
                       </span>
                     </td>
                     <td>
                       <div>{formatINR(c.creditLimit || 5000)}</div>
                       {overLimit && (
-                        <div style={{ fontSize: 11, color: '#DC2626', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 3 }}>
+                        <div style={{ fontSize: 11, color: 'var(--bb-status-red)', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 3 }}>
                           <ShieldAlert size={11} /> {isEnglish ? 'Over Limit' : 'வரம்பு மீறியது'}
                         </div>
                       )}
                     </td>
                     <td>
-                      <span
-                        style={{
-                          display: 'inline-block',
-                          padding: '4px 10px',
-                          borderRadius: 999,
-                          fontSize: 12,
-                          fontWeight: 700,
-                          background: sev.bg,
-                          color: sev.color,
-                          border: `1px solid ${sev.border}`
-                        }}
-                      >
+                      <span className={`bb-badge ${sev.badgeClass}`}>
                         {sev.label}
                       </span>
                     </td>
@@ -620,8 +600,8 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                         </button>
                         {c.balance > 0 && (
                           <button
-                            className="bb-btn-outline"
-                            style={{ padding: '5px 9px', fontSize: 11.5, color: '#15803D', borderColor: '#86EFAC' }}
+                            className="bb-btn-outline bb-btn-success-outline"
+                            style={{ padding: '5px 9px', fontSize: 11.5 }}
                             onClick={() => handleSendWhatsAppReminder(c)}
                             title="Send WhatsApp Udhar Reminder"
                           >
@@ -641,13 +621,14 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         {subTab === 'bill_lookup' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1.5px solid #1F4E63', borderRadius: 10, padding: '7px 12px', width: 290 }}>
-                <Search size={16} color="#1F4E63" />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, border: '1.5px solid var(--bb-accent-link)', background: 'var(--bb-surface-soft)', borderRadius: 10, padding: '7px 12px', width: 290 }}>
+                <Search size={16} color="var(--bb-accent-link)" />
                 <input
+                  className="bb-date-pill-input"
                   value={billLookupInput}
                   onChange={e => setBillLookupInput(e.target.value)}
                   placeholder={isEnglish ? 'Enter Bill No (e.g. SH1-0117)' : 'பில் எண் (எ.கா. SH1-0117)'}
-                  style={{ border: 'none', outline: 'none', width: '100%', fontSize: 13.5 }}
+                  style={{ width: '100%', fontSize: 13.5 }}
                 />
               </div>
               {store.bills
@@ -665,28 +646,28 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
             </div>
 
             {matchedBill ? (
-              <div style={{ border: '1px solid #CBD5E1', borderRadius: 12, padding: 16, background: 'var(--bb-surface-soft)' }}>
+              <div style={{ border: '1px solid var(--bb-border)', borderRadius: 12, padding: 16, background: 'var(--bb-surface-soft)' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
                   <div>
                     <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--bb-accent-link)' }}>
                       {isEnglish ? 'Bill' : 'பில்'} #{matchedBill.billNo} — {matchedBill.customerName}
                     </div>
-                    <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 3 }}>
+                    <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginTop: 3 }}>
                       {isEnglish ? 'Date:' : 'தேதி:'} {matchedBill.date} · {isEnglish ? 'Shop:' : 'கடை:'} {matchedBill.shopName} · {isEnglish ? 'Type:' : 'வகை:'} {matchedBill.saleType}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
                     <div>
-                      <div style={{ fontSize: 11, color: '#64748B' }}>{isEnglish ? 'Bill Total' : 'மொத்த பில்'}</div>
+                      <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Bill Total' : 'மொத்த பில்'}</div>
                       <div style={{ fontSize: 15, fontWeight: 700 }}>{formatINR(matchedBill.netAmount)}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: 11, color: '#64748B' }}>{isEnglish ? 'Paid Amount' : 'செலுத்தியது'}</div>
-                      <div style={{ fontSize: 15, fontWeight: 700, color: '#15803D' }}>{formatINR(matchedBill.paidAmount)}</div>
+                      <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Paid Amount' : 'செலுத்தியது'}</div>
+                      <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(matchedBill.paidAmount)}</div>
                     </div>
                     <div>
-                      <div style={{ fontSize: 11, color: '#64748B' }}>{isEnglish ? 'Exact Pending' : 'நிலுவை'}</div>
-                      <div style={{ fontSize: 17, fontWeight: 800, color: matchedBill.pendingAmount > 0 ? '#B91C1C' : '#15803D' }}>
+                      <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Exact Pending' : 'நிலுவை'}</div>
+                      <div style={{ fontSize: 17, fontWeight: 800, color: matchedBill.pendingAmount > 0 ? 'var(--bb-status-red)' : 'var(--bb-status-green)' }}>
                         {formatINR(matchedBill.pendingAmount)}
                       </div>
                     </div>
@@ -707,7 +688,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div style={{ padding: 20, textAlign: 'center', color: '#64748B', fontSize: 13 }}>
+              <div style={{ padding: 20, textAlign: 'center', color: 'var(--bb-text-muted)', fontSize: 13 }}>
                 {isEnglish ? 'Enter or click a pending bill number above to inspect exact bill-wise Udhar details.' : 'பில் வாரியான உதார் விவரங்களைப் பார்க்க மேலே உள்ள பில் எண்ணைத் தேர்ந்தெடுக்கவும்.'}
               </div>
             )}
@@ -733,21 +714,21 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                 <tr key={p.id}>
                   <td>
                     <div>{p.date}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>{p.time}</div>
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{p.time}</div>
                   </td>
                   <td>
                     <div style={{ fontWeight: 600 }}>{p.customerName}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>{p.customerPhone}</div>
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{p.customerPhone}</div>
                   </td>
                   <td style={{ fontWeight: 600, color: 'var(--bb-accent-link)' }}>{p.billNo}</td>
                   <td>
-                    <span style={{ padding: '2px 8px', borderRadius: 6, background: '#E0F2FE', color: '#0369A1', fontSize: 11.5, fontWeight: 700 }}>
+                    <span className="bb-badge bb-badge-info">
                       {p.method}
                     </span>
                   </td>
-                  <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(p.amount)}</td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(p.amount)}</td>
                   <td style={{ fontWeight: 600 }}>{formatINR(p.balanceAfter)}</td>
-                  <td style={{ fontSize: 12, color: '#64748B' }}>{p.note}</td>
+                  <td style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{p.note}</td>
                 </tr>
               ))}
             </tbody>
@@ -766,15 +747,15 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
           <div className="bb-card" style={{ width: 'min(420px, 92vw)' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700 }}>{isEnglish ? 'Collect Udhar Payment' : 'உதார் கட்டணம் வசூலி'}</h3>
-              <button onClick={() => setCollectCust(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}>
+              <button onClick={() => setCollectCust(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}>
                 <X size={18} />
               </button>
             </div>
 
-            <div className="bb-udhaar-row" style={{ border: '1px solid #FCD34D', borderRadius: 10, padding: '10px 12px', marginBottom: 14 }}>
+            <div className="bb-udhaar-row" style={{ display: 'block', borderRadius: 10, padding: '10px 12px', marginBottom: 14 }}>
               <div style={{ fontWeight: 700, fontSize: 14 }}>{collectCust.name}</div>
-              <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Phone:' : 'தொலைபேசி:'} {collectCust.phone1}</div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: '#B45309', marginTop: 4 }}>
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Phone:' : 'தொலைபேசி:'} {collectCust.phone1}</div>
+              <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--bb-status-amber)', marginTop: 4 }}>
                 {isEnglish ? 'Outstanding Udhar:' : 'நிலுவை உதார்:'} {formatINR(collectCust.balance)}
               </div>
             </div>
@@ -788,7 +769,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                   step="0.01"
                   value={collectAmount}
                   onChange={e => setCollectAmount(e.target.value)}
-                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4, fontSize: 14 }}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4, fontSize: 14 }}
                   autoFocus
                 />
               </div>
@@ -801,18 +782,8 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                       type="button"
                       key={m}
                       onClick={() => setCollectMethod(m)}
-                      style={{
-                        flex: 1,
-                        padding: '7px 0',
-                        borderRadius: 8,
-                        fontWeight: 700,
-                        fontSize: 12.5,
-                        cursor: 'pointer',
-                        border: '1.5px solid',
-                        borderColor: collectMethod === m ? '#1F4E63' : '#CBD5E1',
-                        background: collectMethod === m ? '#E0F2FE' : '#FFFFFF',
-                        color: collectMethod === m ? '#1F4E63' : '#475569'
-                      }}
+                      className={`bb-pay-method-btn ${collectMethod === m ? 'active' : ''}`}
+                      style={{ flex: 1 }}
                     >
                       {m}
                     </button>
@@ -821,7 +792,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
               </div>
 
               {collectError && (
-                <div style={{ fontSize: 12, color: '#B91C1C', fontWeight: 600 }}>{collectError}</div>
+                <div style={{ fontSize: 12, color: 'var(--bb-status-red)', fontWeight: 600 }}>{collectError}</div>
               )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
@@ -849,11 +820,11 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700 }}>{isEnglish ? 'Customer Khata:' : 'வாடிக்கையாளர் கட்டா:'} {khataCust.name}</h3>
-                <div style={{ fontSize: 12, color: '#64748B' }}>
-                  {khataCust.phone1} · {isEnglish ? 'Balance Due:' : 'நிலுவை:'} <strong style={{ color: '#B91C1C' }}>{formatINR(khataCust.balance)}</strong>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
+                  {khataCust.phone1} · {isEnglish ? 'Balance Due:' : 'நிலுவை:'} <strong style={{ color: 'var(--bb-status-red)' }}>{formatINR(khataCust.balance)}</strong>
                 </div>
               </div>
-              <button onClick={() => setKhataCust(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}>
+              <button onClick={() => setKhataCust(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}>
                 <X size={18} />
               </button>
             </div>
@@ -877,8 +848,8 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                       <td style={{ fontWeight: 700 }}>{b.billNo}</td>
                       <td>{b.date}</td>
                       <td>{formatINR(b.netAmount)}</td>
-                      <td style={{ color: '#15803D' }}>{formatINR(b.paidAmount)}</td>
-                      <td style={{ fontWeight: 700, color: b.pendingAmount > 0 ? '#B91C1C' : '#64748B' }}>
+                      <td style={{ color: 'var(--bb-status-green)' }}>{formatINR(b.paidAmount)}</td>
+                      <td style={{ fontWeight: 700, color: b.pendingAmount > 0 ? 'var(--bb-status-red)' : 'var(--bb-text-muted)' }}>
                         {formatINR(b.pendingAmount)}
                       </td>
                     </tr>
@@ -905,7 +876,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                       <td>{p.date}</td>
                       <td>{p.billNo}</td>
                       <td>{p.method}</td>
-                      <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(p.amount)}</td>
+                      <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(p.amount)}</td>
                       <td>{formatINR(p.balanceAfter)}</td>
                     </tr>
                   ))}
@@ -928,7 +899,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
               <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700 }}>
                 {editingCustCode ? (isEnglish ? `Edit Customer (${editingCustCode})` : `வாடிக்கையாளர் திருத்து (${editingCustCode})`) : (isEnglish ? 'Add Customer Account' : 'புதிய வாடிக்கையாளர் சேர்')}
               </h3>
-              <button onClick={() => setAddCustOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}>
+              <button onClick={() => setAddCustOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}>
                 <X size={18} />
               </button>
             </div>
@@ -936,35 +907,35 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Customer / Shop Name *' : 'வாடிக்கையாளர் / கடை பெயர் *'}</label>
-                  <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. Madurai Stores" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                  <input value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. Madurai Stores" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Tamil Name' : 'தமிழ் பெயர்'}</label>
-                  <input value={newTamilName} onChange={e => setNewTamilName(e.target.value)} placeholder="தமிழ் பெயர்" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                  <input value={newTamilName} onChange={e => setNewTamilName(e.target.value)} placeholder="தமிழ் பெயர்" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                 </div>
               </div>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Phone Number * (Unique Key)' : 'தொலைபேசி எண் *'}</label>
-                <input value={newPhone} onChange={e => setNewPhone(e.target.value)} placeholder="10-digit mobile" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                <input value={newPhone} onChange={e => setNewPhone(e.target.value)} placeholder="10-digit mobile" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Account Type' : 'கணக்கு வகை'}</label>
-                  <select value={newType} onChange={e => setNewType(e.target.value as 'Retail' | 'Wholesale')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                  <select value={newType} onChange={e => setNewType(e.target.value as 'Retail' | 'Wholesale')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
                     <option value="Retail">{isEnglish ? 'Retail' : 'சில்லறை'}</option>
                     <option value="Wholesale">{isEnglish ? 'Wholesale' : 'மொத்தம்'}</option>
                   </select>
                 </div>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Credit Limit (₹)' : 'கடன் வரம்பு (₹)'}</label>
-                  <input type="number" value={newLimit} onChange={e => setNewLimit(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                  <input type="number" value={newLimit} onChange={e => setNewLimit(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Loyalty Points' : 'புள்ளிகள்'}</label>
-                  <input type="number" min="0" value={newPoints} onChange={e => setNewPoints(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                  <input type="number" min="0" value={newPoints} onChange={e => setNewPoints(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                 </div>
               </div>
-              {addCustErr && <div style={{ color: '#B91C1C', fontSize: 12, fontWeight: 600 }}>{addCustErr}</div>}
+              {addCustErr && <div style={{ color: 'var(--bb-status-red)', fontSize: 12, fontWeight: 600 }}>{addCustErr}</div>}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button type="button" className="bb-btn-outline" onClick={() => setAddCustOpen(false)}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
                 <button type="submit" className="bb-btn-primary">{editingCustCode ? (isEnglish ? 'Update Customer' : 'புதுப்பி') : (isEnglish ? 'Save Customer' : 'சேமி')}</button>
@@ -985,14 +956,14 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
           <div className="bb-card" style={{ width: 'min(420px, 92vw)' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700 }}>{isEnglish ? 'Record Credit / Udhar Bill' : 'புதிய கடன் / உதார் பில் பதிவு'}</h3>
-              <button onClick={() => setNewUdharOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}>
+              <button onClick={() => setNewUdharOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}>
                 <X size={18} />
               </button>
             </div>
             <form onSubmit={handleCreateCreditBill} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Select Customer (Walk-in Blocked)' : 'வாடிக்கையாளரைத் தேர்ந்தெடு'}</label>
-                <select value={udharCustCode} onChange={e => setUdharCustCode(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                <select value={udharCustCode} onChange={e => setUdharCustCode(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
                   {store.customers.map(c => (
                     <option key={c.code} value={c.code}>
                       {c.name} ({c.phone1}) — {isEnglish ? 'Cur Due:' : 'நிலுவை:'} {formatINR(c.balance)}
@@ -1003,20 +974,20 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Bill Total (₹)' : 'மொத்த பில் (₹)'}</label>
-                  <input type="number" min="1" value={udharBillTotal} onChange={e => setUdharBillTotal(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                  <input type="number" min="1" value={udharBillTotal} onChange={e => setUdharBillTotal(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Upfront Paid (₹)' : 'முன்பணம் (₹)'}</label>
-                  <input type="number" min="0" value={udharPaidNow} onChange={e => setUdharPaidNow(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                  <input type="number" min="0" value={udharPaidNow} onChange={e => setUdharPaidNow(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                 </div>
               </div>
-              <div className="bb-udhaar-row" style={{ padding: 10, borderRadius: 8, fontSize: 13, fontWeight: 700, color: '#B45309' }}>
+              <div className="bb-udhaar-row" style={{ padding: 10, borderRadius: 8, fontSize: 13, fontWeight: 700, color: 'var(--bb-status-amber)' }}>
                 {isEnglish ? 'Pending Udhar Added:' : 'சேர்க்கப்படும் உதார்:'} {formatINR(Math.max(0, (Number(udharBillTotal) || 0) - (Number(udharPaidNow) || 0)))}
               </div>
               {Number(udharPaidNow) > 0 && (
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Upfront Paid Via' : 'கட்டண முறை'}</label>
-                  <select value={udharPayMethod} onChange={e => setUdharPayMethod(e.target.value as 'CASH' | 'UPI')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                  <select value={udharPayMethod} onChange={e => setUdharPayMethod(e.target.value as 'CASH' | 'UPI')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
                     <option value="CASH">{isEnglish ? 'Cash' : 'பணம்'}</option>
                     <option value="UPI">UPI</option>
                   </select>

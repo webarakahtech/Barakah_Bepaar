@@ -397,7 +397,7 @@ export const AdminShopsView: React.FC<{
             <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
               {isEnglish ? 'Shop Stock, Shop Pricing & Sold Price Audit' : 'கடை இருப்பு, விலை & விற்பனை விலை தணிக்கை'}
             </h2>
-            <div style={{ fontSize: 12.5, color: '#64748B', marginTop: 2 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
               {isEnglish
                 ? 'Inspect branch-assigned stock, override shop prices (>= HQ Base Price), and track avg/min/max sold prices. Manage/add branches under Settings.'
                 : 'கடை வாரியான இருப்பு மற்றும் விலைகளை நிர்வகிக்கவும் (புதிய கடை சேர்க்க Settings-க்கு செல்லவும்).'}
@@ -406,7 +406,7 @@ export const AdminShopsView: React.FC<{
           <select
             value={inspectShopId}
             onChange={e => setInspectShopId(e.target.value)}
-            style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13, fontWeight: 700 }}
+            style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13, fontWeight: 700 }}
           >
             {store.shops.map(sh => (
               <option key={sh.id} value={sh.id}>{sh.code} — {sh.name}</option>
@@ -452,14 +452,14 @@ export const AdminShopsView: React.FC<{
                     <tr key={key}>
                       <td>
                         <div style={{ fontWeight: sr.subId === '__base__' ? 700 : 500 }}>
-                          <span style={{ color: '#0369A1', fontFamily: 'monospace', marginRight: 6 }}>#{sr.code}</span>
+                          <span style={{ color: 'var(--bb-accent-link)', fontFamily: 'monospace', marginRight: 6 }}>#{sr.code}</span>
                           {sr.label}
                         </div>
                       </td>
-                      <td style={{ color: '#64748B' }}>
+                      <td style={{ color: 'var(--bb-text-muted)' }}>
                         {sr.subId === '__base__' ? `${roundStock3(p.centralStock)} ${p.unit}` : 'Shared HQ'}
                       </td>
-                      <td style={{ fontWeight: 700, color: shopStock <= 0 ? '#B91C1C' : '#0F766E' }}>
+                      <td style={{ fontWeight: 700, color: shopStock <= 0 ? 'var(--bb-status-red)' : 'var(--bb-status-teal)' }}>
                         {sr.subId === '__base__' ? `${shopStock} ${p.unit}` : 'From Shop Pool'}
                       </td>
                       <td style={{ fontWeight: 600 }}>{formatINR(sr.hqRate)}</td>
@@ -471,7 +471,7 @@ export const AdminShopsView: React.FC<{
                             min={sr.hqRate}
                             value={draft}
                             onChange={e => setInlinePriceDrafts(prev => ({ ...prev, [key]: e.target.value }))}
-                            style={{ width: 78, padding: '4px 6px', borderRadius: 6, border: '1px solid #CBD5E1', fontWeight: 700 }}
+                            style={{ width: 78, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--bb-border)', fontWeight: 700 }}
                           />
                           <button
                             type="button"
@@ -513,7 +513,7 @@ export const AdminShopsView: React.FC<{
                             Save
                           </button>
                           {isPriceOverridden && (
-                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10 }}>
+                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
                               Shop Price ↑
                             </span>
                           )}
@@ -523,15 +523,15 @@ export const AdminShopsView: React.FC<{
                         {stat ? (
                           <div>
                             <strong>{stat.qtySold}</strong> sold · Avg <strong>{formatINR(stat.avgSoldPrice)}</strong>{' '}
-                            <span style={{ color: '#64748B' }}>({formatINR(stat.minSoldPrice)}–{formatINR(stat.maxSoldPrice)})</span>
+                            <span style={{ color: 'var(--bb-text-muted)' }}>({formatINR(stat.minSoldPrice)}–{formatINR(stat.maxSoldPrice)})</span>
                             {stat.soldAboveHq && (
-                              <div style={{ fontSize: 10.5, fontWeight: 700, color: '#B45309' }}>
+                              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--bb-status-amber)' }}>
                                 {stat.shopCode} sold at {formatINR(stat.maxSoldPrice)} vs HQ {formatINR(stat.hqPrice)}
                               </div>
                             )}
                           </div>
                         ) : (
-                          <span style={{ color: '#94A3B8' }}>No sales yet</span>
+                          <span style={{ color: 'var(--bb-text-muted)' }}>No sales yet</span>
                         )}
                       </td>
                     </tr>
@@ -552,7 +552,7 @@ export const AdminShopsView: React.FC<{
           <select
             value={allocProductId}
             onChange={e => setAllocProductId(e.target.value)}
-            style={{ flex: 2, minWidth: 220, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 2, minWidth: 220, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           >
             {store.products.map(p => (
               <option key={p.id} value={p.id}>
@@ -563,7 +563,7 @@ export const AdminShopsView: React.FC<{
           <select
             value={allocShopId}
             onChange={e => setAllocShopId(e.target.value)}
-            style={{ flex: 1.3, minWidth: 170, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 1.3, minWidth: 170, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           >
             {store.shops.map(s => (
               <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
@@ -575,7 +575,7 @@ export const AdminShopsView: React.FC<{
             value={allocQty}
             onChange={e => setAllocQty(e.target.value)}
             placeholder={isEnglish ? 'Qty' : 'அளவு'}
-            style={{ width: 90, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ width: 90, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           />
           <button type="submit" className="bb-btn-primary">
             <ArrowRightLeft size={14} /> {isEnglish ? 'Allocate to Shop' : 'கடைக்கு ஒதுக்கு'}
@@ -585,7 +585,7 @@ export const AdminShopsView: React.FC<{
           </button>
         </form>
 
-        <div style={{ fontSize: 12.5, color: '#64748B', marginBottom: 8 }}>
+        <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 8 }}>
           {isEnglish ? 'Recent Stock Distribution Logs:' : 'சமீபத்திய சரக்கு விநியோக பதிவுகள்:'}
         </div>
         <table className="bb-table">
@@ -622,14 +622,14 @@ export const AdminShopsView: React.FC<{
               <select
                 value={retShopId}
                 onChange={e => setRetShopId(e.target.value)}
-                style={{ minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                style={{ minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               >
                 {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
               </select>
               <select
                 value={retProductId}
                 onChange={e => setRetProductId(e.target.value)}
-                style={{ flex: 2, minWidth: 210, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                style={{ flex: 2, minWidth: 210, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               >
                 {store.products.map(p => (
                   <option key={p.id} value={p.id}>
@@ -643,13 +643,13 @@ export const AdminShopsView: React.FC<{
                 min="0.001"
                 value={retQty}
                 onChange={e => setRetQty(e.target.value)}
-                style={{ width: 90, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                style={{ width: 90, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               />
               <input
                 value={retNote}
                 onChange={e => setRetNote(e.target.value)}
                 placeholder="Reason"
-                style={{ flex: 1, minWidth: 150, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                style={{ flex: 1, minWidth: 150, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               />
               <button type="submit" className="bb-btn-outline">
                 <RotateCcw size={13} /> {isEnglish ? 'Return to HQ' : 'தலைமைக்கு திருப்பு'}
@@ -664,7 +664,7 @@ export const AdminShopsView: React.FC<{
           <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700 }}>
             {isEnglish ? 'Shop-to-Shop Stock Transfer (IST Records)' : 'கடைக்குக் கடை சரக்கு மாற்றம் (IST பதிவுகள்)'}
           </h3>
-          <span style={{ fontSize: 12, color: '#64748B' }}>
+          <span style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
             {store.shops.length < 2
               ? (isEnglish ? 'Add a 2nd branch above to dispatch live between shops' : 'கடைகளுக்கு இடையே அனுப்ப மேலே 2வது கிளையைச் சேர்க்கவும்')
               : (isEnglish ? `${store.shops.length} Branches ready for inter-shop transfer` : `${store.shops.length} கிளைகள் சரக்கு மாற்றத்திற்கு தயார்`)}
@@ -675,7 +675,7 @@ export const AdminShopsView: React.FC<{
           <select
             value={trFromShopId}
             onChange={e => setTrFromShopId(e.target.value)}
-            style={{ flex: 1, minWidth: 150, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 1, minWidth: 150, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           >
             {store.shops.map(s => (
               <option key={s.id} value={s.id}>{isEnglish ? 'From:' : 'இருந்து:'} {s.code} - {s.name}</option>
@@ -684,7 +684,7 @@ export const AdminShopsView: React.FC<{
           <select
             value={trToShopId}
             onChange={e => setTrToShopId(e.target.value)}
-            style={{ flex: 1, minWidth: 150, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 1, minWidth: 150, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           >
             {store.shops.map(s => (
               <option key={s.id} value={s.id}>{isEnglish ? 'To:' : 'பெறுபவர்:'} {s.code} - {s.name}</option>
@@ -693,7 +693,7 @@ export const AdminShopsView: React.FC<{
           <select
             value={trProductId}
             onChange={e => setTrProductId(e.target.value)}
-            style={{ flex: 1.4, minWidth: 180, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 1.4, minWidth: 180, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           >
             {store.products.map(p => (
               <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>
@@ -705,33 +705,33 @@ export const AdminShopsView: React.FC<{
             value={trQty}
             onChange={e => setTrQty(e.target.value)}
             placeholder={isEnglish ? 'Qty' : 'அளவு'}
-            style={{ width: 80, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ width: 80, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           />
           <input
             value={trReason}
             onChange={e => setTrReason(e.target.value)}
             placeholder={isEnglish ? 'Transfer note / reason' : 'மாற்றக் குறிப்பு / காரணம்'}
-            style={{ flex: 1.2, minWidth: 160, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 1.2, minWidth: 160, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           />
           <button type="submit" className="bb-btn-primary">
             <ArrowRightLeft size={14} /> {isEnglish ? 'Dispatch Transfer' : 'மாற்றத்தை அனுப்பு'}
           </button>
         </form>
 
-        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', padding: '10px 14px', borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A', marginBottom: 14, fontSize: 12.5 }}>
+        <div className="bb-banner-amber" style={{ display: 'flex', gap: 14, flexWrap: 'wrap', padding: '10px 14px', borderRadius: 10, marginBottom: 14, fontSize: 12.5 }}>
           <div>
             In-Transit Tickets:{' '}
-            <strong style={{ color: '#0369A1' }}>
+            <strong style={{ color: 'var(--bb-accent-link)' }}>
               {(store.shopTransfers || []).filter(t => t.status === 'Dispatched').length}
             </strong>
           </div>
           <div>
             Inter-Shop Credit Outstanding:{' '}
-            <strong style={{ color: '#B45309' }}>
+            <strong style={{ color: 'var(--bb-status-amber)' }}>
               {formatINR((store.shopTransfers || []).reduce((s, t) => s + Math.max(0, (t.totalValue || 0) - (t.paidAmount || 0)), 0))}
             </strong>
           </div>
-          <div style={{ color: '#64748B' }}>
+          <div style={{ color: 'var(--bb-text-muted)' }}>
             Stock deducts from source on Dispatch and assigns to destination only on Receipt confirmation.
           </div>
         </div>
@@ -759,7 +759,7 @@ export const AdminShopsView: React.FC<{
                     <td>{tr.date}</td>
                     <td>
                       <div>{tr.fromShopName} → <strong>{tr.toShopName}</strong></div>
-                      <div style={{ fontSize: 11, color: '#64748B' }}>{tr.reason}</div>
+                      <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{tr.reason}</div>
                     </td>
                     <td>
                       {tr.items && tr.items.length > 0 ? (
@@ -777,7 +777,7 @@ export const AdminShopsView: React.FC<{
                     <td>
                       <div style={{ fontWeight: 700 }}>{formatINR(totalVal)}</div>
                       {totalVal > 0 && (
-                        <div style={{ fontSize: 11, color: dueVal > 0 ? '#B45309' : '#15803D', fontWeight: 600 }}>
+                        <div style={{ fontSize: 11, color: dueVal > 0 ? 'var(--bb-status-amber)' : 'var(--bb-status-green)', fontWeight: 600 }}>
                           {dueVal > 0 ? `Due: ${formatINR(dueVal)}` : `Settled (${tr.settlementMode || 'PAID'})`}
                         </div>
                       )}
@@ -785,11 +785,11 @@ export const AdminShopsView: React.FC<{
                     <td>
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                         {tr.status === 'Received' ? (
-                          <span style={{ color: '#15803D', fontWeight: 700, fontSize: 12 }}>✓ Received</span>
+                          <span style={{ color: 'var(--bb-status-green)', fontWeight: 700, fontSize: 12 }}>✓ Received</span>
                         ) : (
                           <button
-                            className="bb-btn-outline"
-                            style={{ padding: '3px 9px', fontSize: 11.5, color: '#0369A1', borderColor: '#7DD3FC' }}
+                            className="bb-btn-outline bb-btn-info-outline"
+                            style={{ padding: '3px 9px', fontSize: 11.5 }}
                             onClick={() => handleMarkTransferReceived(tr.id)}
                           >
                             In Transit · Mark Received
@@ -797,8 +797,8 @@ export const AdminShopsView: React.FC<{
                         )}
                         {dueVal > 0 && (
                           <button
-                            className="bb-btn-outline"
-                            style={{ padding: '3px 9px', fontSize: 11.5, color: '#B45309', borderColor: '#FCD34D' }}
+                            className="bb-btn-outline bb-btn-amber-outline"
+                            style={{ padding: '3px 9px', fontSize: 11.5 }}
                             onClick={() => {
                               setSettleTargetId(prev => (prev === tr.id ? null : tr.id));
                               setSettleAmt(String(dueVal));
@@ -811,8 +811,8 @@ export const AdminShopsView: React.FC<{
                     </td>
                   </tr>
                   {settleTargetId === tr.id && (
-                    <tr>
-                      <td colSpan={6} style={{ background: '#FFFBEB', padding: '8px 12px' }}>
+                    <tr className="bb-row-edited">
+                      <td colSpan={6} style={{ padding: '8px 12px' }}>
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
                           <strong>Collect {tr.toShopName} → {tr.fromShopName}:</strong>
                           <input
@@ -821,12 +821,12 @@ export const AdminShopsView: React.FC<{
                             max={dueVal}
                             value={settleAmt}
                             onChange={e => setSettleAmt(e.target.value)}
-                            style={{ width: 100, padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1' }}
+                            style={{ width: 100, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }}
                           />
                           <select
                             value={settleMode}
                             onChange={e => setSettleMode(e.target.value as 'CASH' | 'UPI' | 'BANK')}
-                            style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1' }}
+                            style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }}
                           >
                             <option value="UPI">UPI</option>
                             <option value="CASH">Cash</option>
@@ -836,7 +836,7 @@ export const AdminShopsView: React.FC<{
                             value={settleNote}
                             onChange={e => setSettleNote(e.target.value)}
                             placeholder="Settlement note / ref"
-                            style={{ flex: 1, minWidth: 160, padding: '5px 8px', borderRadius: 6, border: '1px solid #CBD5E1' }}
+                            style={{ flex: 1, minWidth: 160, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }}
                           />
                           <button className="bb-btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={() => handleSettleCreditSubmit(tr.id)}>
                             Save Settlement
@@ -946,12 +946,12 @@ export const AdminInventoryView: React.FC<{
             <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{isEnglish ? 'Inventory Turnover Rate' : 'சரக்கு விற்றுமுடல் வீதம்'}</h3>
             <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
               <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: 11.5, color: '#64748B' }}>{isEnglish ? 'Estimated Margin Pool' : 'மதிப்பிடப்பட்ட மார்ஜின் தொகை'}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Estimated Margin Pool' : 'மதிப்பிடப்பட்ட மார்ஜின் தொகை'}</div>
                 <div style={{ fontSize: 15.5, fontWeight: 800 }}>{formatINR(totalProfitEstimate)}</div>
               </div>
               <span
                 style={{
-                  border: '1px solid #94A3B8',
+                  border: '1px solid var(--bb-border)',
                   borderRadius: 999,
                   padding: '4px 12px',
                   fontSize: 12,
@@ -972,7 +972,7 @@ export const AdminInventoryView: React.FC<{
             <div style={{ textAlign: 'center', fontSize: 24, fontWeight: 700 }}>{utilPct}%</div>
             <div style={{ textAlign: 'center', fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 12 }}>{isEnglish ? 'Utilization' : 'பயன்பாடு'}</div>
             <div style={{ height: 7, background: 'var(--bb-surface-track)', borderRadius: 99, overflow: 'hidden' }}>
-              <div className="bb-bar-grow" style={{ width: `${utilPct}%`, height: '100%', background: '#5B7B8B' }} />
+              <div className="bb-bar-grow" style={{ width: `${utilPct}%`, height: '100%', background: 'var(--bb-accent-link)' }} />
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 6 }}>
               <span>0%</span>
@@ -994,7 +994,7 @@ export const AdminInventoryView: React.FC<{
             <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
               {isEnglish ? 'Product Stock, Box/Kg UOM & Multi-Rate Catalog' : 'பொருள் இருப்பு, பெட்டி/கிலோ & பல-விலை பட்டியல்'}
             </h3>
-            <span style={{ fontSize: 12, color: '#64748B' }}>
+            <span style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
               {isEnglish ? 'Filter low stock alerts by shop or configure custom retail/wholesale/weight rate tiers' : 'கடை வாரியாக குறைந்த இருப்பை வடிகட்டவும் அல்லது சில்லறை/மொத்த விலைகளை அமைக்கவும்'}
             </span>
           </div>
@@ -1002,7 +1002,7 @@ export const AdminInventoryView: React.FC<{
             <select
               value={shopFilter}
               onChange={e => setShopFilter(e.target.value)}
-              style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+              style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
             >
               <option value="all">{isEnglish ? 'All Shops Combined' : 'அனைத்து கடைகளும்'}</option>
               {store.shops.map(s => (
@@ -1057,21 +1057,21 @@ export const AdminInventoryView: React.FC<{
                 <td>{idx + 1}</td>
                 <td>
                   <div style={{ fontWeight: 600 }}>{p.name}</div>
-                  <div style={{ fontSize: 11.5, color: '#64748B' }}>{p.tamilName} · #{p.code}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.tamilName} · #{p.code}</div>
                 </td>
                 <td>{p.category}</td>
                 <td>{p.boxSize > 1 ? (isEnglish ? `1 Box/Bag = ${p.boxSize} ${p.unit}` : `1 பெட்டி = ${p.boxSize} ${p.unit}`) : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}</td>
-                <td style={{ fontWeight: 700, color: '#1F4E63' }}>
+                <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
                   {roundStock3(p.centralStock)} {p.unit}
                 </td>
-                <td style={{ fontWeight: 700, color: displayQty <= p.lowStockThreshold ? '#B91C1C' : 'var(--bb-text-primary)' }}>
+                <td style={{ fontWeight: 700, color: displayQty <= p.lowStockThreshold ? 'var(--bb-status-red)' : 'var(--bb-text-primary)' }}>
                   {displayQty} {p.unit}
                   {displayQty <= p.lowStockThreshold && (
-                    <span style={{ marginLeft: 6, fontSize: 10.5, background: '#FEE2E2', color: '#B91C1C', padding: '1px 6px', borderRadius: 99 }}>
+                    <span className="bb-badge bb-badge-red" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
                       {displayQty <= 0 ? (isEnglish ? 'OUT' : 'இல்லை') : (isEnglish ? 'LOW' : 'குறைவு')}
                     </span>
                   )}
-                  <div style={{ fontSize: 11, color: '#64748B', fontWeight: 400, marginTop: 2 }}>
+                  <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400, marginTop: 2 }}>
                     {store.shops.map(sh => `${sh.code}: ${roundStock3(p.shopStocks?.[sh.id] ?? 0)}`).join(' · ')}
                   </div>
                 </td>
@@ -1113,9 +1113,9 @@ export const AdminInventoryView: React.FC<{
           <div className="bb-card" style={{ width: 'min(440px, 92vw)' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{isEnglish ? 'Stock Adjustment / Repack:' : 'இருப்பு சரிசெய்தல் / மறுபொதி:'} {adjustProd.name}</h3>
-              <button onClick={() => setAdjustProd(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}><X size={18} /></button>
+              <button onClick={() => setAdjustProd(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
             </div>
-            <div style={{ fontSize: 12.5, color: '#64748B', marginBottom: 12 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 12 }}>
               {isEnglish ? 'Current Shop Stock:' : 'தற்போதைய கடை இருப்பு:'} <strong>{adjustProd.currentStock} {adjustProd.unit}</strong> · {isEnglish ? 'Central:' : 'கிடங்கு:'} <strong>{adjustProd.centralStock} {adjustProd.unit}</strong>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1125,7 +1125,7 @@ export const AdminInventoryView: React.FC<{
                   type="number"
                   value={adjustDelta}
                   onChange={e => setAdjustDelta(e.target.value)}
-                  style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                  style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                 />
               </div>
               <div>
@@ -1133,7 +1133,7 @@ export const AdminInventoryView: React.FC<{
                 <input
                   value={adjustReason}
                   onChange={e => setAdjustReason(e.target.value)}
-                  style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                  style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                 />
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
@@ -1201,9 +1201,9 @@ export const AdminInventoryView: React.FC<{
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{isEnglish ? 'Multi-Rate Slabs:' : 'பல-விலை அடுக்குகள்:'} {editingRatesProd.name}</h3>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Cost Price:' : 'கொள்முதல் விலை:'} {formatINR(editingRatesProd.purchasePrice)} / {editingRatesProd.unit}</div>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Cost Price:' : 'கொள்முதல் விலை:'} {formatINR(editingRatesProd.purchasePrice)} / {editingRatesProd.unit}</div>
               </div>
-              <button onClick={() => setEditingRatesProd(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}>
+              <button onClick={() => setEditingRatesProd(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}>
                 <X size={18} />
               </button>
             </div>
@@ -1235,14 +1235,14 @@ export const AdminInventoryView: React.FC<{
                 value={newTierLabel}
                 onChange={e => setNewTierLabel(e.target.value)}
                 placeholder="Tier label (e.g. 2 Kg Pack)"
-                style={{ flex: 2, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                style={{ flex: 2, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               />
               <input
                 type="number"
                 value={newTierRate}
                 onChange={e => setNewTierRate(e.target.value)}
                 placeholder="Rate ₹"
-                style={{ flex: 1, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+                style={{ flex: 1, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               />
               <button className="bb-btn-primary" onClick={handleAddRateTier}>
                 <Plus size={14} /> Add
@@ -1479,7 +1479,7 @@ export const AdminOrdersView: React.FC<{
             <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--bb-accent-link)' }}>
               {isEnglish ? 'Accounts Ledger — Enter Bill Number to Check Pending Udhaar' : 'கணக்கு பேரேடு — நிலுவை உதார் பார்க்க பில் எண்ணை உள்ளிடவும்'}
             </div>
-            <div style={{ fontSize: 12, color: '#64748B' }}>
+            <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
               {isEnglish ? 'Try e.g.' : 'உதாரணம்:'} <code>SH1-0117</code> {isEnglish ? 'or' : 'அல்லது'} <code>SH1-0114</code> {isEnglish ? 'to view paid & pending amounts or record part-payment' : 'செலுத்திய & நிலுவை தொகையை பார்க்க அல்லது பகுதி கட்டணம் பதிவு செய்ய'}
             </div>
           </div>
@@ -1489,7 +1489,7 @@ export const AdminOrdersView: React.FC<{
               value={billLookupInput}
               onChange={e => setBillLookupInput(e.target.value)}
               placeholder={isEnglish ? 'Enter Bill No (e.g. SH1-0117)' : 'பில் எண் (எ.கா. SH1-0117)'}
-              style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid #94B3C4', fontSize: 13, width: 210 }}
+              style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13, width: 210 }}
             />
             {billLookupInput && (
               <button className="bb-btn-outline" onClick={() => setBillLookupInput('')}>
@@ -1517,21 +1517,21 @@ export const AdminOrdersView: React.FC<{
               <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span>{matchedBill.billNo} — {matchedBill.customerName} ({matchedBill.saleType})</span>
                 {matchedBill.isEdited && (
-                  <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 99, background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', fontWeight: 800 }}>
+                  <span className="bb-badge bb-badge-amber" style={{ fontSize: 11, fontWeight: 800 }}>
                     EDITED{matchedBill.editCount && matchedBill.editCount > 1 ? ` ×${matchedBill.editCount}` : ''}
                   </span>
                 )}
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--bb-text-secondary)', marginTop: 2 }}>
                 {isEnglish ? 'Bill Total:' : 'மொத்த பில்:'} <strong>{formatINR(matchedBill.netAmount)}</strong> · {isEnglish ? 'Paid:' : 'செலுத்தியது:'}{' '}
-                <strong style={{ color: '#15803D' }}>{formatINR(matchedBill.paidAmount)}</strong> · {isEnglish ? 'Pending Balance:' : 'நிலுவை:'}{' '}
-                <strong style={{ color: matchedBill.pendingAmount > 0 ? '#B91C1C' : '#15803D' }}>
+                <strong style={{ color: 'var(--bb-status-green)' }}>{formatINR(matchedBill.paidAmount)}</strong> · {isEnglish ? 'Pending Balance:' : 'நிலுவை:'}{' '}
+                <strong style={{ color: matchedBill.pendingAmount > 0 ? 'var(--bb-status-red)' : 'var(--bb-status-green)' }}>
                   {formatINR(matchedBill.pendingAmount)}
                 </strong>
                 {' · '}Mode: <strong>{matchedBill.paymentMode}{matchedBill.upiLabel ? ` (${matchedBill.upiLabel})` : ''}</strong>
               </div>
               {matchedBill.paymentBreakdown && (
-                <div style={{ fontSize: 11.5, color: '#0369A1', marginTop: 3, fontWeight: 600 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--bb-accent-link)', marginTop: 3, fontWeight: 600 }}>
                   Split Breakdown: Cash {formatINR(matchedBill.paymentBreakdown.cashAmount)} ·{' '}
                   {matchedBill.paymentBreakdown.upiLabel || 'UPI'} {formatINR(matchedBill.paymentBreakdown.upiAmount)} ·{' '}
                   Card {formatINR(matchedBill.paymentBreakdown.cardAmount)}
@@ -1539,19 +1539,19 @@ export const AdminOrdersView: React.FC<{
                 </div>
               )}
               {matchedBill.isEdited && matchedBill.editHistory && matchedBill.editHistory.length > 0 && (
-                <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: '#FFFBEB', border: '1px solid #F59E0B', fontSize: 11.5 }}>
-                  <div style={{ fontWeight: 800, color: '#92400E', marginBottom: 4 }}>
+                <div className="bb-banner-amber" style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, fontSize: 11.5 }}>
+                  <div style={{ fontWeight: 800, color: 'var(--bb-status-amber)', marginBottom: 4 }}>
                     {isEnglish ? 'POS Bill Edit Audit Log' : 'பில் திருத்த பதிவுகள்'}
                   </div>
                   {matchedBill.editHistory.map((eh, i) => (
-                    <div key={i} style={{ color: '#78350F', marginBottom: 2 }}>
+                    <div key={i} style={{ color: 'var(--bb-text-secondary)', marginBottom: 2 }}>
                       <strong>{eh.editedBy}</strong> ({new Date(eh.editedAt).toLocaleString()}): {eh.summary}
                     </div>
                   ))}
                 </div>
               )}
               {matchedBill.items && matchedBill.items.length > 0 && (
-                <div style={{ marginTop: 8, fontSize: 11.5, color: '#334155' }}>
+                <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--bb-text-secondary)' }}>
                   <strong>Items ({matchedBill.items.length}):</strong>{' '}
                   {matchedBill.items.map(it => `${it.qty} ${it.unit || ''} ${it.name} (₹${it.total})`).join(' · ')}
                 </div>
@@ -1582,8 +1582,7 @@ export const AdminOrdersView: React.FC<{
               </button>
               {matchedBill.status !== 'Cancelled' && (
                 <button
-                  className="bb-btn-outline"
-                  style={{ color: '#B91C1C', borderColor: '#FCA5A5' }}
+                  className="bb-btn-outline bb-btn-danger-outline"
                   onClick={() => handleRecordSalesReturn(matchedBill)}
                 >
                   <RotateCcw size={14} /> {isEnglish ? 'Sales Return' : 'விற்பனை திரும்பல்'}
@@ -1596,7 +1595,7 @@ export const AdminOrdersView: React.FC<{
                     placeholder={`${isEnglish ? 'Max' : 'அதிகபட்சம்'} ${matchedBill.pendingAmount}`}
                     value={payAmountInput}
                     onChange={e => setPayAmountInput(e.target.value)}
-                    style={{ width: 110, padding: '6px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+                    style={{ width: 110, padding: '6px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
                   />
                   <button
                     className="bb-btn-primary"
@@ -1657,18 +1656,20 @@ export const AdminOrdersView: React.FC<{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
-                border: '1px solid #94A3B8',
+                border: '1px solid var(--bb-border)',
                 borderRadius: 999,
                 padding: '4px 12px',
-                fontSize: 12.5
+                fontSize: 12.5,
+                background: 'var(--bb-surface-soft)'
               }}
             >
-              <Calendar size={14} color="#1F4E63" />
+              <Calendar size={14} color="var(--bb-accent-link)" />
               <input
                 type="date"
+                className="bb-date-pill-input"
                 value={fromDate}
                 onChange={e => setFromDate(e.target.value)}
-                style={{ border: 'none', background: 'transparent', fontSize: 12, outline: 'none' }}
+                style={{ fontSize: 12 }}
               />
             </div>
             <span style={{ fontSize: 12.5, fontWeight: 600 }}>{isEnglish ? 'To' : 'வரை'}</span>
@@ -1677,18 +1678,20 @@ export const AdminOrdersView: React.FC<{
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
-                border: '1px solid #94A3B8',
+                border: '1px solid var(--bb-border)',
                 borderRadius: 999,
                 padding: '4px 12px',
-                fontSize: 12.5
+                fontSize: 12.5,
+                background: 'var(--bb-surface-soft)'
               }}
             >
-              <Calendar size={14} color="#1F4E63" />
+              <Calendar size={14} color="var(--bb-accent-link)" />
               <input
                 type="date"
+                className="bb-date-pill-input"
                 value={toDate}
                 onChange={e => setToDate(e.target.value)}
-                style={{ border: 'none', background: 'transparent', fontSize: 12, outline: 'none' }}
+                style={{ fontSize: 12 }}
               />
             </div>
           </div>
@@ -1705,13 +1708,13 @@ export const AdminOrdersView: React.FC<{
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 14, padding: '10px 0' }}>
             <div className="bb-kpi-tile">
               <div>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Total Active Bills' : 'மொத்த செயலில் உள்ள பில்கள்'}</div>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Active Bills' : 'மொத்த செயலில் உள்ள பில்கள்'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800 }}>{store.bills.filter(b => b.status !== 'Cancelled').length}</div>
               </div>
             </div>
             <div className="bb-kpi-tile">
               <div>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Total Billed Value' : 'மொத்த பில் மதிப்பு'}</div>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Billed Value' : 'மொத்த பில் மதிப்பு'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800 }}>
                   {formatINR(store.bills.filter(b => b.status !== 'Cancelled').reduce((s, b) => s + b.netAmount, 0))}
                 </div>
@@ -1719,7 +1722,7 @@ export const AdminOrdersView: React.FC<{
             </div>
             <div className="bb-kpi-tile">
               <div>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Wholesale Bills' : 'மொத்த விற்பனை பில்கள்'}</div>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Wholesale Bills' : 'மொத்த விற்பனை பில்கள்'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800 }}>
                   {store.bills.filter(b => b.saleType === 'Wholesale').length}
                 </div>
@@ -1727,8 +1730,8 @@ export const AdminOrdersView: React.FC<{
             </div>
             <div className="bb-kpi-tile">
               <div>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{isEnglish ? 'Total Pending Udhaar' : 'மொத்த நிலுவை உதார்'}</div>
-                <div style={{ fontSize: 20, fontWeight: 800, color: '#B45309' }}>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Pending Udhaar' : 'மொத்த நிலுவை உதார்'}</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--bb-status-amber)' }}>
                   {formatINR(store.bills.reduce((s, b) => s + b.pendingAmount, 0))}
                 </div>
               </div>
@@ -1751,10 +1754,8 @@ export const AdminOrdersView: React.FC<{
               {pagedBills.map((b, idx) => (
                 <tr
                   key={b.id}
-                  style={{
-                    cursor: 'pointer',
-                    background: b.isEdited ? '#FFFBEB' : undefined
-                  }}
+                  className={b.isEdited ? 'bb-row-edited' : undefined}
+                  style={{ cursor: 'pointer' }}
                   onClick={() => setBillLookupInput(b.billNo)}
                   title={isEnglish ? 'Click to inspect items, edit log / settle bill' : 'பில் விவரம் பார்க்க / செலுத்த கிளிக் செய்யவும்'}
                 >
@@ -1763,36 +1764,26 @@ export const AdminOrdersView: React.FC<{
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span>{b.billNo}</span>
                       {b.isEdited && (
-                        <span
-                          style={{
-                            fontSize: 10,
-                            padding: '1px 6px',
-                            borderRadius: 99,
-                            background: '#FEF3C7',
-                            color: '#92400E',
-                            border: '1px solid #F59E0B',
-                            fontWeight: 800
-                          }}
-                        >
+                        <span className="bb-badge bb-badge-amber" style={{ fontSize: 10, padding: '1px 6px', fontWeight: 800 }}>
                           EDITED{b.editCount && b.editCount > 1 ? ` ×${b.editCount}` : ''}
                         </span>
                       )}
                     </div>
                     {b.isEdited && b.editHistory?.[0] && (
-                      <div style={{ fontSize: 10.5, color: '#B45309', fontWeight: 600, marginTop: 2 }}>
+                      <div style={{ fontSize: 10.5, color: 'var(--bb-status-amber)', fontWeight: 600, marginTop: 2 }}>
                         {b.editHistory[0].summary}
                       </div>
                     )}
                   </td>
                   <td>
                     <div>{b.customerName}</div>
-                    <div style={{ fontSize: 11, color: '#64748B' }}>
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>
                       {b.date} · {b.paymentMode}
                       {b.upiLabel ? ` (${b.upiLabel})` : ''} ({b.saleType})
                     </div>
                   </td>
                   <td style={{ fontWeight: 600 }}>{formatINR(b.netAmount)}</td>
-                  <td style={{ fontWeight: 700, color: b.pendingAmount > 0 ? '#B45309' : '#64748B' }}>
+                  <td style={{ fontWeight: 700, color: b.pendingAmount > 0 ? 'var(--bb-status-amber)' : 'var(--bb-text-muted)' }}>
                     {b.pendingAmount > 0 ? formatINR(b.pendingAmount) : '—'}
                   </td>
                   <td>{b.totalQty}</td>
@@ -1802,10 +1793,10 @@ export const AdminOrdersView: React.FC<{
                         fontWeight: 700,
                         color:
                           b.status === 'Completed'
-                            ? '#15803D'
+                            ? 'var(--bb-status-green)'
                             : b.status === 'Credit Pending'
-                            ? '#D97706'
-                            : '#DC2626'
+                            ? 'var(--bb-status-amber)'
+                            : 'var(--bb-status-red)'
                       }}
                     >
                       {b.status === 'Completed'
@@ -1888,7 +1879,7 @@ export const AdminOrdersView: React.FC<{
             }}
             onClick={e => e.stopPropagation()}
           >
-            <div className="bb-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, paddingBottom: 10, borderBottom: '1px solid #E2E8F0' }}>
+            <div className="bb-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, paddingBottom: 10, borderBottom: '1px solid var(--bb-border-soft)' }}>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className={printMode === 'A4' ? 'bb-btn-primary' : 'bb-btn-outline'} onClick={() => setPrintMode('A4')}>
                   {isEnglish ? 'A4 Tax Invoice' : 'A4 வரி ரசீது'}
@@ -2390,7 +2381,7 @@ export const AdminPurchaseView: React.FC<{
         <form onSubmit={handleRecordPurchase} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Supplier' : 'சப்ளையர்'}</label>
-            <select value={vendorId} onChange={e => setVendorId(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+            <select value={vendorId} onChange={e => setVendorId(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
               {store.vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
             </select>
           </div>
@@ -2405,7 +2396,7 @@ export const AdminPurchaseView: React.FC<{
                   setProductId(e.target.value);
                 }
               }}
-              style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+              style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
             >
               {store.products.map(p => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
               <option value="__new__">{isEnglish ? '+ Quick Add New Product' : '+ புதிய பொருள் சேர்'}</option>
@@ -2413,7 +2404,7 @@ export const AdminPurchaseView: React.FC<{
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Pack Unit' : 'பேக் வகை'}</label>
-            <select value={packType} onChange={e => setPackType(e.target.value as 'Box' | 'Bag' | 'Loose')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+            <select value={packType} onChange={e => setPackType(e.target.value as 'Box' | 'Bag' | 'Loose')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
               <option value="Box">{isEnglish ? 'Wholesale Box (e.g. 40 pcs)' : 'மொத்த பெட்டி (எ.கா. 40)'}</option>
               <option value="Bag">{isEnglish ? 'Bulk Bag (e.g. 100 Kg)' : 'மூட்டை (எ.கா. 100 கிலோ)'}</option>
               <option value="Loose">{isEnglish ? 'Loose / Individual' : 'சில்லறை / தனி'}</option>
@@ -2421,25 +2412,25 @@ export const AdminPurchaseView: React.FC<{
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `${packType} Qty` : `${packType} எண்ணிக்கை`}</label>
-            <input type="number" min="1" value={packCount} onChange={e => setPackCount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input type="number" min="1" value={packCount} onChange={e => setPackCount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
           {packType !== 'Loose' && (
             <div>
               <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Units inside 1 ${packType}` : `1 ${packType}-ல் உள்ள அளவு`}</label>
-              <input type="number" min="1" value={unitsPerPack} onChange={e => setUnitsPerPack(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+              <input type="number" min="1" value={unitsPerPack} onChange={e => setUnitsPerPack(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
             </div>
           )}
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Cost / Unit (₹)' : 'அலகு விலை (₹)'}</label>
-            <input type="number" min="1" value={costPerUnit} onChange={e => setCostPerUnit(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input type="number" min="1" value={costPerUnit} onChange={e => setCostPerUnit(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Paid Now (₹)' : 'இப்போது செலுத்தியது (₹)'}</label>
-            <input type="number" min="0" value={paidAmount} onChange={e => setPaidAmount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input type="number" min="0" value={paidAmount} onChange={e => setPaidAmount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Destination' : 'இருப்பிடம்'}</label>
-            <select value={targetLoc} onChange={e => setTargetLoc(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+            <select value={targetLoc} onChange={e => setTargetLoc(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
               <option value="Central">{isEnglish ? 'HQ Central Warehouse' : 'தலைமை கிடங்கு'}</option>
               {store.shops.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
@@ -2477,7 +2468,7 @@ export const AdminPurchaseView: React.FC<{
                 <td>{v.category}</td>
                 <td>{formatINR(v.totalPurchased)}</td>
                 <td>{formatINR(v.totalPaid)}</td>
-                <td style={{ fontWeight: 700, color: v.balanceDue > 0 ? '#B91C1C' : '#15803D' }}>{formatINR(v.balanceDue)}</td>
+                <td style={{ fontWeight: 700, color: v.balanceDue > 0 ? 'var(--bb-status-red)' : 'var(--bb-status-green)' }}>{formatINR(v.balanceDue)}</td>
                 <td>
                   {v.balanceDue > 0 ? (
                     <button
@@ -2491,7 +2482,7 @@ export const AdminPurchaseView: React.FC<{
                       {isEnglish ? 'Pay / Voucher' : 'செலுத்து / வவுச்சர்'}
                     </button>
                   ) : (
-                    <span style={{ color: '#15803D', fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Cleared' : 'தீர்வு'}</span>
+                    <span style={{ color: 'var(--bb-status-green)', fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Cleared' : 'தீர்வு'}</span>
                   )}
                 </td>
               </tr>
@@ -2527,7 +2518,7 @@ export const AdminPurchaseView: React.FC<{
                       {vp.method}
                     </code>
                   </td>
-                  <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(vp.amount)}</td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(vp.amount)}</td>
                   <td style={{ fontWeight: 600 }}>{formatINR(vp.balanceAfter)}</td>
                   <td style={{ color: 'var(--bb-text-muted)', fontSize: 12 }}>{vp.note}</td>
                 </tr>
@@ -2541,15 +2532,15 @@ export const AdminPurchaseView: React.FC<{
       <div className="bb-card">
         <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Purchase Returns to Supplier' : 'சப்ளையருக்கு கொள்முதல் திரும்பல்'}</h3>
         <form onSubmit={handleRecordPurchaseReturn} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-          <select value={pretVendorId} onChange={e => setPretVendorId(e.target.value)} style={{ flex: 1.4, minWidth: 160, padding: '7px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+          <select value={pretVendorId} onChange={e => setPretVendorId(e.target.value)} style={{ flex: 1.4, minWidth: 160, padding: '7px 8px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
             {store.vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
           </select>
-          <select value={pretProdId} onChange={e => setPretProdId(e.target.value)} style={{ flex: 1.4, minWidth: 160, padding: '7px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+          <select value={pretProdId} onChange={e => setPretProdId(e.target.value)} style={{ flex: 1.4, minWidth: 160, padding: '7px 8px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
             {store.products.map(p => <option key={p.id} value={p.id}>{p.name} ({p.unit})</option>)}
           </select>
-          <input type="number" min="1" value={pretQty} onChange={e => setPretQty(e.target.value)} placeholder={isEnglish ? 'Qty' : 'அளவு'} style={{ width: 75, padding: '7px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }} />
-          <input value={pretReason} onChange={e => setPretReason(e.target.value)} placeholder={isEnglish ? 'Return reason' : 'திரும்பல் காரணம்'} style={{ flex: 1.5, minWidth: 160, padding: '7px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }} />
-          <button type="submit" className="bb-btn-outline" style={{ color: '#B45309', borderColor: '#FCD34D' }}>
+          <input type="number" min="1" value={pretQty} onChange={e => setPretQty(e.target.value)} placeholder={isEnglish ? 'Qty' : 'அளவு'} style={{ width: 75, padding: '7px 8px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }} />
+          <input value={pretReason} onChange={e => setPretReason(e.target.value)} placeholder={isEnglish ? 'Return reason' : 'திரும்பல் காரணம்'} style={{ flex: 1.5, minWidth: 160, padding: '7px 8px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }} />
+          <button type="submit" className="bb-btn-outline bb-btn-amber-outline">
             <RotateCcw size={13} /> {isEnglish ? 'Record Purchase Return' : 'கொள்முதல் திரும்பல் பதிவு'}
           </button>
         </form>
@@ -2573,8 +2564,8 @@ export const AdminPurchaseView: React.FC<{
                 <td>{pr.vendorName}</td>
                 <td>{pr.productName}</td>
                 <td>{pr.qty}</td>
-                <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(pr.amount)}</td>
-                <td style={{ color: '#64748B' }}>{pr.reason}</td>
+                <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(pr.amount)}</td>
+                <td style={{ color: 'var(--bb-text-muted)' }}>{pr.reason}</td>
               </tr>
             ))}
           </tbody>
@@ -2595,7 +2586,7 @@ export const AdminPurchaseView: React.FC<{
                   {isEnglish ? 'Saves directly to Master Catalog and selects it for this Purchase Inward' : 'முதன்மை பட்டியலில் சேமித்து இந்த கொள்முதலுக்குத் தேர்ந்தெடுக்கும்'}
                 </div>
               </div>
-              <button type="button" onClick={() => setQuickCreateOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}><X size={18} /></button>
+              <button type="button" onClick={() => setQuickCreateOpen(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
             </div>
 
             <form onSubmit={handleSaveQuickProduct} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -2627,7 +2618,7 @@ export const AdminPurchaseView: React.FC<{
                   <select
                     value={qcCategory}
                     onChange={e => setQcCategory(e.target.value)}
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
                   >
                     {(store.categories || []).map(c => (
                       <option key={c.id} value={c.name}>{c.name}{c.tamilName ? ` (${c.tamilName})` : ''}</option>
@@ -2641,7 +2632,7 @@ export const AdminPurchaseView: React.FC<{
                         value={qcNewCatName}
                         onChange={e => setQcNewCatName(e.target.value)}
                         placeholder="e.g. Dry Fruits & Nuts"
-                        style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                        style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                       />
                     </div>
                     <div style={{ minWidth: 0 }}>
@@ -2650,7 +2641,7 @@ export const AdminPurchaseView: React.FC<{
                         value={qcNewCatTamil}
                         onChange={e => setQcNewCatTamil(e.target.value)}
                         placeholder="உலர் பழங்கள்"
-                        style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                        style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                       />
                     </div>
                   </div>
@@ -2665,7 +2656,7 @@ export const AdminPurchaseView: React.FC<{
                     value={qcName}
                     onChange={e => setQcName(e.target.value)}
                     placeholder="e.g. CASHEW W320 1KG"
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
@@ -2674,7 +2665,7 @@ export const AdminPurchaseView: React.FC<{
                     value={qcTamilName}
                     onChange={e => setQcTamilName(e.target.value)}
                     placeholder="முந்திரி"
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
@@ -2683,7 +2674,7 @@ export const AdminPurchaseView: React.FC<{
                     <select
                       value={qcUnit}
                       onChange={e => setQcUnit(e.target.value as 'Kg' | 'Nos' | 'Box')}
-                      style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }}
+                      style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
                     >
                       <option value="Kg">Kg</option>
                       <option value="Nos">Nos</option>
@@ -2695,7 +2686,7 @@ export const AdminPurchaseView: React.FC<{
                       value={qcBoxSize}
                       onChange={e => setQcBoxSize(e.target.value)}
                       placeholder="Pack"
-                      style={{ width: 68, flexShrink: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1' }}
+                      style={{ width: 68, flexShrink: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
                     />
                   </div>
                 </div>
@@ -2706,7 +2697,7 @@ export const AdminPurchaseView: React.FC<{
                     step="0.5"
                     value={qcPurchasePrice}
                     onChange={e => setQcPurchasePrice(e.target.value)}
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
@@ -2716,7 +2707,7 @@ export const AdminPurchaseView: React.FC<{
                     step="0.5"
                     value={qcMrp}
                     onChange={e => setQcMrp(e.target.value)}
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
@@ -2726,7 +2717,7 @@ export const AdminPurchaseView: React.FC<{
                     step="0.5"
                     value={qcRate}
                     onChange={e => setQcRate(e.target.value)}
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
@@ -2736,7 +2727,7 @@ export const AdminPurchaseView: React.FC<{
                     step="0.5"
                     value={qcWholesaleRate}
                     onChange={e => setQcWholesaleRate(e.target.value)}
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   />
                 </div>
                 <div style={{ minWidth: 0 }}>
@@ -2744,7 +2735,7 @@ export const AdminPurchaseView: React.FC<{
                   <select
                     value={qcTaxSlabId}
                     onChange={e => setQcTaxSlabId(e.target.value)}
-                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   >
                     {(store.taxSlabs || []).map(t => (
                       <option key={t.id} value={t.id}>{t.name}</option>
@@ -2768,16 +2759,16 @@ export const AdminPurchaseView: React.FC<{
           <div className="bb-card" style={{ width: 'min(420px, 92vw)' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Supplier Payment Voucher' : 'சப்ளையர் கட்டண வவுச்சர்'}</h3>
-              <button onClick={() => setPayVendorId(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}><X size={17} /></button>
+              <button onClick={() => setPayVendorId(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={17} /></button>
             </div>
             <form onSubmit={handleConfirmVendorPayment} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Payment Amount (₹)' : 'கட்டணத் தொகை (₹)'}</label>
-                <input type="number" min="1" value={payVendorAmt} onChange={e => setPayVendorAmt(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+                <input type="number" min="1" value={payVendorAmt} onChange={e => setPayVendorAmt(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Method' : 'முறை'}</label>
-                <select value={payVendorMethod} onChange={e => setPayVendorMethod(e.target.value as 'CASH' | 'UPI' | 'BANK')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }}>
+                <select value={payVendorMethod} onChange={e => setPayVendorMethod(e.target.value as 'CASH' | 'UPI' | 'BANK')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
                   <option value="BANK">{isEnglish ? 'Bank Transfer / NEFT' : 'வங்கி பரிமாற்றம் / NEFT'}</option>
                   <option value="UPI">UPI</option>
                   <option value="CASH">{isEnglish ? 'Cash Counter' : 'பணம்'}</option>
@@ -2801,15 +2792,15 @@ export const AdminPurchaseView: React.FC<{
               value={expTitle}
               onChange={e => setExpTitle(e.target.value)}
               placeholder={isEnglish ? 'Expense (e.g. Auto Freight / Tea)' : 'செலவு (எ.கா. வண்டி வாடகை / தேநீர்)'}
-              style={{ flex: 2, minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+              style={{ flex: 2, minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
             />
-            <select value={expCategory} onChange={e => setExpCategory(e.target.value)} style={{ padding: '7px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+            <select value={expCategory} onChange={e => setExpCategory(e.target.value)} style={{ padding: '7px 8px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
               <option value="Logistics">{isEnglish ? 'Logistics' : 'போக்குவரத்து'}</option>
               <option value="Utilities">{isEnglish ? 'Utilities / EB' : 'மின்சாரம் / பயன்பாடு'}</option>
               <option value="Welfare">{isEnglish ? 'Staff Tea & Welfare' : 'ஊழியர் தேநீர்'}</option>
               <option value="Supplies">{isEnglish ? 'Packing & Supplies' : 'பேக்கிங் & பொருட்கள்'}</option>
             </select>
-            <select value={expShopId} onChange={e => setExpShopId(e.target.value)} style={{ padding: '7px 8px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+            <select value={expShopId} onChange={e => setExpShopId(e.target.value)} style={{ padding: '7px 8px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
               {store.shops.map(s => <option key={s.id} value={s.id}>{s.code}</option>)}
             </select>
             <input
@@ -2818,7 +2809,7 @@ export const AdminPurchaseView: React.FC<{
               value={expAmount}
               onChange={e => setExpAmount(e.target.value)}
               placeholder={isEnglish ? '₹ Amt' : '₹ தொகை'}
-              style={{ width: 85, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}
+              style={{ width: 85, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
             />
             <button type="submit" className="bb-btn-primary">{isEnglish ? 'Add Expense' : 'செலவு சேர்'}</button>
           </form>
@@ -2837,7 +2828,7 @@ export const AdminPurchaseView: React.FC<{
                   <td>{exp.date}</td>
                   <td style={{ fontWeight: 600 }}>{exp.title}</td>
                   <td>{exp.category}</td>
-                  <td style={{ fontWeight: 700, color: '#DC2626' }}>{formatINR(exp.amount)}</td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-status-red)' }}>{formatINR(exp.amount)}</td>
                 </tr>
               ))}
             </tbody>
@@ -2846,7 +2837,7 @@ export const AdminPurchaseView: React.FC<{
 
         <div className="bb-card">
           <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Sales Returns Log' : 'விற்பனை திரும்பல் பதிவு'}</h3>
-          <div style={{ fontSize: 12, color: '#64748B', marginBottom: 10 }}>
+          <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginBottom: 10 }}>
             {isEnglish ? 'Returns can also be initiated directly inside Orders → Bill Lookup → Sales Return.' : 'ஆர்டர்கள் → பில் தேடல் → விற்பனை திரும்பல் மூலமும் பதிவு செய்யலாம்.'}
           </div>
           <table className="bb-table">
@@ -2865,8 +2856,8 @@ export const AdminPurchaseView: React.FC<{
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{sr.returnNo}</td>
                   <td>{sr.originalBillNo}</td>
                   <td>{sr.customerName}</td>
-                  <td style={{ fontWeight: 700, color: '#B45309' }}>{formatINR(sr.amount)}</td>
-                  <td style={{ color: '#64748B' }}>{sr.reason}</td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-status-amber)' }}>{formatINR(sr.amount)}</td>
+                  <td style={{ color: 'var(--bb-text-muted)' }}>{sr.reason}</td>
                 </tr>
               ))}
             </tbody>
@@ -3259,7 +3250,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   // ── Shared pill style ───────────────────────────────────────────────────────
   const pillActive = { background: '#1F4E63', color: '#FFFFFF', border: 'none', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700 };
   const pillIdle   = { background: 'transparent', color: 'var(--bb-text-secondary)', border: '1px solid var(--bb-border-soft)', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
-  const tabActive  = { background: 'var(--bb-surface)', color: '#1F4E63', border: '1px solid #CBD5E1', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, boxShadow: '0 1px 4px rgba(0,0,0,0.08)' };
+  const tabActive  = { background: 'var(--bb-surface)', color: 'var(--bb-accent-link)', border: '1px solid var(--bb-border)', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, boxShadow: '0 1px 4px rgba(0,0,0,0.08)' };
   const tabIdle    = { background: 'transparent', color: 'var(--bb-text-muted)', border: '1px solid transparent', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
 
   return (
@@ -3276,7 +3267,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             <select
               value={selectedShopId}
               onChange={e => setSelectedShopId(e.target.value)}
-              style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12, fontWeight: 600 }}
+              style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12, fontWeight: 600 }}
             >
               <option value="all">{isEnglish ? 'All Shops' : 'அனைத்து கடைகளும்'}</option>
               {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
@@ -3318,10 +3309,10 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           {periodMode === 'custom' && (
             <>
               <input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)}
-                style={{ padding: '4px 8px', borderRadius: 7, border: '1px solid #CBD5E1', fontSize: 12 }} />
+                style={{ padding: '4px 8px', borderRadius: 7, border: '1px solid var(--bb-border)', fontSize: 12 }} />
               <span style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'to' : 'வரை'}</span>
               <input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)}
-                style={{ padding: '4px 8px', borderRadius: 7, border: '1px solid #CBD5E1', fontSize: 12 }} />
+                style={{ padding: '4px 8px', borderRadius: 7, border: '1px solid var(--bb-border)', fontSize: 12 }} />
             </>
           )}
         </div>
@@ -3336,10 +3327,10 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       {/* ── KPI CARDS ── */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14 }}>
         {[
-          { label: isEnglish ? 'Revenue' : 'வருவாய்', value: formatINR(netSales), sub: `${isEnglish ? 'Today:' : 'இன்று:'} ${formatINR(todayTotalSales)}`, color: '#1F4E63' },
-          { label: isEnglish ? 'Orders' : 'ஆர்டர்கள்', value: String(totalOrders), sub: `${isEnglish ? 'Avg:' : 'சராசரி:'} ${formatINR(avgOrderVal)}`, color: '#0F766E' },
-          { label: isEnglish ? 'Customers' : 'வாடிக்கையாளர்கள்', value: String(totalCustomers), sub: `${isEnglish ? 'Credit pending:' : 'நிலுவை கடன்:'} ${formatINR(creditPending)}`, color: '#7C3AED' },
-          { label: isEnglish ? `${periodLabel.split('·')[0].trim()} Revenue` : `${periodLabel.split('·')[0].trim()} வருவாய்`, value: formatINR(netSales), sub: `${totalOrders} ${isEnglish ? 'orders' : 'ஆர்டர்கள்'}`, color: '#B45309' }
+          { label: isEnglish ? 'Revenue' : 'வருவாய்', value: formatINR(netSales), sub: `${isEnglish ? 'Today:' : 'இன்று:'} ${formatINR(todayTotalSales)}`, color: 'var(--bb-accent-link)' },
+          { label: isEnglish ? 'Orders' : 'ஆர்டர்கள்', value: String(totalOrders), sub: `${isEnglish ? 'Avg:' : 'சராசரி:'} ${formatINR(avgOrderVal)}`, color: 'var(--bb-status-teal)' },
+          { label: isEnglish ? 'Customers' : 'வாடிக்கையாளர்கள்', value: String(totalCustomers), sub: `${isEnglish ? 'Credit pending:' : 'நிலுவை கடன்:'} ${formatINR(creditPending)}`, color: 'var(--bb-status-purple)' },
+          { label: isEnglish ? `${periodLabel.split('·')[0].trim()} Revenue` : `${periodLabel.split('·')[0].trim()} வருவாய்`, value: formatINR(netSales), sub: `${totalOrders} ${isEnglish ? 'orders' : 'ஆர்டர்கள்'}`, color: 'var(--bb-status-amber)' }
         ].map((kpi, i) => (
           <div key={i} className="bb-card" style={{ padding: '14px 18px', borderLeft: `4px solid ${kpi.color}` }}>
             <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--bb-text-muted)', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>{kpi.label}</div>
@@ -3356,7 +3347,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             <div style={{ fontSize: 15, fontWeight: 700 }}>{isEnglish ? 'Revenue & Orders Trend' : 'வருவாய் & ஆர்டர்கள் போக்கு'}</div>
             <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>{periodLabel}</div>
           </div>
-          <div style={{ fontSize: 14, fontWeight: 700, color: '#1F4E63' }}>{formatINR(netSales)} {isEnglish ? 'total' : 'மொத்தம்'}</div>
+          <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--bb-accent-link)' }}>{formatINR(netSales)} {isEnglish ? 'total' : 'மொத்தம்'}</div>
         </div>
         <div style={{ overflowX: 'auto' }}>
           <svg viewBox={`0 0 ${sparkW} ${sparkH}`} style={{ width: '100%', minWidth: 320, height: sparkH, display: 'block' }}>
@@ -3368,13 +3359,13 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                 stroke="var(--bb-border-soft)" strokeDasharray="4 4" strokeWidth={0.8} />
             ))}
             {/* Fill area */}
-            <path d={fillPath} fill="#1F4E63" opacity="0.08" />
+            <path d={fillPath} fill="var(--bb-chart-teal)" opacity="0.14" />
             {/* Line */}
-            <polyline points={polyline} fill="none" stroke="#1F4E63" strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
+            <polyline points={polyline} fill="none" stroke="var(--bb-chart-teal)" strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
             {/* Dots + labels */}
             {sparkPts.map((p, i) => (
               <g key={i}>
-                <circle cx={p.x} cy={p.y} r={4} fill="#1F4E63" />
+                <circle cx={p.x} cy={p.y} r={4} fill="var(--bb-chart-teal)" />
                 <text x={p.x} y={sparkH - 6} textAnchor="middle" fontSize={9.5} fill="var(--bb-text-muted)">{p.label}</text>
               </g>
             ))}
@@ -3428,8 +3419,8 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                         <td style={{ fontWeight: 700 }}>{formatINR(r.sales)}</td>
                         <td>{formatINR(r.cash)}</td>
                         <td>{formatINR(r.upi)}</td>
-                        <td style={{ color: '#B45309', fontWeight: 600 }}>{formatINR(r.credit)}</td>
-                        <td style={{ color: r.profit >= 0 ? '#15803D' : '#DC2626', fontWeight: 700 }}>{formatINR(r.profit)}</td>
+                        <td style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>{formatINR(r.credit)}</td>
+                        <td style={{ color: r.profit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)', fontWeight: 700 }}>{formatINR(r.profit)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -3442,18 +3433,18 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
               <div style={{ border: '1px solid var(--bb-border-soft)', borderRadius: 10, padding: 14 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
                   <strong style={{ fontSize: 14.5 }}>{isEnglish ? 'Profit Breakdown' : 'லாப விவரம்'}</strong>
-                  <span style={{ padding: '2px 10px', borderRadius: 99, fontSize: 11.5, fontWeight: 700, background: '#D1FAE5', color: '#065F46' }}>
+                  <span className="bb-badge bb-badge-green">
                     {isEnglish ? 'Margin:' : 'மார்ஜின்:'} {marginPct}%
                   </span>
                 </div>
                 {[
                   [isEnglish ? 'Gross Sales' : 'மொத்த விற்பனை', formatINR(grossSales), 'var(--bb-text-primary)'],
-                  [isEnglish ? '(-) Discounts' : '(-) தள்ளுபடி', `-${formatINR(discounts)}`, '#B45309'],
+                  [isEnglish ? '(-) Discounts' : '(-) தள்ளுபடி', `-${formatINR(discounts)}`, 'var(--bb-status-amber)'],
                   [isEnglish ? 'Net Revenue' : 'நிகர வருவாய்', formatINR(netSales), 'var(--bb-accent-link)'],
                   [isEnglish ? '(-) COGS' : '(-) பொருள் செலவு', `-${formatINR(cogs)}`, 'var(--bb-text-muted)'],
-                  [isEnglish ? 'Gross Profit' : 'மொத்த லாபம்', formatINR(grossProfit), '#15803D'],
-                  [isEnglish ? '(-) Expenses' : '(-) செலவுகள்', `-${formatINR(totalExpenses)}`, '#DC2626'],
-                  [isEnglish ? 'Net Profit' : 'நிகர லாபம்', formatINR(netProfit), netProfit >= 0 ? '#15803D' : '#DC2626']
+                  [isEnglish ? 'Gross Profit' : 'மொத்த லாபம்', formatINR(grossProfit), 'var(--bb-status-green)'],
+                  [isEnglish ? '(-) Expenses' : '(-) செலவுகள்', `-${formatINR(totalExpenses)}`, 'var(--bb-status-red)'],
+                  [isEnglish ? 'Net Profit' : 'நிகர லாபம்', formatINR(netProfit), netProfit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)']
                 ].map(([lbl, val, col], idx) => (
                   <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0',
                     borderTop: idx === 6 ? '2px solid var(--bb-border-soft)' : '1px dashed var(--bb-border-soft)',
@@ -3511,7 +3502,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                       <div key={h.hour} style={{ display: 'grid', gridTemplateColumns: '76px 1fr 56px', alignItems: 'center', gap: 8, fontSize: 12 }}>
                         <span style={{ fontWeight: 600, color: 'var(--bb-text-secondary)' }}>{h.hour}</span>
                         <div style={{ height: 10, background: 'var(--bb-surface-soft)', borderRadius: 99, overflow: 'hidden' }}>
-                          <div className="bb-bar-grow" style={{ width: `${pct}%`, height: '100%', background: pct > 80 ? '#1F4E63' : '#5B7B8B', borderRadius: 99 }} />
+                          <div className="bb-bar-grow" style={{ width: `${pct}%`, height: '100%', background: pct > 80 ? 'var(--bb-chart-teal)' : '#5B7B8B', borderRadius: 99 }} />
                         </div>
                         <span style={{ textAlign: 'right', fontWeight: 700 }}>{h.bills} {isEnglish ? 'bills' : 'பில்கள்'}</span>
                       </div>
@@ -3530,7 +3521,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                       <tr key={staff}>
                         <td style={{ fontWeight: 700 }}>{staff}</td>
                         <td>{stat.bills}</td>
-                        <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(stat.total)}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(stat.total)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -3562,14 +3553,14 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                   <tbody>
                     {productAnalytics.slice(0, 10).map((item, idx) => (
                       <tr key={item.product.id}>
-                        <td style={{ fontWeight: 700, color: idx < 3 ? '#B45309' : 'inherit' }}>{idx + 1}</td>
+                        <td style={{ fontWeight: 700, color: idx < 3 ? 'var(--bb-status-amber)' : 'inherit' }}>{idx + 1}</td>
                         <td style={{ fontWeight: 600 }}>{item.product.name}<br /><span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{item.product.tamilName}</span></td>
                         <td>{item.product.category}</td>
                         <td>{item.bestShop}</td>
                         <td>{formatINR(item.product.purchasePrice)} / <strong>{formatINR(item.product.rate)}</strong></td>
                         <td>{item.estUnitsSold} {item.product.unit}</td>
                         <td style={{ fontWeight: 600 }}>{formatINR(item.revenue)}</td>
-                        <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(item.profit)} <span style={{ fontSize: 11, color: '#64748B' }}>({item.margin}%)</span></td>
+                        <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(item.profit)} <span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>({item.margin}%)</span></td>
                       </tr>
                     ))}
                   </tbody>
@@ -3579,7 +3570,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             <div>
               <h3 style={{ margin: '0 0 10px 0', fontSize: 15, fontWeight: 700 }}>{isEnglish ? 'Dead Stock, Slow Movers & Reorder Suggestions' : 'விற்காத சரக்கு & மறு ஆர்டர் பரிந்துரைகள்'}</h3>
               {deadAndSlowStock.length === 0 ? (
-                <div style={{ fontSize: 13, color: '#64748B' }}>{isEnglish ? 'All inventory velocities are healthy. ✓' : 'அனைத்து சரக்குகளும் சீராக உள்ளன. ✓'}</div>
+                <div style={{ fontSize: 13, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'All inventory velocities are healthy. ✓' : 'அனைத்து சரக்குகளும் சீராக உள்ளன. ✓'}</div>
               ) : (
                 <div style={{ overflowX: 'auto' }}>
                   <table className="bb-table">
@@ -3603,7 +3594,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                             <td>{item.product.category}</td>
                             <td>{item.product.currentStock} {item.product.unit}</td>
                             <td>{item.daysLeft}d</td>
-                            <td><span style={{ fontWeight: 700, color: isLow ? '#B91C1C' : '#B45309' }}>
+                            <td><span style={{ fontWeight: 700, color: isLow ? 'var(--bb-status-red)' : 'var(--bb-status-amber)' }}>
                               {isDead ? (isEnglish ? `Dead (${item.product.lastSoldDaysAgo}d idle)` : `விற்காதது (${item.product.lastSoldDaysAgo} நா.)`) : isLow ? (isEnglish ? 'Reorder Urgent' : 'அவசர ஆர்டர்') : (isEnglish ? 'Slow Mover' : 'மெதுவான விற்பனை')}
                             </span></td>
                             <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
@@ -3644,14 +3635,14 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                           <td style={{ fontWeight: 700 }}>{r.shopCode}</td>
                           <td>
                             <div style={{ fontWeight: 600 }}>{r.productName}</div>
-                            <div style={{ fontSize: 11.5, color: '#64748B' }}>#{r.subMasterCode} · {r.subMasterName}</div>
+                            <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>#{r.subMasterCode} · {r.subMasterName}</div>
                           </td>
                           <td>{formatINR(r.hqPrice)}</td>
-                          <td style={{ fontWeight: 700, color: r.shopPrice > r.hqPrice ? '#B45309' : 'inherit' }}>
+                          <td style={{ fontWeight: 700, color: r.shopPrice > r.hqPrice ? 'var(--bb-status-amber)' : 'inherit' }}>
                             {formatINR(r.shopPrice)}
                           </td>
                           <td style={{ fontWeight: 700 }}>{r.qtySold}</td>
-                          <td style={{ fontWeight: 700, color: r.soldAboveHq ? '#B45309' : '#15803D' }}>
+                          <td style={{ fontWeight: 700, color: r.soldAboveHq ? 'var(--bb-status-amber)' : 'var(--bb-status-green)' }}>
                             {formatINR(r.avgSoldPrice)}
                             {r.soldAboveHq && (
                               <span className="bb-badge bb-badge-amber" style={{ marginLeft: 6, fontSize: 10 }}>
@@ -3659,7 +3650,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                               </span>
                             )}
                           </td>
-                          <td style={{ fontSize: 12, color: '#475569' }}>
+                          <td style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
                             {formatINR(r.minSoldPrice)} – {formatINR(r.maxSoldPrice)}
                           </td>
                         </tr>
@@ -3690,10 +3681,10 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                 <tbody>
                   {topCustomers.map(([name, stat], idx) => (
                     <tr key={name}>
-                      <td style={{ fontWeight: 700, color: idx < 3 ? '#B45309' : 'inherit' }}>{idx + 1}</td>
+                      <td style={{ fontWeight: 700, color: idx < 3 ? 'var(--bb-status-amber)' : 'inherit' }}>{idx + 1}</td>
                       <td style={{ fontWeight: 600 }}>{name}</td>
                       <td>{stat.bills}</td>
-                      <td style={{ fontWeight: 700, color: '#15803D' }}>{formatINR(stat.total)}</td>
+                      <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(stat.total)}</td>
                       <td>{formatINR(Math.round(stat.total / stat.bills))}</td>
                       <td style={{ color: 'var(--bb-text-muted)' }}>{stat.last}</td>
                     </tr>
@@ -3703,9 +3694,9 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginTop: 16 }}>
               {[
-                { label: isEnglish ? 'Unique Customers' : 'மொத்த வாடிக்கையாளர்கள்', value: totalCustomers, color: '#7C3AED' },
-                { label: isEnglish ? 'Total Udhaar Pending' : 'மொத்த நிலுவை உதார்', value: formatINR(creditPending), color: '#B45309' },
-                { label: isEnglish ? 'Avg Spend / Customer' : 'சராசரி செலவு', value: totalCustomers > 0 ? formatINR(Math.round(netSales / totalCustomers)) : '₹0', color: '#15803D' }
+                { label: isEnglish ? 'Unique Customers' : 'மொத்த வாடிக்கையாளர்கள்', value: totalCustomers, color: 'var(--bb-status-purple)' },
+                { label: isEnglish ? 'Total Udhaar Pending' : 'மொத்த நிலுவை உதார்', value: formatINR(creditPending), color: 'var(--bb-status-amber)' },
+                { label: isEnglish ? 'Avg Spend / Customer' : 'சராசரி செலவு', value: totalCustomers > 0 ? formatINR(Math.round(netSales / totalCustomers)) : '₹0', color: 'var(--bb-status-green)' }
               ].map((s, i) => (
                 <div key={i} className="bb-kpi-tile" style={{ borderLeft: `4px solid ${s.color}` }}>
                   <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 600, textTransform: 'uppercase', marginBottom: 4 }}>{s.label}</div>
@@ -3722,10 +3713,10 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             {/* Payment mode breakdown */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
               {[
-                { label: isEnglish ? 'Cash' : 'பணம்',   value: cashCollected, color: '#15803D', pct: netSales > 0 ? ((cashCollected / netSales) * 100).toFixed(0) : 0 },
-                { label: 'UPI',    value: upiCollected,  color: '#7C3AED', pct: netSales > 0 ? ((upiCollected / netSales) * 100).toFixed(0) : 0 },
-                { label: isEnglish ? 'Card' : 'கார்டு',   value: cardCollected, color: '#0F766E', pct: netSales > 0 ? ((cardCollected / netSales) * 100).toFixed(0) : 0 },
-                { label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)', value: creditPending, color: '#B45309', pct: netSales > 0 ? ((creditPending / netSales) * 100).toFixed(0) : 0 }
+                { label: isEnglish ? 'Cash' : 'பணம்',   value: cashCollected, color: 'var(--bb-status-green)', pct: netSales > 0 ? ((cashCollected / netSales) * 100).toFixed(0) : 0 },
+                { label: 'UPI',    value: upiCollected,  color: 'var(--bb-status-purple)', pct: netSales > 0 ? ((upiCollected / netSales) * 100).toFixed(0) : 0 },
+                { label: isEnglish ? 'Card' : 'கார்டு',   value: cardCollected, color: 'var(--bb-status-teal)', pct: netSales > 0 ? ((cardCollected / netSales) * 100).toFixed(0) : 0 },
+                { label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)', value: creditPending, color: 'var(--bb-status-amber)', pct: netSales > 0 ? ((creditPending / netSales) * 100).toFixed(0) : 0 }
               ].map((pm, i) => (
                 <div key={i} className="bb-kpi-tile" style={{ borderLeft: `4px solid ${pm.color}` }}>
                   <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 600, textTransform: 'uppercase', marginBottom: 4 }}>{pm.label}</div>
@@ -3758,15 +3749,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
                 {[
                   { label: isEnglish ? `Today Sales (${todayBills.length} bills)` : `இன்றைய விற்பனை (${todayBills.length})`, value: formatINR(todayTotalSales), color: 'var(--bb-accent-link)' },
-                  { label: isEnglish ? 'Cash In' : 'உள்வந்த பணம்',         value: formatINR(todayCashIn),                color: '#15803D' },
-                  { label: isEnglish ? 'UPI + Card' : 'UPI + கார்டு',      value: formatINR(todayUpiIn + todayCardIn),  color: '#0F766E' },
-                  { label: isEnglish ? 'New Credit' : 'புதிய கடன்',      value: formatINR(todayCreditPending),         color: '#B45309' },
-                  { label: isEnglish ? 'Cash Outflow' : 'செலவு',    value: formatINR(todayExpensesTotal),         color: '#DC2626' },
-                  { label: isEnglish ? 'Net Expected Cash' : 'இருப்பு பணம்', value: formatINR(expectedNetCash),          color: '#15803D' }
+                  { label: isEnglish ? 'Cash In' : 'உள்வந்த பணம்',         value: formatINR(todayCashIn),                color: 'var(--bb-status-green)' },
+                  { label: isEnglish ? 'UPI + Card' : 'UPI + கார்டு',      value: formatINR(todayUpiIn + todayCardIn),  color: 'var(--bb-status-teal)' },
+                  { label: isEnglish ? 'New Credit' : 'புதிய கடன்',      value: formatINR(todayCreditPending),         color: 'var(--bb-status-amber)' },
+                  { label: isEnglish ? 'Cash Outflow' : 'செலவு',    value: formatINR(todayExpensesTotal),         color: 'var(--bb-status-red)' },
+                  { label: isEnglish ? 'Net Expected Cash' : 'இருப்பு பணம்', value: formatINR(expectedNetCash),          color: expectedNetCash < 0 ? 'var(--bb-status-red)' : 'var(--bb-status-green)' }
                 ].map((s, i) => (
                   <div key={i} className="bb-kpi-tile">
                     <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 600, marginBottom: 4 }}>{s.label}</div>
-                    <div style={{ fontSize: 16, fontWeight: 800, color: s.color }}>{s.value}</div>
+                    <div style={{ fontSize: 16, fontWeight: 800, color: s.color, whiteSpace: 'nowrap' }}>{s.value}</div>
                   </div>
                 ))}
               </div>
@@ -4077,20 +4068,11 @@ export const AdminSettingsView: React.FC<{
             <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
               {isEnglish ? 'Shop Management & Branches' : 'கடை நிர்வாகம் & கிளைகள்'}
             </h3>
-            <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+            <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
               {isEnglish ? 'Plan Limit:' : 'வரம்பு:'} <strong>{store.shops.length} / {MAX_STANDARD_SHOPS} {isEnglish ? 'Shops' : 'கடைகள்'}</strong> · {isEnglish ? 'Add or rename shops here' : 'புதிய கடைகளை இங்கே சேர்க்கலாம்'}
             </div>
           </div>
-          <span
-            style={{
-              padding: '4px 10px',
-              borderRadius: 999,
-              fontSize: 11.5,
-              fontWeight: 700,
-              background: canAddMoreShops ? '#DCFCE7' : '#FEF3C7',
-              color: canAddMoreShops ? '#166534' : '#92400E'
-            }}
-          >
+          <span className={`bb-badge ${canAddMoreShops ? 'bb-badge-green' : 'bb-badge-amber'}`}>
             {canAddMoreShops ? `${MAX_STANDARD_SHOPS - store.shops.length} ${isEnglish ? 'Shop Slots Available' : 'கடை இடங்கள் உள்ளன'}` : (isEnglish ? 'Standard 5-Shop Limit Reached' : '5 கடை வரம்பு நிரம்பியது')}
           </span>
         </div>
@@ -4101,14 +4083,14 @@ export const AdminSettingsView: React.FC<{
             onChange={e => setNewShopName(e.target.value)}
             placeholder={isEnglish ? 'New Shop Name (e.g. Barakah Branch 2)' : 'புதிய கடை பெயர்'}
             disabled={!canAddMoreShops}
-            style={{ flex: 2, minWidth: 220, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 2, minWidth: 220, padding: '8px 12px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           />
           <input
             value={newShopLocation}
             onChange={e => setNewShopLocation(e.target.value)}
             placeholder={isEnglish ? 'Area / Location' : 'பகுதி / இடம்'}
             disabled={!canAddMoreShops}
-            style={{ flex: 1, minWidth: 160, padding: '8px 12px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+            style={{ flex: 1, minWidth: 160, padding: '8px 12px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
           />
           <button type="submit" className="bb-btn-primary" disabled={!canAddMoreShops}>
             <Plus size={15} /> {isEnglish ? 'Add Shop' : 'கடை சேர்'}
@@ -4141,7 +4123,7 @@ export const AdminSettingsView: React.FC<{
                         <input
                           value={editShopNameVal}
                           onChange={e => setEditShopNameVal(e.target.value)}
-                          style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #1F4E63', fontSize: 12.5 }}
+                          style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--bb-accent-link)', fontSize: 12.5 }}
                         />
                         <button className="bb-btn-primary" style={{ padding: '4px 10px' }} onClick={() => handleRenameShopInSettings(shop.id)}>
                           {isEnglish ? 'Save' : 'சேமி'}
@@ -4187,31 +4169,31 @@ export const AdminSettingsView: React.FC<{
           <label style={{ fontSize: 12, fontWeight: 600 }}>
             {isEnglish ? 'Company / Store Legal Name' : 'நிறுவனம் / கடையின் பெயர்'}
           </label>
-          <input value={companyName} onChange={e => setCompanyName(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+          <input value={companyName} onChange={e => setCompanyName(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
         </div>
         <div>
           <label style={{ fontSize: 12, fontWeight: 600 }}>
             {isEnglish ? 'Address' : 'முகவரி'}
           </label>
-          <input value={companyAddr} onChange={e => setCompanyAddr(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+          <input value={companyAddr} onChange={e => setCompanyAddr(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 10 }}>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN</label>
-            <input value={companyGstin} onChange={e => setCompanyGstin(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input value={companyGstin} onChange={e => setCompanyGstin(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>
             {isEnglish ? 'Phone' : 'தொலைபேசி'}
           </label>
-            <input value={companyPhone} onChange={e => setCompanyPhone(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+            <input value={companyPhone} onChange={e => setCompanyPhone(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
         </div>
         <div>
           <label style={{ fontSize: 12, fontWeight: 600 }}>
             {isEnglish ? 'Thermal / A4 Receipt Footer Note' : 'ரசீது அடிக்குறிப்பு'}
           </label>
-          <input value={receiptFooter} onChange={e => setReceiptFooter(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', marginTop: 4 }} />
+          <input value={receiptFooter} onChange={e => setReceiptFooter(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
         </div>
         <div style={{ padding: 10, borderRadius: 10, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)', overflow: 'hidden' }}>
           <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>
@@ -4220,7 +4202,7 @@ export const AdminSettingsView: React.FC<{
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {upiAccounts.map((acc, idx) => (
               <div key={acc.id} style={{ display: 'grid', gridTemplateColumns: '52px minmax(0, 1fr) minmax(0, 1fr)', gap: 6, alignItems: 'center' }}>
-                <span style={{ fontSize: 11.5, fontWeight: 700, color: '#0369A1', whiteSpace: 'nowrap' }}>{acc.id.replace('_', ' ')}</span>
+                <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--bb-accent-link)', whiteSpace: 'nowrap' }}>{acc.id.replace('_', ' ')}</span>
                 <input
                   value={acc.label}
                   onChange={e => {
@@ -4229,7 +4211,7 @@ export const AdminSettingsView: React.FC<{
                     setUpiAccounts(next);
                   }}
                   placeholder={`Label (e.g. UPI ${idx + 1} GPay)`}
-                  style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                  style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12 }}
                 />
                 <input
                   value={acc.upiId || ''}
@@ -4239,7 +4221,7 @@ export const AdminSettingsView: React.FC<{
                     setUpiAccounts(next);
                   }}
                   placeholder="UPI ID (optional)"
-                  style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                  style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '6px 8px', borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12 }}
                 />
               </div>
             ))}
@@ -4325,7 +4307,7 @@ export const AdminSettingsView: React.FC<{
               value={whatsappNo}
               onChange={e => setWhatsappNo(e.target.value)}
               placeholder={isEnglish ? '10-digit WhatsApp number' : '10-இலக்க வாட்ஸ்அப் எண்'}
-              style={{ flex: 1, minWidth: 0, padding: 8, borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}
+              style={{ flex: 1, minWidth: 0, padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
             />
             <button
               className="bb-btn-primary"
@@ -4364,8 +4346,8 @@ export const AdminSettingsView: React.FC<{
             />
           </div>
           <button
-            className="bb-btn-outline"
-            style={{ justifyContent: 'center', color: '#B91C1C', borderColor: '#FCA5A5' }}
+            className="bb-btn-outline bb-btn-danger-outline"
+            style={{ justifyContent: 'center' }}
             onClick={() => {
               if (onConfirm) {
                 onConfirm({
@@ -4419,14 +4401,14 @@ export const AdminSettingsView: React.FC<{
           </div>
 
           <form onSubmit={handleAddShopLogin} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <input value={newUser} onChange={e => setNewUser(e.target.value)} placeholder={isEnglish ? 'Username (e.g. SHOP2)' : 'பயனர் பெயர் (எ.கா. SHOP2)'} style={{ width: 155, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }} />
-            <input value={newPass} onChange={e => setNewPass(e.target.value)} placeholder={isEnglish ? 'Password' : 'கடவுச்சொல்'} style={{ width: 130, padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }} />
-            <select value={newLevel} onChange={e => setNewLevel(e.target.value as 'User' | 'Administrator')} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+            <input value={newUser} onChange={e => setNewUser(e.target.value)} placeholder={isEnglish ? 'Username (e.g. SHOP2)' : 'பயனர் பெயர் (எ.கா. SHOP2)'} style={{ width: 155, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }} />
+            <input value={newPass} onChange={e => setNewPass(e.target.value)} placeholder={isEnglish ? 'Password' : 'கடவுச்சொல்'} style={{ width: 130, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }} />
+            <select value={newLevel} onChange={e => setNewLevel(e.target.value as 'User' | 'Administrator')} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
               <option value="User">{isEnglish ? 'Shop POS' : 'கடை POS'}</option>
               <option value="Administrator">{isEnglish ? 'HQ Admin' : 'HQ நிர்வாகம்'}</option>
             </select>
             {newLevel === 'User' && (
-              <select value={newShopId} onChange={e => setNewShopId(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5 }}>
+              <select value={newShopId} onChange={e => setNewShopId(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
                 {store.shops.map(s => (
                   <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
                 ))}
@@ -4458,7 +4440,7 @@ export const AdminSettingsView: React.FC<{
                         <input
                           value={editingPassVal}
                           onChange={e => setEditingPassVal(e.target.value)}
-                          style={{ width: 100, padding: '4px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontSize: 12 }}
+                          style={{ width: 100, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12 }}
                         />
                         <button
                           className="bb-btn-primary"
@@ -4561,8 +4543,8 @@ export const AdminSettingsView: React.FC<{
                       </button>
                       {u.username !== 'ADMIN' && (
                         <button
-                          className="bb-btn-outline"
-                          style={{ padding: '5px 9px', fontSize: 12, color: '#B91C1C', borderColor: '#FCA5A5' }}
+                          className="bb-btn-outline bb-btn-danger-outline"
+                          style={{ padding: '5px 9px', fontSize: 12 }}
                           title={isEnglish ? `Delete user ${u.username}` : `${u.username} பயனரை நீக்கு`}
                           onClick={() => {
                             const removeUser = async () => {
@@ -4620,7 +4602,7 @@ export const AdminSettingsView: React.FC<{
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
                 {isEnglish ? 'Role Permissions:' : 'பங்கு அனுமதிகள்:'} {rbacUser.username}
               </h3>
-              <button onClick={() => setRbacUser(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer' }}><X size={18} /></button>
+              <button onClick={() => setRbacUser(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
               {(Object.keys(rbacPerms) as (keyof UserPermissions)[]).map(key => (

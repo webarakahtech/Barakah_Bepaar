@@ -24,6 +24,23 @@
   --bb-border-soft: #CBD5E1;
   --bb-accent-link: #1F4E63;
   --bb-grid-stroke: #E2E8F0;
+  --bb-status-green: #15803D;
+  --bb-status-amber: #B45309;
+  --bb-status-red: #B91C1C;
+  --bb-status-teal: #0F766E;
+  --bb-status-purple: #7C3AED;
+  --bb-alert-text: #9A3412;
+  --bb-chart-profit: #2D6A4F;
+  --bb-chart-expense: #C26D4A;
+  --bb-chart-teal: #3D6B5E;
+  --bb-chart-sales: #16A34A;
+  --bb-hover-tint: rgba(31, 78, 99, 0.08);
+  --bb-warning-bg: #FFFBEB;
+  --bb-warning-border: #FDE68A;
+  --bb-danger-bg: #FEF2F2;
+  --bb-danger-border: #FECACA;
+  --bb-info-bg: #EFF6FF;
+  --bb-info-border: #BAE6FD;
   display: flex;
   height: 100dvh;
   width: 100%;
@@ -35,6 +52,7 @@
 }
 
 .bb-admin-root.dark-mode {
+  color-scheme: dark;
   --bb-text-primary: #F1F5F9;
   --bb-text-secondary: #CBD5E1;
   --bb-text-muted: #94A3B8;
@@ -46,6 +64,23 @@
   --bb-border-soft: #334155;
   --bb-accent-link: #38BDF8;
   --bb-grid-stroke: #334155;
+  --bb-status-green: #4ADE80;
+  --bb-status-amber: #FBBF24;
+  --bb-status-red: #F87171;
+  --bb-status-teal: #2DD4BF;
+  --bb-status-purple: #A78BFA;
+  --bb-alert-text: #FB923C;
+  --bb-chart-profit: #34D399;
+  --bb-chart-expense: #FB923C;
+  --bb-chart-teal: #34D399;
+  --bb-chart-sales: #4ADE80;
+  --bb-hover-tint: rgba(56, 189, 248, 0.12);
+  --bb-warning-bg: rgba(217, 119, 6, 0.14);
+  --bb-warning-border: rgba(251, 191, 36, 0.35);
+  --bb-danger-bg: rgba(220, 38, 38, 0.15);
+  --bb-danger-border: rgba(248, 113, 113, 0.35);
+  --bb-info-bg: rgba(56, 189, 248, 0.14);
+  --bb-info-border: rgba(56, 189, 248, 0.35);
   background: #0F172A;
   color: var(--bb-text-primary);
 }
@@ -305,6 +340,11 @@
   padding: 0 14px;
   font-size: 13px;
   color: inherit;
+}
+
+.bb-admin-root.dark-mode .bb-search-pill input::placeholder {
+  color: #94A3B8;
+  opacity: 1;
 }
 
 .bb-search-pill-btn {
@@ -616,12 +656,58 @@
   border-color: #475569;
 }
 
-.bb-admin-root.dark-mode input:not(.bb-search-pill input),
+.bb-admin-root.dark-mode input:not(.bb-search-pill input):not([type="checkbox"]):not([type="radio"]):not(.bb-date-pill-input),
 .bb-admin-root.dark-mode select,
 .bb-admin-root.dark-mode textarea {
   background-color: #0F172A !important;
   color: #F1F5F9 !important;
   border-color: #334155 !important;
+  color-scheme: dark;
+}
+
+.bb-admin-root.dark-mode .bb-shop-filter-pill select {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: #E2E8F0 !important;
+}
+
+.bb-date-pill-input {
+  border: none !important;
+  background: transparent !important;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bb-text-primary);
+  outline: none;
+}
+
+.bb-admin-root.dark-mode .bb-date-pill-input {
+  color: #F1F5F9 !important;
+  color-scheme: dark;
+}
+
+.bb-admin-root.dark-mode input[type="date"]::-webkit-calendar-picker-indicator,
+.bb-admin-root.dark-mode input[type="time"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.88) brightness(1.1);
+  cursor: pointer;
+}
+
+.bb-admin-root.dark-mode input::placeholder,
+.bb-admin-root.dark-mode textarea::placeholder {
+  color: #94A3B8;
+  opacity: 1;
+}
+
+.bb-admin-root.dark-mode input[type="checkbox"],
+.bb-admin-root.dark-mode input[type="radio"] {
+  accent-color: #38BDF8;
+  color-scheme: dark;
+}
+
+.bb-admin-root.dark-mode input:disabled,
+.bb-admin-root.dark-mode select:disabled,
+.bb-admin-root.dark-mode textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .bb-admin-root.dark-mode select option {
@@ -826,9 +912,13 @@
   padding: 6px 2px 8px 2px;
   font-size: 13.5px;
   font-weight: 500;
-  color: #64748B;
+  color: var(--bb-text-muted);
   cursor: pointer;
   border-bottom: 2px solid transparent;
+}
+
+.bb-tab-btn:hover {
+  color: var(--bb-text-primary);
 }
 
 .bb-tab-btn.active {
@@ -839,6 +929,7 @@
 
 .bb-admin-root.dark-mode .bb-tab-btn.active {
   color: #F8FAFC;
+  border-bottom-color: #FBBF24;
 }
 
 /* ============================================================================
@@ -933,7 +1024,7 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #64748B;
+  color: var(--bb-text-muted);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -941,7 +1032,7 @@
 }
 
 .bb-pill-toggle-btn:hover {
-  color: #1E293B;
+  color: var(--bb-text-primary);
 }
 
 .bb-pill-toggle-btn.active {
@@ -1060,6 +1151,11 @@
   box-shadow: 0 0 0 2px rgba(31, 78, 99, 0.14);
 }
 
+.bb-admin-root.dark-mode .bb-input:focus {
+  border-color: #38BDF8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22);
+}
+
 .bb-btn {
   display: inline-flex;
   align-items: center;
@@ -1071,6 +1167,50 @@
   cursor: pointer;
 }
 
+.bb-btn-danger-outline {
+  color: var(--bb-status-red) !important;
+  border-color: #FCA5A5 !important;
+}
+
+.bb-admin-root.dark-mode .bb-btn-danger-outline {
+  border-color: rgba(248, 113, 113, 0.45) !important;
+}
+
+.bb-btn-danger-outline:hover {
+  background: var(--bb-danger-bg) !important;
+}
+
+.bb-btn-amber-outline {
+  color: var(--bb-status-amber) !important;
+  border-color: #FCD34D !important;
+}
+
+.bb-admin-root.dark-mode .bb-btn-amber-outline {
+  border-color: rgba(251, 191, 36, 0.45) !important;
+}
+
+.bb-btn-amber-outline:hover {
+  background: var(--bb-warning-bg) !important;
+}
+
+.bb-btn-success-outline {
+  color: var(--bb-status-green) !important;
+  border-color: #86EFAC !important;
+}
+
+.bb-admin-root.dark-mode .bb-btn-success-outline {
+  border-color: rgba(74, 222, 128, 0.45) !important;
+}
+
+.bb-btn-info-outline {
+  color: var(--bb-accent-link) !important;
+  border-color: #7DD3FC !important;
+}
+
+.bb-admin-root.dark-mode .bb-btn-info-outline {
+  border-color: rgba(56, 189, 248, 0.45) !important;
+}
+
 .bb-badge {
   display: inline-flex;
   align-items: center;
@@ -1079,6 +1219,7 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .bb-badge-green {
@@ -1089,7 +1230,7 @@
 .bb-admin-root.dark-mode .bb-badge-green {
   background: rgba(34, 197, 94, 0.16);
   color: #4ADE80;
-  border: 1px solid rgba(74, 222, 128, 0.25);
+  border: 1px solid rgba(74, 222, 128, 0.28);
 }
 
 .bb-badge-amber {
@@ -1100,10 +1241,280 @@
 .bb-admin-root.dark-mode .bb-badge-amber {
   background: rgba(245, 158, 11, 0.16);
   color: #FCD34D;
-  border: 1px solid rgba(251, 191, 36, 0.25);
+  border: 1px solid rgba(251, 191, 36, 0.28);
 }
 
+.bb-badge-red {
+  background: #FEE2E2;
+  color: #B91C1C;
+}
+
+.bb-admin-root.dark-mode .bb-badge-red {
+  background: rgba(239, 68, 68, 0.18);
+  color: #FCA5A5;
+  border: 1px solid rgba(248, 113, 113, 0.32);
+}
+
+.bb-badge-info,
+.bb-badge-blue {
+  background: #E0F2FE;
+  color: #0369A1;
+}
+
+.bb-admin-root.dark-mode .bb-badge-info,
+.bb-admin-root.dark-mode .bb-badge-blue {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38BDF8;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+}
+
+.bb-badge-orange {
+  background: #FFEDD5;
+  color: #C2410C;
+}
+
+.bb-admin-root.dark-mode .bb-badge-orange {
+  background: rgba(251, 146, 60, 0.16);
+  color: #FDBA74;
+  border: 1px solid rgba(251, 146, 60, 0.32);
+}
+
+.bb-badge-indigo {
+  background: #E0E7FF;
+  color: #3730A3;
+}
+
+.bb-admin-root.dark-mode .bb-badge-indigo {
+  background: rgba(129, 140, 248, 0.18);
+  color: #A5B4FC;
+  border: 1px solid rgba(129, 140, 248, 0.32);
+}
+
+.bb-badge-purple {
+  background: #EDE9FE;
+  color: #5B21B6;
+}
+
+.bb-admin-root.dark-mode .bb-badge-purple {
+  background: rgba(167, 139, 250, 0.16);
+  color: #C4B5FD;
+  border: 1px solid rgba(167, 139, 250, 0.32);
+}
+
+.bb-badge-teal {
+  background: rgba(13, 148, 136, 0.12);
+  color: #0F766E;
+}
+
+.bb-admin-root.dark-mode .bb-badge-teal {
+  background: rgba(45, 212, 191, 0.15);
+  color: #2DD4BF;
+  border: 1px solid rgba(45, 212, 191, 0.3);
+}
+
+.bb-badge-neutral {
+  background: #F1F5F9;
+  color: #475569;
+}
+
+.bb-admin-root.dark-mode .bb-badge-neutral {
+  background: #334155;
+  color: #CBD5E1;
+  border: 1px solid #475569;
+}
+
+/* KPI Semantic Icon Boxes & Alert Tiles */
+.bb-kpi-icon-green { background: #DCFCE7; color: #15803D; }
+.bb-admin-root.dark-mode .bb-kpi-icon-green { background: rgba(34, 197, 94, 0.16); color: #4ADE80; }
+
+.bb-kpi-icon-blue { background: #E0F2FE; color: #0369A1; }
+.bb-admin-root.dark-mode .bb-kpi-icon-blue { background: rgba(56, 189, 248, 0.15); color: #38BDF8; }
+
+.bb-kpi-icon-red { background: #FEE2E2; color: #DC2626; }
+.bb-admin-root.dark-mode .bb-kpi-icon-red { background: rgba(239, 68, 68, 0.16); color: #F87171; }
+
+.bb-kpi-icon-amber { background: #FEF3C7; color: #B45309; }
+.bb-admin-root.dark-mode .bb-kpi-icon-amber { background: rgba(245, 158, 11, 0.16); color: #FBBF24; }
+
+.bb-kpi-icon-teal { background: #E6F4F1; color: #1F4E63; }
+.bb-admin-root.dark-mode .bb-kpi-icon-teal { background: rgba(56, 189, 248, 0.14); color: #38BDF8; }
+
+.bb-kpi-icon-peach { background: #F7D7CC; color: #9A3412; }
+.bb-admin-root.dark-mode .bb-kpi-icon-peach { background: rgba(251, 146, 60, 0.18); color: #FB923C; }
+
+.bb-kpi-tile-warn { border-color: #FCD34D; }
+.bb-admin-root.dark-mode .bb-kpi-tile-warn { border-color: rgba(251, 191, 36, 0.45); }
+
+/* Topbar Cloud Sync Status Pills */
+.bb-sync-pill--online {
+  background: #ECFDF5 !important;
+  border-color: #10B981 !important;
+  color: #065F46 !important;
+}
+.bb-admin-root.dark-mode .bb-sync-pill--online {
+  background: rgba(16, 185, 129, 0.16) !important;
+  border-color: rgba(52, 211, 153, 0.45) !important;
+  color: #6EE7B7 !important;
+}
+
+.bb-sync-pill--pending {
+  background: #FEF3C7 !important;
+  border-color: #F59E0B !important;
+  color: #92400E !important;
+}
+.bb-admin-root.dark-mode .bb-sync-pill--pending {
+  background: rgba(245, 158, 11, 0.16) !important;
+  border-color: rgba(251, 191, 36, 0.45) !important;
+  color: #FCD34D !important;
+}
+
+.bb-sync-pill--offline {
+  background: #FEF2F2 !important;
+  border-color: #EF4444 !important;
+  color: #991B1B !important;
+}
+.bb-admin-root.dark-mode .bb-sync-pill--offline {
+  background: rgba(239, 68, 68, 0.16) !important;
+  border-color: rgba(248, 113, 113, 0.45) !important;
+  color: #FCA5A5 !important;
+}
+
+/* Row Highlights & Banners */
+.bb-row-edited,
+.bb-banner-amber {
+  background: #FFFBEB;
+}
+.bb-admin-root.dark-mode .bb-row-edited,
+.bb-admin-root.dark-mode .bb-banner-amber {
+  background: rgba(217, 119, 6, 0.14) !important;
+}
+
+.bb-banner-amber {
+  border: 1px solid #FDE68A;
+}
+.bb-admin-root.dark-mode .bb-banner-amber {
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+/* Excel Importer Preview Rows */
+.bb-import-row-ok { background: #FFFFFF; }
+.bb-admin-root.dark-mode .bb-import-row-ok { background: transparent; }
+
+.bb-import-row-warn { background: #FFFBEB; }
+.bb-admin-root.dark-mode .bb-import-row-warn { background: rgba(245, 158, 11, 0.14); }
+
+.bb-import-row-error { background: #FEF2F2; }
+.bb-admin-root.dark-mode .bb-import-row-error { background: rgba(239, 68, 68, 0.16); }
+
+/* Drawer Tabs & Payment Method Toggle Buttons */
+.bb-drawer-tab {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid var(--bb-border);
+  background: transparent;
+  color: var(--bb-text-secondary);
+}
+
+.bb-drawer-tab.active-low {
+  border-color: #F59E0B;
+  background: #FEF3C7;
+  color: #92400E;
+}
+.bb-admin-root.dark-mode .bb-drawer-tab.active-low {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(245, 158, 11, 0.16);
+  color: #FCD34D;
+}
+
+.bb-drawer-tab.active-out {
+  border-color: #EF4444;
+  background: #FEE2E2;
+  color: #991B1B;
+}
+.bb-admin-root.dark-mode .bb-drawer-tab.active-out {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(239, 68, 68, 0.16);
+  color: #FCA5A5;
+}
+
+.bb-drawer-tab.active-udhaar {
+  border-color: #1F4E63;
+  background: #E0F2FE;
+  color: #1F4E63;
+}
+.bb-admin-root.dark-mode .bb-drawer-tab.active-udhaar {
+  border-color: #38BDF8;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38BDF8;
+}
+
+.bb-pay-method-btn {
+  padding: 8px 6px;
+  border-radius: 8px;
+  font-weight: 700;
+  font-size: 12.5px;
+  cursor: pointer;
+  border: 1.5px solid var(--bb-border);
+  background: var(--bb-surface-soft);
+  color: var(--bb-text-secondary);
+}
+
+.bb-pay-method-btn.active {
+  border-color: #1F4E63;
+  background: #E0F2FE;
+  color: #1F4E63;
+}
+
+.bb-admin-root.dark-mode .bb-pay-method-btn.active {
+  border-color: #38BDF8;
+  background: rgba(56, 189, 248, 0.18);
+  color: #38BDF8;
+}
+
+/* Toast Notification Dark Mode Classes */
+.bb-toast {
+  background: var(--bb-surface);
+  color: var(--bb-text-primary);
+}
+.bb-toast--success { border: 1.5px solid #86EFAC; }
+.bb-toast--error { border: 1.5px solid #FCA5A5; }
+.bb-toast--warning { border: 1.5px solid #FCD34D; }
+.bb-toast--info { border: 1.5px solid #93C5FD; }
+
+.bb-admin-root.dark-mode .bb-toast--success { border-color: rgba(74, 222, 128, 0.45); }
+.bb-admin-root.dark-mode .bb-toast--error { border-color: rgba(248, 113, 113, 0.45); }
+.bb-admin-root.dark-mode .bb-toast--warning { border-color: rgba(251, 191, 36, 0.45); }
+.bb-admin-root.dark-mode .bb-toast--info { border-color: rgba(56, 189, 248, 0.45); }
+
+.bb-toast-badge--success { background: #DCFCE7; color: #15803D; }
+.bb-toast-badge--error { background: #FEE2E2; color: #B91C1C; }
+.bb-toast-badge--warning { background: #FEF3C7; color: #B45309; }
+.bb-toast-badge--info { background: #E0F2FE; color: #1F4E63; }
+
+.bb-admin-root.dark-mode .bb-toast-badge--success { background: rgba(34, 197, 94, 0.18); color: #4ADE80; }
+.bb-admin-root.dark-mode .bb-toast-badge--error { background: rgba(239, 68, 68, 0.18); color: #F87171; }
+.bb-admin-root.dark-mode .bb-toast-badge--warning { background: rgba(245, 158, 11, 0.18); color: #FBBF24; }
+.bb-admin-root.dark-mode .bb-toast-badge--info { background: rgba(56, 189, 248, 0.18); color: #38BDF8; }
+
 @media print {
+  .bb-admin-root,
+  .bb-admin-root.dark-mode {
+    --bb-text-primary: #0F172A;
+    --bb-text-secondary: #334155;
+    --bb-text-muted: #475569;
+    --bb-surface: #FFFFFF;
+    --bb-surface-card: #FFFFFF;
+    --bb-surface-soft: #F8FAFC;
+    --bb-surface-track: #EFF5F8;
+    --bb-border: #CBD5E1;
+    --bb-border-soft: #CBD5E1;
+    --bb-accent-link: #1F4E63;
+    color-scheme: light;
+  }
   .bb-sidebar,
   .bb-topbar,
   .bb-no-print {
@@ -1130,6 +1541,8 @@
   .bb-card {
     box-shadow: none !important;
     border: 1px solid #CBD5E1 !important;
+    background: #FFFFFF !important;
+    color: #0F172A !important;
     break-inside: avoid;
   }
   .bb-print-only-modal {

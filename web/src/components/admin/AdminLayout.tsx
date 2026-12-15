@@ -474,14 +474,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             {/* Offline-First Network & Sync Status Pill */}
             <button
               onClick={() => { void syncNow(); }}
-              className="bb-btn-outline"
+              className={`bb-btn-outline ${isOnline ? (pendingCount > 0 ? 'bb-sync-pill--pending' : 'bb-sync-pill--online') : 'bb-sync-pill--offline'}`}
               style={{
                 padding: '5px 11px',
                 fontSize: 12,
-                borderRadius: 999,
-                background: isOnline ? (pendingCount > 0 ? '#FEF3C7' : '#ECFDF5') : '#FEF2F2',
-                borderColor: isOnline ? (pendingCount > 0 ? '#F59E0B' : '#10B981') : '#EF4444',
-                color: isOnline ? (pendingCount > 0 ? '#92400E' : '#065F46') : '#991B1B'
+                borderRadius: 999
               }}
               title={isEnglish ? 'Network & Cloud Sync Status (click to sync)' : 'நெட்வொர்க் & கிளவுட் ஒத்திசைவு நிலை'}
             >
@@ -526,7 +523,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 background: 'transparent',
                 border: 'none',
                 cursor: 'pointer',
-                color: darkMode ? '#E2E8F0' : '#1E293B',
+                color: 'var(--bb-text-primary)',
                 padding: 4
               }}
             >
@@ -553,7 +550,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <ErrorBoundary title="Admin Workspace Recovery">
             <Suspense
               fallback={
-                <div className="bb-card" style={{ padding: 28, textAlign: 'center', color: '#64748B', fontSize: 13.5 }}>
+                <div className="bb-card" style={{ padding: 28, textAlign: 'center', color: 'var(--bb-text-muted)', fontSize: 13.5 }}>
                   Loading module...
                 </div>
               }

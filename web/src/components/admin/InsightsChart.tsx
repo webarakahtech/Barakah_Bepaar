@@ -217,7 +217,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
           <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700, letterSpacing: '-0.01em' }}>
             {chartTitle}
           </h3>
-          <p style={{ margin: '4px 0 0 0', fontSize: 12, color: '#64748B' }}>
+          <p style={{ margin: '4px 0 0 0', fontSize: 12, color: 'var(--bb-text-muted)' }}>
             {chartSubtitle}
           </p>
         </div>
@@ -273,12 +273,12 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
               alignItems: 'center',
               gap: 12,
               fontSize: 11.5,
-              color: '#64748B',
+              color: 'var(--bb-text-muted)',
               marginLeft: 2
             }}
           >
             <LegendDot color="var(--bb-accent-link)" label="Bills (Count)" />
-            {trafficView !== 'hourly' && <LegendDot color="#16A34A" label="Sales (₹)" />}
+            {trafficView !== 'hourly' && <LegendDot color="var(--bb-chart-sales)" label="Sales (₹)" />}
           </div>
         </div>
       </header>
@@ -298,14 +298,14 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
                   <CartesianGrid stroke="var(--bb-grid-stroke)" strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     dataKey="hour"
-                    stroke="#94A3B8"
+                    stroke="var(--bb-text-muted)"
                     fontSize={11}
                     tickLine={false}
                     axisLine={false}
                     tickFormatter={val => `${val}:00`}
                   />
                   <YAxis
-                    stroke="#94A3B8"
+                    stroke="var(--bb-text-muted)"
                     fontSize={11}
                     tickLine={false}
                     axisLine={false}
@@ -313,7 +313,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
                     domain={[0, (dataMax: number) => Math.max(dataMax, 4)]}
                   />
                   <Tooltip
-                    cursor={{ fill: 'rgba(31, 78, 99, 0.08)', radius: 6 }}
+                    cursor={{ fill: 'var(--bb-hover-tint)', radius: 6 }}
                     content={({ active, payload }) => {
                       if (active && payload?.length) {
                         const item = payload[0].payload as HourlySlot;
@@ -360,21 +360,21 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
                 >
                   <defs>
                     <linearGradient id="bbTrafficDailyGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#1F4E63" stopOpacity={0.34} />
-                      <stop offset="100%" stopColor="#1F4E63" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="var(--bb-accent-link)" stopOpacity={0.34} />
+                      <stop offset="100%" stopColor="var(--bb-accent-link)" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="var(--bb-grid-stroke)" strokeDasharray="3 3" vertical={false} />
                   <XAxis
                     dataKey="day"
-                    stroke="#94A3B8"
+                    stroke="var(--bb-text-muted)"
                     fontSize={11}
                     tickLine={false}
                     axisLine={false}
                   />
                   <YAxis
                     yAxisId="count"
-                    stroke="#94A3B8"
+                    stroke="var(--bb-text-muted)"
                     fontSize={11}
                     tickLine={false}
                     axisLine={false}
@@ -384,7 +384,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
                   <YAxis
                     yAxisId="sales"
                     orientation="right"
-                    stroke="#16A34A"
+                    stroke="var(--bb-chart-sales)"
                     fontSize={11}
                     tickLine={false}
                     axisLine={false}
@@ -424,7 +424,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
                     strokeWidth={2.5}
                     fill="url(#bbTrafficDailyGrad)"
                     dot={{ r: 3.5, fill: 'var(--bb-accent-link)', strokeWidth: 0 }}
-                    activeDot={{ r: 6, fill: 'var(--bb-accent-link)', stroke: '#FFFFFF', strokeWidth: 2 }}
+                    activeDot={{ r: 6, fill: 'var(--bb-accent-link)', stroke: 'var(--bb-surface)', strokeWidth: 2 }}
                     isAnimationActive={true}
                     animationDuration={2000}
                     animationEasing="ease-out"
@@ -434,10 +434,10 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
                     type="monotone"
                     dataKey="sales"
                     name="Sales (₹)"
-                    stroke="#16A34A"
+                    stroke="var(--bb-chart-sales)"
                     strokeWidth={2.4}
-                    dot={{ r: 3.5, fill: '#16A34A', strokeWidth: 0 }}
-                    activeDot={{ r: 6, fill: '#16A34A', stroke: '#FFFFFF', strokeWidth: 2 }}
+                    dot={{ r: 3.5, fill: 'var(--bb-chart-sales)', strokeWidth: 0 }}
+                    activeDot={{ r: 6, fill: 'var(--bb-chart-sales)', stroke: 'var(--bb-surface)', strokeWidth: 2 }}
                     isAnimationActive={true}
                     animationDuration={2300}
                     animationEasing="ease-out"

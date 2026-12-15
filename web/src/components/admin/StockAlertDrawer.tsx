@@ -83,66 +83,33 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
         </div>
 
         {/* Mode Switch Tabs */}
-        <div style={{ display: 'flex', gap: 8, padding: '12px 16px', borderBottom: '1px solid #E2E8F0' }}>
+        <div style={{ display: 'flex', gap: 8, padding: '12px 16px', borderBottom: '1px solid var(--bb-border)' }}>
           <button
             onClick={() => setMode('low')}
-            style={{
-              flex: 1,
-              padding: '7px 10px',
-              borderRadius: 8,
-              border: '1px solid',
-              borderColor: mode === 'low' ? '#D97706' : '#CBD5E1',
-              background: mode === 'low' ? '#FEF3C7' : 'transparent',
-              color: mode === 'low' ? '#92400E' : '#475569',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer'
-            }}
+            className={`bb-drawer-tab ${mode === 'low' ? 'active-low' : ''}`}
           >
             Low Stock ({lowItems.length})
           </button>
           <button
             onClick={() => setMode('out')}
-            style={{
-              flex: 1,
-              padding: '7px 10px',
-              borderRadius: 8,
-              border: '1px solid',
-              borderColor: mode === 'out' ? '#DC2626' : '#CBD5E1',
-              background: mode === 'out' ? '#FEE2E2' : 'transparent',
-              color: mode === 'out' ? '#991B1B' : '#475569',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer'
-            }}
+            className={`bb-drawer-tab ${mode === 'out' ? 'active-out' : ''}`}
           >
             Out of Stock ({outItems.length})
           </button>
           <button
             onClick={() => setMode('udhaar')}
-            style={{
-              flex: 1,
-              padding: '7px 10px',
-              borderRadius: 8,
-              border: '1px solid',
-              borderColor: mode === 'udhaar' ? '#1F4E63' : '#CBD5E1',
-              background: mode === 'udhaar' ? '#E0F2FE' : 'transparent',
-              color: mode === 'udhaar' ? '#1F4E63' : '#475569',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer'
-            }}
+            className={`bb-drawer-tab ${mode === 'udhaar' ? 'active-udhaar' : ''}`}
           >
             Udhaar ({pendingBills.length})
           </button>
         </div>
 
         {/* Shop Filter + Search */}
-        <div style={{ padding: '10px 16px', borderBottom: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--bb-border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
           <select
             value={selectedShopId}
             onChange={e => setSelectedShopId(e.target.value)}
-            style={{ width: '100%', padding: '6px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 12.5, fontWeight: 600 }}
+            style={{ width: '100%', padding: '6px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5, fontWeight: 600 }}
           >
             <option value="all">All Shops Combined ({store.shops.length} Active)</option>
             {store.shops.map(s => (
@@ -150,13 +117,13 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
             ))}
           </select>
           {mode !== 'udhaar' && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bb-surface-soft)', padding: '7px 12px', borderRadius: 8 }}>
-              <Search size={15} color="#64748B" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border)', padding: '7px 12px', borderRadius: 8 }}>
+              <Search size={15} color="var(--bb-text-muted)" />
               <input
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 placeholder="Filter SKU name or code..."
-                style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: 13, width: '100%' }}
+                style={{ border: 'none', background: 'transparent', outline: 'none', fontSize: 13, width: '100%', color: 'var(--bb-text-primary)' }}
               />
             </div>
           )}
@@ -166,7 +133,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
         <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
           {mode !== 'udhaar' ? (
             activeProducts.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: 36, color: '#64748B', fontSize: 13 }}>
+              <div style={{ textAlign: 'center', padding: 36, color: 'var(--bb-text-muted)', fontSize: 13 }}>
                 All stock levels in this category look healthy.
               </div>
             ) : (
@@ -178,7 +145,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
                   <div
                     key={p.id}
                     style={{
-                      border: '1px solid #E2E8F0',
+                      border: '1px solid var(--bb-border)',
                       borderRadius: 10,
                       padding: 12,
                       display: 'flex',
@@ -189,23 +156,11 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                       <div>
                         <div style={{ fontWeight: 700, fontSize: 13.5 }}>{p.name}</div>
-                        <div style={{ fontSize: 11.5, color: '#64748B' }}>
+                        <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>
                           Code #{p.code} · {p.category} · Central: {p.centralStock} {p.unit}
                         </div>
                       </div>
-                      <span
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: 999,
-                          fontSize: 11,
-                          fontWeight: 700,
-                          background: isOut ? '#FEE2E2' : '#FEF3C7',
-                          color: isOut ? '#B91C1C' : '#B45309',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4
-                        }}
-                      >
+                      <span className={`bb-badge ${isOut ? 'bb-badge-red' : 'bb-badge-amber'}`}>
                         {isOut ? <PackageX size={12} /> : <AlertTriangle size={12} />}
                         {viewQty} {p.unit}
                       </span>
@@ -222,7 +177,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
                     </div>
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                      <span style={{ color: '#64748B' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>
                         Min threshold: {p.lowStockThreshold} {p.unit}
                       </span>
                       <button
@@ -242,7 +197,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
               })
             )
           ) : pendingBills.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 36, color: '#64748B', fontSize: 13 }}>
+            <div style={{ textAlign: 'center', padding: 36, color: 'var(--bb-text-muted)', fontSize: 13 }}>
               No pending Udhaar bills.
             </div>
           ) : (
@@ -250,7 +205,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
               <div
                 key={bill.id}
                 style={{
-                  border: '1px solid #FDE68A',
+                  border: '1px solid var(--bb-warning-border)',
                   background: 'var(--bb-surface-soft)',
                   borderRadius: 10,
                   padding: 12,
@@ -264,10 +219,10 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
                   <div style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--bb-text-primary)' }}>
                     {bill.billNo} · {bill.customerName}
                   </div>
-                  <div style={{ fontSize: 11.5, color: '#64748B' }}>
+                  <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>
                     Date: {bill.date} · Total: {formatINR(bill.netAmount)} · Paid: {formatINR(bill.paidAmount)}
                   </div>
-                  <div style={{ fontSize: 12.5, fontWeight: 700, color: '#B45309', marginTop: 2 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--bb-status-amber)', marginTop: 2 }}>
                     Pending: {formatINR(bill.pendingAmount)}
                   </div>
                 </div>
