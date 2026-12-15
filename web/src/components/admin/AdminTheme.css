@@ -687,7 +687,7 @@
 
 .bb-admin-root.dark-mode input[type="date"]::-webkit-calendar-picker-indicator,
 .bb-admin-root.dark-mode input[type="time"]::-webkit-calendar-picker-indicator {
-  filter: invert(0.88) brightness(1.1);
+  opacity: 0.9;
   cursor: pointer;
 }
 
