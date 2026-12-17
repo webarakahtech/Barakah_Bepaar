@@ -40,6 +40,8 @@ export interface Product {
   currentStock: number;
   // Variant / Master link metadata for POS billing & unified stock deduction
   baseProductId?: string;
+  masterUnit?: string;
+  masterStock?: number;
   variantId?: string;
   variantLabel?: string;
   factorToBase?: number;

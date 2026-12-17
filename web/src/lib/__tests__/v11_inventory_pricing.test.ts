@@ -4,6 +4,7 @@ import {
   AdminStoreData,
   applyShopToHqReturn,
   computeSoldPriceAnalytics,
+  getSharedProductsForPos,
   hydrateAdminStoreDefaults,
   loadAdminStore,
   migrateAdminStoreV2,
@@ -347,5 +348,158 @@ describe('v1.11.0 Sub-Masters, HQ/Shop Stock Separation & Floor Rules', () => {
 
     const overRet = applyShopToHqReturn(store, { productId: 'p-1', shopId: 'shop-1', qty: 9 });
     expect(overRet.ok).toBe(false);
+  });
+
+  it('hides parent Master in POS when Sub-Masters exist and deducts Box + Piece sales from shared pool', () => {
+    const store = hydrateAdminStoreDefaults(loadAdminStore());
+    const soapMaster: AdminProduct = {
+      id: 'p-soap',
+      code: '612',
+      name: 'SOAP / சோப்பு',
+      tamilName: 'சோப்பு',
+      category: 'Personal Care',
+      unit: 'Nos',
+      boxSize: 24,
+      purchasePrice: 18,
+      mrp: 0,
+      rate: 0,
+      wholesaleRate: 0,
+      branchRate: 0,
+      extraRates: [],
+      centralStock: 240,
+      shopStocks: { 'shop-1': 48 },
+      currentStock: 48,
+      lowStockThreshold: 24,
+      lastSoldDaysAgo: 0,
+      taxSlabId: 'TAX-18',
+      barcode: '890100000612',
+      variants: [
+        {
+          id: 'sm-soap-box',
+          code: '612-S1',
+          label: 'SOAP BOX',
+          unit: 'Nos',
+          factorToBase: 24,
+          mrp: 600,
+          rate: 560,
+          branchRate: 540,
+          wholesaleRate: 520,
+          barcode: '8901000006121',
+          archived: false
+        },
+        {
+          id: 'sm-soap-pc',
+          code: '612-S2',
+          label: 'SOAP PIECE',
+          unit: 'Nos',
+          factorToBase: 1,
+          mrp: 25,
+          rate: 24,
+          branchRate: 23,
+          wholesaleRate: 22,
+          barcode: '8901000006122',
+          archived: false
+        }
+      ]
+    };
+    const legacyDirect: AdminProduct = {
+      id: 'p-legacy',
+      code: '900',
+      name: 'LEGACY ITEM',
+      tamilName: 'பழைய பொருள்',
+      category: 'Groceries',
+      unit: 'Nos',
+      boxSize: 1,
+      purchasePrice: 10,
+      mrp: 15,
+      rate: 14,
+      wholesaleRate: 13,
+      branchRate: 13.5,
+      extraRates: [],
+      centralStock: 20,
+      shopStocks: { 'shop-1': 10 },
+      currentStock: 10,
+      lowStockThreshold: 5,
+      lastSoldDaysAgo: 0,
+      taxSlabId: 'TAX-5',
+      barcode: '890100000900',
+      variants: []
+    };
+    saveAdminStore({ ...store, products: [soapMaster, legacyDirect] });
+
+    const posList = getSharedProductsForPos('shop-1');
+    // Parent Master p-soap MUST NOT appear in POS when Sub-Masters exist
+    expect(posList.some(p => p.id === 'p-soap' && !p.variantId)).toBe(false);
+    // Only the 2 sellable Sub-Masters appear for SOAP, plus the legacy 0-variant item
+    const soapPosItems = posList.filter(p => p.baseProductId === 'p-soap');
+    expect(soapPosItems.length).toBe(2);
+    expect(posList.some(p => p.id === 'p-legacy')).toBe(true);
+
+    const boxItem = soapPosItems.find(p => p.variantId === 'sm-soap-box')!;
+    const pieceItem = soapPosItems.find(p => p.variantId === 'sm-soap-pc')!;
+    expect(boxItem.currentStock).toBe(2); // 48 Nos / 24 per box = 2 boxes
+    expect(pieceItem.currentStock).toBe(48);
+    expect(boxItem.hqBaseRate).toBe(520); // Min of Rate 1/2/3 so F5 Wholesale (520) is allowed
+
+    const mixedInv: Invoice = {
+      id: 'inv-soap-1',
+      invoiceNo: 'SH1-261217-SI1',
+      date: '2026-12-17',
+      time: '10:30 AM',
+      customer: { code: 'F1', name: 'CASH', phone1: '', balance: 0, points: 0 },
+      rateType: '1 RRate',
+      items: [
+        {
+          serialNo: 1,
+          product: boxItem,
+          quantity: 1,
+          unit: 'SOAP BOX',
+          factorToBase: 24,
+          baseQtyDeducted: 24,
+          rate: 560,
+          hqBaseRate: 520,
+          lineValue: 560,
+          mrp: 600,
+          taxPercent: 18,
+          taxAmount: 85.42,
+          cessAmount: 0,
+          additionalCess: 0
+        },
+        {
+          serialNo: 2,
+          product: pieceItem,
+          quantity: 3,
+          unit: 'SOAP PIECE',
+          factorToBase: 1,
+          baseQtyDeducted: 3,
+          rate: 24,
+          hqBaseRate: 22,
+          lineValue: 72,
+          mrp: 25,
+          taxPercent: 18,
+          taxAmount: 10.98,
+          cessAmount: 0,
+          additionalCess: 0
+        }
+      ],
+      itemsCount: 2,
+      grossAmount: 632,
+      pointsRedeemed: 0,
+      taxAmount: 96.4,
+      cessAmount: 0,
+      additionalCess: 0,
+      discountAmount: 0,
+      deliveryCharge: 0,
+      roundOff: 0,
+      netAmount: 632,
+      payment: { mode: 'CASH', amount: 632, paidAmount: 632, changeAmount: 0 },
+      isEstimate: false,
+      createdAt: '2026-12-17T10:30:00Z'
+    };
+
+    recordPosInvoiceToAdminStore(mixedInv, 'SHOP1', 'shop-1');
+    const updatedSoap = loadAdminStore().products.find(p => p.id === 'p-soap')!;
+    expect(updatedSoap.shopStocks['shop-1']).toBe(21); // 48 - 24 - 3 = 21 Nos
+    expect(updatedSoap.centralStock).toBe(240);
   });
 });

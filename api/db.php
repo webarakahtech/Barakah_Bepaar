@@ -563,7 +563,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         if ($pRow) {
             $pMeta = decode_product_meta($pRow['extra_rates_json'] ?? null);
             $subId = (string) ($it['variantId'] ?? '__base__');
-            $hqBase = get_submaster_hq_rate($pRow, $pMeta, $subId);
+            $hqBase = get_submaster_pos_floor_rate($pRow, $pMeta, $subId);
             $soldQty = (float) ($it['qty'] ?? 0);
             $soldRate = (float) ($it['rate'] ?? 0);
             $effectiveRate = ($soldQty > 0 && isset($it['total'])) ? ((float) $it['total'] / $soldQty) : $soldRate;

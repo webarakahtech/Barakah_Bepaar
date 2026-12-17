@@ -65,4 +65,22 @@ $decoded = decode_product_meta_payload($encoded);
 assert_true(($decoded['shopRates']['shop-2']['v-250g'] ?? null) === 48, 'shopRates must survive encode/decode round-trip');
 assert_true(($decoded['hsnCode'] ?? '') === '0910', 'hsnCode must survive encode/decode round-trip');
 
-echo "All PHP stock_rules tests passed (7 assertions).\n";
+// 5. 3-rate Sub-Master POS floor allows Wholesale (Rate 3) & Branch (Rate 2) while rejecting lower
+$soapProd = [
+    'code' => '612',
+    'rate' => 24,
+    'branchRate' => 23,
+    'wholesaleRate' => 22,
+];
+$soapMeta = [
+    'variants' => [
+        ['id' => 'sm-box', 'code' => '612-S1', 'label' => 'SOAP BOX', 'rate' => 560, 'branchRate' => 540, 'wholesaleRate' => 520],
+        ['id' => 'sm-pc', 'code' => '612-S2', 'label' => 'SOAP PIECE', 'rate' => 24, 'branchRate' => 23, 'wholesaleRate' => 22],
+    ],
+];
+$boxFloor = get_submaster_pos_floor_rate($soapProd, $soapMeta, 'sm-box');
+assert_true($boxFloor === 520.0, "Expected 3-rate POS floor for SOAP BOX to be 520.0, got {$boxFloor}");
+assert_true((validate_pos_line_rate(520.0, $boxFloor, false)['ok'] ?? false) === true, 'Wholesale tier 520 on SOAP BOX must be accepted');
+assert_true((validate_pos_line_rate(510.0, $boxFloor, false)['ok'] ?? true) === false, 'Rate 510 below lowest Sub-Master tier 520 must be rejected');
+
+echo "All PHP stock_rules tests passed (10 assertions).\n";

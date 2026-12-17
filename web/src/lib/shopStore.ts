@@ -2567,33 +2567,51 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
       };
     });
 
-    const masterShopRate = resolveShopSubMasterRate(p, activeShopId, '__base__');
-    result.push({
-      id: p.id,
-      code: p.code,
-      name: p.name,
-      tamilName: p.tamilName || p.name,
-      mrp: p.mrp,
-      rate: masterShopRate,
-      hqBaseRate: p.rate,
-      wholesaleRate: p.wholesaleRate,
-      branchRate: p.branchRate,
-      unit: p.unit,
-      boxSize: p.boxSize || 1,
-      isDecimal: p.isDecimal ?? (seed ? seed.isDecimal : p.unit.toLowerCase() === 'kg' || p.unit.toLowerCase() === 'l'),
-      isRateAlter: Boolean(p.isRateAlter),
-      isWeighingMachine: p.isWeighingMachine ?? (seed ? seed.isWeighingMachine : p.unit.toLowerCase() === 'kg'),
-      supplier: p.supplier,
-      extraBarcodes: p.extraBarcodes,
-      taxSlabId: p.taxSlabId || (seed ? seed.taxSlabId : 'TAX-5'),
-      hsnCode: p.hsnCode || '',
-      barcode: p.barcode || `89010000${p.code}`,
-      currentStock: shopQty,
-      baseProductId: p.id,
-      factorToBase: 1,
-      stockMode: 'master',
-      variants: mappedVariants
-    });
+    const minPositiveSubRate = (v: ProductVariant): number => {
+      const candidates = [v.rate, v.branchRate, v.wholesaleRate].filter(
+        (n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+      );
+      return candidates.length > 0 ? Math.min(...candidates) : (v.rate || 0);
+    };
+
+    // Only expose the raw Parent Master in POS when it has NO active Sub-Masters (legacy single-SKU fallback).
+    // When Sub-Masters exist (e.g. Soap Box & Soap Piece), cashiers see and bill ONLY the Sub-Masters while
+    // deducting from the hidden Parent Master's shop pool.
+    if (activeVariants.length === 0) {
+      const masterShopRate = resolveShopSubMasterRate(p, activeShopId, '__base__');
+      const masterMinCandidates = [p.rate, p.branchRate, p.wholesaleRate].filter(
+        (n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
+      );
+      const masterFloor = masterMinCandidates.length > 0 ? Math.min(...masterMinCandidates) : p.rate;
+      result.push({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        tamilName: p.tamilName || p.name,
+        mrp: p.mrp,
+        rate: masterShopRate,
+        hqBaseRate: masterFloor,
+        wholesaleRate: p.wholesaleRate,
+        branchRate: p.branchRate,
+        unit: p.unit,
+        boxSize: p.boxSize || 1,
+        isDecimal: p.isDecimal ?? (seed ? seed.isDecimal : p.unit.toLowerCase() === 'kg' || p.unit.toLowerCase() === 'l'),
+        isRateAlter: Boolean(p.isRateAlter),
+        isWeighingMachine: p.isWeighingMachine ?? (seed ? seed.isWeighingMachine : p.unit.toLowerCase() === 'kg'),
+        supplier: p.supplier,
+        extraBarcodes: p.extraBarcodes,
+        taxSlabId: p.taxSlabId || (seed ? seed.taxSlabId : 'TAX-5'),
+        hsnCode: p.hsnCode || '',
+        barcode: p.barcode || `89010000${p.code}`,
+        currentStock: shopQty,
+        baseProductId: p.id,
+        masterUnit: p.unit,
+        masterStock: shopQty,
+        factorToBase: 1,
+        stockMode: 'master',
+        variants: mappedVariants
+      });
+    }
 
     // Emit each active Sub-Master across every Shop POS with unique code, barcode, custom name, and shop rate
     for (let idx = 0; idx < activeVariants.length; idx++) {
@@ -2608,12 +2626,14 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         id: `${p.id}__${v.id}`,
         code: v.code || `${p.code}-S${idx + 1}`,
         name: displayName,
-        tamilName: v.tamilLabel ? `${p.tamilName || p.name} (${v.tamilLabel})` : displayName,
+        tamilName: v.tamilLabel
+          ? `${p.tamilName || p.name} (${v.tamilLabel})`
+          : (p.tamilName || displayName),
         mrp: v.mrp || Number((p.mrp * v.factorToBase).toFixed(2)),
         rate: subShopRate,
-        hqBaseRate: v.rate,
-        wholesaleRate: v.wholesaleRate ?? Number((p.wholesaleRate * v.factorToBase).toFixed(2)),
-        branchRate: v.branchRate ?? Number((p.branchRate * v.factorToBase).toFixed(2)),
+        hqBaseRate: minPositiveSubRate(v),
+        wholesaleRate: v.wholesaleRate ?? v.rate,
+        branchRate: v.branchRate ?? v.rate,
         unit: v.unit || p.unit,
         boxSize: p.boxSize || 1,
         isDecimal: false,
@@ -2623,6 +2643,8 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         barcode: v.barcode || `${p.barcode || p.code}-S${idx + 1}`,
         currentStock: vStock,
         baseProductId: p.id,
+        masterUnit: p.unit,
+        masterStock: shopQty,
         variantId: v.id,
         variantLabel: v.label,
         factorToBase: v.factorToBase || 1,

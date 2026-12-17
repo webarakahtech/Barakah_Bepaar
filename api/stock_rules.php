@@ -86,6 +86,36 @@ function get_submaster_hq_rate(array $prod, array $meta, string $subMasterId = '
     return $baseRate;
 }
 
+/**
+ * Returns the lowest positive Admin-configured POS tier rate (Rate 1 / Rate 2 / Rate 3)
+ * for a Sub-Master (or legacy base product) so POS F5 Wholesale/Branch tiers work
+ * legitimately while blocking manual cashier undercutting below Admin rates.
+ */
+function get_submaster_pos_floor_rate(array $prod, array $meta, string $subMasterId = '__base__'): float
+{
+    $pickMin = static function (array $row): float {
+        $vals = array_values(array_filter([
+            isset($row['rate']) ? (float) $row['rate'] : 0.0,
+            isset($row['branchRate']) ? (float) $row['branchRate'] : 0.0,
+            isset($row['wholesaleRate']) ? (float) $row['wholesaleRate'] : 0.0,
+        ], static fn(float $n): bool => $n > 0.0));
+        return !empty($vals) ? (float) min($vals) : 0.0;
+    };
+
+    if ($subMasterId !== '' && $subMasterId !== '__base__') {
+        foreach ($meta['variants'] ?? [] as $v) {
+            if (is_array($v) && (string) ($v['id'] ?? '') === $subMasterId) {
+                $minSub = $pickMin($v);
+                if ($minSub > 0.0) {
+                    return $minSub;
+                }
+            }
+        }
+    }
+    $minBase = $pickMin($prod);
+    return $minBase > 0.0 ? $minBase : (float) ($prod['rate'] ?? 0);
+}
+
 function validate_shop_rates_against_base(array $p): void
 {
     $shopRates = $p['shopRates'] ?? null;

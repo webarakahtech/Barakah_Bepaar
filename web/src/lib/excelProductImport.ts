@@ -397,14 +397,23 @@ export function parseProductImportWorkbook(
       hasError = true;
     }
 
-    const finalRet = d.ret > 0 ? d.ret : d.ws;
-    const finalMrp = d.mrp > 0 ? d.mrp : finalRet;
+    const activeSubRates = variants.filter(v => !v.archived && (v.rate || 0) > 0);
+    const derivedSubRet =
+      activeSubRates.length > 0
+        ? Number(((activeSubRates[0].rate || 0) / Math.max(0.0001, activeSubRates[0].factorToBase || 1)).toFixed(2))
+        : 0;
+    const derivedSubMrp =
+      activeSubRates.length > 0
+        ? Number(((activeSubRates[0].mrp || activeSubRates[0].rate || 0) / Math.max(0.0001, activeSubRates[0].factorToBase || 1)).toFixed(2))
+        : 0;
+    const finalRet = d.ret > 0 ? d.ret : (d.ws > 0 ? d.ws : derivedSubRet);
+    const finalMrp = d.mrp > 0 ? d.mrp : (derivedSubMrp > 0 ? derivedSubMrp : finalRet);
 
     if (d.pur === 0) {
       msgs.push('Purchase Cost is 0');
       hasWarning = true;
     }
-    if (d.ret === 0) {
+    if (d.ret === 0 && activeSubRates.length === 0) {
       msgs.push(finalRet > 0 ? `Retail Rate is 0 (using Wholesale ₹${finalRet})` : 'Retail Rate is 0');
       hasWarning = true;
     }
@@ -753,6 +762,19 @@ export function downloadProductImportTemplate(): void {
   const wb = XLSX.utils.book_new();
   const productsSheet = XLSX.utils.json_to_sheet([
     {
+      'Product Code': '612',
+      Barcode: '8901000000612',
+      'HSN Code': '3401',
+      'Product Name': 'BATH SOAP / குளியல் சோப்பு',
+      Category: 'Personal Care',
+      'Base Unit': 'Nos',
+      'Pack Box Size': 24,
+      'HQ Stock': 240,
+      'Purchase Cost': 18,
+      'Low Stock Threshold': 24,
+      'GST Percent': 18
+    },
+    {
       'Product Code': '101',
       Barcode: '8901000000101',
       'HSN Code': '0910',
@@ -762,15 +784,35 @@ export function downloadProductImportTemplate(): void {
       'Pack Box Size': 50,
       'HQ Stock': 75,
       'Purchase Cost': 140.4,
-      MRP: 198,
-      'Retail Rate': 180,
-      'Wholesale Rate': 175,
-      'Branch Rate': 170,
       'Low Stock Threshold': 10,
       'GST Percent': 5
     }
   ]);
   const subMastersSheet = XLSX.utils.json_to_sheet([
+    {
+      'Parent Product Code': '612',
+      'SubMaster Code': '612-S1',
+      'SubMaster Name': 'SOAP BOX (24 Nos)',
+      'Pack Size': 24,
+      'Pack Unit': 'Nos',
+      MRP: 600,
+      'Retail Rate': 560,
+      'Branch Rate': 540,
+      'Wholesale Rate': 520,
+      Barcode: '8901000006121'
+    },
+    {
+      'Parent Product Code': '612',
+      'SubMaster Code': '612-S2',
+      'SubMaster Name': 'SOAP PIECE (1 Nos)',
+      'Pack Size': 1,
+      'Pack Unit': 'Nos',
+      MRP: 25,
+      'Retail Rate': 24,
+      'Branch Rate': 23,
+      'Wholesale Rate': 22,
+      Barcode: '8901000006122'
+    },
     {
       'Parent Product Code': '101',
       'SubMaster Code': '101-S1',
@@ -779,12 +821,18 @@ export function downloadProductImportTemplate(): void {
       'Pack Unit': 'Kg',
       MRP: 52,
       'Retail Rate': 48,
-      'Wholesale Rate': 46,
-      'Branch Rate': 45,
+      'Branch Rate': 46,
+      'Wholesale Rate': 45,
       Barcode: '8901000001011'
     }
   ]);
   const shopOpeningSheet = XLSX.utils.json_to_sheet([
+    {
+      'Product Code': '612',
+      'Shop Code': 'SH1',
+      'Shop Stock': 48,
+      'Shop Retail Price': 0
+    },
     {
       'Product Code': '101',
       'Shop Code': 'SH1',

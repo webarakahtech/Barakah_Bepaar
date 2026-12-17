@@ -392,25 +392,19 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
-    const masterProd = selectedProduct.variantId
-      ? products.find(x => x.id === selectedProduct.baseProductId && !x.variantId) || selectedProduct
-      : selectedProduct;
-
-    if (masterProd.id !== selectedProduct.id) {
-      setSelectedProduct(masterProd);
-      setEntryCode(masterProd.code);
-      setEntryBarcode(masterProd.barcode);
-      setEntryName(masterProd.name);
-    }
-
-    const factor = getUnitFactorToBase(newUnit, masterProd.unit, masterProd.boxSize || 1);
-    const matchedVariant = masterProd.variants?.find(
+    const adminParent = selectedProduct.variantId
+      ? loadAdminStore().products.find(x => x.id === (selectedProduct.baseProductId || selectedProduct.id))
+      : undefined;
+    const baseMasterUnit = selectedProduct.masterUnit || adminParent?.unit || selectedProduct.unit;
+    const baseMasterBox = selectedProduct.boxSize || adminParent?.boxSize || 1;
+    const factor = getUnitFactorToBase(newUnit, baseMasterUnit, baseMasterBox);
+    const matchedVariant = (adminParent?.variants || selectedProduct.variants)?.find(
       v => v.stockMode !== 'independent' && v.unit.toLowerCase() === newUnit.toLowerCase() && Math.abs((v.factorToBase || 1) - factor) < 0.001
     );
 
     let nextRate: number;
     let nextMrp: number;
-    let nextTaxId = masterProd.taxSlabId;
+    let nextTaxId = adminParent?.taxSlabId || selectedProduct.taxSlabId;
 
     if (matchedVariant) {
       if (rateType.includes('3') && matchedVariant.wholesaleRate) {
@@ -420,19 +414,21 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       } else {
         nextRate = matchedVariant.rate;
       }
-      nextMrp = matchedVariant.mrp || Number((masterProd.mrp * factor).toFixed(2));
-      nextTaxId = matchedVariant.taxSlabId || masterProd.taxSlabId;
+      nextMrp = matchedVariant.mrp || Number(((adminParent?.mrp || selectedProduct.mrp) * factor).toFixed(2));
+      nextTaxId = matchedVariant.taxSlabId || nextTaxId;
     } else {
-      nextRate = Number((getProductRate(masterProd) * factor).toFixed(2));
-      nextMrp = Number((masterProd.mrp * factor).toFixed(2));
+      const baseRateSource = adminParent ? adminParent.rate : getProductRate(selectedProduct);
+      const baseMrpSource = adminParent ? adminParent.mrp : selectedProduct.mrp;
+      nextRate = Number((baseRateSource * factor).toFixed(2));
+      nextMrp = Number((baseMrpSource * factor).toFixed(2));
     }
 
     setEntryMrp(nextMrp.toFixed(2));
     setEntryRate(nextRate.toFixed(2));
     setEntryValue((q * nextRate).toFixed(2));
     setEntryGst(String(getTaxPercentFromSlab(nextTaxId)));
-    const slabs = getProductSlabs(masterProd);
-    setEntryPRate((slabs[slabs.length - 1].prate * factor).toFixed(2));
+    const slabs = getProductSlabs(selectedProduct);
+    setEntryPRate((slabs[slabs.length - 1].prate * (selectedProduct.variantId ? (factor / Math.max(0.0001, selectedProduct.factorToBase || 1)) : factor)).toFixed(2));
   };
 
   // When Qty or Rate changes, update Value
@@ -458,7 +454,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       const adminStore = loadAdminStore();
       const schemes = (adminStore.schemes || []).filter(s => s.active);
       const prodCategory =
-        adminStore.products.find(ap => ap.id === prod.id || ap.code === prod.code)?.category || '';
+        adminStore.products.find(ap => ap.id === (prod.baseProductId || prod.id) || ap.code === prod.code)?.category || '';
       for (const s of schemes) {
         if (s.type === 'BUY_X_GET_Y' && s.productCode === prod.code) {
           const buy = Math.max(1, s.buyQty || 2);
@@ -505,10 +501,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       : (unitSelection || prod.unit);
     const activeFactor = isPackVariant
       ? (prod.factorToBase || 1)
-      : getUnitFactorToBase(activeUnitLabel, prod.unit, prod.boxSize || 1);
+      : getUnitFactorToBase(activeUnitLabel, prod.masterUnit || prod.unit, prod.boxSize || 1);
     const baseQtyDeducted = Number((q * activeFactor).toFixed(3));
     const rawBaseFloor = prod.hqBaseRate ?? prod.rate;
-    const floorScale = isPackVariant ? 1 : activeFactor;
+    const floorScale = isPackVariant ? 1 : (prod.variantId ? (activeFactor / Math.max(0.0001, prod.factorToBase || 1)) : activeFactor);
     const hqFloor = Number((rawBaseFloor * floorScale).toFixed(2));
 
     if (r + 0.009 < hqFloor) {
@@ -2506,11 +2502,16 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             {(() => {
               if (!selectedProduct) return 'Stock : 0.00';
               if (selectedProduct.variantId && entryUnit === '__variant__') {
-                return `Stock : ${selectedProduct.currentStock.toFixed(2)} ${selectedProduct.variantLabel || selectedProduct.unit}`;
+                const poolNote = selectedProduct.masterUnit && selectedProduct.masterStock !== undefined
+                  ? ` (${selectedProduct.masterStock} ${selectedProduct.masterUnit} Master)`
+                  : '';
+                return `Stock : ${selectedProduct.currentStock.toFixed(2)} ${selectedProduct.variantLabel || selectedProduct.unit}${poolNote}`;
               }
+              const masterU = selectedProduct.masterUnit || selectedProduct.unit;
+              const masterPool = selectedProduct.masterStock ?? selectedProduct.currentStock;
               const activeU = entryUnit || selectedProduct.unit;
-              const factor = getUnitFactorToBase(activeU, selectedProduct.unit, selectedProduct.boxSize || 1);
-              const converted = selectedProduct.currentStock / Math.max(0.0001, factor);
+              const factor = getUnitFactorToBase(activeU, masterU, selectedProduct.boxSize || 1);
+              const converted = masterPool / Math.max(0.0001, factor);
               return `Stock : ${converted.toFixed(2)} ${activeU}`;
             })()}
           </span>
@@ -2650,10 +2651,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       <option value="__variant__">{selectedProduct.variantLabel || selectedProduct.unit}</option>
                     )}
                     {(() => {
-                      const masterForUnits = selectedProduct.variantId
-                        ? products.find(x => x.id === selectedProduct.baseProductId && !x.variantId) || selectedProduct
-                        : selectedProduct;
-                      return getCompatibleUnits(masterForUnits.unit).map(u => (
+                      const baseUnitForList = selectedProduct.masterUnit || selectedProduct.unit;
+                      return getCompatibleUnits(baseUnitForList).map(u => (
                         <option key={u} value={u}>{u}</option>
                       ));
                     })()}

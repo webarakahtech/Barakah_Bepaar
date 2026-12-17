@@ -429,18 +429,17 @@ export const AdminShopsView: React.FC<{
             <tbody>
               {store.products.flatMap(p => {
                 const shopStock = roundStock3(p.shopStocks?.[inspectShopId] ?? 0);
-                const subRows: { subId: string; code: string; label: string; hqRate: number }[] = [
-                  { subId: '__base__', code: p.code, label: `${p.name} (Base ${p.unit})`, hqRate: p.rate },
-                  ...(p.variants || [])
-                    .filter(v => !v.archived)
-                    .map(v => ({
-                      subId: v.id,
-                      code: v.code || p.code,
-                      label: `${p.name} → ${v.label}`,
-                      hqRate: v.rate
-                    }))
-                ];
-                return subRows.map(sr => {
+                const activeSubs = (p.variants || []).filter(v => !v.archived);
+                const subRows: { subId: string; code: string; label: string; hqRate: number }[] =
+                  activeSubs.length > 0
+                    ? activeSubs.map(v => ({
+                        subId: v.id,
+                        code: v.code || p.code,
+                        label: `${p.name} → ${v.label}`,
+                        hqRate: v.rate
+                      }))
+                    : [{ subId: '__base__', code: p.code, label: `${p.name} (Legacy Direct ${p.unit})`, hqRate: p.rate }];
+                return subRows.map((sr, srIdx) => {
                   const key = `${inspectShopId}::${p.id}::${sr.subId}`;
                   const activeShopPrice = resolveShopSubMasterRate(p, inspectShopId, sr.subId);
                   const draft = inlinePriceDrafts[key] ?? String(activeShopPrice);
@@ -451,16 +450,16 @@ export const AdminShopsView: React.FC<{
                   return (
                     <tr key={key}>
                       <td>
-                        <div style={{ fontWeight: sr.subId === '__base__' ? 700 : 500 }}>
+                        <div style={{ fontWeight: srIdx === 0 ? 700 : 500 }}>
                           <span style={{ color: 'var(--bb-accent-link)', fontFamily: 'monospace', marginRight: 6 }}>#{sr.code}</span>
                           {sr.label}
                         </div>
                       </td>
                       <td style={{ color: 'var(--bb-text-muted)' }}>
-                        {sr.subId === '__base__' ? `${roundStock3(p.centralStock)} ${p.unit}` : 'Shared HQ'}
+                        {srIdx === 0 ? `${roundStock3(p.centralStock)} ${p.unit}` : 'Shared HQ Pool'}
                       </td>
                       <td style={{ fontWeight: 700, color: shopStock <= 0 ? 'var(--bb-status-red)' : 'var(--bb-status-teal)' }}>
-                        {sr.subId === '__base__' ? `${shopStock} ${p.unit}` : 'From Shop Pool'}
+                        {srIdx === 0 ? `${shopStock} ${p.unit}` : 'From Shop Pool'}
                       </td>
                       <td style={{ fontWeight: 600 }}>{formatINR(sr.hqRate)}</td>
                       <td>
