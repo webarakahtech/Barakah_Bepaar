@@ -440,7 +440,7 @@ export const AdminShopsView: React.FC<{
                       }))
                     : [{ subId: '__base__', code: p.code, label: `${p.name} (Legacy Direct ${p.unit})`, hqRate: p.rate }];
                 return subRows.map((sr, srIdx) => {
-                  const key = `${inspectShopId}::${p.id}::${sr.subId}`;
+                  const key = `${inspectShopId}::${p.id}::${sr.subId}::${sr.hqRate}`;
                   const activeShopPrice = resolveShopSubMasterRate(p, inspectShopId, sr.subId);
                   const draft = inlinePriceDrafts[key] ?? String(activeShopPrice);
                   const stat = soldAnalytics.find(
@@ -2066,7 +2066,7 @@ export const AdminPurchaseView: React.FC<{
   const [qcMrp, setQcMrp] = useState('120');
   const [qcRate, setQcRate] = useState('110');
   const [qcWholesaleRate, setQcWholesaleRate] = useState('102');
-  const [qcTaxSlabId, setQcTaxSlabId] = useState(store.taxSlabs?.[0]?.id || 'tax-5');
+  const [qcTaxSlabId, setQcTaxSlabId] = useState(store.taxSlabs?.[0]?.id || 'TAX-5');
 
   const openQuickCreate = () => {
     setQcName('');
@@ -2081,7 +2081,7 @@ export const AdminPurchaseView: React.FC<{
     setQcMrp('120');
     setQcRate('110');
     setQcWholesaleRate('102');
-    setQcTaxSlabId(store.taxSlabs?.[0]?.id || 'tax-5');
+    setQcTaxSlabId(store.taxSlabs?.[0]?.id || 'TAX-5');
     setQuickCreateOpen(true);
   };
 
@@ -2114,7 +2114,15 @@ export const AdminPurchaseView: React.FC<{
       }
     }
 
-    const codeStr = String(500 + store.products.length);
+    const usedAllCodes = new Set(
+      store.products.flatMap(p => [
+        p.code.trim().toUpperCase(),
+        ...(p.variants || []).map(v => (v.code || '').trim().toUpperCase())
+      ])
+    );
+    let nextNum = 500 + store.products.length;
+    while (usedAllCodes.has(String(nextNum))) nextNum += 1;
+    const codeStr = String(nextNum);
     const newProdId = `prod-${Date.now()}`;
     const purchasePriceNum = Math.max(0, Number(qcPurchasePrice) || 0);
     const mrpNum = Math.max(0, Number(qcMrp) || 0);

@@ -322,6 +322,7 @@ export type AdminDeltaAction =
   | 'record_pos_event'
   | 'allocate_stock'
   | 'upsert_product'
+  | 'bulk_upsert_products'
   | 'upsert_customer'
   | 'delete_customer'
   | 'upsert_category'

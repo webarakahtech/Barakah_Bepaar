@@ -677,6 +677,17 @@ if ($method === 'POST' && $action === 'upsert_product') {
     }
 
     $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
+    if (!empty($body['preserveShopStocks'])) {
+        $selLive = $pdo->prepare('SELECT shop_stocks_json FROM products WHERE id = ? LIMIT 1');
+        $selLive->execute([(string) $p['id']]);
+        $liveRow = $selLive->fetch();
+        if ($liveRow && is_string($liveRow['shop_stocks_json'])) {
+            $decodedLive = json_decode($liveRow['shop_stocks_json'], true);
+            if (is_array($decodedLive)) {
+                $shopStocks = $decodedLive;
+            }
+        }
+    }
     $allShopStock = sum_shop_stocks($shopStocks);
     $stmt = $pdo->prepare(
         'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
@@ -705,6 +716,84 @@ if ($method === 'POST' && $action === 'upsert_product') {
         sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
     }
     json_ok(['action' => 'upsert_product', 'id' => $p['id']]);
+}
+
+if ($method === 'POST' && $action === 'bulk_upsert_products') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required for bulk import.', 403);
+    }
+    $body = read_json_body();
+    $incomingProducts = is_array($body['products'] ?? null) ? $body['products'] : [];
+    $incomingCategories = is_array($body['categories'] ?? null) ? $body['categories'] : [];
+    $incomingBaseUnits = $body['baseUnits'] ?? null;
+
+    $pdo->beginTransaction();
+    try {
+        $stmtCat = $pdo->prepare(
+            'INSERT INTO categories (id, code, name, tamil_name, description)
+             VALUES (?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name), description = VALUES(description)'
+        );
+        foreach ($incomingCategories as $cat) {
+            if (!is_array($cat) || empty($cat['id']) || empty($cat['name'])) continue;
+            $stmtCat->execute([
+                (string) $cat['id'],
+                (string) ($cat['code'] ?? ''),
+                (string) $cat['name'],
+                (string) ($cat['tamilName'] ?? ''),
+                (string) ($cat['description'] ?? ''),
+            ]);
+        }
+
+        $stmtProd = $pdo->prepare(
+            'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name),
+                category = VALUES(category), unit = VALUES(unit), box_size = VALUES(box_size),
+                purchase_price = VALUES(purchase_price), mrp = VALUES(mrp), rate = VALUES(rate),
+                wholesale_rate = VALUES(wholesale_rate), branch_rate = VALUES(branch_rate),
+                extra_rates_json = VALUES(extra_rates_json), current_stock = VALUES(current_stock),
+                low_stock_threshold = VALUES(low_stock_threshold), central_stock = VALUES(central_stock),
+                shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
+                tax_slab_id = VALUES(tax_slab_id), last_sold_days_ago = VALUES(last_sold_days_ago)'
+        );
+        foreach ($incomingProducts as $p) {
+            if (!is_array($p) || empty($p['id'])) continue;
+            validate_shop_rates_against_base($p);
+            $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
+            $allShopStock = sum_shop_stocks($shopStocks);
+            $stmtProd->execute([
+                (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
+                (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
+                (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
+                (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
+                encode_product_meta($p),
+                $allShopStock, (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
+                json_encode(json_object_or_empty($shopStocks), JSON_UNESCAPED_UNICODE),
+                (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
+            ]);
+            foreach ($shopStocks as $sid => $sqty) {
+                sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
+            }
+        }
+
+        if (is_array($incomingBaseUnits)) {
+            $erpState = load_app_setting_json($pdo, 'erp_state');
+            if (!is_array($erpState)) $erpState = [];
+            $erpState['baseUnits'] = $incomingBaseUnits;
+            save_app_setting_json($pdo, 'erp_state', $erpState);
+        }
+        $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah bulk_upsert_products error: ' . $e->getMessage());
+        json_error('Failed to bulk import products.', 500);
+    }
+    json_ok(['action' => 'bulk_upsert_products', 'count' => count($incomingProducts)]);
 }
 
 if ($method === 'POST' && $action === 'upsert_shop_rates') {
@@ -1424,6 +1513,10 @@ if ($method === 'POST' && $action === 'upsert_category') {
         (string) ($cat['tamilName'] ?? ''),
         (string) ($cat['description'] ?? ''),
     ]);
+    $oldCatName = trim((string) ($body['oldName'] ?? ''));
+    if ($oldCatName !== '' && $oldCatName !== (string) $cat['name']) {
+        $pdo->prepare('UPDATE products SET category = ? WHERE category = ?')->execute([(string) $cat['name'], $oldCatName]);
+    }
     if (isset($cat['pointsPer100']) && !empty($cat['code'])) {
         $erpState = load_app_setting_json($pdo, 'erp_state');
         if (!is_array($erpState)) {

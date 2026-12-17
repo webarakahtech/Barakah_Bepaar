@@ -102,6 +102,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pTaxSlabId, setPTaxSlabId] = useState('TAX-5');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
   const [sizeDrafts, setSizeDrafts] = useState<Record<string, string>>({});
+  const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
   const [expandedSubRates, setExpandedSubRates] = useState<Record<string, boolean>>({});
   const [showArchivedSubs, setShowArchivedSubs] = useState(false);
   const [pricingShopId, setPricingShopId] = useState(store.shops[0]?.id || 'shop-1');
@@ -156,7 +157,20 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       importParsed,
       importDupMode
     );
-    onUpdateStore(nextStore);
+    if (onDeltaUpdate) {
+      const existingByCode = new Map(store.products.map(p => [p.code.trim().toUpperCase(), p]));
+      const changedProducts = nextStore.products.filter(np => {
+        const prev = existingByCode.get(np.code.trim().toUpperCase());
+        return !prev || prev !== np;
+      });
+      onDeltaUpdate(nextStore, 'bulk_upsert_products', {
+        products: changedProducts,
+        categories: nextStore.categories,
+        baseUnits: nextStore.baseUnits
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify({
       type: 'success',
       title: 'Bulk Product Import Complete',
@@ -236,6 +250,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || 'TAX-5');
     setPVariants([]);
     setSizeDrafts({});
+    setRateDrafts({});
     setExpandedSubRates({});
     setShowArchivedSubs(false);
     setProdModalOpen(true);
@@ -257,6 +272,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPTaxSlabId(p.taxSlabId || 'TAX-5');
     setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
     setSizeDrafts({});
+    setRateDrafts({});
     setExpandedSubRates({});
     setShowArchivedSubs(false);
     setProdModalOpen(true);
@@ -440,7 +456,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       });
       const nextStore = { ...store, products: nextProducts };
       if (onDeltaUpdate && updatedProd) {
-        onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd });
+        onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd, preserveShopStocks: true });
       } else {
         onUpdateStore(nextStore);
       }
@@ -492,32 +508,53 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       });
     }
     setSizeDrafts({});
+    setRateDrafts({});
     setProdModalOpen(false);
   };
 
   const handleAddCategory = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catName.trim()) return;
+    const clean = catName.trim();
+    if (!clean) return;
     if (editingCatId) {
-      onUpdateStore({
+      const oldCat = categories.find(c => c.id === editingCatId);
+      const oldName = oldCat?.name;
+      const updatedCat: AdminCategory = {
+        id: editingCatId,
+        code: oldCat?.code || `CAT-${String(categories.length + 1).padStart(2, '0')}`,
+        name: clean,
+        tamilName: catTamil.trim() || clean,
+        description: catDesc.trim() || oldCat?.description || 'Custom product category'
+      };
+      const nextStore: AdminStoreData = {
         ...store,
-        categories: categories.map(c =>
-          c.id === editingCatId
-            ? { ...c, name: catName.trim(), tamilName: catTamil.trim() || catName.trim(), description: catDesc.trim() || c.description }
-            : c
-        )
-      });
-      onNotify({ type: 'success', title: 'Category Updated', message: `${catName.trim()} saved.` });
+        categories: categories.map(c => (c.id === editingCatId ? updatedCat : c)),
+        products:
+          oldName && oldName !== clean
+            ? store.products.map(p => (p.category === oldName ? { ...p, category: clean } : p))
+            : store.products
+      };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_category', { category: updatedCat, oldName });
+      } else {
+        onUpdateStore(nextStore);
+      }
+      onNotify({ type: 'success', title: 'Category Updated', message: `${clean} saved.` });
       setEditingCatId(null);
     } else {
       const created: AdminCategory = {
         id: `cat-${Date.now()}`,
         code: `CAT-${String(categories.length + 1).padStart(2, '0')}`,
-        name: catName.trim(),
-        tamilName: catTamil.trim() || catName.trim(),
+        name: clean,
+        tamilName: catTamil.trim() || clean,
         description: catDesc.trim() || 'Custom product category'
       };
-      onUpdateStore({ ...store, categories: [created, ...categories] });
+      const nextStore = { ...store, categories: [created, ...categories] };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_category', { category: created });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'Category Added', message: `${created.name} is now available for products.` });
     }
     setCatName('');
@@ -540,17 +577,28 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     if (editingUnitId) {
       const targetUnit = baseUnits.find(u => u.id === editingUnitId);
       const oldName = targetUnit?.name;
-      onUpdateStore({
-        ...store,
-        baseUnits: baseUnits.map(u =>
-          u.id === editingUnitId
-            ? { ...u, name: clean, description: unitDesc.trim() || u.description }
-            : u
-        ),
-        products: oldName && oldName !== clean
-          ? store.products.map(p => (p.unit === oldName ? { ...p, unit: clean } : p))
-          : store.products
-      });
+      const nextUnits = baseUnits.map(u =>
+        u.id === editingUnitId
+          ? { ...u, name: clean, description: unitDesc.trim() || u.description }
+          : u
+      );
+      const renamed = Boolean(oldName && oldName !== clean);
+      const nextProducts = renamed
+        ? store.products.map(p => ({
+            ...p,
+            unit: p.unit === oldName ? clean : p.unit,
+            variants: (p.variants || []).map(v => (v.unit === oldName ? { ...v, unit: clean } : v))
+          }))
+        : store.products;
+      const nextStore = { ...store, baseUnits: nextUnits, products: nextProducts };
+      if (onDeltaUpdate && renamed) {
+        const changedProds = nextProducts.filter((np, idx) => np !== store.products[idx]);
+        onDeltaUpdate(nextStore, 'bulk_upsert_products', { products: changedProds, baseUnits: nextUnits });
+      } else if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { baseUnits: nextUnits } });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'Base Unit Updated', message: `"${clean}" updated.` });
       setEditingUnitId(null);
     } else {
@@ -560,7 +608,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         name: clean,
         description: unitDesc.trim() || 'Custom product unit'
       };
-      onUpdateStore({ ...store, baseUnits: [...baseUnits, created] });
+      const nextUnits = [...baseUnits, created];
+      const nextStore = { ...store, baseUnits: nextUnits };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { baseUnits: nextUnits } });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'Base Unit Added', message: `"${clean}" is now available in the Base Unit dropdown.` });
     }
     setUnitName('');
@@ -574,14 +628,22 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       return;
     }
     if (editingSupId) {
-      onUpdateStore({
+      const oldVendor = store.vendors.find(v => v.id === editingSupId);
+      const updatedVendor: AdminVendor = {
+        ...(oldVendor || { id: editingSupId, code: '', totalPurchased: 0, totalPaid: 0, balanceDue: 0 }),
+        name: supName.trim(),
+        phone: supPhone.trim(),
+        category: supCategory
+      };
+      const nextStore = {
         ...store,
-        vendors: store.vendors.map(v =>
-          v.id === editingSupId
-            ? { ...v, name: supName.trim(), phone: supPhone.trim(), category: supCategory }
-            : v
-        )
-      });
+        vendors: store.vendors.map(v => (v.id === editingSupId ? updatedVendor : v))
+      };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: updatedVendor });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'Supplier Updated', message: `${supName.trim()} details saved.` });
       setEditingSupId(null);
     } else {
@@ -595,7 +657,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         totalPaid: 0,
         balanceDue: 0
       };
-      onUpdateStore({ ...store, vendors: [created, ...store.vendors] });
+      const nextStore = { ...store, vendors: [created, ...store.vendors] };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: created });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'Supplier Added', message: `${created.name} (${created.code}) added to Vendor Ledger.` });
     }
     setSupName('');
@@ -606,14 +673,22 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     e.preventDefault();
     if (!taxName.trim()) return;
     if (editingTaxId) {
-      onUpdateStore({
+      const updatedSlab: AdminTaxSlab = {
+        id: editingTaxId,
+        name: taxName.trim(),
+        cgst: Number(taxCgst) || 0,
+        sgst: Number(taxSgst) || 0,
+        cess: Number(taxCess) || 0
+      };
+      const nextStore = {
         ...store,
-        taxSlabs: taxSlabs.map(t =>
-          t.id === editingTaxId
-            ? { ...t, name: taxName.trim(), cgst: Number(taxCgst) || 0, sgst: Number(taxSgst) || 0, cess: Number(taxCess) || 0 }
-            : t
-        )
-      });
+        taxSlabs: taxSlabs.map(t => (t.id === editingTaxId ? updatedSlab : t))
+      };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_tax_slab', { taxSlab: updatedSlab });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'GST Tax Slab Updated', message: `${taxName.trim()} saved.` });
       setEditingTaxId(null);
     } else {
@@ -624,7 +699,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         sgst: Number(taxSgst) || 0,
         cess: Number(taxCess) || 0
       };
-      onUpdateStore({ ...store, taxSlabs: [...taxSlabs, created] });
+      const nextStore = { ...store, taxSlabs: [...taxSlabs, created] };
+      if (onDeltaUpdate) {
+        onDeltaUpdate(nextStore, 'upsert_tax_slab', { taxSlab: created });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify({ type: 'success', title: 'GST Tax Slab Saved', message: `${created.name} added.` });
     }
     setTaxName('');
@@ -752,104 +832,104 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 const activeSubs = (p.variants || []).filter(v => !v.archived);
                 const activeSubCount = activeSubs.length;
                 return (
-                <tr key={p.id}>
-                  <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>#{p.code}</td>
-                  <td>
-                    <div style={{ fontWeight: 700, fontFamily: "'Noto Sans Tamil', sans-serif" }}>
-                      {formatUnifiedProductName(p.name, p.tamilName)}
-                      {activeSubCount > 0 ? (
-                        <span className="bb-badge bb-badge-info" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
-                          {activeSubCount} POS SKU{activeSubCount > 1 ? 's' : ''}
-                        </span>
-                      ) : (
-                        <span className="bb-badge bb-badge-neutral" style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px' }}>
-                          Legacy Direct
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.barcode}</div>
-                  </td>
-                  <td>{p.category}</td>
-                  <td>{p.purchasePrice > 0 ? formatINR(p.purchasePrice) : <span style={{ color: 'var(--bb-text-muted)' }}>—</span>}</td>
-                  <td>
-                    {activeSubCount > 0 ? (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11.5 }}>
-                        {activeSubs.slice(0, 2).map(sv => (
-                          <div key={sv.id}>
-                            <strong style={{ color: 'var(--bb-accent-link)' }}>{sv.label}</strong>
-                            <span style={{ color: 'var(--bb-text-muted)' }}> · MRP {formatINR(sv.mrp)} · </span>
-                            <strong>{formatINR(sv.rate)}</strong>
-                          </div>
-                        ))}
-                        {activeSubCount > 2 && (
-                          <span style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>+{activeSubCount - 2} more sub-masters</span>
+                  <tr key={p.id}>
+                    <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>#{p.code}</td>
+                    <td>
+                      <div style={{ fontWeight: 700, fontFamily: "'Noto Sans Tamil', sans-serif" }}>
+                        {formatUnifiedProductName(p.name, p.tamilName)}
+                        {activeSubCount > 0 ? (
+                          <span className="bb-badge bb-badge-info" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
+                            {activeSubCount} POS SKU{activeSubCount > 1 ? 's' : ''}
+                          </span>
+                        ) : (
+                          <span className="bb-badge bb-badge-neutral" style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px' }}>
+                            Legacy Direct
+                          </span>
                         )}
                       </div>
-                    ) : (
-                      <>
-                        <span style={{ color: 'var(--bb-text-muted)', fontSize: 11.5 }}>MRP {formatINR(p.mrp)} · </span>
-                        <strong>{formatINR(p.rate)}</strong>
-                      </>
-                    )}
-                  </td>
-                  <td style={{ fontWeight: 700, color: p.centralStock <= p.lowStockThreshold ? 'var(--bb-status-amber)' : 'var(--bb-text-primary)' }}>
-                    {roundStock3(p.centralStock)} {p.unit}
-                  </td>
-                  <td style={{ fontWeight: 700, color: 'var(--bb-status-teal)' }}>
-                    {allShopQty} {p.unit}
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        className="bb-btn-outline"
-                        style={{ padding: '4px 9px', fontSize: 11.5 }}
-                        onClick={() => openEditProductModal(p)}
-                      >
-                        <Edit3 size={12} /> {isEnglish ? 'Edit' : 'திருத்து'}
-                      </button>
-                      <button
-                        className="bb-btn-outline"
-                        style={{ padding: '4px 9px', fontSize: 11.5 }}
-                        onClick={() => {
-                          setBarcodeProd(p);
-                          const firstSub = (p.variants || []).find(v => !v.archived);
-                          setBarcodeVariantId(firstSub ? firstSub.id : '__parent__');
-                        }}
-                      >
-                        <Barcode size={12} /> {isEnglish ? 'Label' : 'லேபல்'}
-                      </button>
-                      <button
-                        className="bb-btn-outline bb-btn-danger-outline"
-                        style={{ padding: '4px 8px', fontSize: 11.5 }}
-                        title="Delete product"
-                        onClick={() => {
-                          const removeProd = () => {
-                            const nextStore = { ...store, products: store.products.filter(x => x.id !== p.id) };
-                            if (onDeltaUpdate) {
-                              onDeltaUpdate(nextStore, 'delete_product', { code: p.code, id: p.id });
+                      <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.barcode}</div>
+                    </td>
+                    <td>{p.category}</td>
+                    <td>{p.purchasePrice > 0 ? formatINR(p.purchasePrice) : <span style={{ color: 'var(--bb-text-muted)' }}>—</span>}</td>
+                    <td>
+                      {activeSubCount > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11.5 }}>
+                          {activeSubs.slice(0, 2).map(sv => (
+                            <div key={sv.id}>
+                              <strong style={{ color: 'var(--bb-accent-link)' }}>{sv.label}</strong>
+                              <span style={{ color: 'var(--bb-text-muted)' }}> · MRP {formatINR(sv.mrp)} · </span>
+                              <strong>{formatINR(sv.rate)}</strong>
+                            </div>
+                          ))}
+                          {activeSubCount > 2 && (
+                            <span style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>+{activeSubCount - 2} more sub-masters</span>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <span style={{ color: 'var(--bb-text-muted)', fontSize: 11.5 }}>MRP {formatINR(p.mrp)} · </span>
+                          <strong>{formatINR(p.rate)}</strong>
+                        </>
+                      )}
+                    </td>
+                    <td style={{ fontWeight: 700, color: p.centralStock <= p.lowStockThreshold ? 'var(--bb-status-amber)' : 'var(--bb-text-primary)' }}>
+                      {roundStock3(p.centralStock)} {p.unit}
+                    </td>
+                    <td style={{ fontWeight: 700, color: 'var(--bb-status-teal)' }}>
+                      {allShopQty} {p.unit}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          className="bb-btn-outline"
+                          style={{ padding: '4px 9px', fontSize: 11.5 }}
+                          onClick={() => openEditProductModal(p)}
+                        >
+                          <Edit3 size={12} /> {isEnglish ? 'Edit' : 'திருத்து'}
+                        </button>
+                        <button
+                          className="bb-btn-outline"
+                          style={{ padding: '4px 9px', fontSize: 11.5 }}
+                          onClick={() => {
+                            setBarcodeProd(p);
+                            const firstSub = (p.variants || []).find(v => !v.archived);
+                            setBarcodeVariantId(firstSub ? firstSub.id : '__parent__');
+                          }}
+                        >
+                          <Barcode size={12} /> {isEnglish ? 'Label' : 'லேபல்'}
+                        </button>
+                        <button
+                          className="bb-btn-outline bb-btn-danger-outline"
+                          style={{ padding: '4px 8px', fontSize: 11.5 }}
+                          title="Delete product"
+                          onClick={() => {
+                            const removeProd = () => {
+                              const nextStore = { ...store, products: store.products.filter(x => x.id !== p.id) };
+                              if (onDeltaUpdate) {
+                                onDeltaUpdate(nextStore, 'delete_product', { code: p.code, id: p.id });
+                              } else {
+                                onUpdateStore(nextStore);
+                              }
+                              onNotify({ type: 'info', title: 'Product Removed', message: `${p.name} (#${p.code}) deleted from catalog.` });
+                            };
+                            if (onConfirm) {
+                              onConfirm({
+                                title: `Delete Product "${p.name}"?`,
+                                message: `Remove #${p.code} (${p.name}) from Master Catalog and Shop POS?`,
+                                confirmLabel: 'Delete Product',
+                                danger: true,
+                                onConfirm: removeProd
+                              });
                             } else {
-                              onUpdateStore(nextStore);
+                              removeProd();
                             }
-                            onNotify({ type: 'info', title: 'Product Removed', message: `${p.name} (#${p.code}) deleted from catalog.` });
-                          };
-                          if (onConfirm) {
-                            onConfirm({
-                              title: `Delete Product "${p.name}"?`,
-                              message: `Remove #${p.code} (${p.name}) from Master Catalog and Shop POS?`,
-                              confirmLabel: 'Delete Product',
-                              danger: true,
-                              onConfirm: removeProd
-                            });
-                          } else {
-                            removeProd();
-                          }
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
                 );
               })}
             </tbody>
@@ -903,14 +983,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 const entries: { keyId: string; code: string; title: string; hqRate: number }[] =
                   activeSubs.length > 0
                     ? activeSubs.map(v => ({
-                        keyId: v.id,
-                        code: v.code || p.code,
-                        title: `${p.name} → ${v.label} (${v.unit})`,
-                        hqRate: v.rate
-                      }))
+                      keyId: v.id,
+                      code: v.code || p.code,
+                      title: `${p.name} → ${v.label} (${v.unit})`,
+                      hqRate: v.rate
+                    }))
                     : [{ keyId: '__base__', code: p.code, title: `${p.name} (Legacy Direct ${p.unit})`, hqRate: p.rate }];
                 return entries.map(item => {
-                  const draftKey = `${pricingShopId}::${p.id}::${item.keyId}`;
+                  const draftKey = `${pricingShopId}::${p.id}::${item.keyId}::${item.hqRate}`;
                   const activeShopRate = resolveShopSubMasterRate(p, pricingShopId, item.keyId);
                   const draftVal = shopPriceDrafts[draftKey] ?? String(activeShopRate);
                   const isCustom = activeShopRate > item.hqRate;
@@ -1546,7 +1626,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       {prodModalOpen && (
         <div
           style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90, padding: 16 }}
-          onClick={() => { setProdModalOpen(false); setSizeDrafts({}); }}
+          onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }}
         >
           <div className="bb-card" style={{ width: 'min(1060px, 96vw)', maxHeight: '92vh', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }} onClick={e => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
@@ -1560,7 +1640,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     : 'முதன்மை கிடங்கு இருப்பை மட்டுமே கண்காணிக்கும். கடை POS விற்பனைக்கு கீழே உள்ள துணை-பொருட்களில் MRP மற்றும் 3 விலைகளை அமைக்கவும்.'}
                 </div>
               </div>
-              <button type="button" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); }} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
+              <button type="button" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
             </div>
             <form onSubmit={handleSaveProduct} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
               <div style={{ minWidth: 0 }}>
@@ -1615,6 +1695,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Category' : 'பிரிவு'}</label>
                 <select value={pCategory} onChange={e => setPCategory(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  {pCategory && !categories.some(c => c.name === pCategory) && (
+                    <option value={pCategory}>{pCategory}</option>
+                  )}
                   {categories.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
                 </select>
               </div>
@@ -1691,6 +1774,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'GST Tax Slab' : 'GST வரி பிரிவு'}</label>
                 <select value={pTaxSlabId} onChange={e => setPTaxSlabId(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  {pTaxSlabId && !taxSlabs.some(t => t.id === pTaxSlabId) && (
+                    <option value={pTaxSlabId}>{pTaxSlabId}</option>
+                  )}
                   {taxSlabs.map(t => (
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
@@ -1768,7 +1854,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                       className="bb-btn-outline"
                       style={{ padding: '5px 10px', fontSize: 11.5 }}
                       onClick={() => {
-                        const compat = deriveMasterCompatibilityRates(pVariants);
+                        const existingForPresets = editingProdId ? store.products.find(x => x.id === editingProdId) : undefined;
+                        const compat = deriveMasterCompatibilityRates(pVariants, existingForPresets);
                         const baseCost = Number(pPurchasePrice) || 0;
                         const baseR = compat.rate > 0 ? compat.rate : (baseCost > 0 ? Number((baseCost * 1.15).toFixed(2)) : 100);
                         const baseM = compat.mrp > 0 ? compat.mrp : baseR;
@@ -1864,232 +1951,246 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 
                 {pVariants.filter(v => showArchivedSubs || !v.archived).length > 0 && (
                   <div style={{ overflowX: 'auto' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 830 }}>
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '82px minmax(150px, 1.35fr) 140px 80px 84px 84px 84px 70px',
-                        gap: 8,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: 'var(--bb-text-secondary)',
-                        padding: '0 8px'
-                      }}
-                    >
-                      <span>Code</span>
-                      <span>Sub-Master Name (POS Search)</span>
-                      <span>Pack Size &amp; Unit</span>
-                      <span>MRP (₹)</span>
-                      <span>Rate 1 (Retail)</span>
-                      <span>Rate 2 (Branch)</span>
-                      <span>Rate 3 (W.Sale)</span>
-                      <span style={{ textAlign: 'right' }}>Actions</span>
-                    </div>
-                    {pVariants.map((v, idx) => {
-                      if (v.archived && !showArchivedSubs) return null;
-                      const unitFactor = Math.max(0.0001, getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
-                      const displaySize = roundStock3((v.factorToBase || 1) / unitFactor);
-                      const isExpanded = Boolean(expandedSubRates[v.id]);
-                      const masterCost = Number(pPurchasePrice) || 0;
-                      const expectedCostForSub = roundStock3(masterCost * (v.factorToBase || 1));
-                      const isBelowCost = masterCost > 0 && (v.rate || 0) > 0 && (v.rate || 0) < expectedCostForSub;
-                      return (
-                        <div
-                          key={v.id}
-                          style={{
-                            background: v.archived ? 'var(--bb-surface-track)' : 'var(--bb-surface-card)',
-                            opacity: v.archived ? 0.72 : 1,
-                            padding: 8,
-                            borderRadius: 8,
-                            border: '1px solid var(--bb-border-soft)'
-                          }}
-                        >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 830 }}>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '82px minmax(150px, 1.35fr) 140px 80px 84px 84px 84px 70px',
+                          gap: 8,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: 'var(--bb-text-secondary)',
+                          padding: '0 8px'
+                        }}
+                      >
+                        <span>Code</span>
+                        <span>Sub-Master Name (POS Search)</span>
+                        <span>Pack Size &amp; Unit</span>
+                        <span>MRP (₹)</span>
+                        <span>Rate 1 (Retail)</span>
+                        <span>Rate 2 (Branch)</span>
+                        <span>Rate 3 (W.Sale)</span>
+                        <span style={{ textAlign: 'right' }}>Actions</span>
+                      </div>
+                      {pVariants.map((v, idx) => {
+                        if (v.archived && !showArchivedSubs) return null;
+                        const unitFactor = Math.max(0.0001, getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                        const displaySize = roundStock3((v.factorToBase || 1) / unitFactor);
+                        const isExpanded = Boolean(expandedSubRates[v.id]);
+                        const masterCost = Number(pPurchasePrice) || 0;
+                        const expectedCostForSub = roundStock3(masterCost * (v.factorToBase || 1));
+                        const isBelowCost = masterCost > 0 && (v.rate || 0) > 0 && (v.rate || 0) < expectedCostForSub;
+                        return (
                           <div
+                            key={v.id}
                             style={{
-                              display: 'grid',
-                              gridTemplateColumns: '82px minmax(150px, 1.35fr) 140px 80px 84px 84px 84px 70px',
-                              gap: 8,
-                              alignItems: 'center'
+                              background: v.archived ? 'var(--bb-surface-track)' : 'var(--bb-surface-card)',
+                              opacity: v.archived ? 0.72 : 1,
+                              padding: 8,
+                              borderRadius: 8,
+                              border: '1px solid var(--bb-border-soft)'
                             }}
                           >
-                            <div>
-                              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--bb-accent-link)', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.barcode || ''}>
-                                #{v.code || `S${idx + 1}`}
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: '82px minmax(150px, 1.35fr) 140px 80px 84px 84px 84px 70px',
+                                gap: 8,
+                                alignItems: 'center'
+                              }}
+                            >
+                              <div>
+                                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--bb-accent-link)', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis' }} title={v.barcode || ''}>
+                                  #{v.code || `S${idx + 1}`}
+                                </div>
+                                <div style={{ fontSize: 9.5, color: isBelowCost ? 'var(--bb-status-amber)' : 'var(--bb-text-muted)', fontWeight: isBelowCost ? 700 : 500 }}>
+                                  {isBelowCost ? `⚠ <₹${expectedCostForSub}` : `−${roundStock3(v.factorToBase)} ${pUnit}`}
+                                </div>
                               </div>
-                              <div style={{ fontSize: 9.5, color: isBelowCost ? 'var(--bb-status-amber)' : 'var(--bb-text-muted)', fontWeight: isBelowCost ? 700 : 500 }}>
-                                {isBelowCost ? `⚠ <₹${expectedCostForSub}` : `−${roundStock3(v.factorToBase)} ${pUnit}`}
-                              </div>
-                            </div>
-                            <input
-                              value={v.label}
-                              disabled={v.archived}
-                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))}
-                              placeholder="e.g. Soap Box / 250g Manjal"
-                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 7px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
-                            />
-                            <div style={{ display: 'flex', gap: 4, minWidth: 0 }}>
                               <input
-                                type="number"
-                                step="0.001"
-                                min="0.001"
+                                value={v.label}
                                 disabled={v.archived}
-                                value={sizeDrafts[v.id] !== undefined ? sizeDrafts[v.id] : String(displaySize)}
-                                onChange={e => {
-                                  const raw = e.target.value;
-                                  setSizeDrafts(prev => ({ ...prev, [v.id]: raw }));
-                                  const parsed = parseFloat(raw);
-                                  if (Number.isFinite(parsed) && parsed > 0) {
-                                    const f = roundFactorPrecision(parsed * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
-                                    setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
-                                  }
-                                }}
-                                onBlur={() => {
-                                  const raw = sizeDrafts[v.id];
-                                  if (raw !== undefined) {
+                                onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, label: e.target.value } : x))}
+                                placeholder="e.g. Soap Box / 250g Manjal"
+                                style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 7px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
+                              />
+                              <div style={{ display: 'flex', gap: 4, minWidth: 0 }}>
+                                <input
+                                  type="number"
+                                  step="0.001"
+                                  min="0.001"
+                                  disabled={v.archived}
+                                  value={sizeDrafts[v.id] !== undefined ? sizeDrafts[v.id] : String(displaySize)}
+                                  onChange={e => {
+                                    const raw = e.target.value;
+                                    setSizeDrafts(prev => ({ ...prev, [v.id]: raw }));
                                     const parsed = parseFloat(raw);
-                                    if (!Number.isFinite(parsed) || parsed <= 0) {
-                                      const f = roundFactorPrecision(1 * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                    if (Number.isFinite(parsed) && parsed > 0) {
+                                      const f = roundFactorPrecision(parsed * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
                                       setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
                                     }
+                                  }}
+                                  onBlur={() => {
+                                    const raw = sizeDrafts[v.id];
+                                    if (raw !== undefined) {
+                                      const parsed = parseFloat(raw);
+                                      if (!Number.isFinite(parsed) || parsed <= 0) {
+                                        const f = roundFactorPrecision(1 * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                        setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
+                                      }
+                                      setSizeDrafts(prev => {
+                                        const next = { ...prev };
+                                        delete next[v.id];
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                  style={{ width: 62, minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
+                                />
+                                <select
+                                  value={v.unit}
+                                  disabled={v.archived}
+                                  onChange={e => {
+                                    const nextUnit = e.target.value;
                                     setSizeDrafts(prev => {
                                       const next = { ...prev };
                                       delete next[v.id];
                                       return next;
                                     });
-                                  }
-                                }}
-                                style={{ width: 62, minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
-                              />
-                              <select
-                                value={v.unit}
-                                disabled={v.archived}
-                                onChange={e => {
-                                  const nextUnit = e.target.value;
-                                  setSizeDrafts(prev => {
-                                    const next = { ...prev };
-                                    delete next[v.id];
-                                    return next;
-                                  });
-                                  const f = roundFactorPrecision(displaySize * getUnitFactorToBase(nextUnit, pUnit, Number(pBoxSize) || 1));
-                                  setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: nextUnit, factorToBase: f } : x));
-                                }}
-                                style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '5px 4px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 11.5 }}
-                              >
-                                {Array.from(new Set([...getCompatibleUnits(pUnit), ...availableBaseUnits, ...ALL_BASE_UNITS, ...(v.unit ? [v.unit] : [])])).map(u => (
-                                  <option key={u} value={u}>{u}</option>
-                                ))}
-                              </select>
-                            </div>
-                            <input
-                              type="number"
-                              step="0.5"
-                              disabled={v.archived}
-                              value={v.mrp}
-                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, mrp: Number(e.target.value) || 0 } : x))}
-                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
-                            />
-                            <input
-                              type="number"
-                              step="0.5"
-                              disabled={v.archived}
-                              value={v.rate}
-                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, rate: Number(e.target.value) || 0 } : x))}
-                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12, fontWeight: 700 }}
-                            />
-                            <input
-                              type="number"
-                              step="0.5"
-                              disabled={v.archived}
-                              value={v.branchRate ?? v.rate}
-                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, branchRate: Number(e.target.value) || 0 } : x))}
-                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
-                            />
-                            <input
-                              type="number"
-                              step="0.5"
-                              disabled={v.archived}
-                              value={v.wholesaleRate ?? v.rate}
-                              onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, wholesaleRate: Number(e.target.value) || 0 } : x))}
-                              style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: '5px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 12 }}
-                            />
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                              <button
-                                type="button"
-                                className="bb-btn-outline"
-                                style={{ padding: '4px 7px', fontSize: 11.5, fontWeight: 700 }}
-                                title={isEnglish ? 'Barcode & Deduction Details' : 'பார்கோடு & விவரங்கள்'}
-                                onClick={() => setExpandedSubRates(prev => ({ ...prev, [v.id]: !isExpanded }))}
-                              >
-                                {isExpanded ? '−' : '+'}
-                              </button>
-                              {v.archived ? (
-                                <button
-                                  type="button"
-                                  className="bb-btn-outline"
-                                  style={{ padding: '4px 7px', fontSize: 10.5 }}
-                                  onClick={() => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, archived: false } : x))}
+                                    const f = roundFactorPrecision(displaySize * getUnitFactorToBase(nextUnit, pUnit, Number(pBoxSize) || 1));
+                                    setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: nextUnit, factorToBase: f } : x));
+                                  }}
+                                  style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '5px 4px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 11.5 }}
                                 >
-                                  Restore
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="bb-btn-outline bb-btn-danger-outline"
-                                  onClick={() => {
-                                    if (v.id.startsWith('var-new-')) {
-                                      setPVariants(prev => prev.filter((_, i) => i !== idx));
-                                    } else {
-                                      setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, archived: true } : x));
-                                      onNotify({
-                                        type: 'info',
-                                        title: 'Sub-Master Archived',
-                                        message: `"${v.label}" hidden from new POS billing while keeping past sales history intact.`
+                                  {Array.from(new Set([...getCompatibleUnits(pUnit), ...availableBaseUnits, ...ALL_BASE_UNITS, ...(v.unit ? [v.unit] : [])])).map(u => (
+                                    <option key={u} value={u}>{u}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            {(['mrp', 'rate', 'branchRate', 'wholesaleRate'] as const).map(field => {
+                              const draftKey = `${v.id}::${field}`;
+                              const fallbackVal = field === 'branchRate' || field === 'wholesaleRate' ? (v[field] ?? v.rate) : v[field];
+                              const displayVal = rateDrafts[draftKey] !== undefined ? rateDrafts[draftKey] : String(fallbackVal);
+                              return (
+                                <input
+                                  key={field}
+                                  type="number"
+                                  min="0"
+                                  step="0.5"
+                                  disabled={v.archived}
+                                  value={displayVal}
+                                  onChange={e => {
+                                    const raw = e.target.value;
+                                    setRateDrafts(prev => ({ ...prev, [draftKey]: raw }));
+                                    const parsed = parseFloat(raw);
+                                    if (Number.isFinite(parsed) && parsed >= 0) {
+                                      setPVariants(prev => prev.map((x, i) => (i === idx ? { ...x, [field]: parsed } : x)));
+                                    }
+                                  }}
+                                  onBlur={() => {
+                                    const raw = rateDrafts[draftKey];
+                                    if (raw !== undefined) {
+                                      const parsed = parseFloat(raw);
+                                      const safe = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                                      setPVariants(prev => prev.map((x, i) => (i === idx ? { ...x, [field]: safe } : x)));
+                                      setRateDrafts(prev => {
+                                        const next = { ...prev };
+                                        delete next[draftKey];
+                                        return next;
                                       });
                                     }
                                   }}
-                                  style={{ padding: '4px 7px' }}
-                                  title="Archive / Remove Sub-Master"
+                                  style={{
+                                    width: '100%',
+                                    minWidth: 0,
+                                    boxSizing: 'border-box',
+                                    padding: '5px 6px',
+                                    borderRadius: 5,
+                                    border: '1px solid var(--bb-border)',
+                                    fontSize: 12,
+                                    ...(field === 'rate' ? { fontWeight: 700 } : {})
+                                  }}
+                                />
+                              );
+                            })}
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                                <button
+                                  type="button"
+                                  className="bb-btn-outline"
+                                  style={{ padding: '4px 7px', fontSize: 11.5, fontWeight: 700 }}
+                                  title={isEnglish ? 'Barcode & Deduction Details' : 'பார்கோடு & விவரங்கள்'}
+                                  onClick={() => setExpandedSubRates(prev => ({ ...prev, [v.id]: !isExpanded }))}
                                 >
-                                  <Trash2 size={13} />
+                                  {isExpanded ? '−' : '+'}
                                 </button>
-                              )}
+                                {v.archived ? (
+                                  <button
+                                    type="button"
+                                    className="bb-btn-outline"
+                                    style={{ padding: '4px 7px', fontSize: 10.5 }}
+                                    onClick={() => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, archived: false } : x))}
+                                  >
+                                    Restore
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="bb-btn-outline bb-btn-danger-outline"
+                                    onClick={() => {
+                                      if (v.id.startsWith('var-new-')) {
+                                        setPVariants(prev => prev.filter((_, i) => i !== idx));
+                                      } else {
+                                        setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, archived: true } : x));
+                                        onNotify({
+                                          type: 'info',
+                                          title: 'Sub-Master Archived',
+                                          message: `"${v.label}" hidden from new POS billing while keeping past sales history intact.`
+                                        });
+                                      }
+                                    }}
+                                    style={{ padding: '4px 7px' }}
+                                    title="Archive / Remove Sub-Master"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
+                              </div>
                             </div>
+                            {isExpanded && !v.archived && (
+                              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginTop: 8, paddingTop: 8, borderTop: '1px dashed var(--bb-border-soft)', fontSize: 11.5 }}>
+                                <div>
+                                  <span style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Deducts from Master HQ/Shop Pool:</span>
+                                  <div style={{ fontWeight: 700, marginTop: 3 }}>{roundStock3(v.factorToBase)} {pUnit} {masterCost > 0 ? `(Cost ≈ ${formatINR(expectedCostForSub)})` : ''}</div>
+                                </div>
+                                <div>
+                                  <label style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Tamil Label (Optional)</label>
+                                  <input
+                                    value={v.tamilLabel || ''}
+                                    onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, tamilLabel: e.target.value } : x))}
+                                    placeholder="e.g. பெட்டி / துண்டு"
+                                    style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', marginTop: 2 }}
+                                  />
+                                </div>
+                                <div>
+                                  <label style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Sub-Master Scannable Barcode</label>
+                                  <input
+                                    value={v.barcode || ''}
+                                    onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, barcode: e.target.value } : x))}
+                                    style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', marginTop: 2, fontFamily: 'monospace' }}
+                                  />
+                                </div>
+                              </div>
+                            )}
                           </div>
-                          {isExpanded && !v.archived && (
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginTop: 8, paddingTop: 8, borderTop: '1px dashed var(--bb-border-soft)', fontSize: 11.5 }}>
-                              <div>
-                                <span style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Deducts from Master HQ/Shop Pool:</span>
-                                <div style={{ fontWeight: 700, marginTop: 3 }}>{roundStock3(v.factorToBase)} {pUnit} {masterCost > 0 ? `(Cost ≈ ${formatINR(expectedCostForSub)})` : ''}</div>
-                              </div>
-                              <div>
-                                <label style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Tamil Label (Optional)</label>
-                                <input
-                                  value={v.tamilLabel || ''}
-                                  onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, tamilLabel: e.target.value } : x))}
-                                  placeholder="e.g. பெட்டி / துண்டு"
-                                  style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', marginTop: 2 }}
-                                />
-                              </div>
-                              <div>
-                                <label style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Sub-Master Scannable Barcode</label>
-                                <input
-                                  value={v.barcode || ''}
-                                  onChange={e => setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, barcode: e.target.value } : x))}
-                                  style={{ width: '100%', boxSizing: 'border-box', padding: '4px 6px', borderRadius: 5, border: '1px solid var(--bb-border)', marginTop: 2, fontFamily: 'monospace' }}
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
 
               <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
-                <button type="button" className="bb-btn-outline" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); }}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
+                <button type="button" className="bb-btn-outline" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
                 <button type="submit" className="bb-btn-primary">{editingProdId ? (isEnglish ? 'Update Product' : 'பொருளைப் புதுப்பி') : (isEnglish ? 'Save New Product' : 'புதிய பொருள் சேமி')}</button>
               </div>
             </form>
@@ -2111,57 +2212,57 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         const stickerRate = chosenSub ? chosenSub.rate : barcodeProd.rate;
         const svgData = generateCode39Bars(stickerBarcode || barcodeProd.code);
         return (
-        <div
-          className="bb-print-only-modal"
-          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 95, padding: 16 }}
-          onClick={() => setBarcodeProd(null)}
-        >
-          <div className="bb-card" style={{ width: 'min(580px, 94vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
-            <div className="bb-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
-              <strong style={{ fontSize: 15.5, color: 'var(--bb-accent-link)' }}>{isEnglish ? 'Barcode Sticker Print:' : 'பார்கோடு லேபல் அச்சு:'} {stickerTitle}</strong>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                {activeSubList.length > 0 && (
-                  <select
-                    value={chosenSub?.id || '__parent__'}
-                    onChange={e => setBarcodeVariantId(e.target.value)}
-                    style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12 }}
-                  >
-                    {activeSubList.map(sv => (
-                      <option key={sv.id} value={sv.id}>{sv.label} (₹{sv.rate})</option>
-                    ))}
-                    <option value="__parent__">Master Label ({barcodeProd.name})</option>
-                  </select>
-                )}
-                <input type="number" min="1" max="24" value={labelQty} onChange={e => setLabelQty(e.target.value)} style={{ width: 60, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }} />
-                <button type="button" className="bb-btn-primary" onClick={() => window.print()}><Printer size={14} /> {isEnglish ? 'Print Labels' : 'அச்சிடு'}</button>
-                <button type="button" className="bb-btn-outline" onClick={() => setBarcodeProd(null)}><X size={14} /></button>
+          <div
+            className="bb-print-only-modal"
+            style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 95, padding: 16 }}
+            onClick={() => setBarcodeProd(null)}
+          >
+            <div className="bb-card" style={{ width: 'min(580px, 94vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+              <div className="bb-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
+                <strong style={{ fontSize: 15.5, color: 'var(--bb-accent-link)' }}>{isEnglish ? 'Barcode Sticker Print:' : 'பார்கோடு லேபல் அச்சு:'} {stickerTitle}</strong>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {activeSubList.length > 0 && (
+                    <select
+                      value={chosenSub?.id || '__parent__'}
+                      onChange={e => setBarcodeVariantId(e.target.value)}
+                      style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12 }}
+                    >
+                      {activeSubList.map(sv => (
+                        <option key={sv.id} value={sv.id}>{sv.label} (₹{sv.rate})</option>
+                      ))}
+                      <option value="__parent__">Master Label ({barcodeProd.name})</option>
+                    </select>
+                  )}
+                  <input type="number" min="1" max="24" value={labelQty} onChange={e => setLabelQty(e.target.value)} style={{ width: 60, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }} />
+                  <button type="button" className="bb-btn-primary" onClick={() => window.print()}><Printer size={14} /> {isEnglish ? 'Print Labels' : 'அச்சிடு'}</button>
+                  <button type="button" className="bb-btn-outline" onClick={() => setBarcodeProd(null)}><X size={14} /></button>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
+                {Array.from({ length: Math.min(24, Math.max(1, Number(labelQty) || 1)) }, (_, idx) => (
+                  <div key={idx} style={{ border: '1px dashed #94A3B8', borderRadius: 6, padding: 10, textAlign: 'center', background: '#FFFFFF', color: '#0F172A' }}>
+                    <div style={{ fontSize: 10, fontWeight: 700 }}>BARAKAH BEPAAR</div>
+                    <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 2 }}>{stickerTitle}</div>
+                    <div style={{ fontSize: 10, color: '#475569' }}>{stickerSubText}</div>
+                    <svg
+                      viewBox={`0 0 ${svgData.totalWidth} 28`}
+                      style={{ margin: '6px auto', height: 28, width: '88%', display: 'block' }}
+                      aria-label={`Barcode ${stickerBarcode || barcodeProd.code}`}
+                    >
+                      {svgData.bars.map((b, bi) => (
+                        <rect key={bi} x={b.x} y={0} width={b.w} height={28} fill="#0F172A" />
+                      ))}
+                    </svg>
+                    <div style={{ fontSize: 10, fontFamily: 'monospace' }}>{stickerBarcode}</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 800, marginTop: 2 }}>
+                      MRP {formatINR(stickerMrp)} · Rate {formatINR(stickerRate)}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
-              {Array.from({ length: Math.min(24, Math.max(1, Number(labelQty) || 1)) }, (_, idx) => (
-                <div key={idx} style={{ border: '1px dashed #94A3B8', borderRadius: 6, padding: 10, textAlign: 'center', background: '#FFFFFF', color: '#0F172A' }}>
-                  <div style={{ fontSize: 10, fontWeight: 700 }}>BARAKAH BEPAAR</div>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 2 }}>{stickerTitle}</div>
-                  <div style={{ fontSize: 10, color: '#475569' }}>{stickerSubText}</div>
-                  <svg
-                    viewBox={`0 0 ${svgData.totalWidth} 28`}
-                    style={{ margin: '6px auto', height: 28, width: '88%', display: 'block' }}
-                    aria-label={`Barcode ${stickerBarcode || barcodeProd.code}`}
-                  >
-                    {svgData.bars.map((b, bi) => (
-                      <rect key={bi} x={b.x} y={0} width={b.w} height={28} fill="#0F172A" />
-                    ))}
-                  </svg>
-                  <div style={{ fontSize: 10, fontFamily: 'monospace' }}>{stickerBarcode}</div>
-                  <div style={{ fontSize: 12.5, fontWeight: 800, marginTop: 2 }}>
-                    MRP {formatINR(stickerMrp)} · Rate {formatINR(stickerRate)}
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
-        </div>
         );
       })()}
 

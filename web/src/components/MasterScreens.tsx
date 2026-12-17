@@ -30,7 +30,7 @@ import {
 import { TamilKeyboardPopover } from './TamilKeyboardPopover';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
-import { generateCode39Bars } from '../lib/uom';
+import { generateCode39Bars, roundStock3 } from '../lib/uom';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
@@ -298,7 +298,7 @@ interface BarcodeBatch {
   rate: string;
 }
 
-export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, isAdmin = true }) => {
+export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, isAdmin = true, shopId }) => {
   const [tab, setTab] = useState<'details' | 'list'>('details');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [storeTick, setStoreTick] = useState(0);
@@ -315,8 +315,29 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
 
   const currentStore = React.useMemo(() => loadAdminStore(), [selectedIdx, tab, storeTick]);
   const liveProducts = React.useMemo(
-    () => getSharedProductsForPos().filter(p => !p.variantId),
-    [selectedIdx, tab, storeTick]
+    () =>
+      currentStore.products.map(p => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        tamilName: p.tamilName || p.name,
+        mrp: p.mrp,
+        rate: p.rate,
+        wholesaleRate: p.wholesaleRate,
+        branchRate: p.branchRate,
+        unit: p.unit,
+        boxSize: p.boxSize,
+        isDecimal: Boolean(p.isDecimal),
+        isRateAlter: Boolean(p.isRateAlter),
+        isWeighingMachine: Boolean(p.isWeighingMachine),
+        supplier: p.supplier,
+        extraBarcodes: p.extraBarcodes,
+        taxSlabId: p.taxSlabId || 'TAX-5',
+        hsnCode: p.hsnCode,
+        barcode: p.barcode,
+        currentStock: roundStock3(p.shopStocks?.[shopId || currentStore.shops[0]?.id || 'shop-1'] ?? p.currentStock ?? 0)
+      })),
+    [currentStore, shopId]
   );
   const availableCategories = React.useMemo(() => {
     const names = (currentStore.categories || []).map(c => c.name).filter(Boolean);
@@ -381,13 +402,13 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     initialAdminProd?.extraBarcodes && initialAdminProd.extraBarcodes.length > 0
       ? initialAdminProd.extraBarcodes
       : [
-          {
-            barcode: prod.barcode,
-            prate: initPrate.toFixed(2),
-            mrp: prod.mrp.toFixed(2),
-            rate: prod.rate.toFixed(2)
-          }
-        ]
+        {
+          barcode: prod.barcode,
+          prate: initPrate.toFixed(2),
+          mrp: prod.mrp.toFixed(2),
+          rate: prod.rate.toFixed(2)
+        }
+      ]
   );
 
   const recalcProfitFromRates = (pRateStr: string, rRateStr: string) => {
@@ -431,13 +452,13 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
       ap?.extraBarcodes && ap.extraBarcodes.length > 0
         ? ap.extraBarcodes
         : [
-            {
-              barcode: p.barcode,
-              prate: pCost.toFixed(2),
-              mrp: p.mrp.toFixed(2),
-              rate: p.rate.toFixed(2)
-            }
-          ]
+          {
+            barcode: p.barcode,
+            prate: pCost.toFixed(2),
+            mrp: p.mrp.toFixed(2),
+            rate: p.rate.toFixed(2)
+          }
+        ]
     );
   }, [liveProducts, availableVendors]);
 

@@ -155,7 +155,7 @@ describe('Classic POS Shop Billing Enhanced Suite', () => {
       expect(pieceEntry?.currentStock).toBe(48);
     });
 
-    it('restores Parent Master as billable fallback when ALL Sub-Masters are archived', () => {
+    it('keeps Parent Master hidden when ALL configured Sub-Masters are archived (discontinued product)', () => {
       const soap = makeSoapAdminProduct({
         variants: makeSoapAdminProduct().variants!.map(v => ({ ...v, archived: true }))
       });
@@ -166,11 +166,7 @@ describe('Classic POS Shop Billing Enhanced Suite', () => {
       const subEntries = posProducts.filter(p => p.baseProductId === 'p-soap' && p.variantId);
 
       expect(subEntries).toHaveLength(0);
-      expect(parentEntry).toBeDefined();
-      expect(parentEntry?.code).toBe('612');
-      expect(parentEntry?.name).toBe('SOAP');
-      expect(parentEntry?.currentStock).toBe(48);
-      expect(parentEntry?.factorToBase).toBe(1);
+      expect(parentEntry).toBeUndefined();
     });
   });
 

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { AdminMastersView } from '../../components/admin/AdminMastersView';
+import { TamilKeyboardPopover } from '../../components/TamilKeyboardPopover';
 import { applyImportedProductsToStore, parseProductImportWorkbook } from '../excelProductImport';
 import {
   buildBoxAndPiecePairFactors,
@@ -22,7 +23,7 @@ import {
   resolveShopSubMasterRate,
   validateShopRateOverride
 } from '../shopStore';
-import { generateCode39Bars, getUnitFactorToBase } from '../uom';
+import { generateCode39Bars, getPresetVariantsForBaseUnit, getUnitFactorToBase } from '../uom';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -586,6 +587,24 @@ describe('Enhanced Master Product, Sub-Master, Bulk Import & Barcode Suite', () 
       expect(html).toContain('All Shop Stock');
       expect(html).toContain('2 POS SKUs');
       expect(html).toContain('Legacy Direct');
+    });
+
+    it('generates Box/Piece presets cleanly for Box Masters and renders TamilKeyboardPopover with Dark Mode CSS variables', () => {
+      const boxPresets = getPresetVariantsForBaseUnit('Box', 24);
+      expect(boxPresets).toHaveLength(2);
+      expect(boxPresets[0].factorToBase).toBe(1);
+      expect(boxPresets[1].unit).toBe('Nos');
+      expect(boxPresets[1].factorToBase).toBeCloseTo(1 / 24, 5);
+
+      const kbHtml = renderToStaticMarkup(
+        React.createElement(TamilKeyboardPopover, {
+          value: 'SOAP',
+          onChange: vi.fn(),
+          onClose: vi.fn()
+        })
+      );
+      expect(kbHtml).toContain('var(--bb-surface-subtle');
+      expect(kbHtml).toContain('var(--bb-text-primary');
     });
   });
 });

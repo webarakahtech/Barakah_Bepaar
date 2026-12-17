@@ -174,6 +174,12 @@ export function getPresetVariantsForBaseUnit(baseUnit: string, boxSize = 25): Ge
       { label: '5 Ltr', tamilLabel: '5 லிட்டர்', unit: 'L', factorToBase: 5, rateMultiplier: 5 }
     ];
   }
+  if (['box', 'bag', 'pack'].includes((baseUnit || '').trim().toLowerCase())) {
+    return [
+      { label: `1 ${baseUnit}`, tamilLabel: `1 ${baseUnit}`, unit: baseUnit, factorToBase: 1, rateMultiplier: 1 },
+      { label: `1 Piece`, tamilLabel: '1 துண்டு', unit: 'Nos', factorToBase: Number((1 / pack).toFixed(6)), rateMultiplier: Number((1 / pack).toFixed(6)) }
+    ];
+  }
   return [
     { label: '₹10 Pack', tamilLabel: '₹10 பாக்கெட்', unit: 'Nos', factorToBase: 1, rateMultiplier: 1 },
     { label: '₹20 Pack', tamilLabel: '₹20 பாக்கெட்', unit: 'Nos', factorToBase: 1, rateMultiplier: 2 },

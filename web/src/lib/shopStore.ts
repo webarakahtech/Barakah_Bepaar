@@ -2574,10 +2574,10 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
       return candidates.length > 0 ? Math.min(...candidates) : (v.rate || 0);
     };
 
-    // Only expose the raw Parent Master in POS when it has NO active Sub-Masters (legacy single-SKU fallback).
-    // When Sub-Masters exist (e.g. Soap Box & Soap Piece), cashiers see and bill ONLY the Sub-Masters while
-    // deducting from the hidden Parent Master's shop pool.
-    if (activeVariants.length === 0) {
+    // Only expose the raw Parent Master in POS when it has NO configured Sub-Masters (legacy single-SKU fallback).
+    // If Sub-Masters exist and all are archived, keep the discontinued product hidden instead of exposing the Parent Master.
+    const hasConfiguredSubMasters = (p.variants || []).length > 0;
+    if (!hasConfiguredSubMasters) {
       const masterShopRate = resolveShopSubMasterRate(p, activeShopId, '__base__');
       const masterMinCandidates = [p.rate, p.branchRate, p.wholesaleRate].filter(
         (n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
