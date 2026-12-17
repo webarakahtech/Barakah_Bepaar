@@ -7,6 +7,14 @@ declare(strict_types=1);
  * Kept DB-free so CI can unit-test it directly under PHP CLI.
  */
 
+function json_object_or_empty(mixed $val): mixed
+{
+    if (is_array($val) && !empty($val)) {
+        return $val;
+    }
+    return new stdClass();
+}
+
 function to_milli(float|int|string $qty): int
 {
     return (int) round(((float) $qty) * 1000);
@@ -96,8 +104,8 @@ function get_submaster_pos_floor_rate(array $prod, array $meta, string $subMaste
     $pickMin = static function (array $row): float {
         $vals = array_values(array_filter([
             isset($row['rate']) ? (float) $row['rate'] : 0.0,
-            isset($row['branchRate']) ? (float) $row['branchRate'] : 0.0,
-            isset($row['wholesaleRate']) ? (float) $row['wholesaleRate'] : 0.0,
+            isset($row['branchRate']) ? (float) $row['branchRate'] : (isset($row['branch_rate']) ? (float) $row['branch_rate'] : 0.0),
+            isset($row['wholesaleRate']) ? (float) $row['wholesaleRate'] : (isset($row['wholesale_rate']) ? (float) $row['wholesale_rate'] : 0.0),
         ], static fn(float $n): bool => $n > 0.0));
         return !empty($vals) ? (float) min($vals) : 0.0;
     };
@@ -138,32 +146,113 @@ function validate_shop_rates_against_base(array $p): void
     }
 }
 
-function has_active_offer_for_line(array $schemes, array $prod, array $item): bool
+function compute_pos_line_unit_scaled_floor(array $prod, array $meta, array $item, float $subFloor): float
 {
-    $prodCode = strtoupper(trim((string) ($prod['code'] ?? ($item['code'] ?? ''))));
+    if ($subFloor <= 0.0) {
+        return 0.0;
+    }
+    $soldQty = (float) ($item['qty'] ?? 0);
+    if ($soldQty <= 0.0) {
+        return $subFloor;
+    }
+    $hasBaseQty = isset($item['baseQtyDeducted']) || isset($item['baseQty']) || isset($item['milliUnits']) || isset($item['factorToBase']);
+    if (!$hasBaseQty) {
+        return $subFloor;
+    }
+    $baseQty = isset($item['baseQtyDeducted'])
+        ? (float) $item['baseQtyDeducted']
+        : (isset($item['baseQty'])
+            ? (float) $item['baseQty']
+            : (isset($item['milliUnits']) ? ((float) $item['milliUnits'] / 1000.0) : ($soldQty * (float) $item['factorToBase'])));
+    if ($baseQty <= 0.0) {
+        return $subFloor;
+    }
+
+    $qtyFactor = $baseQty / $soldQty;
+    $subId = (string) ($item['variantId'] ?? '__base__');
+    $expectedSubFactor = 1.0;
+    if ($subId !== '' && $subId !== '__base__') {
+        foreach ($meta['variants'] ?? [] as $v) {
+            if (is_array($v) && (string) ($v['id'] ?? '') === $subId) {
+                $expectedSubFactor = max(0.000001, (float) ($v['factorToBase'] ?? 1.0));
+                break;
+            }
+        }
+    }
+    if (abs($qtyFactor - $expectedSubFactor) < 0.002) {
+        return $subFloor;
+    }
+
+    $parentFloor = get_submaster_pos_floor_rate($prod, $meta, '__base__');
+    $perBaseFloor = $parentFloor > 0.0 ? $parentFloor : ($subFloor / $expectedSubFactor);
+    return round($perBaseFloor * $qtyFactor, 2);
+}
+
+function find_matching_active_offer(array $schemes, array $prod, array $item, ?string $todayIso = null): ?array
+{
+    $prodCode = strtoupper(trim((string) ($prod['code'] ?? '')));
+    $itemCode = strtoupper(trim((string) ($item['code'] ?? '')));
+    $codes = array_filter([$prodCode, $itemCode], static fn(string $c): bool => $c !== '');
     $prodCat = strtolower(trim((string) ($prod['category'] ?? '')));
     $qty = (float) ($item['qty'] ?? 0);
+    $today = $todayIso ?: date('Y-m-d');
 
     foreach ($schemes as $s) {
         if (!is_array($s) || empty($s['active'])) {
             continue;
         }
+        $vFrom = (string) ($s['validFrom'] ?? '');
+        $vTo = (string) ($s['validTo'] ?? '');
+        if ($vFrom !== '' && $today < $vFrom) {
+            continue;
+        }
+        if ($vTo !== '' && $today > $vTo) {
+            continue;
+        }
         $type = (string) ($s['type'] ?? '');
-        if ($type === 'BUY_X_GET_Y' && strtoupper(trim((string) ($s['productCode'] ?? ''))) === $prodCode) {
+        $schemeCode = strtoupper(trim((string) ($s['productCode'] ?? '')));
+        if ($type === 'BUY_X_GET_Y' && $schemeCode !== '' && in_array($schemeCode, $codes, true)) {
             $buy = max(1.0, (float) ($s['buyQty'] ?? 2));
             $free = max(1.0, (float) ($s['freeQty'] ?? 1));
             if ($qty >= ($buy + $free)) {
-                return true;
+                return $s;
             }
-        } elseif ($type === 'MIN_QTY_DISCOUNT' && strtoupper(trim((string) ($s['productCode'] ?? ''))) === $prodCode) {
+        } elseif ($type === 'MIN_QTY_DISCOUNT' && $schemeCode !== '' && in_array($schemeCode, $codes, true)) {
             if ($qty >= max(1.0, (float) ($s['buyQty'] ?? 2))) {
-                return true;
+                return $s;
             }
         } elseif ($type === 'CATEGORY_PCT' && $prodCat !== '' && strtolower(trim((string) ($s['category'] ?? ''))) === $prodCat) {
-            return true;
+            return $s;
         }
     }
-    return false;
+    return null;
+}
+
+function has_active_offer_for_line(array $schemes, array $prod, array $item): bool
+{
+    return find_matching_active_offer($schemes, $prod, $item) !== null;
+}
+
+function compute_offer_adjusted_floor(array $schemes, array $prod, array $item, float $baseFloor): array
+{
+    if ($baseFloor <= 0.0) {
+        return ['floor' => 0.0, 'hasOffer' => false];
+    }
+    $s = find_matching_active_offer($schemes, $prod, $item);
+    if ($s === null) {
+        return ['floor' => $baseFloor, 'hasOffer' => false];
+    }
+    $type = (string) ($s['type'] ?? '');
+    $qty = max(1.0, (float) ($item['qty'] ?? 1));
+    if ($type === 'BUY_X_GET_Y') {
+        $buy = max(1.0, (float) ($s['buyQty'] ?? 2));
+        $free = max(1.0, (float) ($s['freeQty'] ?? 1));
+        $freeCount = floor($qty / ($buy + $free)) * $free;
+        $factor = max(0.0, ($qty - $freeCount) / $qty);
+        return ['floor' => round($baseFloor * $factor, 2), 'hasOffer' => true];
+    }
+    $pct = max(0.0, min(100.0, (float) ($s['discountPct'] ?? 0)));
+    return ['floor' => round($baseFloor * (1.0 - $pct / 100.0), 2), 'hasOffer' => true];
 }
 
 function validate_pos_line_rate(float $soldRate, float $hqBaseRate, bool $hasActiveOffer = false): array

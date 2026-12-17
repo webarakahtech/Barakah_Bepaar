@@ -16,7 +16,16 @@ import {
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
-import { getCompatibleUnits, getUnitFactorToBase, decodeScaleBarcode } from '../lib/uom';
+import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
+import {
+  applyActiveOfferWithSubMasters,
+  checkCumulativeCartMasterStock,
+  computePosUnitChangeQuote,
+  filterAndRankPosProducts,
+  findDirectPosProductMatch,
+  findScaleBarcodeProductMatch,
+  resolvePosRateAndFloorForTier
+} from '../lib/posBillingHelpers';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import { scrollActiveRowIntoView } from '../lib/keyboardNav';
@@ -258,26 +267,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     barcodeRef.current?.focus();
   }, []);
 
-  // Calculate Rate based on selected product and rate type
+  // Calculate Rate & Floor based on selected product and rate type
   const getProductRate = (prod: Product): number => {
-    const floor = prod.hqBaseRate ?? prod.rate;
-    if (rateType.includes('3') && prod.wholesaleRate) return Math.max(floor, prod.wholesaleRate);
-    if (rateType.includes('2') && prod.branchRate) return Math.max(floor, prod.branchRate);
-    return prod.rate;
+    return resolvePosRateAndFloorForTier(prod, rateType).rate;
   };
 
-  // Filtered products & active sub-masters for autocomplete popup (searchable by code, barcode, name, tamil, or custom sub-master label)
-  const filteredProducts = products.filter(p => {
-    const query = (entryName || entryBarcode).trim().toLowerCase();
-    if (!query) return false;
-    return (
-      p.code.toLowerCase().includes(query) ||
-      p.barcode.includes(query) ||
-      p.name.toLowerCase().includes(query) ||
-      p.tamilName.includes(query) ||
-      (p.variantLabel && p.variantLabel.toLowerCase().includes(query))
-    );
-  });
+  // Filtered products & active sub-masters ranked so exact code/barcode matches appear first
+  const filteredProducts = filterAndRankPosProducts(products, entryName || entryBarcode);
 
   const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
     const adminProd = loadAdminStore().products.find(p => p.id === (prod.baseProductId || prod.id) || p.code === prod.code);
@@ -377,114 +373,66 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
   };
 
-  // Way B: Change Unit of Measurement on the fly inside POS entry row
+  // Way B: Change Unit of Measurement on the fly inside POS entry row (preserves shopRates & rate tier)
   const handleUnitChange = (newUnit: string) => {
     setEntryUnit(newUnit);
     if (!selectedProduct) return;
 
     const q = parseFloat(entryQty) || 1;
-    if (newUnit === '__variant__' && selectedProduct.variantId) {
-      const r = getProductRate(selectedProduct);
-      setEntryMrp(selectedProduct.mrp.toFixed(2));
-      setEntryRate(r.toFixed(2));
-      setEntryValue((q * r).toFixed(2));
-      setEntryGst(String(getTaxPercentFromSlab(selectedProduct.taxSlabId)));
-      return;
-    }
+    const quote = computePosUnitChangeQuote({
+      selectedProduct,
+      newUnit,
+      rateType,
+      adminProducts: loadAdminStore().products,
+      shopId,
+      getTaxPercentFromSlab
+    });
 
-    const adminParent = selectedProduct.variantId
-      ? loadAdminStore().products.find(x => x.id === (selectedProduct.baseProductId || selectedProduct.id))
-      : undefined;
-    const baseMasterUnit = selectedProduct.masterUnit || adminParent?.unit || selectedProduct.unit;
-    const baseMasterBox = selectedProduct.boxSize || adminParent?.boxSize || 1;
-    const factor = getUnitFactorToBase(newUnit, baseMasterUnit, baseMasterBox);
-    const matchedVariant = (adminParent?.variants || selectedProduct.variants)?.find(
-      v => v.stockMode !== 'independent' && v.unit.toLowerCase() === newUnit.toLowerCase() && Math.abs((v.factorToBase || 1) - factor) < 0.001
-    );
-
-    let nextRate: number;
-    let nextMrp: number;
-    let nextTaxId = adminParent?.taxSlabId || selectedProduct.taxSlabId;
-
-    if (matchedVariant) {
-      if (rateType.includes('3') && matchedVariant.wholesaleRate) {
-        nextRate = matchedVariant.wholesaleRate;
-      } else if (rateType.includes('2') && matchedVariant.branchRate) {
-        nextRate = matchedVariant.branchRate;
-      } else {
-        nextRate = matchedVariant.rate;
-      }
-      nextMrp = matchedVariant.mrp || Number(((adminParent?.mrp || selectedProduct.mrp) * factor).toFixed(2));
-      nextTaxId = matchedVariant.taxSlabId || nextTaxId;
-    } else {
-      const baseRateSource = adminParent ? adminParent.rate : getProductRate(selectedProduct);
-      const baseMrpSource = adminParent ? adminParent.mrp : selectedProduct.mrp;
-      nextRate = Number((baseRateSource * factor).toFixed(2));
-      nextMrp = Number((baseMrpSource * factor).toFixed(2));
-    }
-
-    setEntryMrp(nextMrp.toFixed(2));
-    setEntryRate(nextRate.toFixed(2));
-    setEntryValue((q * nextRate).toFixed(2));
-    setEntryGst(String(getTaxPercentFromSlab(nextTaxId)));
+    setEntryMrp(quote.mrp.toFixed(2));
+    setEntryRate(quote.rate.toFixed(2));
+    setEntryValue((q * quote.rate).toFixed(2));
+    setEntryGst(String(quote.taxPct));
     const slabs = getProductSlabs(selectedProduct);
-    setEntryPRate((slabs[slabs.length - 1].prate * (selectedProduct.variantId ? (factor / Math.max(0.0001, selectedProduct.factorToBase || 1)) : factor)).toFixed(2));
+    const activeFactor = newUnit === '__variant__' ? (selectedProduct.factorToBase || 1) : quote.factor;
+    const slabScale = selectedProduct.variantId
+      ? (activeFactor / Math.max(0.0001, selectedProduct.factorToBase || 1))
+      : activeFactor;
+    setEntryPRate((slabs[slabs.length - 1].prate * slabScale).toFixed(2));
   };
 
-  // When Qty or Rate changes, update Value
-  const handleQtyChange = (val: string) => {
-    setEntryQty(val);
-    const q = parseFloat(val) || 0;
-    const r = parseFloat(entryRate) || 0;
-    setEntryValue((q * r).toFixed(2));
-  };
+  // Live recalculation when cashier cycles Rate Type via F5 or dropdown while an item is selected
+  useEffect(() => {
+    if (!selectedProduct) return;
+    const activeUnit = entryUnit || (selectedProduct.variantId ? '__variant__' : selectedProduct.unit);
+    const quote = computePosUnitChangeQuote({
+      selectedProduct,
+      newUnit: activeUnit,
+      rateType,
+      adminProducts: loadAdminStore().products,
+      shopId,
+      getTaxPercentFromSlab
+    });
+    const q = parseFloat(entryQty) || 1;
+    setEntryMrp(quote.mrp.toFixed(2));
+    setEntryRate(quote.rate.toFixed(2));
+    setEntryValue((q * quote.rate).toFixed(2));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rateType]);
 
-  const handleRateChange = (val: string) => {
-    setEntryRate(val);
-    const q = parseFloat(entryQty) || 0;
-    const r = parseFloat(val) || 0;
-    setEntryValue((q * r).toFixed(2));
-  };
-
-  // Apply active supermarket offer / scheme rules
+  // Apply active supermarket offer / scheme rules (supports both Sub-Master & Parent Master codes)
   const applyActiveOfferToLine = (prod: Product, q: number, r: number): { lineVal: number; promoNote?: string } => {
-    let lineVal = Number((q * r).toFixed(2));
-    let promoNote: string | undefined;
     try {
       const adminStore = loadAdminStore();
-      const schemes = (adminStore.schemes || []).filter(s => s.active);
-      const prodCategory =
-        adminStore.products.find(ap => ap.id === (prod.baseProductId || prod.id) || ap.code === prod.code)?.category || '';
-      for (const s of schemes) {
-        if (s.type === 'BUY_X_GET_Y' && s.productCode === prod.code) {
-          const buy = Math.max(1, s.buyQty || 2);
-          const free = Math.max(1, s.freeQty || 1);
-          const freeCount = Math.floor(q / (buy + free)) * free;
-          if (freeCount > 0) {
-            lineVal = Math.max(0, Number(((q - freeCount) * r).toFixed(2)));
-            promoNote = `${s.name} (-${freeCount} free)`;
-            break;
-          }
-        } else if (s.type === 'MIN_QTY_DISCOUNT' && s.productCode === prod.code && q >= (s.buyQty || 2)) {
-          const pct = Math.max(0, s.discountPct || 0);
-          if (pct > 0) {
-            lineVal = Number((lineVal * (1 - pct / 100)).toFixed(2));
-            promoNote = `${s.name} (-${pct}%)`;
-            break;
-          }
-        } else if (s.type === 'CATEGORY_PCT' && s.category && prodCategory && s.category.toLowerCase() === prodCategory.toLowerCase()) {
-          const pct = Math.max(0, s.discountPct || 0);
-          if (pct > 0) {
-            lineVal = Number((lineVal * (1 - pct / 100)).toFixed(2));
-            promoNote = `${s.name} (-${pct}%)`;
-            break;
-          }
-        }
-      }
+      return applyActiveOfferWithSubMasters({
+        prod,
+        qty: q,
+        rate: r,
+        schemes: adminStore.schemes || [],
+        adminProducts: adminStore.products
+      });
     } catch {
-      // ignore offer read failure
+      return { lineVal: Number((q * r).toFixed(2)) };
     }
-    return { lineVal, promoNote };
   };
 
   const addProductLineToCart = (
@@ -499,13 +447,17 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const activeUnitLabel = isPackVariant
       ? (prod.variantLabel || prod.unit)
       : (unitSelection || prod.unit);
-    const activeFactor = isPackVariant
-      ? (prod.factorToBase || 1)
-      : getUnitFactorToBase(activeUnitLabel, prod.masterUnit || prod.unit, prod.boxSize || 1);
+    const quote = computePosUnitChangeQuote({
+      selectedProduct: prod,
+      newUnit: isPackVariant ? '__variant__' : activeUnitLabel,
+      rateType,
+      adminProducts: loadAdminStore().products,
+      shopId,
+      getTaxPercentFromSlab
+    });
+    const activeFactor = quote.factor;
     const baseQtyDeducted = Number((q * activeFactor).toFixed(3));
-    const rawBaseFloor = prod.hqBaseRate ?? prod.rate;
-    const floorScale = isPackVariant ? 1 : (prod.variantId ? (activeFactor / Math.max(0.0001, prod.factorToBase || 1)) : activeFactor);
-    const hqFloor = Number((rawBaseFloor * floorScale).toFixed(2));
+    const hqFloor = quote.floor;
 
     if (r + 0.009 < hqFloor) {
       void posAlert(
@@ -513,6 +465,23 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           ? `Price ₹${r.toFixed(2)} cannot be below HQ base price ₹${hqFloor.toFixed(2)}. Cashiers can only adjust price upward.`
           : `விலை ₹${r.toFixed(2)} தலைமை அடிப்படை விலையான ₹${hqFloor.toFixed(2)} விட குறைவாக இருக்கக்கூடாது.`,
         { title: isEnglishOnly ? 'Minimum Price Floor' : 'குறைந்தபட்ச விலை', tone: 'warning' }
+      );
+      return;
+    }
+
+    const stockCheck = checkCumulativeCartMasterStock({
+      products,
+      cartItems,
+      candidateProd: prod,
+      nextLineBaseQty: baseQtyDeducted,
+      editingOriginalInv
+    });
+    if (!stockCheck.ok) {
+      void posAlert(
+        isEnglishOnly
+          ? `Insufficient Shop Stock! Requested ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit} exceeds available pool (${stockCheck.availableMasterStock} ${stockCheck.masterUnit}).`
+          : `போதுமான கடை இருப்பு இல்லை! கோரப்பட்டது: ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit}, உள்ள இருப்பு: ${stockCheck.availableMasterStock} ${stockCheck.masterUnit}.`,
+        { title: isEnglishOnly ? 'Insufficient Stock' : 'இருப்பு போதாது', tone: 'warning' }
       );
       return;
     }
@@ -618,45 +587,44 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
   };
 
+  const handleQtyChange = (val: string) => {
+    setEntryQty(val);
+    const q = parseFloat(val) || 0;
+    const r = parseFloat(entryRate) || 0;
+    setEntryValue((q * r).toFixed(2));
+  };
+
+  const handleRateChange = (val: string) => {
+    setEntryRate(val);
+    const q = parseFloat(entryQty) || 0;
+    const r = parseFloat(val) || 0;
+    setEntryValue((q * r).toFixed(2));
+  };
+
   // Add Item to Table
   const handleAddItem = () => {
     if (!selectedProduct) {
       const rawScan = entryBarcode.trim();
-      const directFound = products.find(
-        p => p.code === rawScan || p.barcode === rawScan || (entryName && p.name.toLowerCase() === entryName.toLowerCase())
-      );
+      const directFound = findDirectPosProductMatch(products, rawScan, entryName);
       if (directFound) {
         handleSelectProduct(directFound);
         return;
       }
-      const scaleData = !disableWeighingMachine ? decodeScaleBarcode(rawScan) : null;
-      if (scaleData) {
-        const scaleProd = products.find(
-          p =>
-            p.code === scaleData.itemCode ||
-            p.code === String(Number(scaleData.itemCode)) ||
-            p.barcode === scaleData.itemCode
+      const scaleHit = !disableWeighingMachine
+        ? findScaleBarcodeProductMatch(rawScan, products, loadAdminStore().products)
+        : null;
+      if (scaleHit) {
+        const baseRate = getProductRate(scaleHit.prod);
+        const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
+        addProductLineToCart(
+          scaleHit.prod,
+          scaleHit.qty,
+          baseRate,
+          unitSel,
+          scaleHit.prod.mrp,
+          getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
         );
-        if (scaleProd) {
-          const baseRate = getProductRate(scaleProd);
-          const qtyFromScale =
-            scaleData.weightKg !== undefined
-              ? scaleProd.unit.toLowerCase() === 'g'
-                ? Number((scaleData.weightKg * 1000).toFixed(0))
-                : scaleData.weightKg
-              : scaleData.embeddedPrice !== undefined && baseRate > 0
-                ? Number((scaleData.embeddedPrice / baseRate).toFixed(3))
-                : 1;
-          addProductLineToCart(
-            scaleProd,
-            qtyFromScale,
-            baseRate,
-            scaleProd.unit,
-            scaleProd.mrp,
-            getTaxPercentFromSlab(scaleProd.taxSlabId)
-          );
-          return;
-        }
+        return;
       }
       void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.', {
         title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
@@ -724,6 +692,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           return { ...item, product: { ...item.product, tamilName: rawVal } };
         }
         const num = Math.max(0, parseFloat(rawVal) || 0);
+        if (field === 'quantity' && num <= 0) {
+          return item;
+        }
         const hqFloor = Number((item.hqBaseRate ?? ((item.product.hqBaseRate ?? item.product.rate) * (item.factorToBase || 1))).toFixed(2));
         if (field === 'rate' && num + 0.009 < hqFloor) {
           void posAlert(
@@ -735,16 +706,40 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           return item;
         }
         const nextQty = field === 'quantity' ? num : item.quantity;
+        const nextFactor = item.factorToBase ?? item.product.factorToBase ?? 1;
+        const nextBaseQty = Number((nextQty * nextFactor).toFixed(3));
+        if (field === 'quantity') {
+          const stockCheck = checkCumulativeCartMasterStock({
+            products,
+            cartItems: prev,
+            candidateProd: item.product,
+            nextLineBaseQty: nextBaseQty,
+            editingOriginalInv,
+            replaceRowIdx: rowIdx
+          });
+          if (!stockCheck.ok) {
+            void posAlert(
+              isEnglishOnly
+                ? `Insufficient Shop Stock! Requested ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit} exceeds available pool (${stockCheck.availableMasterStock} ${stockCheck.masterUnit}).`
+                : `போதுமான கடை இருப்பு இல்லை! கோரப்பட்டது: ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit}.`,
+              { title: isEnglishOnly ? 'Insufficient Stock' : 'இருப்பு போதாது', tone: 'warning' }
+            );
+            return item;
+          }
+        }
         const nextRate = field === 'rate' ? num : item.rate;
         const nextMrp = field === 'mrp' ? num : item.mrp;
-        const lineVal = Number((nextQty * nextRate).toFixed(2));
+        const offerRes = field === 'quantity'
+          ? applyActiveOfferToLine(item.product, nextQty, nextRate)
+          : { lineVal: Number((nextQty * nextRate).toFixed(2)), promoNote: field === 'rate' ? undefined : item.promoNote };
+        const lineVal = offerRes.lineVal;
         const activeTaxPct = !isGstEnabled ? 0 : item.taxPercent;
         const taxAmt = activeTaxPct > 0 ? lineVal - lineVal / (1 + activeTaxPct / 100) : 0;
         return {
           ...item,
           quantity: nextQty,
           ...(item.factorToBase !== undefined
-            ? { baseQtyDeducted: Number((nextQty * item.factorToBase).toFixed(3)) }
+            ? { baseQtyDeducted: nextBaseQty }
             : {}),
           rate: nextRate,
           mrp: nextMrp,
@@ -752,7 +747,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           taxAmount: taxAmt,
           cgstAmount: Number((taxAmt / 2).toFixed(2)),
           sgstAmount: Number((taxAmt / 2).toFixed(2)),
-          promoNote: field === 'rate' ? undefined : item.promoNote
+          ...(offerRes.promoNote ? { promoNote: offerRes.promoNote } : { promoNote: undefined })
         };
       })
     );
@@ -1099,7 +1094,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     const footerPaid = parseFloat(summaryPaidAmt) || 0;
     const roundedTarget = Math.round(totalNetAmt);
-    setSavePaidAmt((footerPaid > 0 ? footerPaid : roundedTarget).toFixed(2));
+    const oldNetRounded = editingOriginalInv ? Math.round(editingOriginalInv.netAmount) : 0;
+    const isWalkInCashEdit = Boolean(
+      editingOriginalInv &&
+      activeCustomer.code.toUpperCase() === 'F1' &&
+      Math.abs((editingOriginalInv.payment.paidAmount ?? oldNetRounded) - oldNetRounded) < 1
+    );
+    const initialSavePaid = isWalkInCashEdit ? roundedTarget : (footerPaid > 0 ? footerPaid : roundedTarget);
+    setSavePaidAmt(initialSavePaid.toFixed(2));
     if (editingOriginalInv) {
       setSavePayMode(editingOriginalInv.payment.mode || 'CASH');
       setSaveUpiSlot(editingOriginalInv.payment.upiSlot || 'UPI_1');
@@ -1196,6 +1198,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (!isEdit) setNextInvoiceSeq(nextSeq);
     setHistoryIdx(null);
     setInvoiceNo(`SI${nextSeq}`);
+    setInvoiceDate(new Date().toLocaleDateString('en-GB'));
     setCartItems([]);
     setSelectedRowIndex(-1);
     resetSummaryInputs();
@@ -1234,6 +1237,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         items: cartItems
       }
     ]);
+    setEditingBillId(null);
+    setEditingOriginalInv(null);
+    setHistoryIdx(null);
+    setInvoiceNo(`SI${nextInvoiceSeq}`);
+    selectCustomer(customers[0] || SEED_CUSTOMERS[0]);
     setCartItems([]);
     setSelectedRowIndex(-1);
     setChangeReturnedAmt('0.00');
@@ -1249,6 +1257,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEditingOriginalInv(null);
     setHistoryIdx(null);
     setInvoiceNo(`SI${nextInvoiceSeq}`);
+    setBillDiscPct('0.00');
     if (bill.customerObj) selectCustomer(bill.customerObj);
     if (bill.rateType) setRateType(bill.rateType);
     if (bill.billDiscAmt !== undefined) setBillDiscAmt(bill.billDiscAmt);
@@ -1598,7 +1607,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ fontSize: 15, fontWeight: 'bold', color: '#CC0000' }}>
             {selectedProduct
-              ? `${isEnglishOnly ? 'Stock' : 'இருப்பு'} - ${selectedProduct.currentStock} ${selectedProduct.unit}`
+              ? `${isEnglishOnly ? 'Stock' : 'இருப்பு'} - ${selectedProduct.currentStock} ${selectedProduct.variantLabel || selectedProduct.unit}`
               : `${isEnglishOnly ? 'Catalog' : 'பொருட்கள்'} - ${products.length}`}
           </div>
           <div style={{ display: 'flex', gap: 10, fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
@@ -2455,6 +2464,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             placeholder={isEnglishOnly ? 'Scan Barcode / Code...' : 'பார்கோடு / குறியீடு...'}
             value={entryBarcode}
             onChange={e => {
+              if (selectedProduct) {
+                setSelectedProduct(null);
+                setEntryName('');
+                setEntryCode('');
+              }
               setEntryBarcode(e.target.value);
               setIsAutoCompleteOpen(e.target.value.trim().length > 0);
               setAutoCompleteIndex(0);
@@ -2555,6 +2569,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 style={{ width: '100%', fontWeight: 'bold' }}
                 value={entryName}
                 onChange={e => {
+                  if (selectedProduct) {
+                    setSelectedProduct(null);
+                    setEntryBarcode('');
+                    setEntryCode('');
+                  }
                   setEntryName(e.target.value);
                   setIsAutoCompleteOpen(e.target.value.trim().length > 0);
                   setAutoCompleteIndex(0);

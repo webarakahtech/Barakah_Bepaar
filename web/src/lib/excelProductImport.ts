@@ -14,6 +14,7 @@ import {
   roundStock3,
   sumShopStocks
 } from './uom';
+import { generateDeterministicBarcodeFromCode, roundFactorPrecision } from './masterHelpers';
 
 export type ImportIssueSeverity = 'error' | 'warning';
 
@@ -178,7 +179,12 @@ export function parseProductImportWorkbook(
   const existingCatNames = new Set((existingStore.categories || []).map(c => c.name.trim().toLowerCase()));
   const existingUnitNames = new Set((existingStore.baseUnits || []).map(u => u.name.trim().toLowerCase()));
   const seenSheetCodes = new Set<string>();
-  const usedBarcodes = new Set(existingStore.products.map(p => p.barcode).filter(Boolean));
+  const usedBarcodes = new Set<string>(
+    existingStore.products.flatMap(p => [
+      p.barcode,
+      ...(p.variants || []).map(v => v.barcode || '')
+    ]).filter(Boolean)
+  );
   const newCategoriesSet = new Set<string>();
   const newBaseUnitsSet = new Set<string>();
 
@@ -326,7 +332,7 @@ export function parseProductImportWorkbook(
     const gstPct = pickNum(r, 'gstpercent', 'gst', 'taxpercent');
     const taxSlabId = hasExplicitGst ? gstPercentToSlabId(gstPct) : 'TAX-5';
     const hsnCode = pickStr(r, 'hsncode', 'hsn', 'hsnsac');
-    const barcode = pickStr(r, 'barcode') || (code ? `890100000${code.replace(/\D/g, '').padStart(4, '0')}` : '');
+    const barcode = pickStr(r, 'barcode') || generateDeterministicBarcodeFromCode(code);
 
     // Track completely blank trailing rows
     if (!code && !rawEng && !tamil && pur === 0 && rawRet === 0) {
@@ -491,19 +497,23 @@ export function parseProductImportWorkbook(
     if (!hasError) {
       const shopExtra = shopMapByCode.get(codeUpper);
       const shopStocks = shopExtra ? { ...shopExtra.stocks } : { 'shop-1': 0 };
+      const normalizedVariants = variants.map(v => ({
+        ...v,
+        factorToBase: roundFactorPrecision(v.factorToBase || getUnitFactorToBase(v.unit, d.baseUnit, d.boxSize))
+      }));
+      const firstActiveSub = normalizedVariants.find(v => !v.archived);
       const shopRates: Record<string, Record<string, number>> = {};
       if (shopExtra) {
         for (const [sid, rVal] of Object.entries(shopExtra.rates)) {
-          if (rVal >= finalRet) {
+          if (firstActiveSub) {
+            if (rVal >= (firstActiveSub.rate || finalRet)) {
+              shopRates[sid] = { [firstActiveSub.id]: rVal };
+            }
+          } else if (rVal >= finalRet) {
             shopRates[sid] = { __base__: rVal };
           }
         }
       }
-
-      const normalizedVariants = variants.map(v => ({
-        ...v,
-        factorToBase: roundStock3(v.factorToBase || getUnitFactorToBase(v.unit, d.baseUnit, d.boxSize))
-      }));
 
       products.push({
         id: `prod-imp-${d.code.replace(/[^A-Za-z0-9_-]/g, '') || d.sourceRow}`,

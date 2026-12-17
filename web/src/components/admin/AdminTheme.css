@@ -1535,7 +1535,9 @@
     opacity: 1 !important;
     transform: none !important;
   }
-  body:has(.bb-print-only-modal) .bb-content-scroll > :not(.bb-print-only-modal) {
+  body:has(.bb-print-only-modal) .bb-no-print,
+  body:has(.bb-print-only-modal) .bb-topbar,
+  body:has(.bb-print-only-modal) .bb-sidebar {
     display: none !important;
   }
   .bb-card {
@@ -1546,11 +1548,22 @@
     break-inside: avoid;
   }
   .bb-print-only-modal {
-    position: static !important;
-    inset: auto !important;
+    position: fixed !important;
+    inset: 0 !important;
     background: #FFFFFF !important;
-    padding: 0 !important;
+    color: #0F172A !important;
+    padding: 12px !important;
     width: 100% !important;
     max-width: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    display: block !important;
+    z-index: 99999 !important;
+  }
+  .bb-print-only-modal > .bb-card {
+    max-height: none !important;
+    overflow: visible !important;
+    width: 100% !important;
+    border: none !important;
   }
 }

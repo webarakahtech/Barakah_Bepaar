@@ -455,6 +455,35 @@ function merge_bill_metadata(array $bill, array $meta): array
     return $bill;
 }
 
+function resolve_bill_item_master_id(array $it): string
+{
+    $baseId = trim((string) ($it['baseProductId'] ?? ''));
+    if ($baseId !== '') {
+        return $baseId;
+    }
+    $rawId = trim((string) ($it['productId'] ?? ''));
+    if ($rawId !== '' && str_contains($rawId, '__')) {
+        return explode('__', $rawId, 2)[0];
+    }
+    return $rawId;
+}
+
+function resolve_bill_item_base_qty(array $it): float
+{
+    $soldQty = (float) ($it['qty'] ?? 0);
+    if (isset($it['baseQtyDeducted'])) {
+        return (float) $it['baseQtyDeducted'];
+    }
+    if (isset($it['baseQty'])) {
+        return (float) $it['baseQty'];
+    }
+    if (isset($it['milliUnits'])) {
+        return ((float) $it['milliUnits']) / 1000.0;
+    }
+    $factor = isset($it['factorToBase']) ? (float) $it['factorToBase'] : 1.0;
+    return $soldQty * $factor;
+}
+
 function apply_bill_item_stock_deduction(
     PDO $pdo,
     array $it,
@@ -463,7 +492,7 @@ function apply_bill_item_stock_deduction(
     ?string $refId = null,
     string $actor = 'POS'
 ): void {
-    $prodId = (string) ($it['productId'] ?? '');
+    $prodId = resolve_bill_item_master_id($it);
     if ($prodId === '') {
         return;
     }
@@ -476,8 +505,7 @@ function apply_bill_item_stock_deduction(
         return;
     }
 
-    $soldQty = (float) ($it['qty'] ?? 0);
-    $deductQty = isset($it['baseQtyDeducted']) ? (float) $it['baseQtyDeducted'] : $soldQty;
+    $deductQty = resolve_bill_item_base_qty($it);
     $deltaMilli = to_milli($deductQty) * ($direction >= 0 ? 1 : -1);
     if ($deltaMilli === 0) {
         return;
@@ -520,10 +548,14 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         ? (string) $b['shopId']
         : (string) $auth['shopId'];
 
-    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, pending_amount FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
+    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, pending_amount, status FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
     $selExisting->execute([$billId]);
     $existingRow = $selExisting->fetch();
     $isNewBill = !$existingRow;
+
+    if (!$isNewBill && strtolower((string) ($existingRow['status'] ?? '')) === 'cancelled') {
+        throw new InvalidArgumentException('Cancelled bills cannot be modified or re-synced.');
+    }
 
     if (!$isNewBill && $auth['level'] !== 'Administrator' && (string) ($existingRow['shop_id'] ?? '') !== $shopId) {
         throw new RuntimeException('Cannot modify a bill belonging to another shop.');
@@ -550,26 +582,31 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         }
     }
 
-    // Server-side POS price floor enforcement (only active Admin offers can sell below HQ base rate)
+    // Server-side POS price floor enforcement (honors Rate 1/2/3 tiers, Way-B UOM scaling, and capped Admin offers)
     $erpState = load_app_setting_json($pdo, 'erp_state');
     $activeSchemes = is_array($erpState['schemes'] ?? null) ? $erpState['schemes'] : [];
-    $selProdFloor = $pdo->prepare('SELECT id, code, category, rate, extra_rates_json FROM products WHERE id = ? LIMIT 1');
+    $selProdFloor = $pdo->prepare('SELECT id, code, category, rate, branch_rate, wholesale_rate, extra_rates_json FROM products WHERE id = ? LIMIT 1');
     foreach ($b['items'] ?? [] as $it) {
-        if (!is_array($it) || empty($it['productId'])) {
+        if (!is_array($it)) {
             continue;
         }
-        $selProdFloor->execute([(string) $it['productId']]);
+        $masterProdId = resolve_bill_item_master_id($it);
+        if ($masterProdId === '') {
+            continue;
+        }
+        $selProdFloor->execute([$masterProdId]);
         $pRow = $selProdFloor->fetch();
         if ($pRow) {
             $pMeta = decode_product_meta($pRow['extra_rates_json'] ?? null);
             $subId = (string) ($it['variantId'] ?? '__base__');
-            $hqBase = get_submaster_pos_floor_rate($pRow, $pMeta, $subId);
+            $subFloor = get_submaster_pos_floor_rate($pRow, $pMeta, $subId);
+            $unitScaledFloor = compute_pos_line_unit_scaled_floor($pRow, $pMeta, $it, $subFloor);
+            $offerInfo = compute_offer_adjusted_floor($activeSchemes, $pRow, $it, $unitScaledFloor);
             $soldQty = (float) ($it['qty'] ?? 0);
             $soldRate = (float) ($it['rate'] ?? 0);
             $effectiveRate = ($soldQty > 0 && isset($it['total'])) ? ((float) $it['total'] / $soldQty) : $soldRate;
-            $hasOffer = has_active_offer_for_line($activeSchemes, $pRow, $it);
             $checkRate = min($soldRate, $effectiveRate);
-            $floorCheck = validate_pos_line_rate($checkRate, $hqBase, $hasOffer);
+            $floorCheck = validate_pos_line_rate($checkRate, (float) $offerInfo['floor'], false);
             if (empty($floorCheck['ok'])) {
                 throw new InvalidArgumentException((string) ($floorCheck['error'] ?? 'Selling price below HQ base price is not permitted.'));
             }

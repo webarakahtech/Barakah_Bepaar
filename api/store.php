@@ -49,12 +49,12 @@ if ($method === 'GET') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
-            'shopRates' => $meta['shopRates'] ?? new stdClass(),
+            'shopRates' => json_object_or_empty($meta['shopRates'] ?? null),
             'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
-            'shopStocks' => decode_json_col($r['shop_stocks_json'], []),
+            'shopStocks' => json_object_or_empty(decode_json_col($r['shop_stocks_json'], [])),
             'barcode' => $r['barcode'],
             'taxSlabId' => $r['tax_slab_id'] ?: undefined_to_null(),
             'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
@@ -463,7 +463,7 @@ if ($method === 'POST') {
                 encode_product_meta($p),
                 sum_shop_stocks(is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : []),
                 $p['lowStockThreshold'] ?? 10, $p['centralStock'] ?? 0,
-                json_encode($p['shopStocks'] ?? new stdClass(), JSON_UNESCAPED_UNICODE),
+                json_encode(json_object_or_empty($p['shopStocks'] ?? null), JSON_UNESCAPED_UNICODE),
                 $p['barcode'] ?? '', $p['taxSlabId'] ?? null, $p['lastSoldDaysAgo'] ?? 0,
             ]);
             foreach (($p['shopStocks'] ?? []) as $sid => $sqty) {

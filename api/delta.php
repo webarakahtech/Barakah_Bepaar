@@ -84,12 +84,12 @@ if ($method === 'GET' && $action === 'poll_live') {
             'branchRate' => (float) $r['branch_rate'],
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
-            'shopRates' => $meta['shopRates'] ?? new stdClass(),
+            'shopRates' => json_object_or_empty($meta['shopRates'] ?? null),
             'hsnCode' => $meta['hsnCode'] ?? '',
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
-            'shopStocks' => is_array($shopStocks) ? $shopStocks : [],
+            'shopStocks' => json_object_or_empty($shopStocks),
             'barcode' => $r['barcode'],
             'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
         ];
@@ -331,13 +331,18 @@ if ($method === 'POST' && $action === 'record_pos_event') {
     $pdo->beginTransaction();
     try {
         if ($type === 'sales_return') {
+            $retId = (string) ($data['id'] ?? ('sr-' . time()));
+            $selRetExists = $pdo->prepare('SELECT id FROM sales_returns WHERE id = ? LIMIT 1 FOR UPDATE');
+            $selRetExists->execute([$retId]);
+            $retAlreadyExists = (bool) $selRetExists->fetchColumn();
+
             $stmt = $pdo->prepare(
                 'INSERT INTO sales_returns (id, return_no, original_bill_no, date, shop_id, shop_name, customer_name, amount, reason)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE amount = VALUES(amount), reason = VALUES(reason)'
             );
             $stmt->execute([
-                (string) ($data['id'] ?? ('sr-' . time())),
+                $retId,
                 (string) ($data['returnNo'] ?? 'SR'),
                 (string) ($data['originalBillNo'] ?? ''),
                 (string) ($data['date'] ?? date('Y-m-d')),
@@ -347,6 +352,47 @@ if ($method === 'POST' && $action === 'record_pos_event') {
                 (float) ($data['amount'] ?? 0),
                 (string) ($data['reason'] ?? 'POS Sales Return'),
             ]);
+
+            if (!$retAlreadyExists) {
+                $restockItems = is_array($data['restockItems'] ?? null) ? $data['restockItems'] : [];
+                if (!empty($restockItems)) {
+                    ensure_relational_stock_tables($pdo);
+                    $selP = $pdo->prepare('SELECT shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+                    $updP = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+                    foreach ($restockItems as $ri) {
+                        if (!is_array($ri) || empty($ri['productId'])) continue;
+                        $pid = (string) $ri['productId'];
+                        $addBase = max(0.0, (float) ($ri['baseQty'] ?? 0));
+                        if ($addBase <= 0.0) continue;
+                        $selP->execute([$pid]);
+                        $pr = $selP->fetch();
+                        if (!$pr) continue;
+                        $shops = json_decode((string) ($pr['shop_stocks_json'] ?? '{}'), true);
+                        if (!is_array($shops)) $shops = [];
+                        $nextShopQty = from_milli(to_milli((float) ($shops[$shopId] ?? 0)) + to_milli($addBase));
+                        $shops[$shopId] = $nextShopQty;
+                        sync_relational_shop_balance($pdo, $shopId, $pid, $nextShopQty);
+                        $updP->execute([sum_shop_stocks($shops), json_encode($shops, JSON_UNESCAPED_UNICODE), $pid]);
+                        record_stock_movement(
+                            $pdo,
+                            'SALES_RETURN',
+                            $pid,
+                            'CUSTOMER',
+                            $shopId,
+                            $addBase,
+                            $retId,
+                            (string) ($auth['username'] ?? 'POS'),
+                            'Sales Return #' . (string) ($data['returnNo'] ?? $retId)
+                        );
+                    }
+                }
+                $retCustCode = strtoupper(trim((string) ($data['customerCode'] ?? '')));
+                $retAmt = max(0.0, (float) ($data['amount'] ?? 0));
+                if ($retCustCode !== '' && $retCustCode !== 'F1' && $retAmt > 0.0) {
+                    $pdo->prepare('UPDATE customers SET balance = GREATEST(0, balance - ?) WHERE UPPER(code) = ?')
+                        ->execute([$retAmt, $retCustCode]);
+                }
+            }
         } elseif ($type === 'expense') {
             $stmt = $pdo->prepare(
                 'INSERT INTO expenses (id, date, title, category, shop_id, amount)
@@ -696,7 +742,6 @@ if ($method === 'POST' && $action === 'upsert_shop_rates') {
         $newMetaJson = encode_product_meta([
             'extraRates' => $meta['extraRates'],
             'variants' => $meta['variants'],
-            'shopRates' => $meta['shopRates'] ?? new stdClass(),
             'hsnCode' => $meta['hsnCode'] ?? '',
             'shopRates' => $mergedShopRates,
         ]);
@@ -1271,14 +1316,14 @@ if ($method === 'POST' && $action === 'stock_adjust') {
                 $nextShops[$shopId] = max(0.0, (float) $incomingShops[$shopId]);
             }
             $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?')->execute([
-                max(0.0, (float) ($body['currentStock'] ?? $row['current_stock'])),
+                sum_shop_stocks($nextShops),
                 json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
                 $prodId,
             ]);
         } else {
             $nextShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
             $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
-                max(0.0, (float) ($body['currentStock'] ?? $row['current_stock'])),
+                sum_shop_stocks($nextShops),
                 max(0.0, (float) ($body['rate'] ?? $row['rate'])),
                 json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
                 $prodId,

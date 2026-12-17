@@ -83,4 +83,39 @@ assert_true($boxFloor === 520.0, "Expected 3-rate POS floor for SOAP BOX to be 5
 assert_true((validate_pos_line_rate(520.0, $boxFloor, false)['ok'] ?? false) === true, 'Wholesale tier 520 on SOAP BOX must be accepted');
 assert_true((validate_pos_line_rate(510.0, $boxFloor, false)['ok'] ?? true) === false, 'Rate 510 below lowest Sub-Master tier 520 must be rejected');
 
-echo "All PHP stock_rules tests passed (10 assertions).\n";
+// 6. Legacy DB snake_case Rate 2/3 floor, UOM-scaled floor, Sub-Master offer floor cap & empty JSON object serialization
+$legacySnakeRow = ['code' => '1', 'category' => 'Spices', 'rate' => 180, 'branch_rate' => 170, 'wholesale_rate' => 165];
+$legacyFloor = get_submaster_pos_floor_rate($legacySnakeRow, ['variants' => []], '__base__');
+assert_true($legacyFloor === 165.0, "Legacy snake_case DB row must resolve Rate 3 floor 165.0, got {$legacyFloor}");
+assert_true((validate_pos_line_rate(165.0, $legacyFloor, false)['ok'] ?? false) === true, 'Legacy Wholesale Rate 165 must be accepted');
+
+$scaledGramsFloor = compute_pos_line_unit_scaled_floor(
+    $legacySnakeRow,
+    ['variants' => []],
+    ['qty' => 250, 'baseQtyDeducted' => 0.25, 'variantId' => '__base__'],
+    $legacyFloor
+);
+assert_true(abs($scaledGramsFloor - 0.17) <= 0.01, "250g UOM switch on ₹165/Kg base must scale per-gram floor (~0.17), got {$scaledGramsFloor}");
+
+$boxScaledFloor = compute_pos_line_unit_scaled_floor(
+    $legacySnakeRow,
+    ['variants' => []],
+    ['qty' => 1, 'baseQtyDeducted' => 24.0, 'variantId' => '__base__'],
+    $legacyFloor
+);
+assert_true($boxScaledFloor === 3960.0, "Bulk 24-unit Box UOM switch must scale floor to 3960.0 (not 165), got {$boxScaledFloor}");
+
+$schemes = [
+    ['id' => 'sch-1', 'name' => 'Soap Buy 2 Get 1', 'type' => 'BUY_X_GET_Y', 'productCode' => '612', 'buyQty' => 2, 'freeQty' => 1, 'active' => true],
+    ['id' => 'sch-2', 'name' => '10% Spices Promo', 'type' => 'CATEGORY_PCT', 'category' => 'Spices', 'discountPct' => 10, 'active' => true],
+];
+$subLine = ['code' => '612-S2', 'qty' => 3, 'rate' => 16.0, 'total' => 48.0];
+assert_true(has_active_offer_for_line($schemes, $soapProd, $subLine) === true, 'Parent BUY_X_GET_Y offer must match Sub-Master line');
+$offerCap = compute_offer_adjusted_floor($schemes, $soapProd, $subLine, 22.0);
+assert_true(abs($offerCap['floor'] - 14.67) <= 0.02, "Buy 2 Get 1 cap on ₹22 must equal ~14.67, got {$offerCap['floor']}");
+assert_true((validate_pos_line_rate(16.0, (float) $offerCap['floor'], false)['ok'] ?? false) === true, 'Offer-discounted rate 16.0 >= 14.67 must pass');
+assert_true((validate_pos_line_rate(1.0, (float) $offerCap['floor'], false)['ok'] ?? true) === false, 'Deeply undercut ₹1 below offer floor must fail');
+
+assert_true(json_encode(json_object_or_empty([])) === '{}', 'Empty array must encode to JSON object {}');
+
+echo "All PHP stock_rules tests passed (18 assertions).\n";

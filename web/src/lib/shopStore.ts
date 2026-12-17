@@ -2811,6 +2811,7 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
             : 0;
         const activeVariant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
         const trueFloor = it.hqBaseRate ?? activeVariant?.rate ?? prod?.rate ?? it.rate;
+        const lineMrp = activeVariant?.mrp ?? prod?.mrp ?? it.rate;
         return {
           serialNo: idx + 1,
           product: {
@@ -2818,11 +2819,11 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
             code: it.code,
             name: it.name,
             tamilName: prod?.tamilName || it.name,
-            mrp: prod?.mrp || it.rate,
+            mrp: lineMrp,
             rate: activeVariant?.rate ?? prod?.rate ?? it.rate,
             hqBaseRate: trueFloor,
-            wholesaleRate: prod?.wholesaleRate,
-            branchRate: prod?.branchRate,
+            wholesaleRate: activeVariant?.wholesaleRate ?? prod?.wholesaleRate,
+            branchRate: activeVariant?.branchRate ?? prod?.branchRate,
             unit: it.unit || prod?.unit || 'Nos',
             boxSize: prod?.boxSize || 1,
             baseProductId: prod?.id || it.productId,
@@ -2832,8 +2833,8 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
             stockMode: it.stockMode || 'master',
             isDecimal: (it.unit || prod?.unit || '').toLowerCase() === 'kg',
             isWeighingMachine: (prod?.unit || '').toLowerCase() === 'kg',
-            taxSlabId: prod?.taxSlabId || 'TAX-5',
-            barcode: prod?.barcode || '',
+            taxSlabId: activeVariant?.taxSlabId || prod?.taxSlabId || 'TAX-5',
+            barcode: activeVariant?.barcode || prod?.barcode || '',
             currentStock: prod?.shopStocks?.[activeShopId] ?? prod?.currentStock ?? 0
           },
           quantity: it.qty,
@@ -2843,13 +2844,14 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
           rate: it.rate,
           hqBaseRate: trueFloor,
           lineValue: it.total,
-          mrp: prod?.mrp || it.rate,
+          mrp: lineMrp,
           taxPercent: taxP,
           taxAmount: taxAmt,
           cgstAmount: it.cgstAmount ?? Number((taxAmt / 2).toFixed(2)),
           sgstAmount: it.sgstAmount ?? Number((taxAmt / 2).toFixed(2)),
           cessAmount: slabMatch?.cess || 0,
-          additionalCess: 0
+          additionalCess: 0,
+          ...(it.promoNote ? { promoNote: it.promoNote } : {})
         };
       });
 
@@ -2928,7 +2930,7 @@ export function recordPosSalesReturnToStore(params: {
   amount: number;
   reason?: string;
   shopId?: string;
-  items?: { code: string; name: string; qty: number }[];
+  items?: { code: string; name: string; qty: number; factorToBase?: number; productId?: string }[];
 }): void {
   const store = loadAdminStore();
   if ((store.salesReturns || []).some(sr => sr.returnNo.toUpperCase() === params.returnNo.trim().toUpperCase())) {
@@ -2937,26 +2939,32 @@ export function recordPosSalesReturnToStore(params: {
   const activeShop = (params.shopId ? store.shops.find(s => s.id === params.shopId) : undefined) || store.shops[0];
   const targetShopId = activeShop?.id || params.shopId || 'shop-1';
 
-  // Restock returned items cleanly back to the active shop (supporting both Master and Sub-Master codes)
+  // Restock returned items cleanly back to the active shop (supporting both Master, Sub-Master, and Way-B UOM factors)
   let nextProducts = store.products;
+  const resolvedItemsPayload: { productId: string; code: string; baseQty: number }[] = [];
   for (const it of params.items || []) {
     const cleanCode = it.code.trim().toUpperCase();
-    let matchedProd: AdminProduct | undefined;
-    let factor = 1;
-    for (const p of nextProducts) {
-      if (p.code.toUpperCase() === cleanCode) {
-        matchedProd = p;
-        break;
-      }
-      const v = p.variants?.find(vr => !vr.archived && vr.code?.toUpperCase() === cleanCode);
-      if (v) {
-        matchedProd = p;
-        factor = v.factorToBase || 1;
-        break;
+    let matchedProd: AdminProduct | undefined = it.productId
+      ? nextProducts.find(p => p.id === it.productId)
+      : undefined;
+    let factor = it.factorToBase && it.factorToBase > 0 ? it.factorToBase : 1;
+    if (!matchedProd) {
+      for (const p of nextProducts) {
+        if (p.code.toUpperCase() === cleanCode) {
+          matchedProd = p;
+          break;
+        }
+        const v = p.variants?.find(vr => !vr.archived && vr.code?.toUpperCase() === cleanCode);
+        if (v) {
+          matchedProd = p;
+          factor = it.factorToBase && it.factorToBase > 0 ? it.factorToBase : (v.factorToBase || 1);
+          break;
+        }
       }
     }
     const baseAdd = roundStock3((Number(it.qty) || 0) * factor);
     if (!matchedProd || baseAdd <= 0) continue;
+    resolvedItemsPayload.push({ productId: matchedProd.id, code: it.code, baseQty: baseAdd });
     nextProducts = nextProducts.map(p => {
       if (p.id !== matchedProd!.id) return p;
       const nextShops = {
@@ -2996,12 +3004,17 @@ export function recordPosSalesReturnToStore(params: {
   };
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  const returnEventPayload = {
+    ...rec,
+    customerCode: params.customerCode,
+    restockItems: resolvedItemsPayload
+  } as unknown as Record<string, unknown>;
   if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('sales_return', rec as unknown as Record<string, unknown>).catch(() =>
-      enqueueAdminDeltaOp('record_pos_event', { type: 'sales_return', data: rec })
+    void recordPosEventToApi('sales_return', returnEventPayload).catch(() =>
+      enqueueAdminDeltaOp('record_pos_event', { type: 'sales_return', data: returnEventPayload })
     );
   } else if (getApiToken()) {
-    enqueueAdminDeltaOp('record_pos_event', { type: 'sales_return', data: rec });
+    enqueueAdminDeltaOp('record_pos_event', { type: 'sales_return', data: returnEventPayload });
   }
 }
 
@@ -3118,21 +3131,26 @@ export function recordPosStockAdjustToStore(params: {
 }): void {
   const store = loadAdminStore();
   const activeShopId = params.shopId || store.shops[0]?.id || 'shop-1';
+  const resolvedProductId = params.productId.includes('__')
+    ? params.productId.split('__')[0]
+    : params.productId;
   let updatedShopStocks: Record<string, number> = {};
+  let updatedTotalStock = params.newStock;
   const nextProducts = store.products.map(p => {
-    if (p.id !== params.productId) return p;
+    if (p.id !== resolvedProductId) return p;
     updatedShopStocks = { ...p.shopStocks, [activeShopId]: roundStock3(params.newStock) };
+    updatedTotalStock = sumShopStocks(updatedShopStocks);
     return {
       ...p,
-      currentStock: sumShopStocks(updatedShopStocks),
+      currentStock: updatedTotalStock,
       rate: Math.max(p.rate, params.newRate),
       shopStocks: updatedShopStocks
     };
   });
   saveAdminStore({ ...store, products: nextProducts });
   const payload = {
-    productId: params.productId,
-    currentStock: params.newStock,
+    productId: resolvedProductId,
+    currentStock: updatedTotalStock,
     rate: params.newRate,
     shopStocks: updatedShopStocks
   };

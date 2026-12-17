@@ -49,6 +49,8 @@ const ToolbarButton: React.FC<{
    1. SALES RETURN (Slide 42 / image43.jpeg)
    ============================================================================ */
 interface SalesReturnRow {
+  productId?: string;
+  factorToBase?: number;
   code: string;
   name: string;
   rate: number;
@@ -156,7 +158,7 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       amount: net,
       reason: originalBillNo ? `Return against ${originalBillNo}` : 'POS Sales Return',
       shopId,
-      items: rows.map(r => ({ code: r.code, name: r.name, qty: r.qty }))
+      items: rows.map(r => ({ code: r.code, name: r.name, qty: r.qty, factorToBase: r.factorToBase, productId: r.productId }))
     });
     window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo: cleanRetNo, custCode, net });
     void posAlert(isEnglish ? `Sales Return ${cleanRetNo} saved & restocked!` : `விற்பனை திரும்பல் ${cleanRetNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
@@ -210,10 +212,20 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
   };
 
   const addSample = () => {
-    const liveProds = getSharedProductsForPos();
-    const prod = liveProds.find(p => p.code === barcode || p.barcode === barcode) || liveProds[0];
-    if (!prod) return;
+    const clean = barcode.trim().toLowerCase();
+    if (!clean) return;
+    const liveProds = getSharedProductsForPos(shopId);
+    const prod = liveProds.find(p => p.code.toLowerCase() === clean || p.barcode.toLowerCase() === clean);
+    if (!prod) {
+      void posAlert(isEnglish ? `Product "${barcode.trim()}" not found.` : `"${barcode.trim()}" பொருள் காணப்படவில்லை.`, {
+        title: isEnglish ? 'Not Found' : 'இல்லை',
+        tone: 'warning'
+      });
+      return;
+    }
     setRows(prev => [...prev, {
+      productId: prod.baseProductId || prod.id,
+      factorToBase: prod.factorToBase || 1,
       code: prod.code, name: prod.name, rate: prod.rate, qty: 1,
       mrp: prod.mrp, tamil: prod.tamilName, tax: 0, taxP: 5, val: prod.rate
     }]);
@@ -397,15 +409,20 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                           const prods = loadAdminStore().products;
                           const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
                             const prod = prods.find(p => p.id === it.productId || p.code === it.code);
+                            const variant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
                             const taxP = Number(it.taxPercent ?? 5);
                             const val = it.rate * it.qty;
                             const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
                             return {
+                              productId: prod?.id || it.productId,
+                              factorToBase: (it.baseQtyDeducted && it.qty > 0)
+                                ? Number((it.baseQtyDeducted / it.qty).toFixed(6))
+                                : (variant?.factorToBase ?? 1),
                               code: it.code,
                               name: it.name,
                               rate: it.rate,
                               qty: it.qty,
-                              mrp: prod?.mrp ?? it.rate,
+                              mrp: variant?.mrp ?? prod?.mrp ?? it.rate,
                               tamil: prod?.tamilName || '',
                               tax,
                               taxP,
@@ -2135,7 +2152,7 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
             }} />
             <ToolbarButton icon="💾" en="Save" ta="பதிவு" isEnglish={isEnglish} onClick={() => {
               recordPosStockAdjustToStore({
-                productId: prod.id,
+                productId: prod.baseProductId || prod.id,
                 newStock: parseFloat(stock) || 0,
                 newRate: parseFloat(retailRate) || prod.rate,
                 shopId

@@ -177,7 +177,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     inFlightSaveCountRef.current += 1;
     void sendAdminDeltaToApi(action, data)
-      .catch(() => {
+      .catch(err => {
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          handleNotify({
+            type: 'error',
+            title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
+            message: err.message
+          });
+          return;
+        }
         enqueueAdminDeltaOp(action, data);
       })
       .finally(() => {
