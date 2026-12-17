@@ -178,13 +178,6 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
           await sendAdminDeltaToApi(nextOp.action, nextOp.data);
           syncedCount += 1;
         } catch (err) {
-          const isPermanentClientError =
-            err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401;
-          const nextAttempts = (nextOp.attempts || 0) + 1;
-          // Drop malformed 4xx poison-pills after logging; retry network/5xx up to 5 times without blocking later ops
-          if (!isPermanentClientError && nextAttempts < 5) {
-            failedRetryable.push({ ...nextOp, attempts: nextAttempts });
-          }
           if (err instanceof ApiError && err.status === 401) {
             failedRetryable.push(nextOp, ...remainingOps);
             const latestOutbox = readOutbox();
@@ -193,6 +186,13 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
               deltaOps: [...failedRetryable, ...(latestOutbox.deltaOps || []).slice(initialDeltaCount)]
             });
             throw err;
+          }
+          const isPermanentClientError =
+            err instanceof ApiError && err.status >= 400 && err.status < 500;
+          const nextAttempts = (nextOp.attempts || 0) + 1;
+          // Drop malformed 4xx poison-pills after logging; retry network/5xx up to 5 times without blocking later ops
+          if (!isPermanentClientError && nextAttempts < 5) {
+            failedRetryable.push({ ...nextOp, attempts: nextAttempts });
           }
         }
         const latestOutbox = readOutbox();

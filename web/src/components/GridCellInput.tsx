@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 interface GridNumericInputProps {
   value: number;
@@ -31,6 +31,7 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
 }) => {
   const [isFocused, setIsFocused] = useState(false);
   const [draft, setDraft] = useState('');
+  const committedViaEnterRef = useRef(false);
 
   const formatted = decimals !== undefined ? value.toFixed(decimals) : String(value);
 
@@ -44,6 +45,7 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
       style={{ textAlign: 'right', ...style }}
       value={isFocused ? draft : formatted}
       onFocus={e => {
+        committedViaEnterRef.current = false;
         setIsFocused(true);
         setDraft(String(value));
         onFocusCell?.();
@@ -52,6 +54,7 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
       }}
       onChange={e => {
         const raw = e.target.value;
+        committedViaEnterRef.current = false;
         setDraft(raw);
         if (!commitOnBlur) {
           onCommit(raw);
@@ -59,15 +62,17 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
       }}
       onKeyDown={e => {
         if (commitOnBlur && e.key === 'Enter') {
+          committedViaEnterRef.current = true;
           onCommit(draft);
         }
         onKeyDown?.(e);
       }}
       onBlur={() => {
         setIsFocused(false);
-        if (commitOnBlur) {
+        if (commitOnBlur && !committedViaEnterRef.current) {
           onCommit(draft);
         }
+        committedViaEnterRef.current = false;
       }}
     />
   );
