@@ -2066,7 +2066,8 @@ export const AdminPurchaseView: React.FC<{
   const [qcMrp, setQcMrp] = useState('120');
   const [qcRate, setQcRate] = useState('110');
   const [qcWholesaleRate, setQcWholesaleRate] = useState('102');
-  const [qcTaxSlabId, setQcTaxSlabId] = useState(store.taxSlabs?.[0]?.id || 'TAX-5');
+  const defaultQuickTaxId = store.taxSlabs?.find(t => t.id.toUpperCase() === 'TAX-5')?.id || store.taxSlabs?.[1]?.id || store.taxSlabs?.[0]?.id || 'TAX-5';
+  const [qcTaxSlabId, setQcTaxSlabId] = useState(defaultQuickTaxId);
 
   const openQuickCreate = () => {
     setQcName('');
@@ -2081,7 +2082,7 @@ export const AdminPurchaseView: React.FC<{
     setQcMrp('120');
     setQcRate('110');
     setQcWholesaleRate('102');
-    setQcTaxSlabId(store.taxSlabs?.[0]?.id || 'TAX-5');
+    setQcTaxSlabId(store.taxSlabs?.find(t => t.id.toUpperCase() === 'TAX-5')?.id || store.taxSlabs?.[1]?.id || store.taxSlabs?.[0]?.id || 'TAX-5');
     setQuickCreateOpen(true);
   };
 

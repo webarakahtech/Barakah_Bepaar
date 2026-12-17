@@ -47,7 +47,7 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
         marginTop: 8,
         padding: 12,
         borderRadius: 10,
-        background: 'var(--bb-surface-subtle, #F8FAFC)',
+        background: 'var(--bb-surface-soft, #F8FAFC)',
         border: '1px solid var(--bb-border, #94B3C4)',
         boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)'
       }}
@@ -79,7 +79,7 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
             type="button"
             onClick={handleBackspace}
             className="bb-btn-outline"
-            style={{ padding: '3px 8px', fontSize: 11.5, color: '#B91C1C', borderColor: '#FCA5A5' }}
+            style={{ padding: '3px 8px', fontSize: 11.5, color: 'var(--bb-status-red, #B91C1C)', borderColor: 'var(--bb-danger-border, #FCA5A5)' }}
             title="Backspace"
           >
             <Delete size={13} />
@@ -118,12 +118,12 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
             borderRadius: 6,
             border: '1px solid var(--bb-border, #CBD5E1)',
             fontSize: 12,
-            background: 'var(--bb-surface-input, #FFFFFF)',
+            background: 'var(--bb-surface, #FFFFFF)',
             color: 'var(--bb-text-primary, #0F172A)'
           }}
         />
         {convertedPreview && (
-          <span style={{ padding: '4px 10px', borderRadius: 6, background: 'var(--bb-surface-hover, #E0F2FE)', color: 'var(--bb-accent-link, #0C4A6E)', fontWeight: 700, fontSize: 13 }}>
+          <span style={{ padding: '4px 10px', borderRadius: 6, background: 'var(--bb-info-bg, #E0F2FE)', color: 'var(--bb-accent-link, #0C4A6E)', fontWeight: 700, fontSize: 13 }}>
             {convertedPreview}
           </span>
         )}
@@ -153,8 +153,8 @@ export const TamilKeyboardPopover: React.FC<TamilKeyboardPopoverProps> = ({
                 minWidth: 40,
                 padding: '5px 7px',
                 borderRadius: 6,
-                border: '1px solid var(--bb-border, #BAE6FD)',
-                background: 'var(--bb-surface-hover, #EFF6FF)',
+                border: '1px solid var(--bb-info-border, #BAE6FD)',
+                background: 'var(--bb-info-bg, #EFF6FF)',
                 color: 'var(--bb-accent-link, #0369A1)',
                 fontWeight: 700,
                 fontSize: 13,

@@ -603,7 +603,7 @@ describe('Enhanced Master Product, Sub-Master, Bulk Import & Barcode Suite', () 
           onClose: vi.fn()
         })
       );
-      expect(kbHtml).toContain('var(--bb-surface-subtle');
+      expect(kbHtml).toContain('var(--bb-surface-soft');
       expect(kbHtml).toContain('var(--bb-text-primary');
     });
   });
