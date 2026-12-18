@@ -344,9 +344,20 @@ export function applyActiveOfferWithSubMasters(params: {
   return { lineVal, promoNote };
 }
 
+export interface StockCheckResult {
+  ok: boolean;
+  reason?: 'NOT_ALLOCATED' | 'OUT_OF_STOCK' | 'EXCEEDS_POOL';
+  availableMasterStock: number;
+  hqStock: number;
+  requestedBaseQty: number;
+  masterUnit: string;
+  productName: string;
+}
+
 /**
- * Checks cumulative base-unit consumption across all cart lines sharing the same Parent Master
- * (e.g. Soap Box + Soap Piece on one bill) against available shop stock (plus any old bill qty being edited).
+ * Strictly checks cumulative base-unit consumption across all cart lines sharing the same
+ * Parent Master (e.g. Box + Piece on one bill) against Shop Assigned Stock (plus any prior
+ * qty from the bill currently being edited). Never allows silent 0-stock billing.
  */
 export function checkCumulativeCartMasterStock(params: {
   products: Product[];
@@ -355,17 +366,16 @@ export function checkCumulativeCartMasterStock(params: {
   nextLineBaseQty: number;
   editingOriginalInv?: Invoice | null;
   replaceRowIdx?: number;
-}): {
-  ok: boolean;
-  availableMasterStock: number;
-  requestedBaseQty: number;
-  masterUnit: string;
-} {
-  const { products, cartItems, candidateProd, nextLineBaseQty, editingOriginalInv, replaceRowIdx } = params;
+  adminProducts?: AdminProduct[];
+}): StockCheckResult {
+  const { products, cartItems, candidateProd, nextLineBaseQty, editingOriginalInv, replaceRowIdx, adminProducts } = params;
   const masterId = candidateProd.baseProductId || candidateProd.id;
   const livePosEntry = products.find(p => (p.baseProductId || p.id) === masterId) || candidateProd;
+  const adminParent = adminProducts?.find(p => p.id === masterId);
   const shopPool = livePosEntry.masterStock ?? candidateProd.masterStock ?? candidateProd.currentStock ?? 0;
+  const hqStock = adminParent?.centralStock ?? 0;
   const masterUnit = livePosEntry.masterUnit || candidateProd.masterUnit || candidateProd.unit;
+  const productName = adminParent?.name || candidateProd.name;
 
   const priorBillQty = (editingOriginalInv?.items || []).reduce((sum, it) => {
     const itMaster = it.product.baseProductId || it.product.id;
@@ -373,16 +383,7 @@ export function checkCumulativeCartMasterStock(params: {
     return sum + (it.baseQtyDeducted ?? Number((it.quantity * (it.factorToBase || it.product.factorToBase || 1)).toFixed(3)));
   }, 0);
 
-  const availablePool = Number((shopPool + priorBillQty).toFixed(3));
-  // Keep legacy unstocked items (0 stock in seed/dev stores) billable while enforcing exact limits whenever stock is tracked (> 0)
-  if (availablePool <= 0) {
-    return {
-      ok: true,
-      availableMasterStock: availablePool,
-      requestedBaseQty: nextLineBaseQty,
-      masterUnit
-    };
-  }
+  const availablePool = Math.max(0, Number((shopPool + priorBillQty).toFixed(3)));
 
   const cartExistingQty = cartItems.reduce((sum, it, idx) => {
     if (replaceRowIdx !== undefined && idx === replaceRowIdx) return sum;
@@ -392,10 +393,72 @@ export function checkCumulativeCartMasterStock(params: {
   }, 0);
 
   const requestedBaseQty = Number((cartExistingQty + nextLineBaseQty).toFixed(3));
+  const ok = availablePool > 0 && requestedBaseQty <= availablePool + 0.0005;
+  const reason: StockCheckResult['reason'] = ok
+    ? undefined
+    : availablePool <= 0 && hqStock > 0
+      ? 'NOT_ALLOCATED'
+      : availablePool <= 0
+        ? 'OUT_OF_STOCK'
+        : 'EXCEEDS_POOL';
+
   return {
-    ok: requestedBaseQty <= availablePool + 0.0005,
+    ok,
+    reason,
     availableMasterStock: availablePool,
+    hqStock,
     requestedBaseQty,
-    masterUnit
+    masterUnit,
+    productName
   };
+}
+
+/**
+ * Validates every item in the full cart before saving/finalizing an invoice.
+ */
+export function validateEntireCartStrictStock(params: {
+  products: Product[];
+  cartItems: CartItem[];
+  editingOriginalInv?: Invoice | null;
+  adminProducts?: AdminProduct[];
+}): StockCheckResult | null {
+  const checkedMasters = new Set<string>();
+  for (const item of params.cartItems) {
+    const masterId = item.product.baseProductId || item.product.id;
+    if (checkedMasters.has(masterId)) continue;
+    checkedMasters.add(masterId);
+    const res = checkCumulativeCartMasterStock({
+      products: params.products,
+      cartItems: params.cartItems,
+      candidateProd: item.product,
+      nextLineBaseQty: 0,
+      editingOriginalInv: params.editingOriginalInv,
+      adminProducts: params.adminProducts
+    });
+    if (!res.ok) return res;
+  }
+  return null;
+}
+
+export function formatStrictStockBlockMessage(
+  res: StockCheckResult,
+  shopCode = 'this shop',
+  isEnglishOnly = true
+): string {
+  if (!isEnglishOnly) {
+    if (res.reason === 'NOT_ALLOCATED') {
+      return `${res.productName}: ${shopCode} கடையில் இருப்பு ஒதுக்கப்படவில்லை (தலைமை கிடங்கில் ${res.hqStock} ${res.masterUnit} உள்ளது). முதலில் Shops பகுதியில் இருந்து இருப்பு ஒதுக்கவும்.`;
+    }
+    if (res.reason === 'OUT_OF_STOCK') {
+      return `${res.productName}: ${shopCode} கடையில் இருப்பு இல்லை (0 ${res.masterUnit}). முதலில் கொள்முதல் / இருப்பு சேர்க்கவும்.`;
+    }
+    return `போதுமான கடை இருப்பு இல்லை! கோரப்பட்டது: ${res.requestedBaseQty} ${res.masterUnit}, உள்ள இருப்பு: ${res.availableMasterStock} ${res.masterUnit}.`;
+  }
+  if (res.reason === 'NOT_ALLOCATED') {
+    return `${res.productName} has 0 stock assigned to ${shopCode}! HQ Warehouse holds ${res.hqStock} ${res.masterUnit}. Allocate stock to ${shopCode} in Admin -> Shops before billing.`;
+  }
+  if (res.reason === 'OUT_OF_STOCK') {
+    return `${res.productName} is Out of Stock in ${shopCode} (0 ${res.masterUnit}). Record a Purchase Inward or Opening Stock first.`;
+  }
+  return `Insufficient Shop Stock! Requested ${res.requestedBaseQty} ${res.masterUnit} exceeds available ${shopCode} pool (${res.availableMasterStock} ${res.masterUnit}).`;
 }

@@ -9,9 +9,11 @@ import {
   buildBoxAndPiecePairFactors,
   convertMasterPackUnitToNos,
   deriveMasterCompatibilityRates,
+  formatPackAndPiecesBreakdown,
   generateDeterministicBarcodeFromCode,
   roundFactorPrecision,
   sanitizeShopRatesOnSave,
+  shouldAutoNormalizePackToNos,
   validateCatalogCodeAndBarcodeCollisions
 } from '../masterHelpers';
 import {
@@ -605,6 +607,29 @@ describe('Enhanced Master Product, Sub-Master, Bulk Import & Barcode Suite', () 
       );
       expect(kbHtml).toContain('var(--bb-surface-soft');
       expect(kbHtml).toContain('var(--bb-text-primary');
+    });
+
+    it('auto-detects Box+Piece masters for Nos normalization and formats exact X Box + Y Nos breakdowns', () => {
+      const needNorm = shouldAutoNormalizePackToNos({
+        unit: 'Box',
+        boxSize: 60,
+        variants: [
+          makeVariant({ id: 'a1', unit: 'Box', factorToBase: 1 }),
+          makeVariant({ id: 'a2', unit: 'Nos', factorToBase: 0.016667 })
+        ]
+      });
+      expect(needNorm).toBe(true);
+      expect(shouldAutoNormalizePackToNos({ unit: 'Nos', boxSize: 60, variants: [makeVariant({ id: 'a1', unit: 'Nos', factorToBase: 1 })] })).toBe(false);
+
+      const nosFmt = formatPackAndPiecesBreakdown(539, 'Nos', 60);
+      expect(nosFmt.primary).toBe('539 Nos');
+      expect(nosFmt.breakdown).toBe('8 Box + 59 Nos');
+      expect(nosFmt.boxes).toBe(8);
+      expect(nosFmt.loosePieces).toBe(59);
+
+      const boxFmt = formatPackAndPiecesBreakdown(10, 'Box', 60);
+      expect(boxFmt.primary).toBe('10 Box');
+      expect(boxFmt.breakdown).toBe('10 Box + 0 Nos (600 Nos)');
     });
   });
 });

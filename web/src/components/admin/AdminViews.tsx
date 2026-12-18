@@ -45,6 +45,7 @@ import {
   hydrateAdminStoreDefaults
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, subStock3, sumShopStocks, toMilliUnits } from '../../lib/uom';
+import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
 import {
   loadUsers,
   saveUsers,
@@ -456,10 +457,26 @@ export const AdminShopsView: React.FC<{
                         </div>
                       </td>
                       <td style={{ color: 'var(--bb-text-muted)' }}>
-                        {srIdx === 0 ? `${roundStock3(p.centralStock)} ${p.unit}` : 'Shared HQ Pool'}
+                        {srIdx === 0 ? (() => {
+                          const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
+                          return (
+                            <>
+                              <div>{fmt.primary}</div>
+                              {fmt.breakdown && <div style={{ fontSize: 10.5 }}>{fmt.breakdown}</div>}
+                            </>
+                          );
+                        })() : 'Shared HQ Pool'}
                       </td>
                       <td style={{ fontWeight: 700, color: shopStock <= 0 ? 'var(--bb-status-red)' : 'var(--bb-status-teal)' }}>
-                        {srIdx === 0 ? `${shopStock} ${p.unit}` : 'From Shop Pool'}
+                        {srIdx === 0 ? (() => {
+                          const fmt = formatPackAndPiecesBreakdown(shopStock, p.unit, p.boxSize);
+                          return (
+                            <>
+                              <div>{fmt.primary}</div>
+                              {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
+                            </>
+                          );
+                        })() : 'From Shop Pool'}
                       </td>
                       <td style={{ fontWeight: 600 }}>{formatINR(sr.hqRate)}</td>
                       <td>
@@ -1059,17 +1076,45 @@ export const AdminInventoryView: React.FC<{
                   <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.tamilName} · #{p.code}</div>
                 </td>
                 <td>{p.category}</td>
-                <td>{p.boxSize > 1 ? (isEnglish ? `1 Box/Bag = ${p.boxSize} ${p.unit}` : `1 பெட்டி = ${p.boxSize} ${p.unit}`) : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}</td>
+                <td>
+                  {p.boxSize > 1
+                    ? ['box', 'bag', 'pack', 'dozen'].includes(p.unit.trim().toLowerCase())
+                      ? (isEnglish ? `1 ${p.unit} = ${p.boxSize} Nos` : `1 ${p.unit} = ${p.boxSize} எண்`)
+                      : (isEnglish ? `1 Box/Bag = ${p.boxSize} ${p.unit}` : `1 பெட்டி = ${p.boxSize} ${p.unit}`)
+                    : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}
+                </td>
                 <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
-                  {roundStock3(p.centralStock)} {p.unit}
+                  {(() => {
+                    const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
+                    return (
+                      <>
+                        <div>{fmt.primary}</div>
+                        {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
+                      </>
+                    );
+                  })()}
                 </td>
                 <td style={{ fontWeight: 700, color: displayQty <= p.lowStockThreshold ? 'var(--bb-status-red)' : 'var(--bb-text-primary)' }}>
-                  {displayQty} {p.unit}
-                  {displayQty <= p.lowStockThreshold && (
-                    <span className="bb-badge bb-badge-red" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
-                      {displayQty <= 0 ? (isEnglish ? 'OUT' : 'இல்லை') : (isEnglish ? 'LOW' : 'குறைவு')}
-                    </span>
-                  )}
+                  {(() => {
+                    const fmt = formatPackAndPiecesBreakdown(displayQty, p.unit, p.boxSize);
+                    return (
+                      <>
+                        <div>
+                          {fmt.primary}
+                          {displayQty <= p.lowStockThreshold && (
+                            <span className="bb-badge bb-badge-red" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
+                              {displayQty <= 0 ? (isEnglish ? 'OUT' : 'இல்லை') : (isEnglish ? 'LOW' : 'குறைவு')}
+                            </span>
+                          )}
+                        </div>
+                        {fmt.breakdown && (
+                          <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>
+                            {fmt.breakdown}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                   <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400, marginTop: 2 }}>
                     {store.shops.map(sh => `${sh.code}: ${roundStock3(p.shopStocks?.[sh.id] ?? 0)}`).join(' · ')}
                   </div>

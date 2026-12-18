@@ -6,8 +6,10 @@ import {
   filterAndRankPosProducts,
   findDirectPosProductMatch,
   findScaleBarcodeProductMatch,
-  resolvePosRateAndFloorForTier
+  resolvePosRateAndFloorForTier,
+  validateEntireCartStrictStock
 } from '../posBillingHelpers';
+import { formatPackAndPiecesBreakdown } from '../masterHelpers';
 import {
   AdminProduct,
   AdminStoreData,
@@ -592,7 +594,7 @@ describe('Classic POS Shop Billing Enhanced Suite', () => {
         candidateProd: soapPiece,
         nextLineBaseQty: 3
       });
-      expect(addThreePieces).toEqual({
+      expect(addThreePieces).toMatchObject({
         ok: true,
         availableMasterStock: 48,
         requestedBaseQty: 27,
@@ -684,23 +686,99 @@ describe('Classic POS Shop Billing Enhanced Suite', () => {
       expect(upgradeBoxOnEdit.availableMasterStock).toBe(48);
       expect(upgradeBoxOnEdit.requestedBaseQty).toBe(48);
 
-      // Legacy unstocked item (0 stock) stays billable
-      const zeroStockProd: Product = {
-        ...soapPiece,
-        id: 'p-legacy',
-        baseProductId: 'p-legacy',
-        variantId: undefined,
-        currentStock: 0,
-        masterStock: 0
-      };
-      const zeroCheck = checkCumulativeCartMasterStock({
-        products: [zeroStockProd],
-        cartItems: [],
-        candidateProd: zeroStockProd,
-        nextLineBaseQty: 5
+      // Strict block when Shop has 0 stock (both when HQ has stock -> NOT_ALLOCATED, and when both are 0 -> OUT_OF_STOCK)
+      const hqStockedAdmin = makeSoapAdminProduct({
+        id: 'p-unalloc',
+        code: '699',
+        name: 'ARASAN UNALLOCATED',
+        centralStock: 600,
+        shopStocks: { 'shop-1': 0 }
       });
-      expect(zeroCheck.ok).toBe(true);
-      expect(zeroCheck.availableMasterStock).toBe(0);
+      const zeroShopProd: Product = {
+        ...soapPiece,
+        id: 'p-unalloc__sm-pc',
+        baseProductId: 'p-unalloc',
+        currentStock: 0,
+        masterStock: 0,
+        masterUnit: 'Nos'
+      };
+      const notAllocCheck = checkCumulativeCartMasterStock({
+        products: [zeroShopProd],
+        cartItems: [],
+        candidateProd: zeroShopProd,
+        nextLineBaseQty: 1,
+        adminProducts: [hqStockedAdmin]
+      });
+      expect(notAllocCheck.ok).toBe(false);
+      expect(notAllocCheck.reason).toBe('NOT_ALLOCATED');
+      expect(notAllocCheck.hqStock).toBe(600);
+
+      const bothZeroCheck = checkCumulativeCartMasterStock({
+        products: [zeroShopProd],
+        cartItems: [],
+        candidateProd: zeroShopProd,
+        nextLineBaseQty: 1,
+        adminProducts: [{ ...hqStockedAdmin, centralStock: 0 }]
+      });
+      expect(bothZeroCheck.ok).toBe(false);
+      expect(bothZeroCheck.reason).toBe('OUT_OF_STOCK');
+
+      // ARASAN exact Box (60) + Piece (1) scenario: 600 - 60 - 1 = 539 Nos (8 Box + 59 Nos)
+      const arasanAdmin = makeSoapAdminProduct({
+        id: 'p-arasan',
+        code: '612',
+        name: 'ARASAN',
+        unit: 'Nos',
+        boxSize: 60,
+        centralStock: 0,
+        shopStocks: { 'shop-1': 600 },
+        currentStock: 600,
+        variants: [
+          { id: 'sm-a-box', code: '612-S1', label: 'ARASAN Box', unit: 'Box', factorToBase: 60, mrp: 1650, rate: 1670, archived: false },
+          { id: 'sm-a-pcs', code: '612-S2', label: 'ARASAN PCS', unit: 'Nos', factorToBase: 1, mrp: 30, rate: 31, archived: false }
+        ]
+      });
+      seedStore([arasanAdmin]);
+      const arasanPos = getSharedProductsForPos('shop-1');
+      const aBox = arasanPos.find(p => p.variantId === 'sm-a-box')!;
+      const aPcs = arasanPos.find(p => p.variantId === 'sm-a-pcs')!;
+      const cartArasan: CartItem[] = [
+        { ...cartWithOneBox[0], product: aBox, quantity: 1, unit: 'Box', factorToBase: 60, baseQtyDeducted: 60, rate: 1670, lineValue: 1670, mrp: 1650 },
+        { ...cartWithOneBox[0], serialNo: 2, product: aPcs, quantity: 1, unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, rate: 31, lineValue: 31, mrp: 30 }
+      ];
+      expect(validateEntireCartStrictStock({ products: arasanPos, cartItems: cartArasan, adminProducts: [arasanAdmin] })).toBeNull();
+      recordPosInvoiceToAdminStore(
+        {
+          id: 'inv-arasan-1',
+          invoiceNo: 'SI26',
+          date: '2026-12-19',
+          time: '10:55 AM',
+          customer: { code: 'F1', name: 'CASH', phone1: '', balance: 0, points: 0 },
+          rateType: '1 RRate',
+          items: cartArasan,
+          itemsCount: 2,
+          grossAmount: 1701,
+          pointsRedeemed: 0,
+          taxAmount: 0,
+          cessAmount: 0,
+          additionalCess: 0,
+          discountAmount: 0,
+          deliveryCharge: 0,
+          roundOff: 0,
+          netAmount: 1701,
+          payment: { mode: 'CASH', amount: 1701, paidAmount: 1701, changeAmount: 0 },
+          isEstimate: false,
+          createdAt: '2026-12-19T10:55:00Z'
+        },
+        'SHOP1',
+        'shop-1'
+      );
+      const updatedArasan = loadAdminStore().products.find(p => p.id === 'p-arasan')!;
+      expect(updatedArasan.shopStocks['shop-1']).toBe(539);
+      const arasanFmt = formatPackAndPiecesBreakdown(updatedArasan.shopStocks['shop-1'], 'Nos', 60);
+      expect(arasanFmt.boxes).toBe(8);
+      expect(arasanFmt.loosePieces).toBe(59);
+      expect(arasanFmt.breakdown).toBe('8 Box + 59 Nos');
     });
   });
 

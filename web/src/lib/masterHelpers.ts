@@ -274,3 +274,68 @@ export function buildBoxAndPiecePairFactors(masterUnit: string, packSize: number
     pieceFactor: isPackUnit ? getUnitFactorToBase('Nos', masterUnit, pack) : 1
   };
 }
+
+/**
+ * Returns true when a Box/Bag/Pack/Dozen Master with Pieces/Box > 1 has piece/sub-unit
+ * Sub-Masters so saving should auto-normalize stock into Nos (eliminating 3-decimal drift
+ * like 10 - 1 - 0.017 = 8.983 Box when selling 1 Box + 1 Piece).
+ */
+export function shouldAutoNormalizePackToNos(params: {
+  unit: string;
+  boxSize: number;
+  variants: ProductVariant[];
+}): boolean {
+  const unitLower = params.unit.trim().toLowerCase();
+  if (!PACK_UNITS.has(unitLower)) return false;
+  const pack = Math.max(1, Number(params.boxSize) || 1);
+  if (pack <= 1) return false;
+  const active = (params.variants || []).filter(v => !v.archived);
+  return active.some(v => {
+    const vu = (v.unit || '').trim().toLowerCase();
+    return ['nos', 'pcs', 'piece', 'pieces'].includes(vu) || (v.factorToBase || 1) < 0.999;
+  });
+}
+
+/**
+ * Formats base stock alongside an exact "X Box + Y Nos" breakdown whenever boxSize > 1.
+ */
+export function formatPackAndPiecesBreakdown(
+  totalQty: number,
+  unit: string,
+  boxSize = 1,
+  packLabel = 'Box'
+): { primary: string; breakdown: string; boxes: number; loosePieces: number } {
+  const qty = roundStock3(Math.max(0, Number(totalQty) || 0));
+  const box = Math.max(1, Number(boxSize) || 1);
+  const uTrim = (unit || 'Nos').trim();
+  const uLower = uTrim.toLowerCase();
+
+  if (box <= 1) {
+    return { primary: `${qty} ${uTrim}`, breakdown: '', boxes: 0, loosePieces: qty };
+  }
+
+  if (PACK_UNITS.has(uLower)) {
+    const totalPieces = Math.round(qty * box);
+    const boxes = Math.floor(totalPieces / box);
+    const loosePieces = totalPieces - boxes * box;
+    return {
+      primary: `${qty} ${uTrim}`,
+      breakdown: `${boxes} ${uTrim} + ${loosePieces} Nos (${totalPieces} Nos)`,
+      boxes,
+      loosePieces
+    };
+  }
+
+  if (['nos', 'pcs', 'piece', 'pieces'].includes(uLower)) {
+    const boxes = Math.floor(qty / box);
+    const loosePieces = roundStock3(qty - boxes * box);
+    return {
+      primary: `${qty} ${uTrim}`,
+      breakdown: `${boxes} ${packLabel} + ${loosePieces} ${uTrim}`,
+      boxes,
+      loosePieces
+    };
+  }
+
+  return { primary: `${qty} ${uTrim}`, breakdown: '', boxes: 0, loosePieces: qty };
+}

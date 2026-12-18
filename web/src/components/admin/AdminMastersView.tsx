@@ -49,8 +49,10 @@ import {
   buildBoxAndPiecePairFactors,
   convertMasterPackUnitToNos,
   deriveMasterCompatibilityRates,
+  formatPackAndPiecesBreakdown,
   roundFactorPrecision,
   sanitizeShopRatesOnSave,
+  shouldAutoNormalizePackToNos,
   validateCatalogCodeAndBarcodeCollisions
 } from '../../lib/masterHelpers';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
@@ -405,8 +407,34 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       return;
     }
 
+    let saveUnit = pUnit;
+    let saveHqQty = hqQty;
+    let savePurchaseVal = purchaseVal;
+    let saveLowThresh = lowThresholdVal;
+    let saveVariants = cleanVariants;
+    const autoNormalizedPack = shouldAutoNormalizePackToNos({
+      unit: pUnit,
+      boxSize: boxSizeVal,
+      variants: cleanVariants
+    });
+    if (autoNormalizedPack) {
+      const conv = convertMasterPackUnitToNos({
+        unit: pUnit,
+        boxSize: boxSizeVal,
+        centralStock: hqQty,
+        purchasePrice: purchaseVal,
+        lowStockThreshold: lowThresholdVal,
+        variants: cleanVariants
+      });
+      saveUnit = conv.unit;
+      saveHqQty = conv.centralStock;
+      savePurchaseVal = conv.purchasePrice;
+      saveLowThresh = conv.lowStockThreshold;
+      saveVariants = conv.variants;
+    }
+
     const existingProdObj = editingProdId ? store.products.find(x => x.id === editingProdId) : undefined;
-    const compatRates = deriveMasterCompatibilityRates(cleanVariants, existingProdObj);
+    const compatRates = deriveMasterCompatibilityRates(saveVariants, existingProdObj);
     const rateVal = compatRates.rate;
     const wsVal = compatRates.wholesaleRate;
     const brVal = compatRates.branchRate;
@@ -417,9 +445,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       const nextProducts = store.products.map(p => {
         if (p.id !== editingProdId) return p;
         const keptShopStocks = { ...(p.shopStocks || {}) };
+        if (autoNormalizedPack && p.unit.trim().toLowerCase() !== 'nos') {
+          for (const [sid, qtyVal] of Object.entries(keptShopStocks)) {
+            keptShopStocks[sid] = roundStock3((qtyVal || 0) * boxSizeVal);
+          }
+        }
         const { nextShopRates, floorAdjustedCount: adjusted } = sanitizeShopRatesOnSave(
           p.shopRates,
-          cleanVariants,
+          saveVariants,
           rateVal
         );
         floorAdjustedCount += adjusted;
@@ -429,24 +462,24 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           name: cleanName,
           tamilName: derivedTamil,
           category: pCategory,
-          unit: pUnit,
+          unit: saveUnit,
           boxSize: boxSizeVal,
-          purchasePrice: purchaseVal,
+          purchasePrice: savePurchaseVal,
           mrp: compatRates.mrp,
           rate: rateVal,
           wholesaleRate: wsVal,
           branchRate: brVal,
-          centralStock: hqQty,
+          centralStock: saveHqQty,
           currentStock: sumShopStocks(keptShopStocks),
-          lowStockThreshold: lowThresholdVal,
+          lowStockThreshold: saveLowThresh,
           barcode: pBarcode.trim() || p.barcode,
           hsnCode: pHsnCode.trim() || undefined,
           taxSlabId: pTaxSlabId,
           shopStocks: keptShopStocks,
           shopRates: nextShopRates,
-          variants: cleanVariants,
+          variants: saveVariants,
           extraRates: [
-            { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
+            { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${saveUnit}` },
             { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
             { id: 'r3', label: 'Branch / Bulk', rate: brVal, unitNote: 'Bulk Pack' },
             ...p.extraRates.filter(r => !['r1', 'r2', 'r3'].includes(r.id))
@@ -456,14 +489,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       });
       const nextStore = { ...store, products: nextProducts };
       if (onDeltaUpdate && updatedProd) {
-        onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd, preserveShopStocks: true });
+        onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd, preserveShopStocks: !autoNormalizedPack });
       } else {
         onUpdateStore(nextStore);
       }
       onNotify({
         type: 'success',
         title: 'Product Master Updated',
-        message: `${cleanName} (#${trimmedCode}) HQ Stock & Sub-Masters synced to Shop POS.${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
+        message: `${cleanName} (#${trimmedCode}) synced (${saveHqQty} ${saveUnit} HQ).${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
       });
     } else {
       const newProd: AdminProduct = {
@@ -472,27 +505,27 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         name: cleanName,
         tamilName: derivedTamil,
         category: pCategory,
-        unit: pUnit,
+        unit: saveUnit,
         boxSize: boxSizeVal,
-        purchasePrice: purchaseVal,
+        purchasePrice: savePurchaseVal,
         mrp: compatRates.mrp,
         rate: rateVal,
         wholesaleRate: wsVal,
         branchRate: brVal,
         extraRates: [
-          { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${pUnit}` },
+          { id: 'r1', label: 'Retail Rate', rate: rateVal, unitNote: `Per ${saveUnit}` },
           { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
           { id: 'r3', label: 'Branch / Bulk', rate: brVal, unitNote: 'Bulk Pack' }
         ],
         currentStock: 0,
-        lowStockThreshold: lowThresholdVal,
-        centralStock: hqQty,
+        lowStockThreshold: saveLowThresh,
+        centralStock: saveHqQty,
         shopStocks: {},
         shopRates: {},
         barcode: pBarcode.trim() || `89010000${pCode.trim()}`,
         hsnCode: pHsnCode.trim() || undefined,
         taxSlabId: pTaxSlabId,
-        variants: cleanVariants,
+        variants: saveVariants,
         lastSoldDaysAgo: 0
       };
       const nextStore = { ...store, products: [newProd, ...store.products] };
@@ -504,7 +537,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({
         type: 'success',
         title: 'New Product Added to HQ',
-        message: `${newProd.name} created with ${hqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated).`
+        message: `${newProd.name} created with ${saveHqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated under Shops).${autoNormalizedPack ? ` Auto-normalized ${hqQty} ${pUnit} × ${boxSizeVal} = ${saveHqQty} Nos.` : ''}`
       });
     }
     setSizeDrafts({});
@@ -585,10 +618,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       const renamed = Boolean(oldName && oldName !== clean);
       const nextProducts = renamed
         ? store.products.map(p => ({
-            ...p,
-            unit: p.unit === oldName ? clean : p.unit,
-            variants: (p.variants || []).map(v => (v.unit === oldName ? { ...v, unit: clean } : v))
-          }))
+          ...p,
+          unit: p.unit === oldName ? clean : p.unit,
+          variants: (p.variants || []).map(v => (v.unit === oldName ? { ...v, unit: clean } : v))
+        }))
         : store.products;
       const nextStore = { ...store, baseUnits: nextUnits, products: nextProducts };
       if (onDeltaUpdate && renamed) {
@@ -873,10 +906,26 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                       )}
                     </td>
                     <td style={{ fontWeight: 700, color: p.centralStock <= p.lowStockThreshold ? 'var(--bb-status-amber)' : 'var(--bb-text-primary)' }}>
-                      {roundStock3(p.centralStock)} {p.unit}
+                      {(() => {
+                        const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
+                        return (
+                          <>
+                            <div>{fmt.primary}</div>
+                            {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td style={{ fontWeight: 700, color: 'var(--bb-status-teal)' }}>
-                      {allShopQty} {p.unit}
+                      {(() => {
+                        const fmt = formatPackAndPiecesBreakdown(allShopQty, p.unit, p.boxSize);
+                        return (
+                          <>
+                            <div>{fmt.primary}</div>
+                            {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 6 }}>
@@ -2067,53 +2116,53 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                   ))}
                                 </select>
                               </div>
-                            {(['mrp', 'rate', 'branchRate', 'wholesaleRate'] as const).map(field => {
-                              const draftKey = `${v.id}::${field}`;
-                              const fallbackVal = field === 'branchRate' || field === 'wholesaleRate' ? (v[field] ?? v.rate) : v[field];
-                              const displayVal = rateDrafts[draftKey] !== undefined ? rateDrafts[draftKey] : String(fallbackVal);
-                              return (
-                                <input
-                                  key={field}
-                                  type="number"
-                                  min="0"
-                                  step="0.5"
-                                  disabled={v.archived}
-                                  value={displayVal}
-                                  onChange={e => {
-                                    const raw = e.target.value;
-                                    setRateDrafts(prev => ({ ...prev, [draftKey]: raw }));
-                                    const parsed = parseFloat(raw);
-                                    if (Number.isFinite(parsed) && parsed >= 0) {
-                                      setPVariants(prev => prev.map((x, i) => (i === idx ? { ...x, [field]: parsed } : x)));
-                                    }
-                                  }}
-                                  onBlur={() => {
-                                    const raw = rateDrafts[draftKey];
-                                    if (raw !== undefined) {
+                              {(['mrp', 'rate', 'branchRate', 'wholesaleRate'] as const).map(field => {
+                                const draftKey = `${v.id}::${field}`;
+                                const fallbackVal = field === 'branchRate' || field === 'wholesaleRate' ? (v[field] ?? v.rate) : v[field];
+                                const displayVal = rateDrafts[draftKey] !== undefined ? rateDrafts[draftKey] : String(fallbackVal);
+                                return (
+                                  <input
+                                    key={field}
+                                    type="number"
+                                    min="0"
+                                    step="0.5"
+                                    disabled={v.archived}
+                                    value={displayVal}
+                                    onChange={e => {
+                                      const raw = e.target.value;
+                                      setRateDrafts(prev => ({ ...prev, [draftKey]: raw }));
                                       const parsed = parseFloat(raw);
-                                      const safe = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-                                      setPVariants(prev => prev.map((x, i) => (i === idx ? { ...x, [field]: safe } : x)));
-                                      setRateDrafts(prev => {
-                                        const next = { ...prev };
-                                        delete next[draftKey];
-                                        return next;
-                                      });
-                                    }
-                                  }}
-                                  style={{
-                                    width: '100%',
-                                    minWidth: 0,
-                                    boxSizing: 'border-box',
-                                    padding: '5px 6px',
-                                    borderRadius: 5,
-                                    border: '1px solid var(--bb-border)',
-                                    fontSize: 12,
-                                    ...(field === 'rate' ? { fontWeight: 700 } : {})
-                                  }}
-                                />
-                              );
-                            })}
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                                      if (Number.isFinite(parsed) && parsed >= 0) {
+                                        setPVariants(prev => prev.map((x, i) => (i === idx ? { ...x, [field]: parsed } : x)));
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      const raw = rateDrafts[draftKey];
+                                      if (raw !== undefined) {
+                                        const parsed = parseFloat(raw);
+                                        const safe = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                                        setPVariants(prev => prev.map((x, i) => (i === idx ? { ...x, [field]: safe } : x)));
+                                        setRateDrafts(prev => {
+                                          const next = { ...prev };
+                                          delete next[draftKey];
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                    style={{
+                                      width: '100%',
+                                      minWidth: 0,
+                                      boxSizing: 'border-box',
+                                      padding: '5px 6px',
+                                      borderRadius: 5,
+                                      border: '1px solid var(--bb-border)',
+                                      fontSize: 12,
+                                      ...(field === 'rate' ? { fontWeight: 700 } : {})
+                                    }}
+                                  />
+                                );
+                              })}
+                              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
                                 <button
                                   type="button"
                                   className="bb-btn-outline"

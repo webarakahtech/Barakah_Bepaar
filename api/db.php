@@ -582,10 +582,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         }
     }
 
-    // Server-side POS price floor enforcement (honors Rate 1/2/3 tiers, Way-B UOM scaling, and capped Admin offers)
+    // Server-side POS price floor & strict shop-stock enforcement
     $erpState = load_app_setting_json($pdo, 'erp_state');
     $activeSchemes = is_array($erpState['schemes'] ?? null) ? $erpState['schemes'] : [];
-    $selProdFloor = $pdo->prepare('SELECT id, code, category, rate, branch_rate, wholesale_rate, extra_rates_json FROM products WHERE id = ? LIMIT 1');
+    $selProdFloor = $pdo->prepare('SELECT id, code, name, category, rate, branch_rate, wholesale_rate, central_stock, unit, shop_stocks_json, extra_rates_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE');
+    $selBalStrict = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
+    $requestedMilliByMaster = [];
+    $prodRowByMaster = [];
     foreach ($b['items'] ?? [] as $it) {
         if (!is_array($it)) {
             continue;
@@ -594,8 +597,11 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         if ($masterProdId === '') {
             continue;
         }
-        $selProdFloor->execute([$masterProdId]);
-        $pRow = $selProdFloor->fetch();
+        if (!isset($prodRowByMaster[$masterProdId])) {
+            $selProdFloor->execute([$masterProdId]);
+            $prodRowByMaster[$masterProdId] = $selProdFloor->fetch() ?: null;
+        }
+        $pRow = $prodRowByMaster[$masterProdId];
         if ($pRow) {
             $pMeta = decode_product_meta($pRow['extra_rates_json'] ?? null);
             $subId = (string) ($it['variantId'] ?? '__base__');
@@ -610,6 +616,35 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             if (empty($floorCheck['ok'])) {
                 throw new InvalidArgumentException((string) ($floorCheck['error'] ?? 'Selling price below HQ base price is not permitted.'));
             }
+            $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + max(0, to_milli(resolve_bill_item_base_qty($it)));
+        }
+    }
+
+    ensure_relational_stock_tables($pdo);
+    foreach ($requestedMilliByMaster as $masterProdId => $reqMilli) {
+        if ($reqMilli <= 0) {
+            continue;
+        }
+        $pRow = $prodRowByMaster[$masterProdId] ?? null;
+        if (!$pRow) {
+            continue;
+        }
+        $selBalStrict->execute([$shopId, $masterProdId]);
+        $balRow = $selBalStrict->fetch();
+        $shopStocks = json_decode((string) ($pRow['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($shopStocks)) {
+            $shopStocks = [];
+        }
+        $availFloat = $balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$shopId] ?? 0.0);
+        $availMilli = to_milli($availFloat);
+        if ($availMilli <= 0 || $reqMilli > $availMilli) {
+            $hqQty = (float) ($pRow['central_stock'] ?? 0.0);
+            $unitLbl = (string) ($pRow['unit'] ?? 'Nos');
+            $pName = (string) ($pRow['name'] ?? $masterProdId);
+            if ($availMilli <= 0 && $hqQty > 0.0) {
+                throw new InvalidArgumentException(sprintf('%s has 0 stock assigned to %s (HQ has %.3g %s). Allocate stock to shop first.', $pName, $shopId, $hqQty, $unitLbl));
+            }
+            throw new InvalidArgumentException(sprintf('Insufficient %s stock for %s: requested %.3g %s, available %.3g %s.', $shopId, $pName, from_milli($reqMilli), $unitLbl, from_milli(max(0, $availMilli)), $unitLbl));
         }
     }
 

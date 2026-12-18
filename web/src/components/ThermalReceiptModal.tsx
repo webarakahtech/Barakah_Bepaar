@@ -136,14 +136,21 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           <div style={{ borderTop: '1px dashed #000', margin: '3px 0' }}></div>
 
           {/* Line Items */}
-          {invoice.items.map((item, idx) => (
+          {invoice.items.map((item, idx) => {
+            const rawUnit = (item.unit || '').trim();
+            const cleanNameLower = item.product.name.trim().toLowerCase();
+            const receiptUnit =
+              !rawUnit || rawUnit.toLowerCase() === cleanNameLower || cleanNameLower.includes(rawUnit.toLowerCase())
+                ? item.product.unit
+                : rawUnit;
+            return (
             <div key={idx} style={{ marginBottom: 2 }}>
               <div style={{ display: 'flex', fontSize: 11.5 }}>
                 <span style={{ width: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {item.product.name}
                 </span>
                 <span style={{ width: '16%', textAlign: 'right' }}>
-                  {item.quantity % 1 === 0 ? item.quantity : item.quantity.toFixed(2)}{item.unit ? ` ${item.unit}` : ''}
+                  {item.quantity % 1 === 0 ? item.quantity : item.quantity.toFixed(2)}{receiptUnit ? ` ${receiptUnit}` : ''}
                 </span>
                 <span style={{ width: '15%', textAlign: 'right' }}>{(item.mrp || item.product.mrp || item.rate).toFixed(2)}</span>
                 <span style={{ width: '14%', textAlign: 'right' }}>{item.rate.toFixed(2)}</span>
@@ -151,8 +158,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               </div>
               {(() => {
                 const embeddedTa = extractTamilSegment(item.product.name);
-                const cleanTa = item.product.tamilName && !embeddedTa && item.product.tamilName.trim() !== item.product.name.trim()
-                  ? item.product.tamilName
+                const rawTa = (item.product.tamilName || '').trim();
+                const isRedundantAsciiPrefix =
+                  rawTa !== '' &&
+                  cleanNameLower.startsWith(rawTa.toLowerCase()) &&
+                  !/[\u0B80-\u0BFF]/.test(rawTa);
+                const cleanTa = rawTa && !embeddedTa && !isRedundantAsciiPrefix && rawTa.toLowerCase() !== cleanNameLower
+                  ? rawTa
                   : '';
                 const hsnText = item.product.hsnCode ? `HSN:${item.product.hsnCode}` : '';
                 if (!cleanTa && !hsnText) return null;
@@ -165,7 +177,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 );
               })()}
             </div>
-          ))}
+            );
+          })}
 
           <div style={{ borderTop: '1px dashed #000', margin: '4px 0' }}></div>
 

@@ -24,8 +24,11 @@ import {
   filterAndRankPosProducts,
   findDirectPosProductMatch,
   findScaleBarcodeProductMatch,
-  resolvePosRateAndFloorForTier
+  formatStrictStockBlockMessage,
+  resolvePosRateAndFloorForTier,
+  validateEntireCartStrictStock
 } from '../lib/posBillingHelpers';
+import { formatPackAndPiecesBreakdown } from '../lib/masterHelpers';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import { scrollActiveRowIntoView } from '../lib/keyboardNav';
@@ -469,19 +472,25 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
+    const adminAllProducts = loadAdminStore().products;
     const stockCheck = checkCumulativeCartMasterStock({
       products,
       cartItems,
       candidateProd: prod,
       nextLineBaseQty: baseQtyDeducted,
-      editingOriginalInv
+      editingOriginalInv,
+      adminProducts: adminAllProducts
     });
     if (!stockCheck.ok) {
+      const activeShopCode = loadAdminStore().shops.find(s => s.id === shopId)?.code || shopId || 'this shop';
       void posAlert(
-        isEnglishOnly
-          ? `Insufficient Shop Stock! Requested ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit} exceeds available pool (${stockCheck.availableMasterStock} ${stockCheck.masterUnit}).`
-          : `போதுமான கடை இருப்பு இல்லை! கோரப்பட்டது: ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit}, உள்ள இருப்பு: ${stockCheck.availableMasterStock} ${stockCheck.masterUnit}.`,
-        { title: isEnglishOnly ? 'Insufficient Stock' : 'இருப்பு போதாது', tone: 'warning' }
+        formatStrictStockBlockMessage(stockCheck, activeShopCode, isEnglishOnly),
+        {
+          title: isEnglishOnly
+            ? (stockCheck.reason === 'NOT_ALLOCATED' ? 'Stock Not Allocated to Shop' : 'Insufficient Stock')
+            : 'இருப்பு போதாது',
+          tone: 'warning'
+        }
       );
       return;
     }
@@ -494,7 +503,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       serialNo: cartItems.length + 1,
       product: prod,
       quantity: q,
-      unit: activeUnitLabel,
+      unit: isPackVariant ? prod.unit : activeUnitLabel,
       factorToBase: activeFactor,
       baseQtyDeducted,
       rate: r,
@@ -709,19 +718,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         const nextFactor = item.factorToBase ?? item.product.factorToBase ?? 1;
         const nextBaseQty = Number((nextQty * nextFactor).toFixed(3));
         if (field === 'quantity') {
+          const adminAllProducts = loadAdminStore().products;
           const stockCheck = checkCumulativeCartMasterStock({
             products,
             cartItems: prev,
             candidateProd: item.product,
             nextLineBaseQty: nextBaseQty,
             editingOriginalInv,
-            replaceRowIdx: rowIdx
+            replaceRowIdx: rowIdx,
+            adminProducts: adminAllProducts
           });
           if (!stockCheck.ok) {
+            const activeShopCode = loadAdminStore().shops.find(s => s.id === shopId)?.code || shopId || 'this shop';
             void posAlert(
-              isEnglishOnly
-                ? `Insufficient Shop Stock! Requested ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit} exceeds available pool (${stockCheck.availableMasterStock} ${stockCheck.masterUnit}).`
-                : `போதுமான கடை இருப்பு இல்லை! கோரப்பட்டது: ${stockCheck.requestedBaseQty} ${stockCheck.masterUnit}.`,
+              formatStrictStockBlockMessage(stockCheck, activeShopCode, isEnglishOnly),
               { title: isEnglishOnly ? 'Insufficient Stock' : 'இருப்பு போதாது', tone: 'warning' }
             );
             return item;
@@ -1092,6 +1102,28 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
+    const cartStockViolation = !isEstimateMode
+      ? validateEntireCartStrictStock({
+          products,
+          cartItems,
+          editingOriginalInv,
+          adminProducts: loadAdminStore().products
+        })
+      : null;
+    if (cartStockViolation) {
+      const activeShopCode = loadAdminStore().shops.find(s => s.id === shopId)?.code || shopId || 'this shop';
+      void posAlert(
+        formatStrictStockBlockMessage(cartStockViolation, activeShopCode, isEnglishOnly),
+        {
+          title: isEnglishOnly
+            ? (cartStockViolation.reason === 'NOT_ALLOCATED' ? 'Stock Not Allocated to Shop' : 'Insufficient Stock')
+            : 'இருப்பு போதாது',
+          tone: 'warning'
+        }
+      );
+      return;
+    }
+
     const footerPaid = parseFloat(summaryPaidAmt) || 0;
     const roundedTarget = Math.round(totalNetAmt);
     const oldNetRounded = editingOriginalInv ? Math.round(editingOriginalInv.netAmount) : 0;
@@ -1126,6 +1158,26 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Unified Finalize & Save Invoice (used by CTRL+S dialog and F2 PaymentModal)
   const finalizeAndSaveInvoice = (finalPayment: PaymentDetails, shouldPrint: boolean) => {
+    const finalStockViolation = validateEntireCartStrictStock({
+      products,
+      cartItems,
+      editingOriginalInv,
+      adminProducts: loadAdminStore().products
+    });
+    if (finalStockViolation) {
+      const activeShopCode = loadAdminStore().shops.find(s => s.id === shopId)?.code || shopId || 'this shop';
+      void posAlert(
+        formatStrictStockBlockMessage(finalStockViolation, activeShopCode, isEnglishOnly),
+        {
+          title: isEnglishOnly
+            ? (finalStockViolation.reason === 'NOT_ALLOCATED' ? 'Stock Not Allocated to Shop' : 'Insufficient Stock')
+            : 'இருப்பு போதாது',
+          tone: 'warning'
+        }
+      );
+      return;
+    }
+
     const surchargePct = finalPayment.mode === 'CARD' ? (finalPayment.cardSurchargePercent || 0) : 0;
     const surchargeAdd = surchargePct > 0 ? Number(((totalNetAmt * surchargePct) / 100).toFixed(2)) : 0;
     const isWalkIn = activeCustomer.code.toUpperCase() === 'F1';
@@ -2516,10 +2568,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             {(() => {
               if (!selectedProduct) return 'Stock : 0.00';
               if (selectedProduct.variantId && entryUnit === '__variant__') {
-                const poolNote = selectedProduct.masterUnit && selectedProduct.masterStock !== undefined
-                  ? ` (${selectedProduct.masterStock} ${selectedProduct.masterUnit} Master)`
+                const mUnit = selectedProduct.masterUnit || selectedProduct.unit;
+                const mStock = selectedProduct.masterStock;
+                const packInfo = mStock !== undefined && (selectedProduct.boxSize || 1) > 1
+                  ? formatPackAndPiecesBreakdown(mStock, mUnit, selectedProduct.boxSize || 1).breakdown
                   : '';
-                return `Stock : ${selectedProduct.currentStock.toFixed(2)} ${selectedProduct.variantLabel || selectedProduct.unit}${poolNote}`;
+                const poolNote = mUnit && mStock !== undefined
+                  ? ` (${packInfo || `${mStock} ${mUnit}`} Master)`
+                  : '';
+                return `Stock : ${selectedProduct.currentStock.toFixed(2)} ${selectedProduct.unit}${poolNote}`;
               }
               const masterU = selectedProduct.masterUnit || selectedProduct.unit;
               const masterPool = selectedProduct.masterStock ?? selectedProduct.currentStock;
