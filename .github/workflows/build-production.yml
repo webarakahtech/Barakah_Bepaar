@@ -56,4 +56,12 @@ jobs:
           git add -A
           git commit -m "Deploy build from ${{ github.sha }}"
           git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
-          git push --force origin production
+          git config http.postBuffer 524288000
+          git config http.version HTTP/1.1
+          for i in 1 2 3; do
+            if git push --force origin production; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
