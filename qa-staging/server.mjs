@@ -245,6 +245,94 @@ function resolveBaseFloorForLine(prod, item, schemes) {
   return floor;
 }
 
+function processPosBillInDb(db, b, user) {
+  requirePerm(user, 'salesInformation');
+  if (!b.id || !b.billNo) throw Object.assign(new Error('Invalid bill payload.'), { status: 400 });
+  const shopId = user.level === 'Administrator' && b.shopId ? String(b.shopId) : String(user.shopId);
+
+  const existing = db.store.bills.find(x => x.id === b.id);
+  if (existing && String(existing.status).toLowerCase() === 'cancelled') {
+    throw Object.assign(new Error('Cancelled bills cannot be modified.'), { status: 422 });
+  }
+  if (existing && user.level !== 'Administrator' && existing.shopId !== shopId) {
+    throw Object.assign(new Error('Cannot modify another shop bill.'), { status: 403 });
+  }
+
+  // Restore old bill items first when editing
+  if (existing) {
+    for (const oldIt of existing.items || []) {
+      const masterId = oldIt.productId.includes('__') ? oldIt.productId.split('__')[0] : oldIt.productId;
+      const p = db.store.products.find(x => x.id === masterId);
+      if (!p) continue;
+      const restoreBase = oldIt.baseQtyDeducted ?? Number(oldIt.qty || 0);
+      const nextQ = fromMilli(toMilli(p.shopStocks?.[existing.shopId] || 0) + toMilli(restoreBase));
+      p.shopStocks = { ...(p.shopStocks || {}), [existing.shopId]: nextQ };
+      p.currentStock = sumShopStocks(p.shopStocks);
+      db.shopStockBalances[`${existing.shopId}:${p.id}`] = nextQ;
+      recordMovement(db, 'BILL_EDIT_RESTORE', p.id, 'CUSTOMER_BILL', existing.shopId, restoreBase, b.id, user.username, 'POS Edit Restore');
+    }
+  }
+
+  // Validate negative/zero qty, price floor + strict shop stock
+  const reqByMaster = new Map();
+  for (const it of b.items || []) {
+    const soldQ = Number(it.qty);
+    const baseQ = it.baseQtyDeducted !== undefined ? Number(it.baseQtyDeducted) : soldQ;
+    if (!Number.isFinite(soldQ) || soldQ <= 0 || !Number.isFinite(baseQ) || baseQ <= 0) {
+      throw Object.assign(new Error('Cart item quantities must be positive numbers.'), { status: 422 });
+    }
+    const masterId = String(it.productId || '').includes('__') ? String(it.productId).split('__')[0] : String(it.productId || '');
+    const p = db.store.products.find(x => x.id === masterId);
+    if (!p) throw Object.assign(new Error(`Unknown product "${masterId}".`), { status: 422 });
+    const floor = resolveBaseFloorForLine(p, it, db.store.schemes);
+    const soldRate = Number(it.rate || 0);
+    const tol = floor < 1 ? Math.min(1e-5, floor * 0.001) : 0.009;
+    if (floor > 0 && soldRate + tol < floor) {
+      throw Object.assign(new Error(`Line rate ${soldRate} below minimum price floor ${floor}.`), { status: 422 });
+    }
+    reqByMaster.set(masterId, (reqByMaster.get(masterId) || 0) + toMilli(baseQ));
+  }
+
+  for (const [masterId, reqMilli] of reqByMaster.entries()) {
+    if (reqMilli <= 0) continue;
+    const p = db.store.products.find(x => x.id === masterId);
+    if (!p) continue;
+    const availMilli = toMilli(p.shopStocks?.[shopId] || 0);
+    if (availMilli <= 0 || reqMilli > availMilli) {
+      if (availMilli <= 0 && Number(p.centralStock || 0) > 0) {
+        throw Object.assign(new Error(`${p.name} has 0 stock assigned to ${shopId} (HQ has ${p.centralStock} ${p.unit}). Allocate stock to shop first.`), { status: 422 });
+      }
+      throw Object.assign(new Error(`Insufficient ${shopId} stock for ${p.name}: requested ${fromMilli(reqMilli)}, available ${fromMilli(availMilli)}.`), { status: 422 });
+    }
+  }
+
+  // Deduct stock
+  for (const it of b.items || []) {
+    const masterId = String(it.productId || '').includes('__') ? String(it.productId).split('__')[0] : String(it.productId || '');
+    const p = db.store.products.find(x => x.id === masterId);
+    if (!p) continue;
+    const baseQ = it.baseQtyDeducted ?? Number(it.qty || 0);
+    const nextQ = fromMilli(Math.max(0, toMilli(p.shopStocks?.[shopId] || 0) - toMilli(baseQ)));
+    p.shopStocks = { ...(p.shopStocks || {}), [shopId]: nextQ };
+    p.currentStock = sumShopStocks(p.shopStocks);
+    db.shopStockBalances[`${shopId}:${p.id}`] = nextQ;
+    recordMovement(db, 'SALE', p.id, shopId, 'CUSTOMER_BILL', baseQ, b.id, user.username, 'POS Billing');
+  }
+
+  const shop = db.store.shops.find(s => s.id === shopId);
+  const savedBill = {
+    ...b,
+    shopId,
+    shopName: shop?.name || b.shopName || 'QA Store',
+    status: Number(b.pendingAmount || 0) > 0.01 ? 'Credit Pending' : 'Completed'
+  };
+  const idx = db.store.bills.findIndex(x => x.id === b.id);
+  if (idx >= 0) db.store.bills[idx] = savedBill;
+  else db.store.bills.unshift(savedBill);
+
+  return { billNo: savedBill.billNo };
+}
+
 async function handleApi(req, res, urlObj) {
   const apiName = urlObj.pathname.replace(/^\/api\//, '');
   const action = urlObj.searchParams.get('action') || '';
@@ -390,8 +478,13 @@ async function handleApi(req, res, urlObj) {
     if (method === 'POST') {
       const body = await readJsonBody(req);
       return withDbTransaction(async db => {
-        requireAuth(req, db);
-        return { syncedBills: (body.bills || []).length };
+        const { user } = requireAuth(req, db);
+        let synced = 0;
+        for (const bill of body.bills || []) {
+          processPosBillInDb(db, bill, user);
+          synced++;
+        }
+        return { syncedBills: synced };
       }).then(d => sendJson(res, 200, d));
     }
   }
@@ -400,91 +493,7 @@ async function handleApi(req, res, urlObj) {
     const b = await readJsonBody(req);
     return withDbTransaction(async db => {
       const { user } = requireAuth(req, db);
-      requirePerm(user, 'salesInformation');
-      if (!b.id || !b.billNo) throw Object.assign(new Error('Invalid bill payload.'), { status: 400 });
-      const shopId = user.level === 'Administrator' && b.shopId ? String(b.shopId) : String(user.shopId);
-
-      const existing = db.store.bills.find(x => x.id === b.id);
-      if (existing && String(existing.status).toLowerCase() === 'cancelled') {
-        throw Object.assign(new Error('Cancelled bills cannot be modified.'), { status: 422 });
-      }
-      if (existing && user.level !== 'Administrator' && existing.shopId !== shopId) {
-        throw Object.assign(new Error('Cannot modify another shop bill.'), { status: 403 });
-      }
-
-      // Restore old bill items first when editing
-      if (existing) {
-        for (const oldIt of existing.items || []) {
-          const masterId = oldIt.productId.includes('__') ? oldIt.productId.split('__')[0] : oldIt.productId;
-          const p = db.store.products.find(x => x.id === masterId);
-          if (!p) continue;
-          const restoreBase = oldIt.baseQtyDeducted ?? Number(oldIt.qty || 0);
-          const nextQ = fromMilli(toMilli(p.shopStocks?.[existing.shopId] || 0) + toMilli(restoreBase));
-          p.shopStocks = { ...(p.shopStocks || {}), [existing.shopId]: nextQ };
-          p.currentStock = sumShopStocks(p.shopStocks);
-          db.shopStockBalances[`${existing.shopId}:${p.id}`] = nextQ;
-          recordMovement(db, 'BILL_EDIT_RESTORE', p.id, 'CUSTOMER_BILL', existing.shopId, restoreBase, b.id, user.username, 'POS Edit Restore');
-        }
-      }
-
-      // Validate negative/zero qty, price floor + strict shop stock
-      const reqByMaster = new Map();
-      for (const it of b.items || []) {
-        const soldQ = Number(it.qty);
-        const baseQ = it.baseQtyDeducted !== undefined ? Number(it.baseQtyDeducted) : soldQ;
-        if (!Number.isFinite(soldQ) || soldQ <= 0 || !Number.isFinite(baseQ) || baseQ <= 0) {
-          throw Object.assign(new Error('Cart item quantities must be positive numbers.'), { status: 422 });
-        }
-        const masterId = String(it.productId || '').includes('__') ? String(it.productId).split('__')[0] : String(it.productId || '');
-        const p = db.store.products.find(x => x.id === masterId);
-        if (!p) throw Object.assign(new Error(`Unknown product "${masterId}".`), { status: 422 });
-        const floor = resolveBaseFloorForLine(p, it, db.store.schemes);
-        const soldRate = Number(it.rate || 0);
-        const tol = floor < 1 ? Math.min(1e-5, floor * 0.001) : 0.009;
-        if (floor > 0 && soldRate + tol < floor) {
-          throw Object.assign(new Error(`Line rate ${soldRate} below minimum price floor ${floor}.`), { status: 422 });
-        }
-        reqByMaster.set(masterId, (reqByMaster.get(masterId) || 0) + toMilli(baseQ));
-      }
-
-      for (const [masterId, reqMilli] of reqByMaster.entries()) {
-        if (reqMilli <= 0) continue;
-        const p = db.store.products.find(x => x.id === masterId);
-        if (!p) continue;
-        const availMilli = toMilli(p.shopStocks?.[shopId] || 0);
-        if (availMilli <= 0 || reqMilli > availMilli) {
-          if (availMilli <= 0 && Number(p.centralStock || 0) > 0) {
-            throw Object.assign(new Error(`${p.name} has 0 stock assigned to ${shopId} (HQ has ${p.centralStock} ${p.unit}). Allocate stock to shop first.`), { status: 422 });
-          }
-          throw Object.assign(new Error(`Insufficient ${shopId} stock for ${p.name}: requested ${fromMilli(reqMilli)}, available ${fromMilli(availMilli)}.`), { status: 422 });
-        }
-      }
-
-      // Deduct stock
-      for (const it of b.items || []) {
-        const masterId = String(it.productId || '').includes('__') ? String(it.productId).split('__')[0] : String(it.productId || '');
-        const p = db.store.products.find(x => x.id === masterId);
-        if (!p) continue;
-        const baseQ = it.baseQtyDeducted ?? Number(it.qty || 0);
-        const nextQ = fromMilli(Math.max(0, toMilli(p.shopStocks?.[shopId] || 0) - toMilli(baseQ)));
-        p.shopStocks = { ...(p.shopStocks || {}), [shopId]: nextQ };
-        p.currentStock = sumShopStocks(p.shopStocks);
-        db.shopStockBalances[`${shopId}:${p.id}`] = nextQ;
-        recordMovement(db, 'SALE', p.id, shopId, 'CUSTOMER_BILL', baseQ, b.id, user.username, 'POS Billing');
-      }
-
-      const shop = db.store.shops.find(s => s.id === shopId);
-      const savedBill = {
-        ...b,
-        shopId,
-        shopName: shop?.name || b.shopName || 'QA Store',
-        status: Number(b.pendingAmount || 0) > 0.01 ? 'Credit Pending' : 'Completed'
-      };
-      const idx = db.store.bills.findIndex(x => x.id === b.id);
-      if (idx >= 0) db.store.bills[idx] = savedBill;
-      else db.store.bills.unshift(savedBill);
-
-      return { billNo: savedBill.billNo };
+      return processPosBillInDb(db, b, user);
     }).then(d => sendJson(res, 201, d));
   }
 
