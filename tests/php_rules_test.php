@@ -118,4 +118,71 @@ assert_true((validate_pos_line_rate(1.0, (float) $offerCap['floor'], false)['ok'
 
 assert_true(json_encode(json_object_or_empty([])) === '{}', 'Empty array must encode to JSON object {}');
 
-echo "All PHP stock_rules tests passed (18 assertions).\n";
+// 7. Allocation target shop guard & silent audit change detection
+$shopsMap = ['shop-1' => 'Active', 'shop-2' => 'Inactive'];
+validate_allocation_target_shop($shopsMap, 'shop-1');
+
+$badShopThrown = false;
+try {
+    validate_allocation_target_shop($shopsMap, 'shop-999');
+} catch (InvalidArgumentException $e) {
+    $badShopThrown = true;
+}
+assert_true($badShopThrown, 'Unknown shop ID must be rejected');
+
+$inactiveThrown = false;
+try {
+    validate_allocation_target_shop($shopsMap, 'shop-2');
+} catch (InvalidArgumentException $e) {
+    $inactiveThrown = true;
+}
+assert_true($inactiveThrown, 'Inactive shop ID must be rejected');
+
+$auditNoChange = detect_product_audit_changes([
+    'central_stock' => 600,
+    'purchase_price' => 25,
+    'mrp' => 30,
+    'rate' => 28,
+    'wholesale_rate' => 26,
+    'branch_rate' => 27,
+    'extra_rates_json' => encode_product_meta_payload([
+        'variants' => [['id' => 'v1', 'label' => 'Box', 'mrp' => 1650, 'rate' => 1600]],
+        'shopRates' => ['shop-1' => ['v1' => 1610]],
+    ]),
+], [
+    'centralStock' => 600,
+    'purchasePrice' => 25,
+    'mrp' => 30,
+    'rate' => 28,
+    'wholesaleRate' => 26,
+    'branchRate' => 27,
+    'variants' => [['id' => 'v1', 'label' => 'Box', 'mrp' => 1650, 'rate' => 1600]],
+    'shopRates' => ['shop-1' => ['v1' => 1610]],
+]);
+assert_true($auditNoChange['hqChanged'] === false && empty($auditNoChange['priceChanges']), 'Unchanged product must emit no audit diffs');
+
+$auditChanged = detect_product_audit_changes([
+    'central_stock' => 600,
+    'purchase_price' => 25,
+    'mrp' => 30,
+    'rate' => 28,
+    'wholesale_rate' => 26,
+    'branch_rate' => 27,
+    'extra_rates_json' => encode_product_meta_payload([
+        'variants' => [['id' => 'v1', 'label' => 'Box', 'mrp' => 1650, 'rate' => 1600]],
+        'shopRates' => [],
+    ]),
+], [
+    'centralStock' => 540,
+    'purchasePrice' => 25,
+    'mrp' => 30,
+    'rate' => 28,
+    'wholesaleRate' => 26,
+    'branchRate' => 27,
+    'variants' => [['id' => 'v1', 'label' => 'Box', 'mrp' => 1650, 'rate' => 1650]],
+    'shopRates' => ['shop-1' => ['v1' => 1680]],
+]);
+assert_true($auditChanged['hqChanged'] === true && $auditChanged['oldHq'] === 600.0 && $auditChanged['newHq'] === 540.0, 'HQ stock delta must be detected');
+assert_true(isset($auditChanged['priceChanges']['sub:v1:rate']) && isset($auditChanged['priceChanges']['shopRates']), 'Sub-Master & shopRates price edits must be detected');
+
+echo "All PHP stock_rules tests passed (24 assertions).\n";

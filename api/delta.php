@@ -502,6 +502,10 @@ if ($method === 'POST' && $action === 'allocate_stock') {
     ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
+        $shopsById = [];
+        foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
+            $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
+        }
         $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit FROM products WHERE id = ? FOR UPDATE');
         $selProd->execute([$productId]);
         $prodRow = $selProd->fetch();
@@ -514,6 +518,8 @@ if ($method === 'POST' && $action === 'allocate_stock') {
         $totalAllocMilli = 0;
         foreach ($allocList as $alloc) {
             if (!is_array($alloc)) continue;
+            $targetSid = trim((string) ($alloc['toShopId'] ?? ''));
+            validate_allocation_target_shop($shopsById, $targetSid);
             $qMilli = to_milli((float) ($alloc['qty'] ?? 0));
             if ($qMilli <= 0) {
                 throw new InvalidArgumentException('Allocation quantity must be positive.');
@@ -545,7 +551,8 @@ if ($method === 'POST' && $action === 'allocate_stock') {
             if ($selExistingAlloc->fetchColumn()) {
                 continue; // Idempotent retry guard: already committed
             }
-            $toShopId = (string) ($alloc['toShopId'] ?? 'shop-1');
+            $toShopId = trim((string) ($alloc['toShopId'] ?? ''));
+            validate_allocation_target_shop($shopsById, $toShopId);
             $allocQty = from_milli(to_milli((float) ($alloc['qty'] ?? 0)));
             $appliedAllocMilli += to_milli($allocQty);
 
@@ -676,16 +683,18 @@ if ($method === 'POST' && $action === 'upsert_product') {
         json_error($e->getMessage(), 422);
     }
 
+    ensure_relational_stock_tables($pdo);
+    $selExistingProd = $pdo->prepare(
+        'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json FROM products WHERE id = ? LIMIT 1'
+    );
+    $selExistingProd->execute([(string) $p['id']]);
+    $existingProdRow = $selExistingProd->fetch() ?: null;
+
     $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
-    if (!empty($body['preserveShopStocks'])) {
-        $selLive = $pdo->prepare('SELECT shop_stocks_json FROM products WHERE id = ? LIMIT 1');
-        $selLive->execute([(string) $p['id']]);
-        $liveRow = $selLive->fetch();
-        if ($liveRow && is_string($liveRow['shop_stocks_json'])) {
-            $decodedLive = json_decode($liveRow['shop_stocks_json'], true);
-            if (is_array($decodedLive)) {
-                $shopStocks = $decodedLive;
-            }
+    if (!empty($body['preserveShopStocks']) && $existingProdRow && is_string($existingProdRow['shop_stocks_json'])) {
+        $decodedLive = json_decode($existingProdRow['shop_stocks_json'], true);
+        if (is_array($decodedLive)) {
+            $shopStocks = $decodedLive;
         }
     }
     $allShopStock = sum_shop_stocks($shopStocks);
@@ -714,6 +723,52 @@ if ($method === 'POST' && $action === 'upsert_product') {
     ]);
     foreach ($shopStocks as $sid => $sqty) {
         sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
+    }
+    if ($existingProdRow) {
+        $auditDiff = detect_product_audit_changes($existingProdRow, $p);
+        $actor = (string) ($auth['username'] ?? 'SYSTEM');
+        $prodName = (string) ($p['name'] ?? $p['id']);
+        $unitLbl = (string) ($p['unit'] ?? 'Nos');
+        if (!empty($auditDiff['hqChanged'])) {
+            $oldHq = (float) $auditDiff['oldHq'];
+            $newHq = (float) $auditDiff['newHq'];
+            $deltaHq = abs(from_milli(to_milli($newHq) - to_milli($oldHq)));
+            $fromLoc = $newHq >= $oldHq ? 'MANUAL_COUNT' : 'HQ';
+            $toLoc = $newHq >= $oldHq ? 'HQ' : 'MANUAL_COUNT';
+            record_stock_movement(
+                $pdo,
+                'HQ_CORRECTION',
+                (string) $p['id'],
+                $fromLoc,
+                $toLoc,
+                $deltaHq,
+                null,
+                $actor,
+                sprintf('HQ Stock changed %.3g -> %.3g %s', $oldHq, $newHq, $unitLbl)
+            );
+            record_admin_audit_log(
+                $pdo,
+                'product',
+                (string) $p['id'],
+                'HQ_CORRECTION',
+                $actor,
+                sprintf('%s: HQ Stock %.3g -> %.3g %s', $prodName, $oldHq, $newHq, $unitLbl),
+                ['centralStock' => $oldHq],
+                ['centralStock' => $newHq]
+            );
+        }
+        if (!empty($auditDiff['priceChanges'])) {
+            record_admin_audit_log(
+                $pdo,
+                'product',
+                (string) $p['id'],
+                'PRICE_CHANGE',
+                $actor,
+                sprintf('%s: Master/Sub-Master price updated (%d field(s))', $prodName, count($auditDiff['priceChanges'])),
+                array_map(static fn(array $c) => $c['old'], $auditDiff['priceChanges']),
+                array_map(static fn(array $c) => $c['new'], $auditDiff['priceChanges'])
+            );
+        }
     }
     json_ok(['action' => 'upsert_product', 'id' => $p['id']]);
 }
@@ -807,16 +862,18 @@ if ($method === 'POST' && $action === 'upsert_shop_rates') {
         json_error('Invalid shopRates payload.', 400);
     }
 
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
-        $sel = $pdo->prepare('SELECT id, rate, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
+        $sel = $pdo->prepare('SELECT id, name, rate, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
         $sel->execute([$productId]);
         $row = $sel->fetch();
         if (!$row) {
             throw new InvalidArgumentException('Product not found.');
         }
         $meta = decode_product_meta($row['extra_rates_json'] ?? null);
-        $mergedShopRates = $meta['shopRates'] ?? [];
+        $oldShopRatesSnapshot = is_array($meta['shopRates'] ?? null) ? $meta['shopRates'] : [];
+        $mergedShopRates = $oldShopRatesSnapshot;
         foreach ($incomingRates as $shopId => $subMap) {
             if (!is_array($subMap)) continue;
             if (!isset($mergedShopRates[$shopId]) || !is_array($mergedShopRates[$shopId])) {
@@ -835,6 +892,18 @@ if ($method === 'POST' && $action === 'upsert_shop_rates') {
             'shopRates' => $mergedShopRates,
         ]);
         $pdo->prepare('UPDATE products SET extra_rates_json = ? WHERE id = ?')->execute([$newMetaJson, $productId]);
+        if ($oldShopRatesSnapshot != $mergedShopRates) {
+            record_admin_audit_log(
+                $pdo,
+                'product',
+                $productId,
+                'PRICE_CHANGE',
+                (string) ($auth['username'] ?? 'SYSTEM'),
+                sprintf('%s: Per-shop price updated', (string) ($row['name'] ?? $productId)),
+                $oldShopRatesSnapshot,
+                $mergedShopRates
+            );
+        }
         $pdo->commit();
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();

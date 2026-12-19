@@ -44,8 +44,9 @@ import {
   collectCustomerUdharPayment,
   hydrateAdminStoreDefaults
 } from '../../lib/shopStore';
-import { addStock3, roundStock3, subStock3, sumShopStocks, toMilliUnits } from '../../lib/uom';
+import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
+import { isDecimalUnit } from '../../lib/hqAllocation';
 import {
   loadUsers,
   saveUsers,
@@ -73,7 +74,8 @@ import {
   updateUserPasswordInApi
 } from '../../lib/apiClient';
 import { TurnoverSplineChart, AccuracyGaugeChart } from './AdminCharts';
-import { AdminNotifyFn, AdminConfirmFn, DispatchSlipData } from './AdminNotifications';
+import { AdminNotifyFn, AdminConfirmFn, AdminDeltaResult, DispatchSlipData } from './AdminNotifications';
+import { InventoryProductDialog } from './InventoryProductDialog';
 import { AdminDeltaAction } from '../../lib/apiClient';
 
 /* ============================================================================
@@ -85,15 +87,13 @@ export const AdminShopsView: React.FC<{
   onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
+  onNavigate?: (tab: string) => void;
   isEnglish?: boolean;
-}> = ({ store, onUpdateStore, onDeltaUpdate, onNotify, onOpenDispatchSlip, isEnglish = true }) => {
+}> = ({ store, onUpdateStore, onDeltaUpdate, onNotify, onOpenDispatchSlip, onNavigate, isEnglish = true }) => {
   const [inspectShopId, setInspectShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [inlinePriceDrafts, setInlinePriceDrafts] = useState<Record<string, string>>({});
 
-  // Central Stock Allocation & Shop -> HQ Return state
-  const [allocProductId, setAllocProductId] = useState(store.products[store.products.length - 1]?.id || store.products[0]?.id || '');
-  const [allocShopId, setAllocShopId] = useState(store.shops[0]?.id || 'shop-1');
-  const [allocQty, setAllocQty] = useState('25');
+  // Shop -> HQ Return state
   const [retProductId, setRetProductId] = useState(store.products[0]?.id || '');
   const [retShopId, setRetShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [retQty, setRetQty] = useState('5');
@@ -136,179 +136,6 @@ export const AdminShopsView: React.FC<{
       type: 'success',
       title: 'Stock Returned to HQ',
       message: `${roundStock3(Number(retQty))} ${res.updatedProduct.unit} of ${res.updatedProduct.name} credited back to HQ Warehouse (${res.updatedProduct.centralStock} ${res.updatedProduct.unit}).`
-    });
-  };
-
-  const handleSplitEqually = () => {
-    const activeShops = store.shops.filter(s => s.status === 'Active');
-    const targetShops = activeShops.length > 0 ? activeShops : store.shops;
-    const totalQty = Number(allocQty);
-    if (!totalQty || totalQty <= 0 || targetShops.length === 0) return;
-
-    const prod = store.products.find(p => p.id === allocProductId);
-    if (!prod) return;
-    if (totalQty > prod.centralStock) {
-      onNotify?.({
-        type: 'error',
-        title: isEnglish ? 'Insufficient Central Stock' : 'கிடங்கு இருப்பு போதாது',
-        message: `Requested ${totalQty} ${prod.unit}, available: ${prod.centralStock} ${prod.unit}.`
-      });
-      return;
-    }
-
-    const baseEach = Math.floor((totalQty / targetShops.length) * 1000) / 1000;
-    const today = localTodayStr(0);
-    const nextShopStocks = { ...prod.shopStocks };
-    const newAllocations = targetShops.map((sh, idx) => {
-      const share = idx === 0
-        ? subStock3(totalQty, baseEach * (targetShops.length - 1))
-        : baseEach;
-      nextShopStocks[sh.id] = addStock3(nextShopStocks[sh.id] || 0, share);
-      return {
-        id: `alloc-${Date.now()}-${idx}`,
-        date: today,
-        fromLocation: 'HQ Warehouse',
-        toShopId: sh.id,
-        toShopName: sh.name,
-        productId: prod.id,
-        productName: prod.name,
-        qty: share,
-        unitLabel: prod.unit,
-        note: `Equal split (${totalQty} ${prod.unit} ÷ ${targetShops.length} shops)`
-      };
-    });
-
-    const updatedProduct: AdminProduct = {
-      ...prod,
-      centralStock: subStock3(prod.centralStock, totalQty),
-      currentStock: sumShopStocks(nextShopStocks),
-      shopStocks: nextShopStocks
-    };
-
-    const nextStore: AdminStoreData = {
-      ...store,
-      products: store.products.map(p => (p.id === prod.id ? updatedProduct : p)),
-      allocations: [...newAllocations, ...store.allocations]
-    };
-
-    if (onDeltaUpdate) {
-      onDeltaUpdate(nextStore, 'allocate_stock', {
-        productId: prod.id,
-        centralStock: updatedProduct.centralStock,
-        currentStock: updatedProduct.currentStock,
-        shopStocks: updatedProduct.shopStocks,
-        allocations: newAllocations
-      });
-    } else {
-      onUpdateStore(nextStore);
-    }
-
-    onNotify?.({
-      type: 'success',
-      title: isEnglish ? 'Equal Split Completed' : 'சமமாகப் பிரிக்கப்பட்டது',
-      message: `${totalQty} ${prod.unit} of ${prod.name} distributed across ${targetShops.length} shop(s).`
-    });
-  };
-
-  const handleAllocateStock = (e: React.FormEvent) => {
-    e.preventDefault();
-    const qty = roundStock3(Number(allocQty));
-    if (!qty || qty <= 0) return;
-    const prod = store.products.find(p => p.id === allocProductId);
-    const shop = store.shops.find(s => s.id === allocShopId);
-    if (!prod || !shop) return;
-    if (toMilliUnits(qty) > toMilliUnits(prod.centralStock)) {
-      onNotify?.({
-        type: 'error',
-        title: 'Insufficient HQ Stock',
-        message: `Requested ${qty} ${prod.unit}, but only ${prod.centralStock} ${prod.unit} available in HQ Warehouse.`
-      });
-      return;
-    }
-
-    const prevCentral = roundStock3(prod.centralStock);
-    const prevShopQty = roundStock3(prod.shopStocks?.[shop.id] ?? 0);
-    const nextCentral = subStock3(prevCentral, qty);
-    const nextShopQty = addStock3(prevShopQty, qty);
-    const refNo = `ALLOC-${String(store.allocations.length + 101)}`;
-    const today = localTodayStr(0);
-
-    let updatedProduct: AdminProduct | undefined;
-    const updatedProducts = store.products.map(p => {
-      if (p.id !== prod.id) return p;
-      const nextShopStocks = { ...p.shopStocks, [shop.id]: nextShopQty };
-      updatedProduct = {
-        ...p,
-        centralStock: nextCentral,
-        currentStock: sumShopStocks(nextShopStocks),
-        shopStocks: nextShopStocks
-      };
-      return updatedProduct;
-    });
-
-    const newAllocation = {
-      id: `alloc-${Date.now()}`,
-      date: today,
-      fromLocation: 'HQ Warehouse',
-      toShopId: shop.id,
-      toShopName: shop.name,
-      productId: prod.id,
-      productName: prod.name,
-      qty,
-      unitLabel: prod.unit,
-      note: 'Admin HQ allocation'
-    };
-
-    const nextStore: AdminStoreData = {
-      ...store,
-      products: updatedProducts,
-      allocations: [newAllocation, ...store.allocations]
-    };
-    if (onDeltaUpdate && updatedProduct) {
-      onDeltaUpdate(nextStore, 'allocate_stock', {
-        productId: prod.id,
-        centralStock: updatedProduct.centralStock,
-        currentStock: updatedProduct.currentStock,
-        shopStocks: updatedProduct.shopStocks,
-        allocation: newAllocation
-      });
-    } else {
-      onUpdateStore(nextStore);
-    }
-
-    const slip: DispatchSlipData = {
-      refNo,
-      date: today,
-      fromLocation: 'HQ Central Warehouse',
-      toLocation: `${shop.code} · ${shop.name}`,
-      productName: prod.name,
-      qty,
-      unit: prod.unit,
-      beforeFrom: prevCentral,
-      afterFrom: nextCentral,
-      beforeTo: prevShopQty,
-      afterTo: nextShopQty,
-      note: 'Admin HQ stock allocation'
-    };
-
-    onNotify?.({
-      type: 'success',
-      title: `Stock Allocated to ${shop.code}`,
-      message: `${qty} ${prod.unit} of ${prod.name} moved to ${shop.name}.`,
-      meta: `Central: ${prevCentral} → ${nextCentral} ${prod.unit}  |  ${shop.code}: ${prevShopQty} → ${nextShopQty} ${prod.unit}`,
-      action: onOpenDispatchSlip
-        ? { label: 'Print Dispatch Slip', icon: 'print', onClick: () => onOpenDispatchSlip(slip) }
-        : undefined,
-      secondaryAction: {
-        label: 'WhatsApp Shop',
-        icon: 'whatsapp',
-        onClick: () => {
-          const msg = encodeURIComponent(
-            `*${store.company?.name || 'Barakah Bepaar'} Stock Allocation (${refNo})*\nShop: ${shop.name}\nItem: ${prod.name}\nQty Issued: *${qty} ${prod.unit}*\nNew Shop Stock: ${nextShopQty} ${prod.unit}`
-          );
-          window.open(`https://wa.me/?text=${msg}`, '_blank');
-        }
-      }
     });
   };
 
@@ -559,47 +386,38 @@ export const AdminShopsView: React.FC<{
         </div>
       </div>
 
-      {/* Central Warehouse -> Shop Allocation */}
+      {/* HQ -> Shop Redirect Banner + Distribution Logs + Shop -> HQ Return */}
       <div className="bb-card">
-        <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5, fontWeight: 700 }}>
-          {isEnglish ? 'Central Warehouse → Shop Stock Allocation (Bulk Bag / Box Distribution)' : 'மத்திய கிடங்கு → கடை சரக்கு ஒதுக்கீடு (மொத்தப் பை / பெட்டி விநியோகம்)'}
-        </h3>
-        <form onSubmit={handleAllocateStock} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 14 }}>
-          <select
-            value={allocProductId}
-            onChange={e => setAllocProductId(e.target.value)}
-            style={{ flex: 2, minWidth: 220, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-          >
-            {store.products.map(p => (
-              <option key={p.id} value={p.id}>
-                {p.name} ({isEnglish ? 'Central Avail:' : 'கிடங்கு இருப்பு:'} {p.centralStock} {p.unit})
-              </option>
-            ))}
-          </select>
-          <select
-            value={allocShopId}
-            onChange={e => setAllocShopId(e.target.value)}
-            style={{ flex: 1.3, minWidth: 170, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-          >
-            {store.shops.map(s => (
-              <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
-            ))}
-          </select>
-          <input
-            type="number"
-            min="1"
-            value={allocQty}
-            onChange={e => setAllocQty(e.target.value)}
-            placeholder={isEnglish ? 'Qty' : 'அளவு'}
-            style={{ width: 90, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-          />
-          <button type="submit" className="bb-btn-primary">
-            <ArrowRightLeft size={14} /> {isEnglish ? 'Allocate to Shop' : 'கடைக்கு ஒதுக்கு'}
-          </button>
-          <button type="button" className="bb-btn-outline" onClick={handleSplitEqually} title="Split entered total Qty equally across all active shops">
-            <ArrowRightLeft size={14} /> {isEnglish ? 'Equal Split All Shops' : 'அனைத்து கடைகளுக்கும் சம பங்கு'}
-          </button>
-        </form>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '10px 14px',
+            borderRadius: 10,
+            border: '1px solid var(--bb-border)',
+            background: 'var(--bb-surface-soft)',
+            marginBottom: 14
+          }}
+        >
+          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-text-primary)' }}>
+            {isEnglish
+              ? 'HQ → Shop stock allocation has moved to Inventory. Click any product row there to send stock to a shop.'
+              : 'தலைமை கிடங்கு → கடை சரக்கு அனுப்புதல் Inventory பிரிவுக்கு மாற்றப்பட்டுள்ளது.'}
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              className="bb-btn-primary"
+              style={{ fontSize: 12.5, padding: '6px 12px' }}
+              onClick={() => onNavigate('inventory')}
+            >
+              <ArrowRightLeft size={13} /> {isEnglish ? 'Open Inventory →' : 'Inventory திறக்கவும் →'}
+            </button>
+          )}
+        </div>
 
         <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 8 }}>
           {isEnglish ? 'Recent Stock Distribution Logs:' : 'சமீபத்திய சரக்கு விநியோக பதிவுகள்:'}
@@ -875,23 +693,22 @@ export const AdminShopsView: React.FC<{
 };
 
 /* ============================================================================
-   2. INVENTORY VIEW (Exact Screenshot 2 Visuals + Multi-Rate Manager)
+   2. INVENTORY VIEW (HQ Hub: click a product -> details + Send to Shop)
    ============================================================================ */
 export const AdminInventoryView: React.FC<{
   store: AdminStoreData;
   searchQuery: string;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<AdminDeltaResult>;
   onNotify?: AdminNotifyFn;
+  onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
+  onNavigate?: (tab: string) => void;
   isEnglish?: boolean;
-}> = ({ store, searchQuery, onUpdateStore, onNotify, isEnglish = true }) => {
-  const [editingRatesProd, setEditingRatesProd] = useState<AdminProduct | null>(null);
-  const [newTierLabel, setNewTierLabel] = useState('');
-  const [newTierRate, setNewTierRate] = useState('');
+}> = ({ store, searchQuery, onUpdateStore, onDeltaUpdate, onNotify, onOpenDispatchSlip, onNavigate, isEnglish = true }) => {
   const [shopFilter, setShopFilter] = useState<string>('all');
   const [lowStockOnly, setLowStockOnly] = useState<boolean>(false);
-  const [adjustProd, setAdjustProd] = useState<AdminProduct | null>(null);
-  const [adjustDelta, setAdjustDelta] = useState('10');
-  const [adjustReason, setAdjustReason] = useState('Physical Stock Audit / Repack');
+  const [detailProductId, setDetailProductId] = useState<string | null>(null);
+  const detailProduct = detailProductId ? store.products.find(p => p.id === detailProductId) || null : null;
 
   const totalStockValue = store.products.reduce((s, p) => s + p.rate * p.currentStock, 0);
   const totalProfitEstimate = Math.round(
@@ -934,23 +751,6 @@ export const AdminInventoryView: React.FC<{
       p.category.toLowerCase().includes(searchQuery.toLowerCase())
     );
   });
-
-  const handleAddRateTier = () => {
-    if (!editingRatesProd || !newTierLabel.trim() || !Number(newTierRate)) return;
-    const nextTier = {
-      id: `tier-${Date.now()}`,
-      label: newTierLabel.trim(),
-      rate: Number(newTierRate),
-      unitNote: 'Custom Admin Tier'
-    };
-    const updated = store.products.map(p =>
-      p.id === editingRatesProd.id ? { ...p, extraRates: [...p.extraRates, nextTier] } : p
-    );
-    onUpdateStore({ ...store, products: updated });
-    setEditingRatesProd({ ...editingRatesProd, extraRates: [...editingRatesProd.extraRates, nextTier] });
-    setNewTierLabel('');
-    setNewTierRate('');
-  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -1008,10 +808,10 @@ export const AdminInventoryView: React.FC<{
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
-              {isEnglish ? 'Product Stock, Box/Kg UOM & Multi-Rate Catalog' : 'பொருள் இருப்பு, பெட்டி/கிலோ & பல-விலை பட்டியல்'}
+              {isEnglish ? 'HQ Warehouse & Shop Stock' : 'தலைமை கிடங்கு & கடை இருப்பு'}
             </h3>
             <span style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
-              {isEnglish ? 'Filter low stock alerts by shop or configure custom retail/wholesale/weight rate tiers' : 'கடை வாரியாக குறைந்த இருப்பை வடிகட்டவும் அல்லது சில்லறை/மொத்த விலைகளை அமைக்கவும்'}
+              {isEnglish ? 'Click any product to view its stock and send it from HQ to a shop' : 'எந்தப் பொருளையும் கிளிக் செய்து இருப்பைப் பார்த்து கடைக்கு அனுப்பவும்'}
             </span>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1062,17 +862,30 @@ export const AdminInventoryView: React.FC<{
               <th>{isEnglish ? 'HQ Warehouse Stock' : 'தலைமை கிடங்கு இருப்பு'}</th>
               <th>{isEnglish ? 'Shop Stock (By Branch)' : 'கடை இருப்பு (கிளை வாரியாக)'}</th>
               <th>{isEnglish ? 'Stock Value' : 'இருப்பு மதிப்பு'}</th>
-              <th>{isEnglish ? 'Rates Defined' : 'விலைகள் & நடவடிக்கை'}</th>
+              <th>{isEnglish ? 'Action' : 'நடவடிக்கை'}</th>
             </tr>
           </thead>
           <tbody>
             {filteredProducts.map((p, idx) => {
               const displayQty = shopFilter === 'all' ? sumShopStocks(p.shopStocks) : roundStock3(p.shopStocks?.[shopFilter] ?? 0);
               return (
-              <tr key={p.id}>
+              <tr
+                key={p.id}
+                tabIndex={0}
+                role="button"
+                aria-label={isEnglish ? `Open ${p.name} stock details` : `${p.name} விவரங்கள்`}
+                style={{ cursor: 'pointer' }}
+                onClick={() => setDetailProductId(p.id)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setDetailProductId(p.id);
+                  }
+                }}
+              >
                 <td>{idx + 1}</td>
                 <td>
-                  <div style={{ fontWeight: 600 }}>{p.name}</div>
+                  <div style={{ fontWeight: 600, color: 'var(--bb-accent-link)' }}>{p.name}</div>
                   <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.tamilName} · #{p.code}</div>
                 </td>
                 <td>{p.category}</td>
@@ -1080,7 +893,9 @@ export const AdminInventoryView: React.FC<{
                   {p.boxSize > 1
                     ? ['box', 'bag', 'pack', 'dozen'].includes(p.unit.trim().toLowerCase())
                       ? (isEnglish ? `1 ${p.unit} = ${p.boxSize} Nos` : `1 ${p.unit} = ${p.boxSize} எண்`)
-                      : (isEnglish ? `1 Box/Bag = ${p.boxSize} ${p.unit}` : `1 பெட்டி = ${p.boxSize} ${p.unit}`)
+                      : (isEnglish
+                        ? `1 ${isDecimalUnit(p.unit) ? 'Bag' : 'Box'} = ${p.boxSize} ${p.unit}`
+                        : `1 ${isDecimalUnit(p.unit) ? 'பை' : 'பெட்டி'} = ${p.boxSize} ${p.unit}`)
                     : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}
                 </td>
                 <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
@@ -1123,21 +938,14 @@ export const AdminInventoryView: React.FC<{
                 <td>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
-                      className="bb-btn-outline"
-                      style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => setEditingRatesProd(p)}
-                    >
-                      <Tag size={12} /> {p.extraRates.length} {isEnglish ? 'Rates' : 'விலைகள்'} ({formatINR(p.rate)})
-                    </button>
-                    <button
-                      className="bb-btn-outline"
-                      style={{ padding: '4px 9px', fontSize: 12 }}
-                      onClick={() => {
-                        setAdjustProd(p);
-                        setAdjustDelta('10');
+                      className="bb-btn-primary"
+                      style={{ padding: '5px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
+                      onClick={e => {
+                        e.stopPropagation();
+                        setDetailProductId(p.id);
                       }}
                     >
-                      {isEnglish ? 'Adjust / Repack' : 'சரிசெய் / மறுபொதி'}
+                      <ArrowRightLeft size={12} /> {isEnglish ? 'Send to Shop' : 'கடைக்கு அனுப்பு'}
                     </button>
                   </div>
                 </td>
@@ -1148,77 +956,6 @@ export const AdminInventoryView: React.FC<{
         </table>
       </div>
 
-      {/* Physical Stock Adjustment / Bulk Repack Modal (replaces Old Stock Update / Conversion) */}
-      {adjustProd && (
-        <div
-          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 75 }}
-          onClick={() => setAdjustProd(null)}
-        >
-          <div className="bb-card" style={{ width: 'min(440px, 92vw)' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{isEnglish ? 'Stock Adjustment / Repack:' : 'இருப்பு சரிசெய்தல் / மறுபொதி:'} {adjustProd.name}</h3>
-              <button onClick={() => setAdjustProd(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 12 }}>
-              {isEnglish ? 'Current Shop Stock:' : 'தற்போதைய கடை இருப்பு:'} <strong>{adjustProd.currentStock} {adjustProd.unit}</strong> · {isEnglish ? 'Central:' : 'கிடங்கு:'} <strong>{adjustProd.centralStock} {adjustProd.unit}</strong>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Quantity Delta (+ to add/repack, - to deduct damaged)' : 'அளவு மாற்றம் (+ சேர்க்க, - சேதத்தைக் கழிக்க)'}</label>
-                <input
-                  type="number"
-                  value={adjustDelta}
-                  onChange={e => setAdjustDelta(e.target.value)}
-                  style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
-                />
-              </div>
-              <div>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Reason / Repack Note' : 'காரணம் / குறிப்பு'}</label>
-                <input
-                  value={adjustReason}
-                  onChange={e => setAdjustReason(e.target.value)}
-                  style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
-                />
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
-                <button className="bb-btn-outline" onClick={() => setAdjustProd(null)}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
-                <button
-                  className="bb-btn-primary"
-                  onClick={() => {
-                    const delta = Number(adjustDelta) || 0;
-                    if (delta === 0) return;
-                    const shopId = shopFilter === 'all' ? (store.shops[0]?.id || 'shop-1') : shopFilter;
-                    let nextShopStock = adjustProd.shopStocks[shopId] ?? 0;
-                    const nextProducts = store.products.map(pr => {
-                      if (pr.id !== adjustProd.id) return pr;
-                      const prevS = pr.shopStocks[shopId] ?? 0;
-                      nextShopStock = Math.max(0, roundStock3(prevS + delta));
-                      const nextShops = { ...pr.shopStocks, [shopId]: nextShopStock };
-                      return {
-                        ...pr,
-                        currentStock: sumShopStocks(nextShops),
-                        shopStocks: nextShops
-                      };
-                    });
-                    const updatedProd = nextProducts.find(pr => pr.id === adjustProd.id);
-                    onUpdateStore({ ...store, products: nextProducts });
-                    onNotify?.({
-                      type: 'success',
-                      title: isEnglish ? 'Inventory Stock Updated' : 'சரக்கு இருப்பு புதுப்பிக்கப்பட்டது',
-                      message: `${adjustProd.name}: ${adjustProd.currentStock} → ${updatedProd?.currentStock ?? adjustProd.currentStock} ${adjustProd.unit}`,
-                      meta: adjustReason
-                    });
-                    setAdjustProd(null);
-                  }}
-                >
-                  {isEnglish ? 'Apply Adjustment' : 'மாற்றத்தைச் சேமி'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* EWM Warehouse Bins, FEFO Batches, Putaway Tasks & Physical Cycle Count */}
       <EwmWarehousePanel
         store={store}
@@ -1227,73 +964,18 @@ export const AdminInventoryView: React.FC<{
         isEnglish={isEnglish}
       />
 
-      {/* Multi-Rate Modal */}
-      {editingRatesProd && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.45)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 70
-          }}
-          onClick={() => setEditingRatesProd(null)}
-        >
-          <div className="bb-card" style={{ width: 'min(480px, 92vw)' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <div>
-                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>{isEnglish ? 'Multi-Rate Slabs:' : 'பல-விலை அடுக்குகள்:'} {editingRatesProd.name}</h3>
-                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Cost Price:' : 'கொள்முதல் விலை:'} {formatINR(editingRatesProd.purchasePrice)} / {editingRatesProd.unit}</div>
-              </div>
-              <button onClick={() => setEditingRatesProd(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}>
-                <X size={18} />
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
-              {editingRatesProd.extraRates.map(tier => (
-                <div
-                  key={tier.id}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '8px 12px',
-                    borderRadius: 8,
-                    background: 'var(--bb-surface-soft)'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>{tier.label}</div>
-                    {tier.unitNote && <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{tier.unitNote}</div>}
-                  </div>
-                  <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--bb-accent-link)' }}>{formatINR(tier.rate)}</div>
-                </div>
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                value={newTierLabel}
-                onChange={e => setNewTierLabel(e.target.value)}
-                placeholder="Tier label (e.g. 2 Kg Pack)"
-                style={{ flex: 2, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-              />
-              <input
-                type="number"
-                value={newTierRate}
-                onChange={e => setNewTierRate(e.target.value)}
-                placeholder="Rate ₹"
-                style={{ flex: 1, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-              />
-              <button className="bb-btn-primary" onClick={handleAddRateTier}>
-                <Plus size={14} /> Add
-              </button>
-            </div>
-          </div>
-        </div>
+      {detailProduct && (
+        <InventoryProductDialog
+          store={store}
+          product={detailProduct}
+          onClose={() => setDetailProductId(null)}
+          onDeltaUpdate={onDeltaUpdate}
+          onUpdateStore={onUpdateStore}
+          onNotify={onNotify}
+          onOpenDispatchSlip={onOpenDispatchSlip}
+          onOpenMasters={onNavigate ? () => { setDetailProductId(null); onNavigate('masters'); } : undefined}
+          isEnglish={isEnglish}
+        />
       )}
     </div>
   );

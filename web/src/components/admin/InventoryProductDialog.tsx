@@ -1,0 +1,660 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRightLeft, Layers, PackageCheck, X, ExternalLink, AlertCircle } from 'lucide-react';
+import { AdminProduct, AdminStoreData, formatINR, localTodayStr } from '../../lib/shopStore';
+import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
+import {
+  ALL_SHOPS_TARGET,
+  AllocationInputMode,
+  applyAllocationPlanToStore,
+  computeAllocationPlan,
+  isDecimalUnit,
+  supportsPackMode
+} from '../../lib/hqAllocation';
+import { roundStock3 } from '../../lib/uom';
+import { AdminDeltaAction } from '../../lib/apiClient';
+import { AdminDeltaResult, AdminNotifyFn, DispatchSlipData } from './AdminNotifications';
+
+export interface InventoryProductDialogProps {
+  store: AdminStoreData;
+  product: AdminProduct;
+  onClose: () => void;
+  onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (
+    next: AdminStoreData,
+    action: AdminDeltaAction,
+    data: Record<string, unknown>
+  ) => void | Promise<AdminDeltaResult>;
+  onNotify?: AdminNotifyFn;
+  onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
+  onOpenMasters?: () => void;
+  isEnglish?: boolean;
+}
+
+export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
+  store,
+  product,
+  onClose,
+  onUpdateStore,
+  onDeltaUpdate,
+  onNotify,
+  onOpenDispatchSlip,
+  onOpenMasters,
+  isEnglish = true
+}) => {
+  const activeShops = useMemo(() => {
+    const active = store.shops.filter(s => s.status === 'Active');
+    return active.length > 0 ? active : store.shops;
+  }, [store.shops]);
+
+  const packAvailable = supportsPackMode(product);
+  const packUnitLabel = isDecimalUnit(product.unit) ? 'Bag' : 'Box';
+
+  const [activeTab, setActiveTab] = useState<'send' | 'details'>('send');
+  const [targetShopId, setTargetShopId] = useState<string>(activeShops[0]?.id || 'shop-1');
+  const [inputMode, setInputMode] = useState<AllocationInputMode>(packAvailable ? 'PACK' : 'BASE');
+  const [qtyInput, setQtyInput] = useState<string>('1');
+  const [noteInput, setNoteInput] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
+
+  // Sync default shop if activeShops changes
+  useEffect(() => {
+    if (
+      targetShopId !== ALL_SHOPS_TARGET &&
+      !store.shops.some(s => s.id === targetShopId) &&
+      activeShops[0]
+    ) {
+      setTargetShopId(activeShops[0].id);
+    }
+  }, [store.shops, activeShops, targetShopId]);
+
+  // Close cleanly on Escape
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitLockRef.current) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const hqFmt = formatPackAndPiecesBreakdown(product.centralStock, product.unit, product.boxSize, packUnitLabel);
+  const activeVariants = (product.variants || []).filter(v => !v.archived);
+
+  const plan = useMemo(
+    () =>
+      computeAllocationPlan({
+        product,
+        shops: store.shops,
+        targetShopId,
+        qtyInput,
+        inputMode
+      }),
+    [product, store.shops, targetShopId, qtyInput, inputMode]
+  );
+
+  const recentMovements = useMemo(() => {
+    const allocRows = store.allocations
+      .filter(a => a.productId === product.id)
+      .map(a => ({
+        id: a.id,
+        date: a.date,
+        route: `${a.fromLocation} → ${a.toShopName}`,
+        qtyText: `${roundStock3(a.qty)} ${a.unitLabel}`,
+        note: a.note || 'HQ Allocation'
+      }));
+    const istRows = (store.shopTransfers || [])
+      .filter(tr => tr.productId === product.id || (tr.items || []).some(it => it.productId === product.id))
+      .map(tr => {
+        const matchedItem = (tr.items || []).find(it => it.productId === product.id);
+        const qtyVal = matchedItem ? matchedItem.qty : tr.qty;
+        const unitVal = matchedItem ? matchedItem.unitLabel : tr.unitLabel;
+        return {
+          id: tr.id,
+          date: tr.date,
+          route: `${tr.fromShopName} → ${tr.toShopName}`,
+          qtyText: `${roundStock3(qtyVal)} ${unitVal} (${tr.status})`,
+          note: `${tr.transferNo}${tr.reason ? ` · ${tr.reason}` : ''}`
+        };
+      });
+    return [...allocRows, ...istRows]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 10);
+  }, [store.allocations, store.shopTransfers, product.id]);
+
+  const handleConfirmSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitLockRef.current || isSubmitting || !plan.ok) return;
+
+    submitLockRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const today = localTodayStr(0);
+      const { store: nextStore, updatedProduct, allocations } = applyAllocationPlanToStore(store, product, plan, {
+        date: today,
+        note: noteInput
+      });
+
+      const payload: Record<string, unknown> = {
+        productId: product.id,
+        centralStock: updatedProduct.centralStock,
+        currentStock: updatedProduct.currentStock,
+        shopStocks: updatedProduct.shopStocks,
+        allocations
+      };
+
+      let result: AdminDeltaResult = { ok: true };
+      if (onDeltaUpdate) {
+        const maybePromise = onDeltaUpdate(nextStore, 'allocate_stock', payload);
+        if (maybePromise && typeof (maybePromise as Promise<AdminDeltaResult>).then === 'function') {
+          result = await maybePromise;
+        }
+      } else {
+        onUpdateStore(nextStore);
+      }
+
+      if (!result.ok) {
+        // Server rejected (4xx) — AdminLayout already notified & rolled back UI state
+        return;
+      }
+
+      if (plan.shares.length === 1) {
+        const share = plan.shares[0];
+        const slip: DispatchSlipData = {
+          refNo: allocations[0]?.id?.slice(0, 14).toUpperCase() || `ALLOC-${Date.now().toString().slice(-4)}`,
+          date: today,
+          fromLocation: 'HQ Central Warehouse',
+          toLocation: `${share.shopCode} · ${share.shopName}`,
+          productName: product.name,
+          qty: share.qty,
+          unit: product.unit,
+          beforeFrom: plan.hqBefore,
+          afterFrom: plan.hqAfter,
+          beforeTo: share.before,
+          afterTo: share.after,
+          note: noteInput.trim() || 'Admin HQ stock allocation'
+        };
+        onNotify?.({
+          type: 'success',
+          title: isEnglish ? `Sent to ${share.shopCode}` : `${share.shopCode}-க்கு அனுப்பப்பட்டது`,
+          message: `${share.qty} ${product.unit} of ${product.name} → ${share.shopName}.`,
+          meta: `HQ: ${plan.hqBefore} → ${plan.hqAfter} ${product.unit}  |  ${share.shopCode}: ${share.before} → ${share.after} ${product.unit}`,
+          action: onOpenDispatchSlip
+            ? { label: isEnglish ? 'Print Dispatch Slip' : 'அனுப்புதல் சீட்டு', icon: 'print', onClick: () => onOpenDispatchSlip(slip) }
+            : undefined,
+          secondaryAction: {
+            label: 'WhatsApp Shop',
+            icon: 'whatsapp',
+            onClick: () => {
+              const msg = encodeURIComponent(
+                `*${store.company?.name || 'Barakah Bepaar'} Stock Allocation*\nShop: ${share.shopName}\nItem: ${product.name}\nQty Issued: *${share.qty} ${product.unit}*\nNew Shop Stock: ${share.after} ${product.unit}`
+              );
+              window.open(`https://wa.me/?text=${msg}`, '_blank');
+            }
+          }
+        });
+      } else {
+        onNotify?.({
+          type: 'success',
+          title: isEnglish ? 'Equal Split Completed' : 'சம பங்கு முடிந்தது',
+          message: `${plan.totalBaseQty} ${product.unit} of ${product.name} sent across ${plan.shares.length} shop(s).`,
+          meta: `HQ Remaining: ${plan.hqAfter} ${product.unit}`
+        });
+      }
+
+      setNoteInput('');
+      setQtyInput('1');
+    } finally {
+      submitLockRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const allowStep = inputMode === 'BASE' && isDecimalUnit(product.unit) ? '0.001' : '1';
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(15, 23, 42, 0.55)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 75,
+        padding: 16
+      }}
+      onClick={() => {
+        if (!submitLockRef.current) onClose();
+      }}
+    >
+      <div
+        className="bb-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={product.name}
+        style={{
+          width: 'min(660px, 96vw)',
+          maxHeight: '90vh',
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14
+        }}
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Header Snapshot */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--bb-text-primary)' }}>
+                {product.name}
+              </h3>
+              <span className="bb-badge bb-badge-blue" style={{ fontSize: 11 }}>
+                #{product.code}
+              </span>
+              <span style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
+                {product.category}
+              </span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 3 }}>
+              {product.tamilName ? `${product.tamilName} · ` : ''}
+              {product.boxSize > 1
+                ? `1 ${packUnitLabel} = ${product.boxSize} ${product.unit}`
+                : `${isEnglish ? 'Base Unit:' : 'அடிப்படை அலகு:'} ${product.unit}`}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (!submitLockRef.current) onClose();
+            }}
+            aria-label={isEnglish ? 'Close dialog' : 'மூடு'}
+            style={{
+              border: 'none',
+              background: 'transparent',
+              cursor: 'pointer',
+              color: 'var(--bb-text-muted)',
+              padding: 4
+            }}
+          >
+            <X size={19} />
+          </button>
+        </div>
+
+        {/* HQ & Shop Stock Strip */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(160px, 1fr) minmax(220px, 1.6fr)',
+            gap: 10
+          }}
+        >
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bb-surface-soft)',
+              border: '1px solid var(--bb-border-soft)'
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--bb-text-muted)', textTransform: 'uppercase' }}>
+              {isEnglish ? 'HQ Warehouse Stock' : 'தலைமை கிடங்கு இருப்பு'}
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--bb-accent-link)', marginTop: 2 }}>
+              {hqFmt.primary}
+            </div>
+            {hqFmt.breakdown && (
+              <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{hqFmt.breakdown}</div>
+            )}
+          </div>
+
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bb-surface-soft)',
+              border: '1px solid var(--bb-border-soft)'
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--bb-text-muted)', textTransform: 'uppercase' }}>
+              {isEnglish ? 'Shop Stock by Branch' : 'கிளை வாரியான கடை இருப்பு'}
+            </div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+              {store.shops.map(sh => {
+                const qty = roundStock3(product.shopStocks?.[sh.id] ?? 0);
+                const shFmt = formatPackAndPiecesBreakdown(qty, product.unit, product.boxSize, packUnitLabel);
+                return (
+                  <div
+                    key={sh.id}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: 8,
+                      border: '1px solid var(--bb-border)',
+                      background: 'var(--bb-surface)',
+                      fontSize: 12
+                    }}
+                  >
+                    <span style={{ fontWeight: 700 }}>{sh.code}:</span>{' '}
+                    <span style={{ fontWeight: 700, color: qty <= 0 ? 'var(--bb-status-red)' : 'var(--bb-text-primary)' }}>
+                      {shFmt.primary}
+                    </span>
+                    {shFmt.breakdown && (
+                      <span style={{ fontSize: 10.5, color: 'var(--bb-text-muted)', marginLeft: 4 }}>
+                        ({shFmt.breakdown})
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Clean 2-Tab Bar */}
+        <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--bb-border-soft)', paddingBottom: 8 }}>
+          <button
+            type="button"
+            className={activeTab === 'send' ? 'bb-btn-primary' : 'bb-btn-outline'}
+            style={{ fontSize: 12.5, padding: '6px 12px' }}
+            onClick={() => setActiveTab('send')}
+          >
+            <ArrowRightLeft size={13} /> {isEnglish ? 'Send to Shop (HQ → Branch)' : 'கடைக்கு அனுப்பு (தலைமை → கிளை)'}
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'details' ? 'bb-btn-primary' : 'bb-btn-outline'}
+            style={{ fontSize: 12.5, padding: '6px 12px' }}
+            onClick={() => setActiveTab('details')}
+          >
+            <Layers size={13} /> {isEnglish ? `Sub-Masters (${activeVariants.length}) & History` : `துணை-பொருட்கள் (${activeVariants.length}) & வரலாறு`}
+          </button>
+        </div>
+
+        {activeTab === 'send' ? (
+          <form onSubmit={handleConfirmSend} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {product.centralStock <= 0 ? (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 10,
+                  border: '1px solid var(--bb-border)',
+                  background: 'var(--bb-surface-soft)',
+                  fontSize: 13,
+                  color: 'var(--bb-text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8
+                }}
+              >
+                <AlertCircle size={16} style={{ color: 'var(--bb-status-red)', flexShrink: 0 }} />
+                <span>
+                  {isEnglish
+                    ? 'HQ Warehouse stock is 0. Record a Purchase Inward to restock HQ before sending to shops.'
+                    : 'தலைமை கிடங்கில் இருப்பு 0 உள்ளது. கடைகளுக்கு அனுப்புவதற்கு முன் Purchase-ல் சரக்கு சேர்க்கவும்.'}
+                </span>
+              </div>
+            ) : null}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                  {isEnglish ? 'Target Shop' : 'பெறும் கடை'}
+                </label>
+                <select
+                  value={targetShopId}
+                  onChange={e => setTargetShopId(e.target.value)}
+                  disabled={isSubmitting}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+                >
+                  {activeShops.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} — {s.name}
+                    </option>
+                  ))}
+                  {activeShops.length > 1 && (
+                    <option value={ALL_SHOPS_TARGET}>
+                      {isEnglish ? `Split Equally Across ${activeShops.length} Active Shops` : `${activeShops.length} கடைகளுக்கும் சம பங்கு`}
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label style={{ fontSize: 12, fontWeight: 700 }}>
+                    {isEnglish ? 'Quantity' : 'அளவு'}
+                  </label>
+                  {packAvailable && (
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        onClick={() => setInputMode('PACK')}
+                        disabled={isSubmitting}
+                        style={{
+                          padding: '2px 7px',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          borderRadius: 6,
+                          border: '1px solid var(--bb-border)',
+                          cursor: 'pointer',
+                          background: inputMode === 'PACK' ? 'var(--bb-accent-link)' : 'var(--bb-surface)',
+                          color: inputMode === 'PACK' ? '#fff' : 'var(--bb-text-secondary)'
+                        }}
+                      >
+                        {packUnitLabel} (×{product.boxSize})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInputMode('BASE')}
+                        disabled={isSubmitting}
+                        style={{
+                          padding: '2px 7px',
+                          fontSize: 11,
+                          fontWeight: 700,
+                          borderRadius: 6,
+                          border: '1px solid var(--bb-border)',
+                          cursor: 'pointer',
+                          background: inputMode === 'BASE' ? 'var(--bb-accent-link)' : 'var(--bb-surface)',
+                          color: inputMode === 'BASE' ? '#fff' : 'var(--bb-text-secondary)'
+                        }}
+                      >
+                        {product.unit}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  step={allowStep}
+                  min="0"
+                  value={qtyInput}
+                  disabled={isSubmitting}
+                  onChange={e => setQtyInput(e.target.value)}
+                  placeholder={inputMode === 'PACK' && packAvailable ? `e.g. 2 ${packUnitLabel}` : `e.g. 10 ${product.unit}`}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                  {isEnglish ? 'Note (Optional)' : 'குறிப்பு (விருப்பம்)'}
+                </label>
+                <input
+                  type="text"
+                  value={noteInput}
+                  disabled={isSubmitting}
+                  onChange={e => setNoteInput(e.target.value)}
+                  placeholder={isEnglish ? 'e.g. Morning dispatch' : 'எ.கா. காலை அனுப்புதல்'}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+                />
+              </div>
+            </div>
+
+            {/* Live Before/After Preview */}
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: `1px solid ${plan.ok ? 'var(--bb-border)' : 'var(--bb-status-red)'}`,
+                background: 'var(--bb-surface-soft)',
+                fontSize: 12.5
+              }}
+            >
+              {plan.ok ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ fontWeight: 700, color: 'var(--bb-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <PackageCheck size={14} style={{ color: 'var(--bb-accent-link)' }} />
+                    <span>
+                      {isEnglish ? 'Preview Before Confirming' : 'உறுதிப்படுத்துவதற்கு முன் முன்னோட்டம்'} ({plan.totalBaseQty} {plan.unit})
+                    </span>
+                  </div>
+                  <div style={{ color: 'var(--bb-text-secondary)' }}>
+                    <strong>HQ Warehouse:</strong> {plan.hqBefore} → <strong>{plan.hqAfter} {plan.unit}</strong>
+                    {packAvailable && (
+                      <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>
+                        ({formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel).breakdown})
+                      </span>
+                    )}
+                  </div>
+                  {plan.shares.map(sh => {
+                    const afterFmt = formatPackAndPiecesBreakdown(sh.after, product.unit, product.boxSize, packUnitLabel);
+                    return (
+                      <div key={sh.shopId} style={{ color: 'var(--bb-text-secondary)' }}>
+                        <strong>{sh.shopCode}:</strong> {sh.before} → <strong>{sh.after} {plan.unit}</strong> (+{sh.qty} {plan.unit})
+                        {afterFmt.breakdown && (
+                          <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>({afterFmt.breakdown})</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>{plan.error}</div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="bb-btn-outline"
+                onClick={onClose}
+                disabled={isSubmitting}
+              >
+                {isEnglish ? 'Close' : 'மூடு'}
+              </button>
+              <button
+                type="submit"
+                className="bb-btn-primary"
+                disabled={isSubmitting || !plan.ok}
+              >
+                <ArrowRightLeft size={14} />{' '}
+                {isSubmitting
+                  ? (isEnglish ? 'Sending...' : 'அனுப்புகிறது...')
+                  : (isEnglish ? 'Confirm Send to Shop' : 'கடைக்கு அனுப்ப உறுதி செய்')}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* Read-only Sub-Master & Rate Summary */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  {isEnglish ? 'Rates & Sub-Masters (POS Selling SKUs)' : 'விலைகள் & துணை-பொருட்கள்'}
+                </div>
+                {onOpenMasters && (
+                  <button
+                    type="button"
+                    className="bb-btn-outline"
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={onOpenMasters}
+                  >
+                    <ExternalLink size={12} /> {isEnglish ? 'Edit Rates in Masters' : 'Masters-ல் விலை மாற்று'}
+                  </button>
+                )}
+              </div>
+
+              {activeVariants.length > 0 ? (
+                <table className="bb-table">
+                  <thead>
+                    <tr>
+                      <th>{isEnglish ? 'Sub-Master' : 'பெயர்'}</th>
+                      <th>{isEnglish ? 'Pack / Factor' : 'அளவு'}</th>
+                      <th>MRP</th>
+                      <th>{isEnglish ? 'Retail' : 'சில்லறை'}</th>
+                      <th>{isEnglish ? 'Branch' : 'கிளை'}</th>
+                      <th>{isEnglish ? 'Wholesale' : 'மொத்தம்'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeVariants.map(v => (
+                      <tr key={v.id}>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{v.label}</div>
+                          {v.code && <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>#{v.code}</div>}
+                        </td>
+                        <td>{v.factorToBase} {product.unit} ({v.unit})</td>
+                        <td>{formatINR(v.mrp)}</td>
+                        <td style={{ fontWeight: 700 }}>{formatINR(v.rate)}</td>
+                        <td>{formatINR(v.branchRate ?? v.rate)}</td>
+                        <td>{formatINR(v.wholesaleRate ?? v.rate)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'var(--bb-surface-soft)',
+                    fontSize: 12.5,
+                    color: 'var(--bb-text-secondary)'
+                  }}
+                >
+                  MRP: <strong>{formatINR(product.mrp)}</strong> · Retail: <strong>{formatINR(product.rate)}</strong> ·
+                  Branch: <strong>{formatINR(product.branchRate)}</strong> · Wholesale: <strong>{formatINR(product.wholesaleRate)}</strong>
+                </div>
+              )}
+            </div>
+
+            {/* Recent Stock Movements */}
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
+                {isEnglish ? 'Recent Stock Movements (Last 10)' : 'சமீபத்திய சரக்கு நகர்வுகள் (கடைசி 10)'}
+              </div>
+              {recentMovements.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)' }}>
+                  {isEnglish ? 'No HQ→Shop or Shop-to-Shop movements logged yet.' : 'இதுவரை சரக்கு நகர்வுகள் பதிவு செய்யப்படவில்லை.'}
+                </div>
+              ) : (
+                <table className="bb-table">
+                  <thead>
+                    <tr>
+                      <th>{isEnglish ? 'Date' : 'தேதி'}</th>
+                      <th>{isEnglish ? 'Route' : 'வழி'}</th>
+                      <th>{isEnglish ? 'Qty' : 'அளவு'}</th>
+                      <th>{isEnglish ? 'Note' : 'குறிப்பு'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {recentMovements.map(mv => (
+                      <tr key={mv.id}>
+                        <td>{mv.date}</td>
+                        <td style={{ fontWeight: 600 }}>{mv.route}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{mv.qtyText}</td>
+                        <td style={{ color: 'var(--bb-text-muted)' }}>{mv.note}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

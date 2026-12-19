@@ -130,6 +130,21 @@ function ensure_relational_stock_tables(PDO $pdo): void
             INDEX idx_sm_ref (reference_id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
     );
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS admin_audit_logs (
+            id VARCHAR(64) PRIMARY KEY,
+            entity_type VARCHAR(32) NOT NULL,
+            entity_id VARCHAR(64) NOT NULL,
+            action_type VARCHAR(32) NOT NULL,
+            actor VARCHAR(64) NOT NULL DEFAULT 'SYSTEM',
+            summary VARCHAR(255) NOT NULL DEFAULT '',
+            old_value_json LONGTEXT NULL,
+            new_value_json LONGTEXT NULL,
+            created_at VARCHAR(40) NOT NULL,
+            INDEX idx_aal_entity (entity_type, entity_id),
+            INDEX idx_aal_action (action_type)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+    );
     $ensured = true;
 }
 
@@ -164,6 +179,37 @@ function record_stock_movement(
         'INSERT INTO stock_movements (id, movement_type, product_id, from_location, to_location, qty, reference_id, actor, note, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )->execute([$id, $movementType, $productId, $fromLoc, $toLoc, $cleanQty, $referenceId, $actor, $note, gmdate('c')]);
+}
+
+/**
+ * Silent owner-visible audit log for HQ stock corrections and price changes (hidden from regular managers/UI).
+ */
+function record_admin_audit_log(
+    PDO $pdo,
+    string $entityType,
+    string $entityId,
+    string $actionType,
+    string $actor,
+    string $summary,
+    mixed $oldVal,
+    mixed $newVal
+): void {
+    ensure_relational_stock_tables($pdo);
+    $id = 'aud-' . bin2hex(random_bytes(8));
+    $pdo->prepare(
+        'INSERT INTO admin_audit_logs (id, entity_type, entity_id, action_type, actor, summary, old_value_json, new_value_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )->execute([
+        $id,
+        $entityType,
+        $entityId,
+        $actionType,
+        $actor,
+        substr($summary, 0, 255),
+        json_encode($oldVal, JSON_UNESCAPED_UNICODE),
+        json_encode($newVal, JSON_UNESCAPED_UNICODE),
+        gmdate('c'),
+    ]);
 }
 
 function ensure_shop_transfer_meta_table(PDO $pdo): void

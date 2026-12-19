@@ -18,3 +18,10 @@ A living checklist of deferred enhancements and enterprise upgrades planned for 
 - [ ] **Multiple / Alias Barcodes per SKU:** Allow linking multiple manufacturer EAN/UPC barcodes to one Master product (for MRP batch changes without duplicate SKUs).
 - [ ] **Active / Inactive SKU Toggle & Brand Master:** Soft-deactivate seasonal/discontinued SKUs (hidden from POS while keeping historical reports intact) and add a dedicated Brand filter/master.
 - [ ] **Custom UOM Family & Conversion Factor in Base Units Master:** Allow defining `Weight` / `Volume` / `Count` family and default pack conversion multiplier directly inside **Masters → Base Units**.
+
+---
+
+## 3. Deferred Inventory & Branch Stock Features *(Build Only When Client Requests)*
+- [ ] **Damaged / Expired Goods Write-Off Inside a Shop:** Dedicated shop-level damage/expiry workflow (requiring reason + owner approval) with loss reporting, rather than handling damaged shop items as a Return/Exchange to HQ.
+- [ ] **Dedicated HQ Stock Adjustment Modal with Reason Codes:** Dedicated physical cycle-count adjustment screen for HQ (for now, wrong HQ counts are corrected via **Masters → Edit → HQ Stock**, logged silently in `stock_movements`).
+- [ ] **Owner Audit Log Viewer UI (`admin_audit_logs`):** Read-only Admin Owner UI to browse silent `HQ_CORRECTION` and `PRICE_CHANGE` trails (data is already captured automatically on the server starting in `v1.20.0`).

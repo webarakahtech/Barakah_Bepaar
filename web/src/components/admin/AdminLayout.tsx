@@ -57,6 +57,7 @@ import { StockAlertDrawer } from './StockAlertDrawer';
 import {
   AdminToastItem,
   AdminConfirmRequest,
+  AdminDeltaResult,
   DispatchSlipData,
   AdminToastViewport,
   AdminConfirmModal,
@@ -165,31 +166,49 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     next: AdminStoreData,
     action: AdminDeltaAction,
     data: Record<string, unknown>
-  ) => {
+  ): Promise<AdminDeltaResult> => {
     setStore(next);
     saveAdminStore(next);
-    if (!getApiToken()) return;
+    if (!getApiToken()) return Promise.resolve({ ok: true, queued: true });
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       enqueueAdminDeltaOp(action, data);
-      return;
+      return Promise.resolve({ ok: true, queued: true });
     }
 
     inFlightSaveCountRef.current += 1;
-    void sendAdminDeltaToApi(action, data)
-      .catch(err => {
+    let rejected = false;
+    return sendAdminDeltaToApi(action, data)
+      .then((): AdminDeltaResult => ({ ok: true }))
+      .catch((err): AdminDeltaResult => {
         if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          rejected = true;
           handleNotify({
             type: 'error',
             title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
             message: err.message
           });
-          return;
+          return { ok: false, error: err.message };
         }
         enqueueAdminDeltaOp(action, data);
+        return { ok: true, queued: true };
       })
       .finally(() => {
         inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
+        if (rejected) {
+          // Server refused the change: roll the screen back to the server's real numbers.
+          void fetchStoreFromApi()
+            .then(res => {
+              if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
+                const hydrated = hydrateAdminStoreDefaults(res.store);
+                setStore(hydrated);
+                saveAdminStore(hydrated);
+              }
+            })
+            .catch(() => {
+              // Keep local view if refetch fails; next live poll will reconcile.
+            });
+        }
       });
   };
 
@@ -580,6 +599,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               onDeltaUpdate={handleDeltaUpdate}
               onNotify={handleNotify}
               onOpenDispatchSlip={setDispatchSlip}
+              onNavigate={handleNavigate}
               isEnglish={isEnglish}
             />
           )}
@@ -589,7 +609,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               store={store}
               searchQuery={searchQuery}
               onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
               onNotify={handleNotify}
+              onOpenDispatchSlip={setDispatchSlip}
+              onNavigate={handleNavigate}
               isEnglish={isEnglish}
             />
           )}

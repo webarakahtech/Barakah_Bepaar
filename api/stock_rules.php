@@ -268,3 +268,86 @@ function validate_pos_line_rate(float $soldRate, float $hqBaseRate, bool $hasAct
     }
     return ['ok' => true];
 }
+
+/**
+ * Ensures HQ -> Shop allocation targets a real, active branch rather than silently falling back to shop-1.
+ */
+function validate_allocation_target_shop(array $shopsById, string $shopId): void
+{
+    $cleanId = trim($shopId);
+    if ($cleanId === '' || !array_key_exists($cleanId, $shopsById)) {
+        throw new InvalidArgumentException(sprintf('Unknown target shop "%s".', $shopId));
+    }
+    $status = strtolower(trim((string) ($shopsById[$cleanId] ?? 'Active')));
+    if ($status === 'inactive') {
+        throw new InvalidArgumentException(sprintf('Target shop "%s" is inactive.', $cleanId));
+    }
+}
+
+/**
+ * Compares a persisted product row against an incoming Master upsert to detect silent owner-audit changes
+ * (HQ stock edits and any Master/Sub-Master/Shop price changes).
+ */
+function detect_product_audit_changes(array $oldRow, array $newProd): array
+{
+    $oldHq = from_milli(to_milli((float) ($oldRow['central_stock'] ?? $oldRow['centralStock'] ?? 0)));
+    $newHq = from_milli(to_milli((float) ($newProd['centralStock'] ?? 0)));
+    $hqChanged = to_milli($oldHq) !== to_milli($newHq);
+
+    $priceChanges = [];
+    $fieldPairs = [
+        'purchasePrice' => ['purchase_price', 'purchasePrice'],
+        'mrp' => ['mrp', 'mrp'],
+        'rate' => ['rate', 'rate'],
+        'wholesaleRate' => ['wholesale_rate', 'wholesaleRate'],
+        'branchRate' => ['branch_rate', 'branchRate'],
+    ];
+    foreach ($fieldPairs as $label => [$dbCol, $camelKey]) {
+        $oldVal = round((float) ($oldRow[$dbCol] ?? $oldRow[$camelKey] ?? 0), 2);
+        $newVal = round((float) ($newProd[$camelKey] ?? 0), 2);
+        if (abs($oldVal - $newVal) >= 0.01) {
+            $priceChanges[$label] = ['old' => $oldVal, 'new' => $newVal];
+        }
+    }
+
+    $oldMeta = isset($oldRow['extra_rates_json'])
+        ? decode_product_meta_payload((string) $oldRow['extra_rates_json'])
+        : ['variants' => $oldRow['variants'] ?? [], 'shopRates' => $oldRow['shopRates'] ?? []];
+
+    $oldVarsById = [];
+    foreach ($oldMeta['variants'] ?? [] as $v) {
+        if (is_array($v) && !empty($v['id'])) {
+            $oldVarsById[(string) $v['id']] = $v;
+        }
+    }
+    foreach ($newProd['variants'] ?? [] as $v) {
+        if (!is_array($v) || empty($v['id'])) {
+            continue;
+        }
+        $vid = (string) $v['id'];
+        $prevV = $oldVarsById[$vid] ?? null;
+        if (!$prevV) {
+            continue;
+        }
+        foreach (['mrp', 'rate', 'wholesaleRate', 'branchRate'] as $k) {
+            $ov = round((float) ($prevV[$k] ?? 0), 2);
+            $nv = round((float) ($v[$k] ?? 0), 2);
+            if (abs($ov - $nv) >= 0.01) {
+                $priceChanges["sub:{$vid}:{$k}"] = ['label' => (string) ($v['label'] ?? $vid), 'old' => $ov, 'new' => $nv];
+            }
+        }
+    }
+
+    $oldShopRates = is_array($oldMeta['shopRates'] ?? null) ? $oldMeta['shopRates'] : [];
+    $newShopRates = is_array($newProd['shopRates'] ?? null) ? $newProd['shopRates'] : [];
+    if ($oldShopRates != $newShopRates) {
+        $priceChanges['shopRates'] = ['old' => $oldShopRates, 'new' => $newShopRates];
+    }
+
+    return [
+        'hqChanged' => $hqChanged,
+        'oldHq' => $oldHq,
+        'newHq' => $newHq,
+        'priceChanges' => $priceChanges,
+    ];
+}

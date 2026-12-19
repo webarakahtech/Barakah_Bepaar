@@ -51,6 +51,13 @@ export interface DispatchSlipData {
 export type AdminNotifyFn = (toast: Omit<AdminToastItem, 'id'>) => void;
 export type AdminConfirmFn = (req: AdminConfirmRequest) => void;
 
+/** Outcome of an admin delta save: ok=false only when the server explicitly rejected it (4xx). */
+export interface AdminDeltaResult {
+  ok: boolean;
+  queued?: boolean;
+  error?: string;
+}
+
 export const AdminToastViewport: React.FC<{
   toasts: AdminToastItem[];
   onDismiss: (id: string) => void;
