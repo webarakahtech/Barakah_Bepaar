@@ -426,7 +426,12 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     const saveDialog = page.locator('[role="dialog"][aria-label*="Finalize Bill"]');
     await expect(saveDialog).toBeVisible();
     await expect(saveDialog.locator('input[readonly]').first()).toHaveValue('0.25');
+    const billSavePromise = page.waitForResponse(
+      r => r.url().includes('/api/pos_bill.php') && r.request().method() === 'POST'
+    );
     await page.getByRole('button', { name: /Finalize & Save Bill/i }).click();
+    const billSaveRes = await billSavePromise;
+    expect(billSaveRes.status()).toBe(201);
     const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
     await expect(receiptDialog).toBeVisible();
     await expect(receiptDialog).toContainText('0.001');
