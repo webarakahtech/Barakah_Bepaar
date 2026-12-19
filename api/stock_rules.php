@@ -248,7 +248,7 @@ function validate_shop_rates_against_base(array $p): void
             continue;
         }
         foreach ($subMap as $subId => $rateVal) {
-            $parsedRate = parse_supported_decimal($rateVal, 'Shop price', 2, 9999999999.99, true);
+            $parsedRate = parse_supported_decimal($rateVal, 'Shop price', 4, 9999999999.99, true);
             $floor = get_submaster_hq_rate($p, $meta, (string) $subId);
             if ($parsedRate < ($floor - 0.001)) {
                 throw new InvalidArgumentException(

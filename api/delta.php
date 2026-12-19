@@ -732,11 +732,11 @@ if ($method === 'POST' && $action === 'upsert_product') {
         if ($cleanBoxSize <= 0.0) {
             $cleanBoxSize = 1.0;
         }
-        $cleanPurchasePrice = parse_supported_decimal($p['purchasePrice'] ?? 0, 'Purchase cost', 2, 9999999999.99, true);
-        $cleanMrp = parse_supported_decimal($p['mrp'] ?? 0, 'MRP', 2, 9999999999.99, true);
-        $cleanRate = parse_supported_decimal($p['rate'] ?? 0, 'HQ retail rate', 2, 9999999999.99, true);
-        $cleanWsRate = parse_supported_decimal($p['wholesaleRate'] ?? 0, 'Wholesale rate', 2, 9999999999.99, true);
-        $cleanBrRate = parse_supported_decimal($p['branchRate'] ?? 0, 'Branch rate', 2, 9999999999.99, true);
+        $cleanPurchasePrice = round(parse_supported_decimal($p['purchasePrice'] ?? 0, 'Purchase cost', 4, 9999999999.99, true), 2);
+        $cleanMrp = round(parse_supported_decimal($p['mrp'] ?? 0, 'MRP', 4, 9999999999.99, true), 2);
+        $cleanRate = round(parse_supported_decimal($p['rate'] ?? 0, 'HQ retail rate', 4, 9999999999.99, true), 2);
+        $cleanWsRate = round(parse_supported_decimal($p['wholesaleRate'] ?? 0, 'Wholesale rate', 4, 9999999999.99, true), 2);
+        $cleanBrRate = round(parse_supported_decimal($p['branchRate'] ?? 0, 'Branch rate', 4, 9999999999.99, true), 2);
         $cleanLowThresh = from_milli(parse_supported_stock_milli($p['lowStockThreshold'] ?? 10, 'Low stock threshold', true));
         $cleanShopStocks = [];
         if (is_array($p['shopStocks'] ?? null)) {

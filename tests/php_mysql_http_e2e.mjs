@@ -158,6 +158,19 @@ async function main() {
     }
   })).status, 422);
 
+  // 6b-bis. Backward-compatibility: valid weighted gram POS billing (rate: 0.175/g, qty: 100g, baseQtyDeducted: 0.100 & 4-dec 0.0125) MUST succeed 201
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: adminToken,
+    body: { productId: 'qa-weight-50', allocations: [{ id: 'alloc-w50-compat', toShopId: 'shop-1', qty: 1 }] }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-w50-compat', billNo: 'SH1-W50-C1', shopId: 'shop-1', itemsCount: 1, totalQty: 12.5, grossAmount: 2.25, discountAmount: 0, costTotal: 1.755, netAmount: 2.25, paidAmount: 2.25, pendingAmount: 0,
+      items: [{ productId: 'qa-weight-50__qa-w50-kg', variantId: 'qa-w50-kg', code: '9103-S2', name: 'QA-WEIGHT-50 Kg [g]', qty: 12.5, factorToBase: 0.001, baseQtyDeducted: 0.0125, rate: 0.18, cost: 0.14, total: 2.25 }]
+    }
+  })).status, 201);
+
   // 6c. Mid-cart failure rolls back Line 1 in MySQL atomically!
   const beforeSh1Stock = runSeeder('inspect').shop_stock_balances['shop-1:qa-count-60'];
   assert.equal((await api('/api/pos_bill.php', {

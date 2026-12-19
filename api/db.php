@@ -620,13 +620,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         : (string) $auth['shopId'];
 
     // Validate bill header numeric bounds and sanitize customer/sale fields up front before locking rows
-    $grossAmount = parse_supported_decimal($b['grossAmount'] ?? 0, 'Gross amount', 2, 9999999999.99, true);
-    $discountAmount = parse_supported_decimal($b['discountAmount'] ?? 0, 'Discount amount', 2, 9999999999.99, true);
-    $costTotal = parse_supported_decimal($b['costTotal'] ?? 0, 'Cost total', 2, 9999999999.99, true);
-    $netAmount = parse_supported_decimal($b['netAmount'] ?? 0, 'Net amount', 2, 9999999999.99, true);
-    $paidAmount = parse_supported_decimal($b['paidAmount'] ?? 0, 'Paid amount', 2, 9999999999.99, true);
-    $pendingAmount = parse_supported_decimal($b['pendingAmount'] ?? 0, 'Pending amount', 2, 9999999999.99, true);
-    $totalQtyHeader = parse_supported_stock_milli($b['totalQty'] ?? 0, 'Bill total quantity', true);
+    $grossAmount = round(parse_supported_decimal($b['grossAmount'] ?? 0, 'Gross amount', 4, 9999999999.99, true), 2);
+    $discountAmount = round(parse_supported_decimal($b['discountAmount'] ?? 0, 'Discount amount', 4, 9999999999.99, true), 2);
+    $costTotal = round(parse_supported_decimal($b['costTotal'] ?? 0, 'Cost total', 4, 9999999999.99, true), 2);
+    $netAmount = round(parse_supported_decimal($b['netAmount'] ?? 0, 'Net amount', 4, 9999999999.99, true), 2);
+    $paidAmount = round(parse_supported_decimal($b['paidAmount'] ?? 0, 'Paid amount', 4, 9999999999.99, true), 2);
+    $pendingAmount = round(parse_supported_decimal($b['pendingAmount'] ?? 0, 'Pending amount', 4, 9999999999.99, true), 2);
+    $totalQtyHeader = to_milli(parse_supported_decimal($b['totalQty'] ?? 0, 'Bill total quantity', 4, MAX_SCHEMA_STOCK_QTY, true));
     $saleTypeRaw = trim((string) ($b['saleType'] ?? 'Retail'));
     $saleTypeClean = in_array($saleTypeRaw, ['Retail', 'Wholesale'], true) ? $saleTypeRaw : 'Retail';
     $catSummaryClean = function_exists('mb_substr')
@@ -641,7 +641,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         if (!is_array($it)) {
             continue;
         }
-        $soldQty = from_milli(parse_supported_stock_milli($it['qty'] ?? 0, 'Cart item quantity', false));
+        $soldQty = parse_supported_decimal($it['qty'] ?? 0, 'Cart item quantity', 4, MAX_SCHEMA_STOCK_QTY, false);
         $baseQtyRaw = isset($it['baseQtyDeducted'])
             ? $it['baseQtyDeducted']
             : (isset($it['baseQty'])
@@ -649,11 +649,11 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 : (isset($it['milliUnits'])
                     ? (((float) $it['milliUnits']) / 1000.0)
                     : ($soldQty * (isset($it['factorToBase']) ? parse_supported_decimal($it['factorToBase'], 'Unit factor', 4, 1000000.0, false) : 1.0))));
-        parse_supported_stock_milli($baseQtyRaw, 'Cart item base quantity', false);
-        $soldRate = parse_supported_decimal($it['rate'] ?? 0, 'Line rate', 2, 9999999999.99, true);
-        parse_supported_decimal($it['cost'] ?? 0, 'Line cost', 2, 9999999999.99, true);
+        parse_supported_decimal($baseQtyRaw, 'Cart item base quantity', 4, MAX_SCHEMA_STOCK_QTY, false);
+        $soldRate = parse_supported_decimal($it['rate'] ?? 0, 'Line rate', 4, 9999999999.99, true);
+        parse_supported_decimal($it['cost'] ?? 0, 'Line cost', 4, 9999999999.99, true);
         $soldTotal = isset($it['total'])
-            ? parse_supported_decimal($it['total'], 'Line total', 2, 9999999999.99, true)
+            ? parse_supported_decimal($it['total'], 'Line total', 4, 9999999999.99, true)
             : round($soldRate * $soldQty, 2);
         $itemsSumTotal += $soldTotal;
         $masterProdId = resolve_bill_item_master_id($it);
@@ -788,7 +788,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 throw new InvalidArgumentException(sprintf('Line total ₹%.2f cannot be lower than HQ base minimum ₹%.2f.', $actualLineTotal, $minLineTotal));
             }
         }
-        $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + parse_supported_stock_milli(resolve_bill_item_base_qty($it), 'Cart item base quantity', false);
+        $lineReqMilli = max(1, to_milli(parse_supported_decimal(resolve_bill_item_base_qty($it), 'Cart item base quantity', 4, MAX_SCHEMA_STOCK_QTY, false)));
+        $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
     }
 
     ensure_relational_stock_tables($pdo);
