@@ -3696,7 +3696,7 @@ export function upsertProductInStore(product: AdminProduct): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { product };
+    const payload = { product, preserveShopStocks: idx >= 0 };
     if (navigator.onLine) {
       void sendAdminDeltaToApi('upsert_product', payload).catch(() => enqueueAdminDeltaOp('upsert_product', payload));
     } else {

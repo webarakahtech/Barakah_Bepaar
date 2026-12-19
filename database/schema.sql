@@ -365,6 +365,20 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   INDEX idx_sm_ref (reference_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id VARCHAR(64) PRIMARY KEY,
+  entity_type VARCHAR(32) NOT NULL,
+  entity_id VARCHAR(64) NOT NULL,
+  action_type VARCHAR(32) NOT NULL,
+  actor VARCHAR(64) NOT NULL DEFAULT 'SYSTEM',
+  summary VARCHAR(255) NOT NULL DEFAULT '',
+  old_value_json LONGTEXT NULL,
+  new_value_json LONGTEXT NULL,
+  created_at VARCHAR(40) NOT NULL,
+  INDEX idx_aal_entity (entity_type, entity_id),
+  INDEX idx_aal_action (action_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS staff_advances (
   id VARCHAR(64) PRIMARY KEY,
   date VARCHAR(32) NOT NULL,

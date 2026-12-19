@@ -3,11 +3,15 @@
  * Runs ONLY against isolated local QA staging (http://127.0.0.1:4173). Never targets production.
  */
 import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const QA_HOST = 'http://127.0.0.1:4173';
-const CREDS_PATH = path.resolve(import.meta.dirname, '../../qa-staging/.qa-runtime.json');
+const QA_HOST = process.env.QA_BASE_URL || 'http://127.0.0.1:4173';
+const CREDS_PATH = process.env.QA_CREDS_PATH
+  ? path.resolve(process.env.QA_CREDS_PATH)
+  : path.resolve(import.meta.dirname, '../../qa-staging/.qa-runtime.json');
+const IS_REAL_PHP_MYSQL = process.env.QA_PHP_MYSQL_SEED === '1';
 
 function getQaCreds() {
   if (fs.existsSync(CREDS_PATH)) {
@@ -20,6 +24,12 @@ function getQaCreds() {
 }
 
 async function resetQaDb(request) {
+  if (IS_REAL_PHP_MYSQL) {
+    execFileSync('php', [path.resolve(import.meta.dirname, '../../tests/seed_mysql_qa.php'), 'seed'], {
+      stdio: 'pipe'
+    });
+    return;
+  }
   const res = await request.post(`${QA_HOST}/api/qa_reset.php`);
   expect(res.ok()).toBeTruthy();
 }
@@ -30,7 +40,9 @@ async function loginAdminUi(page) {
     localStorage.setItem('barakah_language', 'english');
   });
   await page.goto(QA_HOST, { waitUntil: 'networkidle' });
-  await expect(page.locator('#qa-staging-ribbon')).toBeVisible();
+  if (!IS_REAL_PHP_MYSQL) {
+    await expect(page.locator('#qa-staging-ribbon')).toBeVisible();
+  }
   await page.getByPlaceholder('admin').fill('QAADMIN');
   await page.getByPlaceholder('••••••••').fill(creds.admin);
   await page.locator('button[type="submit"]').click();
@@ -225,5 +237,73 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
 
     await expect(page.getByText('Stock Not Allocated to Shop')).toBeVisible();
     await expect(page.getByText(/Allocate stock to SH1 in Admin -> Inventory before billing/)).toBeVisible();
+  });
+
+  test('INV-02 Stacked DispatchSlipModal & AdminConfirmModal: Escape closes only topmost modal, Tab traps, & focus stays inside dialog on submit', async ({ page }) => {
+    await loginAdminUi(page);
+    await page.getByRole('button', { name: 'Inventory' }).click();
+
+    await page.getByRole('button', { name: 'Open QA-COUNT-60 stock details' }).click();
+    const invDialog = page.locator('[role="dialog"][data-bb-modal="inventory"]');
+    await expect(invDialog).toBeVisible();
+
+    // Verify #inv-alloc-qty text decimal input does not wipe numeric prefix on 'e' / '+'
+    const qtyInput = invDialog.locator('#inv-alloc-qty');
+    await qtyInput.fill('12');
+    await qtyInput.press('e');
+    expect(await qtyInput.inputValue()).toContain('12');
+
+    // Allocate 2 Box to SH1 via real Admin UI & verify Dispatch Slip modal opens over InventoryProductDialog
+    await qtyInput.fill('2');
+    await invDialog.getByRole('button', { name: 'Confirm Send to Shop' }).click();
+
+    // Confirm focus remains inside InventoryProductDialog after async submit settles (did not drop to BODY)
+    await expect(page.getByText(/Sent to SH1/i)).toBeVisible();
+    await page.waitForTimeout(80);
+    expect(
+      await page.evaluate(() => Boolean(document.activeElement?.closest('[data-bb-modal="inventory"]')))
+    ).toBe(true);
+
+    // Verify persisted UI balances inside dialog (HQ 480 Nos, SH1 120 Nos)
+    await expect(invDialog.getByText('480 Nos')).toBeVisible();
+
+    // Open stacked DispatchSlipModal from toast
+    await page.getByRole('button', { name: /Print Dispatch Slip/i }).click();
+    const slipModal = page.locator('[data-bb-top-modal="dispatch"] [role="dialog"]');
+    await expect(slipModal).toBeVisible();
+
+    // Verify initial focus is inside DispatchSlipModal and Tab wraps cleanly inside DispatchSlipModal
+    await page.waitForTimeout(60);
+    expect(
+      await page.evaluate(() => Boolean(document.activeElement?.closest('[data-bb-top-modal="dispatch"]')))
+    ).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      const stayedInsideDispatch = await page.evaluate(() => Boolean(document.activeElement?.closest('[data-bb-top-modal="dispatch"]')));
+      expect(stayedInsideDispatch).toBe(true);
+    }
+
+    // Pressing Escape MUST close ONLY DispatchSlipModal, leaving InventoryProductDialog open and restoring focus inside it
+    await page.keyboard.press('Escape');
+    await expect(slipModal).toBeHidden();
+    await expect(invDialog).toBeVisible();
+    await page.waitForTimeout(60);
+    expect(
+      await page.evaluate(() => Boolean(document.activeElement?.closest('[data-bb-modal="inventory"]')))
+    ).toBe(true);
+
+    // Reload page and confirm persistence of HQ 480 / SH1 120
+    await invDialog.getByRole('button', { name: 'Close dialog' }).click();
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: 'Inventory' }).click();
+    await expect(page.getByRole('button', { name: 'Open QA-COUNT-60 stock details' })).toContainText('480 Nos');
+    await expect(page.getByRole('button', { name: 'Open QA-COUNT-60 stock details' })).toContainText('120 Nos');
+
+    // Reset clean state via Logout -> AdminConfirmModal (verify Logout AdminConfirmModal Escape works too)
+    await page.getByRole('button', { name: /Logout/i }).click();
+    const confirmModal = page.locator('[data-bb-top-modal="confirm"] [role="dialog"]');
+    await expect(confirmModal).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(confirmModal).toBeHidden();
   });
 });

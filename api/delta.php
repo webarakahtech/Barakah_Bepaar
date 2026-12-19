@@ -518,12 +518,20 @@ if ($method === 'POST' && $action === 'allocate_stock') {
         $centralMilli = to_milli((float) $prodRow['central_stock']);
         $selExistingAlloc = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
         $pendingAllocs = [];
+        $seenAllocIds = [];
         $totalAllocMilli = 0;
         foreach ($allocList as $alloc) {
             if (!is_array($alloc)) continue;
             $targetSid = trim((string) ($alloc['toShopId'] ?? ''));
             validate_allocation_target_shop($shopsById, $targetSid);
-            $allocId = (string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999)));
+            if (array_key_exists('id', $alloc) && trim((string) $alloc['id']) === '') {
+                throw new InvalidArgumentException('Allocation reference ID cannot be empty.');
+            }
+            $allocId = trim((string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999))));
+            if (isset($seenAllocIds[$allocId])) {
+                continue; // Deduplicate identical IDs within a single batch so HQ stock is never double-deducted
+            }
+            $seenAllocIds[$allocId] = true;
             $selExistingAlloc->execute([$allocId]);
             if ($selExistingAlloc->fetchColumn()) {
                 continue; // Idempotent retry guard: already committed previously
@@ -628,11 +636,33 @@ if ($method === 'POST' && $action === 'return_to_hq') {
     ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
+        $retId = array_key_exists('id', $body) ? trim((string) $body['id']) : '';
+        if (array_key_exists('id', $body) && $retId === '') {
+            throw new InvalidArgumentException('Return reference ID cannot be empty.');
+        }
+        if ($retId !== '') {
+            $selExistingRet = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
+            $selExistingRet->execute([$retId]);
+            if ($selExistingRet->fetchColumn()) {
+                $pdo->commit();
+                json_ok(['action' => 'return_to_hq', 'idempotent' => true]);
+            }
+        } else {
+            $retId = 'ret-hq-' . time() . '-' . random_int(100, 999);
+        }
+
+        $selShop = $pdo->prepare('SELECT id FROM shops WHERE id = ? LIMIT 1');
+        $selShop->execute([$shopId]);
+        if (!$selShop->fetchColumn()) {
+            throw new InvalidArgumentException(sprintf('Unknown shop "%s".', $shopId));
+        }
+
         $selProd = $pdo->prepare('SELECT name, unit, central_stock, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
         $selProd->execute([$productId]);
         $prodRow = $selProd->fetch();
         if (!$prodRow) {
-            throw new InvalidArgumentException('Product not found.');
+            $pdo->rollBack();
+            json_error('Product not found.', 404);
         }
 
         $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
@@ -663,7 +693,6 @@ if ($method === 'POST' && $action === 'return_to_hq') {
         $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?')
             ->execute([$nextCentral, $nextAllShop, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $productId]);
 
-        $retId = 'ret-hq-' . time() . '-' . random_int(100, 999);
         $note = trim((string) ($body['note'] ?? 'Shop → HQ stock return'));
         $pdo->prepare(
             'INSERT INTO stock_allocations (id, date, from_location, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, note)
@@ -698,7 +727,31 @@ if ($method === 'POST' && $action === 'upsert_product') {
 
     try {
         validate_shop_rates_against_base($p);
-        parse_supported_stock_milli($p['centralStock'] ?? 0, 'HQ stock', true);
+        $cleanCentralQty = from_milli(parse_supported_stock_milli($p['centralStock'] ?? 0, 'HQ stock', true));
+        $cleanBoxSize = parse_supported_decimal($p['boxSize'] ?? 1, 'Pack / Box size', 2, 99999999.99, true);
+        if ($cleanBoxSize <= 0.0) {
+            $cleanBoxSize = 1.0;
+        }
+        $cleanPurchasePrice = parse_supported_decimal($p['purchasePrice'] ?? 0, 'Purchase cost', 2, 9999999999.99, true);
+        $cleanMrp = parse_supported_decimal($p['mrp'] ?? 0, 'MRP', 2, 9999999999.99, true);
+        $cleanRate = parse_supported_decimal($p['rate'] ?? 0, 'HQ retail rate', 2, 9999999999.99, true);
+        $cleanWsRate = parse_supported_decimal($p['wholesaleRate'] ?? 0, 'Wholesale rate', 2, 9999999999.99, true);
+        $cleanBrRate = parse_supported_decimal($p['branchRate'] ?? 0, 'Branch rate', 2, 9999999999.99, true);
+        $cleanLowThresh = from_milli(parse_supported_stock_milli($p['lowStockThreshold'] ?? 10, 'Low stock threshold', true));
+        $cleanShopStocks = [];
+        if (is_array($p['shopStocks'] ?? null)) {
+            $sumShopMilli = 0;
+            foreach ($p['shopStocks'] as $sid => $sqty) {
+                $cleanSid = trim((string) $sid);
+                if ($cleanSid === '') continue;
+                $sMilli = parse_supported_stock_milli($sqty, "Shop stock ({$cleanSid})", true);
+                $sumShopMilli += $sMilli;
+                if ($sumShopMilli > MAX_SCHEMA_STOCK_MILLI) {
+                    throw new InvalidArgumentException('Total shop stock across branches exceeds supported limit (max 999,999,999.999).');
+                }
+                $cleanShopStocks[$cleanSid] = from_milli($sMilli);
+            }
+        }
     } catch (InvalidArgumentException $e) {
         json_error($e->getMessage(), 422);
     }
@@ -712,7 +765,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
         $selExistingProd->execute([(string) $p['id']]);
         $existingProdRow = $selExistingProd->fetch() ?: null;
 
-        $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
+        $shopStocks = $cleanShopStocks;
         if (!empty($body['preserveShopStocks']) && $existingProdRow && is_string($existingProdRow['shop_stocks_json'])) {
             $decodedLive = json_decode($existingProdRow['shop_stocks_json'], true);
             if (is_array($decodedLive)) {
@@ -735,11 +788,11 @@ if ($method === 'POST' && $action === 'upsert_product') {
         );
         $stmt->execute([
             (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
-            (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
-            (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
-            (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
+            (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), $cleanBoxSize,
+            $cleanPurchasePrice, $cleanMrp, $cleanRate,
+            $cleanWsRate, $cleanBrRate,
             encode_product_meta($p),
-            $allShopStock, (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
+            $allShopStock, $cleanLowThresh, $cleanCentralQty,
             json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
             (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
         ]);
@@ -793,6 +846,9 @@ if ($method === 'POST' && $action === 'upsert_product') {
             }
         }
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah upsert_product error: ' . $e->getMessage());
@@ -1094,6 +1150,12 @@ if ($method === 'POST' && $action === 'collect_udhar') {
 }
 
 if ($method === 'POST' && $action === 'shop_transfer') {
+    if ($auth['level'] !== 'Administrator') {
+        $perms = get_user_permissions($pdo, (string) $auth['username'], (string) $auth['level']);
+        if (empty($perms['stockUpdate']) && empty($perms['salesInformation'])) {
+            json_error('Permission required for shop-to-shop transfers.', 403);
+        }
+    }
     ensure_shop_transfer_meta_table($pdo);
     ensure_relational_stock_tables($pdo);
     $body = read_json_body();
@@ -1103,69 +1165,142 @@ if ($method === 'POST' && $action === 'shop_transfer') {
     }
 
     $op = (string) ($body['operation'] ?? (($tr['status'] ?? '') === 'Received' ? 'receive' : 'dispatch'));
+    $transferId = trim((string) $tr['id']);
+    $fromShopId = trim((string) ($tr['fromShopId'] ?? ''));
+    $toShopId = trim((string) ($tr['toShopId'] ?? ''));
+    if ($fromShopId === '' || $toShopId === '' || $fromShopId === $toShopId) {
+        json_error('Valid distinct source and destination shops are required.', 422);
+    }
+
     if ($auth['level'] !== 'Administrator') {
         $userShop = (string) ($auth['shopId'] ?? '');
-        if ($op === 'dispatch' && (string) ($tr['fromShopId'] ?? '') !== $userShop) {
+        if ($op === 'dispatch' && $fromShopId !== $userShop) {
             json_error('Shop cashier can only dispatch transfers from their own shop.', 403);
         }
-        if ($op === 'receive' && (string) ($tr['toShopId'] ?? '') !== $userShop) {
+        if ($op === 'receive' && $toShopId !== $userShop) {
             json_error('Shop cashier can only receive transfers destined to their own shop.', 403);
         }
     }
 
+    $trItemsRaw = is_array($tr['items'] ?? null) && count($tr['items']) > 0
+        ? $tr['items']
+        : [['productId' => $tr['productId'] ?? '', 'qty' => $tr['qty'] ?? 0, 'receivedQty' => $tr['qty'] ?? 0]];
+
     $pdo->beginTransaction();
     try {
-        $fromShopId = (string) ($tr['fromShopId'] ?? '');
-        $toShopId = (string) ($tr['toShopId'] ?? '');
-        $prodUpdates = is_array($body['productUpdates'] ?? null) ? $body['productUpdates'] : [];
-        if (empty($prodUpdates) && !empty($body['productId']) && isset($body['shopStocks'])) {
-            $prodUpdates[] = ['productId' => $body['productId'], 'shopStocks' => $body['shopStocks']];
+        $shopsById = [];
+        foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
+            $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
         }
-        $selProdLock = $pdo->prepare('SELECT id, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
-        $updProdStmt = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
-        foreach ($prodUpdates as $pu) {
-            if (!empty($pu['productId']) && isset($pu['shopStocks']) && is_array($pu['shopStocks'])) {
-                $pid = (string) $pu['productId'];
-                $selProdLock->execute([$pid]);
-                $dbProd = $selProdLock->fetch();
-                $mergedStocks = $dbProd ? json_decode((string) ($dbProd['shop_stocks_json'] ?? '{}'), true) : [];
-                if (!is_array($mergedStocks)) $mergedStocks = [];
-                // Merge only transfer endpoint shops so unrelated branches are never overwritten by stale client snapshots
-                foreach ([$fromShopId, $toShopId] as $endpointShop) {
-                    if ($endpointShop !== '' && array_key_exists($endpointShop, $pu['shopStocks'])) {
-                        $mergedStocks[$endpointShop] = (float) $pu['shopStocks'][$endpointShop];
-                        sync_relational_shop_balance($pdo, $endpointShop, $pid, (float) $mergedStocks[$endpointShop]);
-                    }
+        validate_allocation_target_shop($shopsById, $fromShopId);
+        validate_allocation_target_shop($shopsById, $toShopId);
+
+        $selExistingTr = $pdo->prepare('SELECT id, from_shop_id, to_shop_id, status FROM shop_transfers WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selExistingTr->execute([$transferId]);
+        $existingTr = $selExistingTr->fetch();
+        if ($existingTr) {
+            $dbFrom = (string) ($existingTr['from_shop_id'] ?? '');
+            $dbTo = (string) ($existingTr['to_shop_id'] ?? '');
+            if ($auth['level'] !== 'Administrator') {
+                $userShop = (string) ($auth['shopId'] ?? '');
+                if ($op === 'dispatch' && $dbFrom !== $userShop) {
+                    $pdo->rollBack();
+                    json_error('Cannot modify another shop transfer.', 403);
                 }
-                $allShop = sum_shop_stocks($mergedStocks);
-                $updProdStmt->execute([
-                    $allShop,
-                    json_encode(!empty($mergedStocks) ? $mergedStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-                    $pid,
-                ]);
+                if ($op === 'receive' && $dbTo !== $userShop) {
+                    $pdo->rollBack();
+                    json_error('Cannot receive transfer destined to another shop.', 403);
+                }
+            }
+            $dbStatus = (string) ($existingTr['status'] ?? '');
+            if ($op === 'receive' && $dbStatus === 'Received') {
+                $pdo->commit();
+                json_ok(['action' => 'shop_transfer', 'idempotent' => true]);
+            }
+            if ($op === 'dispatch' && ($dbStatus === 'Dispatched' || $dbStatus === 'Received')) {
+                $pdo->commit();
+                json_ok(['action' => 'shop_transfer', 'idempotent' => true]);
+            }
+        }
+
+        $deltaMilliByProd = [];
+        $parsedLines = [];
+        foreach ($trItemsRaw as $trIt) {
+            if (!is_array($trIt)) continue;
+            $pid = trim((string) ($trIt['productId'] ?? ''));
+            if ($pid === '') continue;
+            $qtyRaw = $op === 'receive' ? ($trIt['receivedQty'] ?? $trIt['qty'] ?? 0) : ($trIt['qty'] ?? 0);
+            $qMilli = parse_supported_stock_milli($qtyRaw, 'Transfer quantity', false);
+            $deltaMilliByProd[$pid] = ($deltaMilliByProd[$pid] ?? 0) + $qMilli;
+            $parsedLines[] = ['productId' => $pid, 'qMilli' => $qMilli];
+        }
+        if (empty($deltaMilliByProd)) {
+            throw new InvalidArgumentException('At least one valid transfer item is required.');
+        }
+
+        $sortedPids = array_keys($deltaMilliByProd);
+        sort($sortedPids, SORT_STRING);
+        $selProdLock = $pdo->prepare('SELECT id, name, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $selBalLock = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
+        $updProdStmt = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
+
+        $isDirectReceiveOnly = ($op === 'receive' && !$existingTr);
+        foreach ($sortedPids as $pid) {
+            $reqMilli = $deltaMilliByProd[$pid];
+            $selProdLock->execute([$pid]);
+            $dbProd = $selProdLock->fetch();
+            if (!$dbProd) {
+                throw new InvalidArgumentException(sprintf('Product "%s" not found for shop transfer.', $pid));
+            }
+            $mergedStocks = json_decode((string) ($dbProd['shop_stocks_json'] ?? '{}'), true);
+            if (!is_array($mergedStocks)) $mergedStocks = [];
+
+            if ($op === 'dispatch' || $isDirectReceiveOnly) {
+                $selBalLock->execute([$fromShopId, $pid]);
+                $fromBalRow = $selBalLock->fetch();
+                $fromPrevMilli = to_milli($fromBalRow ? (float) $fromBalRow['qty'] : (float) ($mergedStocks[$fromShopId] ?? 0));
+                if ($reqMilli > $fromPrevMilli) {
+                    throw new InvalidArgumentException(
+                        sprintf('Insufficient stock at %s for %s: requested %.3f, available %.3f.', $fromShopId, (string) $dbProd['name'], from_milli($reqMilli), from_milli(max(0, $fromPrevMilli)))
+                    );
+                }
+                $nextFrom = from_milli($fromPrevMilli - $reqMilli);
+                $mergedStocks[$fromShopId] = $nextFrom;
+                sync_relational_shop_balance($pdo, $fromShopId, $pid, $nextFrom);
+            }
+
+            if ($op === 'receive') {
+                $selBalLock->execute([$toShopId, $pid]);
+                $toBalRow = $selBalLock->fetch();
+                $toPrevMilli = to_milli($toBalRow ? (float) $toBalRow['qty'] : (float) ($mergedStocks[$toShopId] ?? 0));
+                $nextToMilli = $toPrevMilli + $reqMilli;
+                if ($nextToMilli > MAX_SCHEMA_STOCK_MILLI) {
+                    throw new InvalidArgumentException('Destination shop stock exceeds supported limit.');
+                }
+                $nextTo = from_milli($nextToMilli);
+                $mergedStocks[$toShopId] = $nextTo;
+                sync_relational_shop_balance($pdo, $toShopId, $pid, $nextTo);
+            }
+
+            $allShop = sum_shop_stocks($mergedStocks);
+            $updProdStmt->execute([
+                $allShop,
+                json_encode(!empty($mergedStocks) ? $mergedStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
+                $pid,
+            ]);
+        }
+
+        if ($isDirectReceiveOnly) {
+            foreach ($parsedLines as $ln) {
+                record_stock_movement($pdo, 'TRANSFER_OUT', $ln['productId'], $fromShopId, $toShopId, from_milli($ln['qMilli']), $transferId, (string) $auth['username'], (string) ($tr['reason'] ?? 'Shop Transfer'));
             }
         }
         $mvType = $op === 'receive' ? 'TRANSFER_IN' : 'TRANSFER_OUT';
-        $trItems = is_array($tr['items'] ?? null) && count($tr['items']) > 0
-            ? $tr['items']
-            : [['productId' => $tr['productId'] ?? '', 'qty' => $tr['qty'] ?? 0, 'receivedQty' => $tr['qty'] ?? 0]];
-        foreach ($trItems as $trIt) {
-            if (empty($trIt['productId'])) continue;
-            $mvQty = $op === 'receive' ? (float) ($trIt['receivedQty'] ?? $trIt['qty'] ?? 0) : (float) ($trIt['qty'] ?? 0);
-            if ($mvQty <= 0) continue;
-            record_stock_movement(
-                $pdo,
-                $mvType,
-                (string) $trIt['productId'],
-                $fromShopId,
-                $toShopId,
-                $mvQty,
-                (string) $tr['id'],
-                (string) $auth['username'],
-                (string) ($tr['reason'] ?? 'Shop Transfer')
-            );
+        foreach ($parsedLines as $ln) {
+            record_stock_movement($pdo, $mvType, $ln['productId'], $fromShopId, $toShopId, from_milli($ln['qMilli']), $transferId, (string) $auth['username'], (string) ($tr['reason'] ?? 'Shop Transfer'));
         }
 
+        $clip = static fn(string $v, int $m): string => function_exists('mb_substr') ? mb_substr($v, 0, $m, 'UTF-8') : substr($v, 0, $m);
         $pdo->prepare(
             'INSERT INTO shop_transfers (id, transfer_no, date, from_shop_id, from_shop_name, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, status, reason)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1174,15 +1309,18 @@ if ($method === 'POST' && $action === 'shop_transfer') {
                 qty = VALUES(qty),
                 reason = VALUES(reason)'
         )->execute([
-            (string) $tr['id'], (string) ($tr['transferNo'] ?? ''), (string) ($tr['date'] ?? date('Y-m-d')),
-            $fromShopId, (string) ($tr['fromShopName'] ?? ''),
-            $toShopId, (string) ($tr['toShopName'] ?? ''),
-            (string) ($tr['productId'] ?? ''), (string) ($tr['productName'] ?? ''),
-            (float) ($tr['qty'] ?? 0), (string) ($tr['unitLabel'] ?? ''),
-            (string) ($tr['status'] ?? 'Dispatched'), (string) ($tr['reason'] ?? ''),
+            $transferId, $clip((string) ($tr['transferNo'] ?? ''), 64), (string) ($tr['date'] ?? date('Y-m-d')),
+            $fromShopId, $clip((string) ($tr['fromShopName'] ?? ''), 160),
+            $toShopId, $clip((string) ($tr['toShopName'] ?? ''), 160),
+            $clip((string) ($tr['productId'] ?? ''), 64), $clip((string) ($tr['productName'] ?? ''), 180),
+            from_milli(array_sum($deltaMilliByProd)), $clip((string) ($tr['unitLabel'] ?? ''), 64),
+            $op === 'receive' ? 'Received' : 'Dispatched', $clip((string) ($tr['reason'] ?? ''), 255),
         ]);
         save_shop_transfer_meta($pdo, $tr);
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah shop transfer error: ' . $e->getMessage());
@@ -1194,66 +1332,113 @@ if ($method === 'POST' && $action === 'shop_transfer') {
 if ($method === 'POST' && $action === 'cancel_return_bill') {
     require_permission($pdo, $auth, 'salesReturnInformation');
     $body = read_json_body();
-    $billId = (string) ($body['billId'] ?? '');
+    $billId = trim((string) ($body['billId'] ?? ''));
     $ret = $body['salesReturn'] ?? null;
-    if ($billId === '' || !is_array($ret)) {
+    if ($billId === '' || !is_array($ret) || empty($ret['id'])) {
         json_error('Invalid bill return payload.', 400);
     }
 
+    ensure_bill_metadata_table($pdo);
     ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
-        $selBill = $pdo->prepare('SELECT status, shop_id FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selBill = $pdo->prepare('SELECT status, shop_id, customer_code, net_amount, pending_amount FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
         $selBill->execute([$billId]);
         $existingBill = $selBill->fetch();
-        if ($existingBill && ($existingBill['status'] ?? '') === 'Cancelled') {
+        if (!$existingBill) {
+            $pdo->rollBack();
+            json_error('Original bill not found for return.', 404);
+        }
+        if (strtolower((string) ($existingBill['status'] ?? '')) === 'cancelled') {
             $pdo->commit();
             json_ok(['action' => 'cancel_return_bill', 'alreadyCancelled' => true]);
         }
-        if ($existingBill && $auth['level'] !== 'Administrator' && (string) ($existingBill['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
+        if ($auth['level'] !== 'Administrator' && (string) ($existingBill['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
             $pdo->rollBack();
             json_error('Cannot return bill belonging to another shop.', 403);
         }
-        $billShopId = (string) ($existingBill['shop_id'] ?? ($ret['shopId'] ?? ($auth['shopId'] ?? 'shop-1')));
-        $billItemsStmt = $pdo->prepare('SELECT product_id, qty FROM bill_items WHERE bill_id = ?');
+
+        $selExistingRet = $pdo->prepare('SELECT id FROM sales_returns WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selExistingRet->execute([(string) $ret['id']]);
+        if ($selExistingRet->fetchColumn()) {
+            $pdo->commit();
+            json_ok(['action' => 'cancel_return_bill', 'alreadyCancelled' => true]);
+        }
+
+        $billShopId = (string) ($existingBill['shop_id'] ?: ($auth['shopId'] ?? 'shop-1'));
+        $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
+        $selOldMeta->execute([$billId]);
+        $oldMetaRaw = $selOldMeta->fetchColumn();
+        $oldMeta = is_string($oldMetaRaw) ? (json_decode($oldMetaRaw, true) ?: []) : [];
+        $oldItemsExtra = is_array($oldMeta['itemsExtra'] ?? null) ? $oldMeta['itemsExtra'] : [];
+
+        $billItemsStmt = $pdo->prepare('SELECT product_id, qty FROM bill_items WHERE bill_id = ? ORDER BY id ASC');
         $billItemsStmt->execute([$billId]);
         $billLines = $billItemsStmt->fetchAll();
 
+        $restoreMilliByMaster = [];
+        foreach ($billLines as $idx => $bl) {
+            $extra = is_array($oldItemsExtra[$idx] ?? null) ? $oldItemsExtra[$idx] : [];
+            $itemObj = array_merge($extra, [
+                'productId' => $bl['product_id'],
+                'qty' => (float) ($bl['qty'] ?? 0),
+            ]);
+            $masterId = resolve_bill_item_master_id($itemObj);
+            if ($masterId === '') continue;
+            $baseMilli = max(0, to_milli(resolve_bill_item_base_qty($itemObj)));
+            if ($baseMilli > 0) {
+                $restoreMilliByMaster[$masterId] = ($restoreMilliByMaster[$masterId] ?? 0) + $baseMilli;
+            }
+        }
+
         $pdo->prepare('UPDATE bills SET status = ?, pending_amount = 0 WHERE id = ?')->execute(['Cancelled', $billId]);
 
+        ksort($restoreMilliByMaster, SORT_STRING);
+        $selProdLock = $pdo->prepare('SELECT id, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $selBalLock = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
         $updProd = $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?');
-        foreach ($body['productUpdates'] ?? [] as $pu) {
-            if (!is_array($pu) || empty($pu['id'])) continue;
-            $shopStocks = is_array($pu['shopStocks'] ?? null) ? $pu['shopStocks'] : [];
+
+        foreach ($restoreMilliByMaster as $masterId => $restoreMilli) {
+            $selProdLock->execute([$masterId]);
+            $dbProd = $selProdLock->fetch();
+            if (!$dbProd) continue;
+
+            $selBalLock->execute([$billShopId, $masterId]);
+            $balRow = $selBalLock->fetch();
+            $shopStocks = json_decode((string) ($dbProd['shop_stocks_json'] ?? '{}'), true);
+            if (!is_array($shopStocks)) $shopStocks = [];
+
+            $prevMilli = to_milli($balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$billShopId] ?? 0));
+            $nextMilli = min(MAX_SCHEMA_STOCK_MILLI, $prevMilli + $restoreMilli);
+            $nextQty = from_milli($nextMilli);
+            $shopStocks[$billShopId] = $nextQty;
+            sync_relational_shop_balance($pdo, $billShopId, $masterId, $nextQty);
+
             $updProd->execute([
-                (float) ($pu['currentStock'] ?? 0),
+                sum_shop_stocks($shopStocks),
                 json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-                (string) $pu['id'],
+                $masterId,
             ]);
-            foreach ($shopStocks as $sid => $sqty) {
-                sync_relational_shop_balance($pdo, (string) $sid, (string) $pu['id'], (float) $sqty);
-            }
-        }
-        foreach ($billLines as $bl) {
-            if (!empty($bl['product_id']) && (float) ($bl['qty'] ?? 0) > 0) {
-                record_stock_movement(
-                    $pdo,
-                    'SALES_RETURN',
-                    (string) $bl['product_id'],
-                    'CUSTOMER',
-                    $billShopId,
-                    (float) $bl['qty'],
-                    (string) $ret['id'],
-                    (string) $auth['username'],
-                    'Sales Return #' . (string) ($ret['returnNo'] ?? $billId)
-                );
-            }
+            record_stock_movement(
+                $pdo,
+                'SALES_RETURN',
+                $masterId,
+                'CUSTOMER',
+                $billShopId,
+                from_milli($restoreMilli),
+                (string) $ret['id'],
+                (string) $auth['username'],
+                'Sales Return #' . (string) ($ret['returnNo'] ?? $billId)
+            );
         }
 
-        if (!empty($body['customerCode']) && isset($body['customerBalance'])) {
-            $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([
-                (float) $body['customerBalance'],
-                (string) $body['customerCode'],
+        $billCustCode = strtoupper(trim((string) ($existingBill['customer_code'] ?? '')));
+        $billPending = max(0.0, (float) ($existingBill['pending_amount'] ?? 0));
+        if ($billCustCode !== '' && $billCustCode !== 'F1' && $billPending > 0.0) {
+            $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE')->execute([$billCustCode]);
+            $pdo->prepare('UPDATE customers SET balance = GREATEST(0, balance - ?) WHERE UPPER(code) = ?')->execute([
+                $billPending,
+                $billCustCode,
             ]);
         }
 
@@ -1262,13 +1447,17 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
         )->execute([
-            (string) $ret['id'], (string) $ret['returnNo'], (string) $ret['originalBillNo'],
-            (string) $ret['date'], (string) $ret['shopId'], (string) $ret['shopName'],
-            (string) $ret['customerName'], (float) ($ret['amount'] ?? 0), (string) ($ret['reason'] ?? ''),
+            (string) $ret['id'], (string) ($ret['returnNo'] ?? ''), (string) ($ret['originalBillNo'] ?? ''),
+            (string) ($ret['date'] ?? date('Y-m-d')), $billShopId, (string) ($ret['shopName'] ?? ''),
+            (string) ($ret['customerName'] ?? ''), parse_supported_decimal($ret['amount'] ?? ($existingBill['net_amount'] ?? 0), 'Return amount', 2, 9999999999.99, true),
+            (string) ($ret['reason'] ?? ''),
         ]);
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah sales return error: ' . $e->getMessage());
         json_error('Failed to process sales return.', 500);
     }
@@ -1448,7 +1637,7 @@ if ($method === 'POST' && $action === 'staff_advance') {
         }
         $pdo->commit();
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah staff advance error: ' . $e->getMessage());
         json_error('Failed to save staff advance.', 500);
     }
@@ -1506,10 +1695,12 @@ if ($method === 'POST' && $action === 'stock_adjust') {
         foreach ($incomingShops as $sid => $sqty) {
             $cleanSid = trim((string) $sid);
             if ($cleanSid !== '') {
-                $nextShops[$cleanSid] = from_milli(max(0, to_milli((float) $sqty)));
+                $nextShops[$cleanSid] = from_milli(parse_supported_stock_milli($sqty, "Shop stock ({$cleanSid})", true));
             }
         }
-        $nextRate = is_numeric($body['rate'] ?? null) ? max(0.0, (float) $body['rate']) : (float) $row['rate'];
+        $nextRate = array_key_exists('rate', $body) && $body['rate'] !== null
+            ? parse_supported_decimal($body['rate'], 'Rate', 2, 9999999999.99, true)
+            : (float) $row['rate'];
         $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
             sum_shop_stocks($nextShops),
             $nextRate,
@@ -1535,6 +1726,9 @@ if ($method === 'POST' && $action === 'stock_adjust') {
             }
         }
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();

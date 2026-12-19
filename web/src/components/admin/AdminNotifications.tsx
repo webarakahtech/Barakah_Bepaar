@@ -194,10 +194,120 @@ export const AdminToastViewport: React.FC<{
   );
 };
 
+function getModalFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter(el => !el.hasAttribute('aria-hidden') && el.getClientRects().length > 0);
+}
+
+function useModalFocusTrap(isOpen: boolean, modalRef: React.RefObject<HTMLDivElement | null>, onClose: () => void) {
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusInside = () => {
+      const focusables = getModalFocusableElements(modalRef.current);
+      if (focusables[0]) {
+        focusables[0].focus({ preventScroll: true });
+      } else {
+        modalRef.current?.focus({ preventScroll: true });
+      }
+    };
+    const raf = window.requestAnimationFrame(focusInside);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const selfModal = modalRef.current;
+      if (!selfModal) return;
+      // If another confirm modal sits above dispatch modal, only let the topmost modal react
+      const topModals = Array.from(document.querySelectorAll<HTMLElement>('[data-bb-top-modal]'));
+      const topmost = topModals[topModals.length - 1];
+      if (topmost && !topmost.contains(selfModal)) return;
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getModalFocusableElements(selfModal);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          selfModal.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!active || !selfModal.contains(active)) {
+          e.preventDefault();
+          e.stopPropagation();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && active === first) {
+          e.preventDefault();
+          e.stopPropagation();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          e.stopPropagation();
+          first.focus();
+        }
+      }
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      const selfModal = modalRef.current;
+      if (!selfModal) return;
+      const topModals = Array.from(document.querySelectorAll<HTMLElement>('[data-bb-top-modal]'));
+      const topmost = topModals[topModals.length - 1];
+      if (topmost && !topmost.contains(selfModal)) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (!target || selfModal.contains(target)) return;
+      e.stopPropagation();
+      const focusables = getModalFocusableElements(selfModal);
+      if (focusables[0]) focusables[0].focus();
+    };
+
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+      window.requestAnimationFrame(() => {
+        if (
+          prevFocus &&
+          prevFocus !== document.body &&
+          prevFocus !== document.documentElement &&
+          prevFocus.isConnected &&
+          !prevFocus.hasAttribute('disabled') &&
+          !prevFocus.closest('[inert]')
+        ) {
+          prevFocus.focus({ preventScroll: true });
+          return;
+        }
+        const invFocus = document.querySelector<HTMLElement>(
+          '[data-bb-modal="inventory"] button:not([disabled]), [data-bb-modal="inventory"] input:not([disabled])'
+        );
+        invFocus?.focus({ preventScroll: true });
+      });
+    };
+  }, [isOpen, modalRef]);
+}
+
 export const AdminConfirmModal: React.FC<{
   request: AdminConfirmRequest | null;
   onCancel: () => void;
 }> = ({ request, onCancel }) => {
+  const modalCardRef = React.useRef<HTMLDivElement>(null);
+  useModalFocusTrap(Boolean(request), modalCardRef, onCancel);
   if (!request) return null;
   return (
     <div
@@ -216,6 +326,8 @@ export const AdminConfirmModal: React.FC<{
       onClick={onCancel}
     >
       <div
+        ref={modalCardRef}
+        tabIndex={-1}
         className="bb-card"
         role="dialog"
         aria-modal="true"
@@ -235,6 +347,8 @@ export const AdminConfirmModal: React.FC<{
         >
           <span style={{ fontWeight: 700, fontSize: 14.5 }}>{request.title}</span>
           <button
+            type="button"
+            aria-label="Close confirmation dialog"
             onClick={onCancel}
             style={{ border: 'none', background: 'transparent', color: '#FFFFFF', cursor: 'pointer' }}
           >
@@ -270,6 +384,8 @@ export const DispatchSlipModal: React.FC<{
   slip: DispatchSlipData | null;
   onClose: () => void;
 }> = ({ slip, onClose }) => {
+  const modalCardRef = React.useRef<HTMLDivElement>(null);
+  useModalFocusTrap(Boolean(slip), modalCardRef, onClose);
   if (!slip) return null;
 
   const handleWhatsApp = () => {
@@ -296,6 +412,8 @@ export const DispatchSlipModal: React.FC<{
       onClick={onClose}
     >
       <div
+        ref={modalCardRef}
+        tabIndex={-1}
         className="bb-card"
         role="dialog"
         aria-modal="true"
@@ -309,13 +427,13 @@ export const DispatchSlipModal: React.FC<{
         >
           <strong style={{ fontSize: 15, color: 'var(--bb-accent-link)' }}>Stock Transfer / Allocation Voucher</strong>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="bb-btn-outline" onClick={handleWhatsApp}>
+            <button type="button" className="bb-btn-outline" onClick={handleWhatsApp}>
               <MessageCircle size={14} color="var(--bb-status-green)" /> WhatsApp
             </button>
-            <button className="bb-btn-primary" onClick={() => window.print()}>
+            <button type="button" className="bb-btn-primary" onClick={() => window.print()}>
               <Printer size={14} /> Print Slip
             </button>
-            <button className="bb-btn-outline" onClick={onClose}>
+            <button type="button" className="bb-btn-outline" aria-label="Close voucher modal" onClick={onClose}>
               <X size={14} />
             </button>
           </div>

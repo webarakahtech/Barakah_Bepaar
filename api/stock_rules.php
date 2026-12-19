@@ -64,7 +64,7 @@ function parse_supported_stock_milli(mixed $raw, string $label = 'Quantity', boo
         }
         $scaled = $f * 1000.0;
         $rounded = round($scaled);
-        if (abs($scaled - $rounded) > 0.001) {
+        if (abs($scaled - $rounded) > 0.000001) {
             throw new InvalidArgumentException("{$label} supports at most 3 decimal places.");
         }
         $milli = (int) $rounded;
@@ -79,6 +79,49 @@ function parse_supported_stock_milli(mixed $raw, string $label = 'Quantity', boo
         throw new InvalidArgumentException("{$label} exceeds the supported limit (max 999,999,999.999).");
     }
     return $milli;
+}
+
+/**
+ * Strictly validates non-negative monetary/factor/rate inputs against MySQL DECIMAL limits,
+ * rejecting arrays, booleans, scientific notation, negatives, and out-of-range numbers with HTTP 422.
+ */
+function parse_supported_decimal(
+    mixed $raw,
+    string $label = 'Value',
+    int $maxDecimals = 2,
+    float $maxVal = 9999999999.99,
+    bool $allowZero = true
+): float {
+    if (is_string($raw)) {
+        $trimmed = trim($raw);
+        $pattern = $maxDecimals > 0
+            ? '/^\d+(\.\d{1,' . $maxDecimals . '})?$/'
+            : '/^\d+$/';
+        if (!preg_match($pattern, $trimmed)) {
+            throw new InvalidArgumentException("{$label} must be a valid non-negative number with up to {$maxDecimals} decimal places.");
+        }
+        $f = (float) $trimmed;
+    } elseif (is_int($raw) || is_float($raw)) {
+        $f = (float) $raw;
+        if (!is_finite($f) || $f < 0.0) {
+            throw new InvalidArgumentException("{$label} must be a valid non-negative number.");
+        }
+        $factor = 10 ** $maxDecimals;
+        $scaled = $f * $factor;
+        if ($scaled <= 9e12 && abs($scaled - round($scaled)) > 0.0001) {
+            throw new InvalidArgumentException("{$label} supports at most {$maxDecimals} decimal places.");
+        }
+    } else {
+        throw new InvalidArgumentException("{$label} must be numeric.");
+    }
+
+    if (!is_finite($f) || $f > $maxVal) {
+        throw new InvalidArgumentException("{$label} exceeds the supported limit.");
+    }
+    if (!$allowZero && $f <= 0.0) {
+        throw new InvalidArgumentException("{$label} must be greater than zero.");
+    }
+    return round($f, $maxDecimals);
 }
 
 function from_milli(int $milli): float
@@ -205,10 +248,11 @@ function validate_shop_rates_against_base(array $p): void
             continue;
         }
         foreach ($subMap as $subId => $rateVal) {
+            $parsedRate = parse_supported_decimal($rateVal, 'Shop price', 2, 9999999999.99, true);
             $floor = get_submaster_hq_rate($p, $meta, (string) $subId);
-            if ((float) $rateVal < ($floor - 0.001)) {
+            if ($parsedRate < ($floor - 0.001)) {
                 throw new InvalidArgumentException(
-                    sprintf('Shop price %.2f for %s (%s) cannot be below HQ base price %.2f.', (float) $rateVal, (string) $subId, (string) $shopId, $floor)
+                    sprintf('Shop price %.2f for %s (%s) cannot be below HQ base price %.2f.', $parsedRate, (string) $subId, (string) $shopId, $floor)
                 );
             }
         }

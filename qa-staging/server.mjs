@@ -208,7 +208,7 @@ function detectAuditDiff(oldProd, newProd) {
     }
     for (const k of ['mrp', 'rate', 'wholesaleRate', 'branchRate']) {
       if (Math.round(Number(pv[k] || 0) * 100) !== Math.round(Number(v[k] || 0) * 100)) {
-        priceChanges[`sub:${v.id}:${k}`] = { old: pv[k], new: v.rate };
+        priceChanges[`sub:${v.id}:${k}`] = { old: pv[k], new: v[k] };
       }
     }
   }
@@ -357,21 +357,23 @@ async function handleApi(req, res, urlObj) {
       const db = loadOrInitDb();
       requireAuth(req, db);
       return sendJson(res, 200, {
-        shops: db.store.shops,
-        categories: db.store.categories,
-        taxSlabs: db.store.taxSlabs,
-        products: db.store.products,
-        customers: db.store.customers,
-        vendors: db.store.vendors,
-        shopTransfers: db.store.shopTransfers,
-        shifts: db.store.shifts,
-        staff: db.store.staff,
-        attendanceLogs: db.store.attendanceLogs,
-        ownerWhatsapp: db.store.ownerWhatsapp,
-        company: db.store.company,
-        baseUnits: db.store.baseUnits,
-        schemes: db.store.schemes,
-        bills: db.store.bills
+        serverTime: new Date().toISOString(),
+        catalog: {
+          shops: db.store.shops,
+          categories: db.store.categories,
+          taxSlabs: db.store.taxSlabs,
+          products: db.store.products,
+          customers: db.store.customers,
+          vendors: db.store.vendors,
+          shopTransfers: db.store.shopTransfers,
+          shifts: db.store.shifts,
+          staff: db.store.staff,
+          attendanceLogs: db.store.attendanceLogs,
+          ownerWhatsapp: db.store.ownerWhatsapp,
+          company: db.store.company,
+          baseUnits: db.store.baseUnits,
+          schemes: db.store.schemes
+        }
       });
     }
     if (method === 'POST') {
@@ -414,18 +416,22 @@ async function handleApi(req, res, urlObj) {
         }
       }
 
-      // Validate price floor + strict shop stock
+      // Validate negative/zero qty, price floor + strict shop stock
       const reqByMaster = new Map();
       for (const it of b.items || []) {
+        const soldQ = Number(it.qty);
+        const baseQ = it.baseQtyDeducted !== undefined ? Number(it.baseQtyDeducted) : soldQ;
+        if (!Number.isFinite(soldQ) || soldQ <= 0 || !Number.isFinite(baseQ) || baseQ <= 0) {
+          throw Object.assign(new Error('Cart item quantities must be positive numbers.'), { status: 422 });
+        }
         const masterId = String(it.productId || '').includes('__') ? String(it.productId).split('__')[0] : String(it.productId || '');
         const p = db.store.products.find(x => x.id === masterId);
-        if (!p) continue;
+        if (!p) throw Object.assign(new Error(`Unknown product "${masterId}".`), { status: 422 });
         const floor = resolveBaseFloorForLine(p, it, db.store.schemes);
-        const soldRate = Math.min(Number(it.rate || 0), (Number(it.qty || 0) > 0 && it.total !== undefined) ? Number(it.total) / Number(it.qty) : Number(it.rate || 0));
+        const soldRate = Math.min(Number(it.rate || 0), (soldQ > 0 && it.total !== undefined) ? Number(it.total) / soldQ : Number(it.rate || 0));
         if (floor > 0 && soldRate + 0.009 < floor) {
           throw Object.assign(new Error(`Line rate ${soldRate.toFixed(2)} below minimum price floor ${floor.toFixed(2)}.`), { status: 422 });
         }
-        const baseQ = it.baseQtyDeducted ?? Number(it.qty || 0);
         reqByMaster.set(masterId, (reqByMaster.get(masterId) || 0) + toMilli(baseQ));
       }
 
@@ -476,25 +482,29 @@ async function handleApi(req, res, urlObj) {
       const { user } = requireAuth(req, db);
       if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator permission required'), { status: 403 });
       return sendJson(res, 200, {
-        bills: db.store.bills,
-        products: db.store.products,
-        customers: db.store.customers,
-        vendors: db.store.vendors,
-        purchases: db.store.purchases,
-        allocations: db.store.allocations,
-        categories: db.store.categories,
-        taxSlabs: db.store.taxSlabs,
-        purchaseReturns: db.store.purchaseReturns,
-        vendorPayments: db.store.vendorPayments,
-        shopTransfers: db.store.shopTransfers,
-        shops: db.store.shops,
-        shifts: db.store.shifts,
-        staff: db.store.staff,
-        attendanceLogs: db.store.attendanceLogs,
-        salesReturns: db.store.salesReturns,
-        expenses: db.store.expenses,
-        baseUnits: db.store.baseUnits,
-        schemes: db.store.schemes
+        live: {
+          bills: db.store.bills,
+          products: db.store.products,
+          customers: db.store.customers,
+          vendors: db.store.vendors,
+          purchases: db.store.purchases,
+          allocations: db.store.allocations,
+          categories: db.store.categories,
+          taxSlabs: db.store.taxSlabs,
+          purchaseReturns: db.store.purchaseReturns,
+          vendorPayments: db.store.vendorPayments,
+          shopTransfers: db.store.shopTransfers,
+          shops: db.store.shops,
+          shifts: db.store.shifts,
+          staff: db.store.staff,
+          attendanceLogs: db.store.attendanceLogs,
+          salesReturns: db.store.salesReturns,
+          expenses: db.store.expenses,
+          baseUnits: db.store.baseUnits,
+          schemes: db.store.schemes,
+          company: db.store.company,
+          ownerWhatsapp: db.store.ownerWhatsapp
+        }
       });
     }
 

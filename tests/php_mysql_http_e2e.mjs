@@ -1,0 +1,275 @@
+/**
+ * Production-Equivalent Real PHP 8 + Real MySQL 8.0 HTTP Integration Suite
+ * Exercises actual api/*.php scripts served over PHP built-in server against real MySQL InnoDB!
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BASE = process.env.PHP_QA_BASE_URL || 'http://127.0.0.1:8085';
+const ROOT = path.resolve(import.meta.dirname, '..');
+
+function runSeeder(mode = 'seed') {
+  const out = execFileSync('php', [path.join(ROOT, 'tests', 'seed_mysql_qa.php'), mode], {
+    cwd: ROOT,
+    encoding: 'utf8'
+  });
+  return JSON.parse(out.trim().split('\n').pop());
+}
+
+async function api(urlPath, { method = 'GET', token = null, body = null } = {}) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${BASE}${urlPath}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const text = await res.text();
+  let json = {};
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json };
+}
+
+async function login(username, password) {
+  const r = await api('/api/auth.php?action=login', {
+    method: 'POST',
+    body: { username, password }
+  });
+  assert.equal(r.status, 200, `Real PHP auth failed for ${username}: ${JSON.stringify(r.json)}`);
+  return r.json.token;
+}
+
+async function main() {
+  const seedMeta = runSeeder('seed');
+  assert.equal(seedMeta.ok, true);
+  const creds = JSON.parse(fs.readFileSync(seedMeta.credsPath, 'utf8'));
+
+  const adminToken = await login('QAADMIN', creds.admin);
+  const shop1Token = await login('QASHOP1', creds.shop1);
+  const shop2Token = await login('QASHOP2', creds.shop2);
+  const staffToken = await login('QASTAFF', creds.staff);
+
+  const ledger = [];
+
+  // 1. Initial MySQL state check
+  let dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.products['qa-count-60'].central_stock, 600);
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-count-60'] || 0, 0);
+  ledger.push({ step: 'Initial MySQL Seed', hq: 600, sh1: 0, mv: 'SEED' });
+
+  // 2. Op 1: Allocate 2 Boxes (120 Nos) -> SH1
+  const allocOp1Id = 'alloc-php-op1';
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      productId: 'qa-count-60',
+      allocations: [{ id: allocOp1Id, date: '2026-12-19', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 120, note: 'Real PHP Op 1' }]
+    }
+  })).status, 200);
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.products['qa-count-60'].central_stock, 480);
+  assert.equal(dbSnap.products['qa-count-60'].shop_stocks['shop-1'], 120);
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-count-60'], 120);
+  ledger.push({ step: 'Op 1: Allocate 2 Box -> SH1', hq: 480, sh1: 120, mv: 'ALLOCATE' });
+
+  // 3. Op 2: Bill 1 Box + 1 PCS (61 Nos) at SH1 -> SH1 59, HQ 480
+  const billOp2Id = 'bill-php-op2';
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST',
+    token: shop1Token,
+    body: {
+      id: billOp2Id, billNo: 'SH1-PHP-1', shopId: 'shop-1', date: '2026-12-19', time: '22:45 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 2, totalQty: 2, grossAmount: 1680, discountAmount: 0, netAmount: 1680, paidAmount: 1680, pendingAmount: 0, paymentMode: 'CASH',
+      items: [
+        { productId: 'qa-count-60__qa-c60-box', variantId: 'qa-c60-box', code: '9101-S1', name: 'QA-COUNT-60 Box', qty: 1, baseQtyDeducted: 60, rate: 1650, total: 1650 },
+        { productId: 'qa-count-60__qa-c60-pcs', variantId: 'qa-c60-pcs', code: '9101-S2', name: 'QA-COUNT-60 PCS', qty: 1, baseQtyDeducted: 1, rate: 30, total: 30 }
+      ]
+    }
+  })).status, 201);
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.products['qa-count-60'].central_stock, 480);
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-count-60'], 59);
+  ledger.push({ step: 'Op 2: Bill 1 Box + 1 PCS', hq: 480, sh1: 59, mv: 'SALE' });
+
+  // 4. Op 3: Return 59 Nos -> HQ (with explicit idempotency key)
+  const retHqId = 'ret-php-op3';
+  assert.equal((await api('/api/delta.php?action=return_to_hq', {
+    method: 'POST',
+    token: adminToken,
+    body: { id: retHqId, productId: 'qa-count-60', shopId: 'shop-1', qty: 59, note: 'Real PHP Op 3 Return' }
+  })).status, 200);
+  // Idempotent retry on return_to_hq must NOT error or double-move stock
+  const retRetry = await api('/api/delta.php?action=return_to_hq', {
+    method: 'POST',
+    token: adminToken,
+    body: { id: retHqId, productId: 'qa-count-60', shopId: 'shop-1', qty: 59, note: 'Real PHP Op 3 Retry' }
+  });
+  assert.equal(retRetry.status, 200);
+  assert.equal(retRetry.json.idempotent, true);
+
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.products['qa-count-60'].central_stock, 539);
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-count-60'], 0);
+  ledger.push({ step: 'Op 3: Return 59 Nos -> HQ', hq: 539, sh1: 0, mv: 'SHOP_TO_HQ_RETURN' });
+
+  // 5. Op 4: Full Sales Return on billOp2Id (send spoofed productUpdates -> PHP MUST ignore spoof and restore exact 61 Nos from bill_items + bill_metadata!)
+  assert.equal((await api('/api/delta.php?action=cancel_return_bill', {
+    method: 'POST',
+    token: shop1Token,
+    body: {
+      billId: billOp2Id,
+      salesReturn: { id: 'sr-php-op4', returnNo: 'SR-PHP-1', originalBillNo: 'SH1-PHP-1', date: '2026-12-19', shopId: 'shop-1', shopName: 'QA Store 1', customerName: 'Cash', amount: 1680 },
+      productUpdates: [{ id: 'qa-count-60', currentStock: 99999, shopStocks: { 'shop-1': 99999, 'shop-2': 8888 } }]
+    }
+  })).status, 200);
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.products['qa-count-60'].central_stock, 539);
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-count-60'], 61);
+  assert.equal(dbSnap.shop_stock_balances['shop-2:qa-count-60'] || 0, 0);
+  const srMove = dbSnap.stock_movements.find(m => m.movement_type === 'SALES_RETURN' && m.reference_id === 'sr-php-op4');
+  assert.equal(srMove.product_id, 'qa-count-60');
+  assert.equal(Number(srMove.qty), 61);
+  ledger.push({ step: 'Op 4: Full Sales Return', hq: 539, sh1: 61, mv: 'SALES_RETURN' });
+
+  // 6. Security & Exploit Verification against Real PHP + MySQL
+  // 6a. Negative qty stock-mint exploit rejected 422
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-neg-exploit', billNo: 'SH1-NEG-1', shopId: 'shop-1', itemsCount: 1, totalQty: 1, netAmount: 30, paidAmount: 30, pendingAmount: 0,
+      items: [{ productId: 'qa-count-60', code: '9101', name: 'QA-COUNT-60', qty: -5, baseQtyDeducted: -5, rate: 30, total: 30 }]
+    }
+  })).status, 422);
+
+  // 6b. Scaled floor spoof ({qty: 100000, baseQtyDeducted: 1, rate: 0.01, total: 10}) rejected 422
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-floor-spoof', billNo: 'SH1-SPF-1', shopId: 'shop-1', itemsCount: 1, totalQty: 100000, netAmount: 10, paidAmount: 10, pendingAmount: 0,
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', qty: 100000, baseQtyDeducted: 1, rate: 0.01, total: 10 }]
+    }
+  })).status, 422);
+
+  // 6c. Mid-cart failure rolls back Line 1 in MySQL atomically!
+  const beforeSh1Stock = runSeeder('inspect').shop_stock_balances['shop-1:qa-count-60'];
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-atomic-rb', billNo: 'SH1-RB-1', shopId: 'shop-1', itemsCount: 2, totalQty: 2, netAmount: 80, paidAmount: 80, pendingAmount: 0,
+      items: [
+        { productId: 'qa-count-60__qa-c60-pcs', variantId: 'qa-c60-pcs', code: '9101-S2', name: 'QA-COUNT-60 PCS', qty: 1, baseQtyDeducted: 1, rate: 30, total: 30 },
+        { productId: 'qa-zero-stock', code: '9106', name: 'QA-ZERO-STOCK', qty: 1, baseQtyDeducted: 1, rate: 50, total: 50 }
+      ]
+    }
+  })).status, 422);
+  assert.equal(runSeeder('inspect').shop_stock_balances['shop-1:qa-count-60'], beforeSh1Stock, 'Atomic rollback must restore Line 1 stock');
+
+  // 6d. INV-01 numeric bounds & type juggling rejected 422 (no HTTP 500 SQLSTATE 22003!)
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: adminToken,
+    body: { productId: 'qa-count-20', allocations: [{ id: 'alloc-giant', toShopId: 'shop-1', qty: '99999999999999999999' }] }
+  })).status, 422);
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: { product: { id: 'qa-count-20', code: '9102', name: 'QA-COUNT-20', rate: ['bad'], centralStock: 120 } }
+  })).status, 422);
+
+  // 6e. Allocate batch duplicate same-id must deduct ONLY once!
+  const dupAlloc = await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: adminToken,
+    body: {
+      productId: 'qa-count-20',
+      allocations: [
+        { id: 'alloc-batch-dup', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 10 },
+        { id: 'alloc-batch-dup', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 10 }
+      ]
+    }
+  });
+  assert.equal(dupAlloc.status, 200);
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.products['qa-count-20'].central_stock, 110, 'Duplicate ID in same batch must only deduct once (120 -> 110)');
+
+  // 6f. Shop-to-Shop transfer Dispatch -> Receive & anti-spoof/cross-shop hijack guard
+  const trId = 'ist-php-1';
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operation: 'dispatch',
+      transfer: { id: trId, transferNo: 'IST-PHP-1', date: '2026-12-19', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-count-20', qty: 4, reason: 'Real PHP IST' },
+      productUpdates: [{ productId: 'qa-count-20', shopStocks: { 'shop-1': 9999, 'shop-2': 9999 } }] // spoofed!
+    }
+  })).status, 200);
+  // Restricted QASTAFF cannot transfer; SH2 cannot hijack SH1 dispatch
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: staffToken,
+    body: { operation: 'dispatch', transfer: { id: 'ist-unauth', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-count-20', qty: 1 } }
+  })).status, 403);
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop2Token,
+    body: { operation: 'receive', transfer: { id: trId, fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-count-20', qty: 4 } }
+  })).status, 200);
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-count-20'], 6, 'Server must compute SH1 10 -> 6 despite spoofed 9999');
+  assert.equal(dbSnap.shop_stock_balances['shop-2:qa-count-20'], 4, 'Server must compute SH2 0 -> 4');
+
+  // 7. Real overlapping InnoDB SELECT ... FOR UPDATE concurrency race on QA-LEGACY-BOX (10 Box HQ)
+  const [race1, race2] = await Promise.all([
+    api('/api/delta.php?action=allocate_stock', {
+      method: 'POST', token: adminToken,
+      body: { productId: 'qa-legacy-box', allocations: [{ id: 'alloc-mysql-race-1', toShopId: 'shop-1', qty: 7 }] }
+    }),
+    api('/api/delta.php?action=allocate_stock', {
+      method: 'POST', token: adminToken,
+      body: { productId: 'qa-legacy-box', allocations: [{ id: 'alloc-mysql-race-2', toShopId: 'shop-2', qty: 7 }] }
+    })
+  ]);
+  const raceStatuses = [race1.status, race2.status].sort();
+  assert.deepEqual(raceStatuses, [200, 422], `Expected InnoDB lock serialization [200, 422], got ${JSON.stringify(raceStatuses)}`);
+
+  // 8. Silent Admin Audit Persistence in MySQL (HQ_CORRECTION & PRICE_CHANGE)
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      product: {
+        id: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', boxSize: 25,
+        purchasePrice: 140, mrp: 200, rate: 180.01, wholesaleRate: 180, branchRate: 180,
+        centralStock: 49, shopRates: { 'shop-1': { '__base__': 185 } }, variants: []
+      },
+      preserveShopStocks: true
+    }
+  })).status, 200);
+
+  dbSnap = runSeeder('inspect');
+  assert.ok(dbSnap.admin_audit_logs.some(a => a.action_type === 'HQ_CORRECTION'));
+  assert.ok(dbSnap.admin_audit_logs.some(a => a.action_type === 'PRICE_CHANGE'));
+
+  console.log(JSON.stringify({
+    ok: true,
+    engine: 'REAL_PHP_8_AND_MYSQL_8_INNODB',
+    ledger,
+    concurrentInnoDbRace: raceStatuses,
+    movementsInMysql: dbSnap.stock_movements.length,
+    auditLogsInMysql: dbSnap.admin_audit_logs.length,
+    finalBalancesSample: {
+      'qa-count-60:hq': dbSnap.products['qa-count-60'].central_stock,
+      'qa-count-60:sh1': dbSnap.shop_stock_balances['shop-1:qa-count-60'],
+      'qa-count-20:hq': dbSnap.products['qa-count-20'].central_stock,
+      'qa-count-20:sh1': dbSnap.shop_stock_balances['shop-1:qa-count-20'],
+      'qa-count-20:sh2': dbSnap.shop_stock_balances['shop-2:qa-count-20'],
+      'qa-legacy-box:hq': dbSnap.products['qa-legacy-box'].central_stock
+    }
+  }, null, 2));
+}
+
+main().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

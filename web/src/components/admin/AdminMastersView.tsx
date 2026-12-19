@@ -55,7 +55,7 @@ import {
   shouldAutoNormalizePackToNos,
   validateCatalogCodeAndBarcodeCollisions
 } from '../../lib/masterHelpers';
-import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
+import { AdminNotifyFn, AdminConfirmFn, AdminDeltaResult } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 import { TamilKeyboardPopover } from '../TamilKeyboardPopover';
 import { extractTamilSegment, formatUnifiedProductName } from '../../lib/tamilKeyboard';
@@ -70,7 +70,7 @@ interface AdminMastersViewProps {
   store: AdminStoreData;
   searchQuery: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<AdminDeltaResult>;
   onNotify: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -354,7 +354,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     });
   };
 
-  const handleSaveProduct = (e: React.FormEvent) => {
+  const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pName.trim() || !pCode.trim()) {
       onNotify({ type: 'error', title: 'Missing Product Details', message: 'Product Code and Name are required.' });
@@ -490,7 +490,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       });
       const nextStore = { ...store, products: nextProducts };
       if (onDeltaUpdate && updatedProd) {
-        onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd, preserveShopStocks: !autoNormalizedPack });
+        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd, preserveShopStocks: !autoNormalizedPack });
+        if (res && !res.ok) return;
       } else {
         onUpdateStore(nextStore);
       }
@@ -531,7 +532,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       };
       const nextStore = { ...store, products: [newProd, ...store.products] };
       if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'upsert_product', { product: newProd });
+        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: newProd });
+        if (res && !res.ok) return;
       } else {
         onUpdateStore(nextStore);
       }
@@ -1074,7 +1076,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           type="button"
                           className="bb-btn-primary"
                           style={{ padding: '5px 10px', fontSize: 12 }}
-                          onClick={() => {
+                          onClick={async () => {
                             const check = validateShopRateOverride(p, pricingShopId, item.keyId, Number(draftVal));
                             if (!check.ok) {
                               onNotify({ type: 'error', title: 'Minimum Price Floor', message: check.error });
@@ -1094,10 +1096,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                               products: store.products.map(pr => (pr.id === p.id ? updatedProd : pr))
                             };
                             if (onDeltaUpdate) {
-                              onDeltaUpdate(nextStore, 'upsert_shop_rates', {
+                              const res = await onDeltaUpdate(nextStore, 'upsert_shop_rates', {
                                 productId: p.id,
                                 shopRates: { [pricingShopId]: { [item.keyId]: check.rate } }
                               });
+                              if (res && !res.ok) return;
                             } else {
                               onUpdateStore(nextStore);
                             }

@@ -92,6 +92,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const [noteInput, setNoteInput] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
+  const skipRestoreOnUnmountRef = useRef(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -223,11 +224,14 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
           item.el.setAttribute('aria-hidden', item.prevAriaHidden);
         }
       }
-      const triggerEl = capturedTriggerRef.current;
-      const scheduleRestore =
+    const scheduleRestore =
         typeof window.requestAnimationFrame === 'function'
           ? window.requestAnimationFrame
           : (cb: FrameRequestCallback) => window.setTimeout(cb, 0);
+      if (skipRestoreOnUnmountRef.current) {
+        return;
+      }
+      const triggerEl = capturedTriggerRef.current;
       scheduleRestore(() => {
         if (triggerEl && triggerEl.isConnected && !triggerEl.hasAttribute('disabled')) {
           triggerEl.focus({ preventScroll: true });
@@ -338,9 +342,13 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
           note: noteInput.trim() || 'Admin HQ stock allocation'
         };
         onNotify?.({
-          type: 'success',
-          title: isEnglish ? `Sent to ${share.shopCode}` : `${share.shopCode}-க்கு அனுப்பப்பட்டது`,
-          message: `${share.qty} ${product.unit} of ${product.name} → ${share.shopName}.`,
+          type: result.queued ? 'info' : 'success',
+          title: result.queued
+            ? (isEnglish ? `Offline — Queued for ${share.shopCode}` : `ஆஃப்லைன் — ${share.shopCode} வரிசையில்`)
+            : (isEnglish ? `Sent to ${share.shopCode}` : `${share.shopCode}-க்கு அனுப்பப்பட்டது`),
+          message: result.queued
+            ? `${share.qty} ${product.unit} of ${product.name} → ${share.shopName} saved locally; will sync when online.`
+            : `${share.qty} ${product.unit} of ${product.name} → ${share.shopName}.`,
           meta: `HQ: ${plan.hqBefore} → ${plan.hqAfter} ${product.unit}  |  ${share.shopCode}: ${share.before} → ${share.after} ${product.unit}`,
           action: onOpenDispatchSlip
             ? { label: isEnglish ? 'Print Dispatch Slip' : 'அனுப்புதல் சீட்டு', icon: 'print', onClick: () => onOpenDispatchSlip(slip) }
@@ -358,22 +366,33 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
         });
       } else {
         onNotify?.({
-          type: 'success',
-          title: isEnglish ? 'Equal Split Completed' : 'சம பங்கு முடிந்தது',
-          message: `${plan.totalBaseQty} ${product.unit} of ${product.name} sent across ${plan.shares.length} active shop(s).`,
+          type: result.queued ? 'info' : 'success',
+          title: result.queued
+            ? (isEnglish ? 'Offline — Equal Split Queued' : 'ஆஃப்லைன் — வரிசையில்')
+            : (isEnglish ? 'Equal Split Completed' : 'சம பங்கு முடிந்தது'),
+          message: result.queued
+            ? `${plan.totalBaseQty} ${product.unit} of ${product.name} split queued to sync when online.`
+            : `${plan.totalBaseQty} ${product.unit} of ${product.name} sent across ${plan.shares.length} active shop(s).`,
           meta: `HQ Remaining: ${plan.hqAfter} ${product.unit}`
         });
       }
 
       setNoteInput('');
       setQtyInput('1');
+      window.requestAnimationFrame(() => {
+        const qtyEl = document.getElementById('inv-alloc-qty');
+        if (qtyEl && dialogRef.current?.contains(qtyEl)) {
+          qtyEl.focus({ preventScroll: true });
+        } else {
+          closeBtnRef.current?.focus({ preventScroll: true });
+        }
+      });
     } finally {
       submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
-  const allowStep = inputMode === 'BASE' && isDecimalUnit(product.unit) ? '0.001' : '1';
   const hqAfterFmt = plan.ok
     ? formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel)
     : null;
@@ -531,6 +550,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
         <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--bb-border-soft)', paddingBottom: 8 }}>
           <button
             type="button"
+            aria-pressed={activeTab === 'send'}
             className={activeTab === 'send' ? 'bb-btn-primary' : 'bb-btn-outline'}
             style={{ fontSize: 12.5, padding: '6px 12px' }}
             onClick={() => setActiveTab('send')}
@@ -539,6 +559,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
           </button>
           <button
             type="button"
+            aria-pressed={activeTab === 'details'}
             className={activeTab === 'details' ? 'bb-btn-primary' : 'bb-btn-outline'}
             style={{ fontSize: 12.5, padding: '6px 12px' }}
             onClick={() => setActiveTab('details')}
@@ -630,9 +651,8 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                 </div>
                 <input
                   id="inv-alloc-qty"
-                  type="number"
-                  step={allowStep}
-                  min="0"
+                  type="text"
+                  inputMode={inputMode === 'BASE' && isDecimalUnit(product.unit) ? 'decimal' : 'numeric'}
                   value={qtyInput}
                   disabled={isSubmitting}
                   onChange={e => setQtyInput(e.target.value)}
@@ -761,7 +781,10 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                     type="button"
                     className="bb-btn-outline"
                     style={{ padding: '4px 10px', fontSize: 12 }}
-                    onClick={onOpenMasters}
+                    onClick={() => {
+                      skipRestoreOnUnmountRef.current = true;
+                      onOpenMasters();
+                    }}
                   >
                     <ExternalLink size={12} /> {isEnglish ? 'Edit Rates in Masters' : 'Masters-ல் விலை மாற்று'}
                   </button>

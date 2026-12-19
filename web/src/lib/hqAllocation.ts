@@ -63,7 +63,12 @@ export type AllocationPlan = AllocationPlanOk | AllocationPlanError;
  */
 export function supportsPackMode(product: Pick<AdminProduct, 'unit' | 'boxSize'>): boolean {
   const unitLower = String(product.unit || '').trim().toLowerCase();
-  return Number.isFinite(Number(product.boxSize)) && Number(product.boxSize) > 1 && !PACK_UNITS.has(unitLower);
+  const box = Number(product.boxSize);
+  if (!Number.isFinite(box) || box <= 1 || PACK_UNITS.has(unitLower)) {
+    return false;
+  }
+  // Whole-number units (Nos) cannot split a fractional box cleanly without breaking unit conservation
+  return isDecimalUnit(product.unit) || Math.abs(box - Math.round(box)) < 1e-6;
 }
 
 /**
@@ -89,13 +94,18 @@ export function parseAllocationQtyToSafeMilli(params: {
     return { ok: false, error: 'Quantity must be a positive number.' };
   }
   if (typeof params.rawInput === 'number' && /[eE]/.test(String(params.rawInput))) {
-    // Allow normal finite small numbers passed programmatically like 1e-3? Convert cleanly or reject huge 1e20.
     const num = params.rawInput;
-    if (num <= 0 || num > MAX_SCHEMA_STOCK_MILLI / 1000) {
+    if (num <= 0) {
+      return { ok: false, error: 'Quantity must be a positive number.' };
+    }
+    if (num > MAX_SCHEMA_STOCK_MILLI / 1000) {
       return {
         ok: false,
         error: `Quantity exceeds the supported limit (max 999,999,999.999 ${unit}). Available in HQ: ${fromMilli(hqMilli)} ${unit}.`
       };
+    }
+    if (!decimalAllowed && Math.abs(num - Math.trunc(num)) > 1e-9) {
+      return { ok: false, error: `${unit} must be a whole number (no decimals).` };
     }
     const fixedStr = decimalAllowed && !usePack ? num.toFixed(3).replace(/\.?0+$/, '') : String(Math.trunc(num));
     if (Math.abs(num - Number(fixedStr)) > 1e-9) {
@@ -130,9 +140,16 @@ export function parseAllocationQtyToSafeMilli(params: {
   }
 
   // Prevent BigInt multiplication overflow: boxSize itself must be finite positive integer/3-decimal
-  const safeBoxMilliBig = usePack ? BigInt(Math.round(Number(boxSize) * 1000)) : 1000n;
+  const numBox = Number(boxSize);
+  if (usePack && (!Number.isFinite(numBox) || numBox <= 0 || numBox > MAX_SCHEMA_STOCK_MILLI / 1000)) {
+    return { ok: false, error: 'Invalid pack conversion size.' };
+  }
+  const safeBoxMilliBig = usePack ? BigInt(Math.round(numBox * 1000)) : 1000n;
   if (safeBoxMilliBig <= 0n) {
     return { ok: false, error: 'Invalid pack conversion size.' };
+  }
+  if (usePack && !decimalAllowed && safeBoxMilliBig % 1000n !== 0n) {
+    return { ok: false, error: `Pack size for ${unit} must be a whole number.` };
   }
   // totalMilli = (qtyMilli * safeBoxMilli) / 1000 when usePack; integer boxSize -> exact BigInt multiplication
   const rawTotalNumerator = usePack ? qtyMilliBig * safeBoxMilliBig : qtyMilliBig * 1000n;
@@ -214,6 +231,10 @@ export function computeAllocationPlan(params: {
   let remainder = totalSteps - baseSteps * targets.length;
 
   const shares: AllocationShare[] = [];
+  const nextShopMillis: Record<string, number> = {};
+  for (const [sid, val] of Object.entries(product.shopStocks || {})) {
+    nextShopMillis[sid] = Math.max(0, toMilli(Number(val) || 0));
+  }
   for (const shop of targets) {
     const extra = remainder > 0 ? 1 : 0;
     remainder -= extra;
@@ -223,6 +244,7 @@ export function computeAllocationPlan(params: {
     if (beforeMilli + shareMilli > MAX_SCHEMA_STOCK_MILLI) {
       return { ok: false, error: `${shop.code} post-allocation stock exceeds the supported schema limit.` };
     }
+    nextShopMillis[shop.id] = beforeMilli + shareMilli;
     shares.push({
       shopId: shop.id,
       shopCode: shop.code,
@@ -231,6 +253,14 @@ export function computeAllocationPlan(params: {
       before: fromMilli(beforeMilli),
       after: fromMilli(beforeMilli + shareMilli)
     });
+  }
+
+  let totalAllShopsMilli = 0;
+  for (const m of Object.values(nextShopMillis)) {
+    totalAllShopsMilli += m;
+  }
+  if (totalAllShopsMilli > MAX_SCHEMA_STOCK_MILLI) {
+    return { ok: false, error: 'Combined stock across all branches exceeds the supported schema limit (max 999,999,999.999).' };
   }
 
   return {

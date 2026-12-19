@@ -307,4 +307,54 @@ describe('hqAllocation planner (Inventory -> Shop)', () => {
       expect(split0001.shares.map(s => s.qty)).toEqual([0.001]);
     }
   });
+
+  it('guards fractional boxSize on Nos, multi-shop combined schema overflow, NaN boxSize, and negative scientific notation', () => {
+    const shops = makeShops();
+
+    // Fractional boxSize on integer Nos unit disables PACK mode so unit conservation is preserved
+    const fracBoxNos = { ...arasanProduct(10), boxSize: 1.5 };
+    expect(supportsPackMode(fracBoxNos)).toBe(false);
+    const fracPlan = computeAllocationPlan({
+      product: fracBoxNos,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '1',
+      inputMode: 'PACK'
+    });
+    expect(fracPlan.ok).toBe(true);
+    if (fracPlan.ok) {
+      expect(fracPlan.totalBaseQty).toBe(1);
+      expect(fracPlan.hqBefore - fracPlan.hqAfter).toBe(1);
+    }
+
+    // Combined multi-shop currentStock overflow rejected against MySQL DECIMAL(12,3)
+    const multiOverflowProd = {
+      ...manjalProduct(100_000_000),
+      shopStocks: { 'shop-1': 600_000_000, 'shop-2': 600_000_000 }
+    };
+    const combinedCheck = computeAllocationPlan({
+      product: multiOverflowProd,
+      shops,
+      targetShopId: ALL_SHOPS_TARGET,
+      qtyInput: '100000000',
+      inputMode: 'BASE'
+    });
+    expect(combinedCheck.ok).toBe(false);
+    if (!combinedCheck.ok) {
+      expect(combinedCheck.error).toContain('Combined stock across all branches exceeds');
+    }
+
+    // Negative small scientific notation returns positive-number error cleanly
+    const negTiny = computeAllocationPlan({
+      product: arasanProduct(10),
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: -1e-7,
+      inputMode: 'BASE'
+    });
+    expect(negTiny.ok).toBe(false);
+    if (!negTiny.ok) {
+      expect(negTiny.error).toContain('positive number');
+    }
+  });
 });

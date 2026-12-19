@@ -9,6 +9,20 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: qa_root_password_local
+          MYSQL_DATABASE: barakah_bepaar_qa
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pqa_root_password_local"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
     steps:
       - name: Checkout branch
         uses: actions/checkout@v4
@@ -27,21 +41,46 @@ jobs:
           npm test
           npm run build
 
-      - name: Lint & Test PHP APIs
+      - name: Lint & Test PHP Rules
         run: |
-          if ! command -v php >/dev/null 2>&1; then
-            sudo apt-get update -qq && sudo apt-get install -y -qq php-cli
-          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq php-cli php-mysql
           for f in api/*.php; do php -l "$f"; done
           php tests/php_rules_test.php
 
-      - name: Install Playwright Chromium & Run Isolated QA Suites
+      - name: Install Playwright Chromium
+        working-directory: web
+        run: npx playwright install chromium --with-deps
+
+      - name: Real PHP 8 + Real MySQL 8.0 HTTP Integration & Browser Suite
         run: |
-          cd web && npx playwright install chromium --with-deps
-          cd ..
+          cat > api/config.php <<'EOF'
+          <?php
+          return [
+              'db_host' => '127.0.0.1',
+              'db_name' => 'barakah_bepaar_qa',
+              'db_user' => 'root',
+              'db_pass' => 'qa_root_password_local',
+              'db_charset' => 'utf8mb4',
+          ];
+          EOF
+          php tests/seed_mysql_qa.php schema
+          PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8085 -t . tests/qa_php_router.php &
+          PHP_PID=$!
+          sleep 2
+          PHP_QA_BASE_URL=http://127.0.0.1:8085 node tests/php_mysql_http_e2e.mjs
+          (
+            cd web
+            QA_BASE_URL=http://127.0.0.1:8085 QA_PHP_MYSQL_SEED=1 QA_CREDS_PATH=../tests/.qa-php-creds.json npx playwright test --reporter=list
+          )
+          kill $PHP_PID || true
+          rm -f api/config.php tests/.qa-php-creds.json
+
+      - name: Isolated Node QA Staging Suite & Playwright
+        run: |
           node qa-staging/server.mjs &
           SERVER_PID=$!
           sleep 2
           node qa-staging/transactional-api-qa.mjs
-          cd web && npx playwright test
+          cd web && npx playwright test --reporter=list
           kill $SERVER_PID || true

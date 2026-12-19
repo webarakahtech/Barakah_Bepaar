@@ -46,7 +46,8 @@ import {
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
-import { isDecimalUnit } from '../../lib/hqAllocation';
+import { isDecimalUnit, parseAllocationQtyToSafeMilli } from '../../lib/hqAllocation';
+import { toMilliUnits } from '../../lib/uom';
 import {
   loadUsers,
   saveUsers,
@@ -98,6 +99,8 @@ export const AdminShopsView: React.FC<{
   const [retShopId, setRetShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [retQty, setRetQty] = useState('5');
   const [retNote, setRetNote] = useState('Surplus stock returned to HQ Warehouse');
+  const [isReturningHq, setIsReturningHq] = useState(false);
+  const returnLockRef = useRef(false);
 
   // Shop-to-Shop Transfer (IST) state
   const [trProductId, setTrProductId] = useState(store.products[0]?.id || '');
@@ -129,32 +132,59 @@ export const AdminShopsView: React.FC<{
 
   const handleReturnToHq = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (returnLockRef.current || isReturningHq) return;
+    const prod = store.products.find(p => p.id === retProductId);
+    if (!prod) {
+      onNotify?.({ type: 'error', title: 'Return Blocked', message: 'Selected product was not found.' });
+      return;
+    }
+    const parsedQty = parseAllocationQtyToSafeMilli({
+      rawInput: retQty,
+      unit: prod.unit,
+      decimalAllowed: isDecimalUnit(prod.unit),
+      usePack: false,
+      boxSize: 1,
+      hqMilli: toMilliUnits(Number(prod.centralStock) || 0)
+    });
+    if (!parsedQty.ok) {
+      onNotify?.({ type: 'error', title: 'Return Blocked', message: parsedQty.error });
+      return;
+    }
+    const safeQtyNum = parsedQty.totalMilli / 1000;
     const res = applyShopToHqReturn(store, {
       productId: retProductId,
       shopId: retShopId,
-      qty: Number(retQty),
+      qty: safeQtyNum,
       note: retNote
     });
     if (!res.ok) {
       onNotify?.({ type: 'error', title: 'Return Blocked', message: res.error });
       return;
     }
-    if (onDeltaUpdate) {
-      const outcome = await onDeltaUpdate(res.store, 'return_to_hq', {
-        productId: retProductId,
-        shopId: retShopId,
-        qty: roundStock3(Number(retQty)),
-        note: retNote
+    returnLockRef.current = true;
+    setIsReturningHq(true);
+    try {
+      if (onDeltaUpdate) {
+        const outcome = await onDeltaUpdate(res.store, 'return_to_hq', {
+          id: `ret-hq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: retProductId,
+          shopId: retShopId,
+          qty: safeQtyNum,
+          note: retNote
+        });
+        if (outcome && !outcome.ok) return;
+      } else {
+        onUpdateStore(res.store);
+      }
+      onNotify?.({
+        type: 'success',
+        title: 'Stock Returned to HQ',
+        message: `${safeQtyNum} ${res.updatedProduct.unit} of ${res.updatedProduct.name} credited back to HQ Warehouse (${res.updatedProduct.centralStock} ${res.updatedProduct.unit}).`
       });
-      if (outcome && !outcome.ok) return;
-    } else {
-      onUpdateStore(res.store);
+    } finally {
+      returnLockRef.current = false;
+      setIsReturningHq(false);
     }
-    onNotify?.({
-      type: 'success',
-      title: 'Stock Returned to HQ',
-      message: `${roundStock3(Number(retQty))} ${res.updatedProduct.unit} of ${res.updatedProduct.name} credited back to HQ Warehouse (${res.updatedProduct.centralStock} ${res.updatedProduct.unit}).`
-    });
   };
 
   const handleShopToShopTransfer = (e: React.FormEvent) => {
@@ -491,9 +521,8 @@ export const AdminShopsView: React.FC<{
                 ))}
               </select>
               <input
-                type="number"
-                step="0.001"
-                min="0.001"
+                type="text"
+                inputMode="decimal"
                 value={retQty}
                 onChange={e => setRetQty(e.target.value)}
                 style={{ width: 90, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
@@ -504,8 +533,8 @@ export const AdminShopsView: React.FC<{
                 placeholder="Reason"
                 style={{ flex: 1, minWidth: 150, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
               />
-              <button type="submit" className="bb-btn-outline">
-                <RotateCcw size={13} /> {isEnglish ? 'Return to HQ' : 'தலைமைக்கு திருப்பு'}
+              <button type="submit" className="bb-btn-outline" disabled={isReturningHq}>
+                <RotateCcw size={13} /> {isReturningHq ? (isEnglish ? 'Returning...' : 'திரும்புகிறது...') : (isEnglish ? 'Return to HQ' : 'தலைமைக்கு திருப்பு')}
               </button>
             </form>
           </div>
@@ -554,7 +583,8 @@ export const AdminShopsView: React.FC<{
           </select>
           <input
             type="number"
-            min="1"
+            step="0.001"
+            min="0.001"
             value={trQty}
             onChange={e => setTrQty(e.target.value)}
             placeholder={isEnglish ? 'Qty' : 'அளவு'}

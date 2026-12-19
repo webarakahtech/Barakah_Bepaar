@@ -234,4 +234,24 @@ foreach (['99999999999999999999', '1000000000', '1.0001', '-5', '1e5', '0x10', '
     assert_true($rejected, "Invalid or overflowing quantity '{$badQty}' must be rejected");
 }
 
-echo "All PHP stock_rules tests passed (40 assertions).\n";
+// 10. Tightened float micro-decimal tolerance + strict parse_supported_decimal type-juggling guards
+$tinyRejected = false;
+try {
+    parse_supported_stock_milli(0.0000005, 'Tiny', true);
+} catch (InvalidArgumentException $e) {
+    $tinyRejected = true;
+}
+assert_true($tinyRejected, '7-decimal float 0.0000005 must not silently truncate to 0');
+
+foreach ([['x'], true, '1e20', -1.5, '99999999999.99'] as $badDec) {
+    $decRejected = false;
+    try {
+        parse_supported_decimal($badDec, 'TestDecimal');
+    } catch (InvalidArgumentException $e) {
+        $decRejected = true;
+    }
+    assert_true($decRejected, 'Array/bool/scientific/negative/overflow decimal input must be rejected');
+}
+assert_true(parse_supported_decimal('183.50', 'Price', 2) === 183.5, 'Valid 2-decimal string must parse cleanly');
+
+echo "All PHP stock_rules tests passed (47 assertions).\n";

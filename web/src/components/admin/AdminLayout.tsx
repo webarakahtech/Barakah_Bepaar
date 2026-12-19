@@ -184,9 +184,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       .catch((err): AdminDeltaResult => {
         if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
           rejected = true;
-          // Roll UI and localStorage back immediately so invalid optimistic numbers never linger.
-          setStore(prevStore);
-          saveAdminStore(prevStore);
+          // Only revert synchronously if no newer optimistic mutation is in flight; otherwise .finally() hydrates server truth
+          if (inFlightSaveCountRef.current <= 1) {
+            setStore(prevStore);
+            saveAdminStore(prevStore);
+          }
           handleNotify({
             type: 'error',
             title: err.status === 401
@@ -200,8 +202,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         }
         if (err instanceof ApiError && err.status >= 500) {
           rejected = true;
-          setStore(prevStore);
-          saveAdminStore(prevStore);
+          if (inFlightSaveCountRef.current <= 1) {
+            setStore(prevStore);
+            saveAdminStore(prevStore);
+          }
           handleNotify({
             type: 'error',
             title: isEnglish ? 'Server Error' : 'சேவையகப் பிழை',

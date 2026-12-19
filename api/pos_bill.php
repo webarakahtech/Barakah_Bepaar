@@ -7,6 +7,7 @@ $pdo = get_pdo();
 ensure_default_users_seeded($pdo);
 ensure_bill_metadata_table($pdo);
 $auth = require_auth($pdo);
+require_permission($pdo, $auth, 'salesInformation');
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     json_error('Method not allowed.', 405);
