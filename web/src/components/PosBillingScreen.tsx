@@ -2721,7 +2721,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 style={{ width: '100%', textAlign: 'left' }}
                 value={entryMrp}
                 onChange={e => setEntryMrp(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); handleAddItem(); } }}
               />
             </div>
 
@@ -2736,7 +2736,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 style={{ width: '100%', textAlign: 'left', fontWeight: 'bold' }}
                 value={entryRate}
                 onChange={e => handleRateChange(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); handleAddItem(); } }}
               />
             </div>
 
@@ -2752,7 +2752,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 style={{ width: '100%', textAlign: 'left', fontWeight: 'bold' }}
                 value={entryQty}
                 onChange={e => handleQtyChange(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); handleAddItem(); } }}
               />
             </div>
 
@@ -2767,7 +2767,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 disabled={!selectedProduct}
                 value={entryUnit || (selectedProduct ? selectedProduct.unit : '')}
                 onChange={e => handleUnitChange(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleAddItem(); }}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); handleAddItem(); } }}
               >
                 {!selectedProduct ? (
                   <option value="">-</option>

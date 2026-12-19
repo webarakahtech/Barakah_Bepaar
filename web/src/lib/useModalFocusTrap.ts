@@ -109,12 +109,22 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
       }
     };
 
-    focusInitial();
-    const rafId = typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame(focusInitial) : 0;
+    // Move focus immediately to the dialog container (not the action button yet, so a keydown
+    // Enter that opened the dialog cannot fire a trailing keypress click on OK), then advance
+    // to initialFocusRef on the next frame once keyboard dispatch settles.
+    dialogEl.focus({ preventScroll: true });
+    const rafId =
+      typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(focusInitial)
+        : window.setTimeout(focusInitial, 0);
 
     return () => {
-      if (rafId && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(rafId);
+      if (rafId) {
+        if (typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        } else {
+          clearTimeout(rafId);
+        }
       }
       for (const region of bgRegions) {
         if (!region.hadInert) {
