@@ -223,12 +223,23 @@ function resolveBaseFloorForLine(prod, item, schemes) {
   const row = sub || prod;
   const vals = [row.rate, row.branchRate, row.wholesaleRate].map(Number).filter(n => n > 0);
   let floor = vals.length > 0 ? Math.min(...vals) : Number(prod.rate || 0);
+  const soldQty = Number(item.qty || 0);
+  const baseQty = item.baseQtyDeducted !== undefined ? Number(item.baseQtyDeducted) : (soldQty * Number(item.factorToBase || 1));
+  if (floor > 0 && soldQty > 0 && baseQty > 0) {
+    const qtyFactor = baseQty / soldQty;
+    const expectedFactor = sub ? Math.max(1e-6, Number(sub.factorToBase || 1)) : 1;
+    if (Math.abs(qtyFactor - expectedFactor) >= 0.00005) {
+      const parentVals = [prod.rate, prod.branchRate, prod.wholesaleRate].map(Number).filter(n => n > 0);
+      const perBaseFloor = parentVals.length > 0 ? Math.min(...parentVals) : floor / expectedFactor;
+      floor = Number((perBaseFloor * qtyFactor).toFixed(6));
+    }
+  }
   const code = String(prod.code || '').toUpperCase();
   const qty = Number(item.qty || 1);
   for (const s of schemes || []) {
     if (!s.active) continue;
     if (s.type === 'MIN_QTY_DISCOUNT' && String(s.productCode || '').toUpperCase() === code && qty >= (s.buyQty || 2)) {
-      floor = Number((floor * (1 - (s.discountPct || 0) / 100)).toFixed(2));
+      floor = Number((floor * (1 - (s.discountPct || 0) / 100)).toFixed(6));
     }
   }
   return floor;
@@ -428,9 +439,10 @@ async function handleApi(req, res, urlObj) {
         const p = db.store.products.find(x => x.id === masterId);
         if (!p) throw Object.assign(new Error(`Unknown product "${masterId}".`), { status: 422 });
         const floor = resolveBaseFloorForLine(p, it, db.store.schemes);
-        const soldRate = Math.min(Number(it.rate || 0), (soldQ > 0 && it.total !== undefined) ? Number(it.total) / soldQ : Number(it.rate || 0));
-        if (floor > 0 && soldRate + 0.009 < floor) {
-          throw Object.assign(new Error(`Line rate ${soldRate.toFixed(2)} below minimum price floor ${floor.toFixed(2)}.`), { status: 422 });
+        const soldRate = Number(it.rate || 0);
+        const tol = floor < 1 ? Math.min(1e-5, floor * 0.001) : 0.009;
+        if (floor > 0 && soldRate + tol < floor) {
+          throw Object.assign(new Error(`Line rate ${soldRate} below minimum price floor ${floor}.`), { status: 422 });
         }
         reqByMaster.set(masterId, (reqByMaster.get(masterId) || 0) + toMilli(baseQ));
       }
