@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build & packaging outputs
+web/dist/
+web/release/
+*.exe
+*.blockmap
+
+# Keep local-only reference, docs, offline desktop/Electron, and Vercel files out of GitHub / Hostinger
+extracted_pptx/
+docs/
+web/electron/
+web/build/
+web/electron-builder.json
+web/start-desktop.bat
+web/start-dev.bat
+web/package.desktop.json
+vercel.json
+web/vercel.json
+
+# Live PHP database credentials (only config.example.php is committed)
+api/config.php
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Environment files
+.env
+.env.local
+.env.*.local
