@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import {
   Plus,
   Store,
@@ -727,6 +727,7 @@ export const AdminInventoryView: React.FC<{
   const [shopFilter, setShopFilter] = useState<string>('all');
   const [lowStockOnly, setLowStockOnly] = useState<boolean>(false);
   const [detailProductId, setDetailProductId] = useState<string | null>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
   const detailProduct = detailProductId ? store.products.find(p => p.id === detailProductId) || null : null;
 
   const totalStockValue = store.products.reduce((s, p) => s + p.rate * p.currentStock, 0);
@@ -894,10 +895,14 @@ export const AdminInventoryView: React.FC<{
                 role="button"
                 aria-label={isEnglish ? `Open ${p.name} stock details` : `${p.name} விவரங்கள்`}
                 style={{ cursor: 'pointer' }}
-                onClick={() => setDetailProductId(p.id)}
+                onClick={e => {
+                  lastTriggerRef.current = e.currentTarget;
+                  setDetailProductId(p.id);
+                }}
                 onKeyDown={e => {
                   if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                     e.preventDefault();
+                    lastTriggerRef.current = e.currentTarget;
                     setDetailProductId(p.id);
                   }
                 }}
@@ -961,6 +966,7 @@ export const AdminInventoryView: React.FC<{
                       style={{ padding: '5px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
                       onClick={e => {
                         e.stopPropagation();
+                        lastTriggerRef.current = e.currentTarget;
                         setDetailProductId(p.id);
                       }}
                     >
@@ -988,6 +994,7 @@ export const AdminInventoryView: React.FC<{
           key={detailProduct.id}
           store={store}
           product={detailProduct}
+          triggerElement={lastTriggerRef.current}
           onClose={() => setDetailProductId(null)}
           onDeltaUpdate={onDeltaUpdate}
           onUpdateStore={onUpdateStore}

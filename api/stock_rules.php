@@ -7,6 +7,9 @@ declare(strict_types=1);
  * Kept DB-free so CI can unit-test it directly under PHP CLI.
  */
 
+const MAX_SCHEMA_STOCK_QTY = 999999999.999;
+const MAX_SCHEMA_STOCK_MILLI = 999999999999;
+
 function json_object_or_empty(mixed $val): mixed
 {
     if (is_array($val) && !empty($val)) {
@@ -17,7 +20,65 @@ function json_object_or_empty(mixed $val): mixed
 
 function to_milli(float|int|string $qty): int
 {
-    return (int) round(((float) $qty) * 1000);
+    $f = (float) $qty;
+    if (!is_finite($f)) {
+        return 0;
+    }
+    if ($f > MAX_SCHEMA_STOCK_QTY) {
+        return MAX_SCHEMA_STOCK_MILLI;
+    }
+    if ($f < -MAX_SCHEMA_STOCK_QTY) {
+        return -MAX_SCHEMA_STOCK_MILLI;
+    }
+    return (int) round($f * 1000);
+}
+
+/**
+ * Strictly validates an incoming positive stock quantity against DECIMAL(12,3) schema limits
+ * and up to 3 decimal places without unsafe floating-point conversion.
+ */
+function parse_supported_stock_milli(mixed $raw, string $label = 'Quantity', bool $allowZero = false): int
+{
+    if (is_string($raw)) {
+        $trimmed = trim($raw);
+        if (!preg_match('/^\d+(\.\d{1,3})?$/', $trimmed)) {
+            throw new InvalidArgumentException("{$label} must be a valid non-negative number with up to 3 decimal places.");
+        }
+        $parts = explode('.', $trimmed, 2);
+        $wholeTrimmed = ltrim($parts[0], '0');
+        if ($wholeTrimmed === '') {
+            $wholeTrimmed = '0';
+        }
+        if (strlen($wholeTrimmed) > 9) {
+            throw new InvalidArgumentException("{$label} exceeds the supported limit (max 999,999,999.999).");
+        }
+        $fracPadded = str_pad($parts[1] ?? '', 3, '0', STR_PAD_RIGHT);
+        $milli = ((int) $wholeTrimmed * 1000) + (int) $fracPadded;
+    } elseif (is_int($raw) || is_float($raw)) {
+        $f = (float) $raw;
+        if (!is_finite($f) || $f < 0.0) {
+            throw new InvalidArgumentException("{$label} must be a valid non-negative number.");
+        }
+        if ($f > MAX_SCHEMA_STOCK_QTY) {
+            throw new InvalidArgumentException("{$label} exceeds the supported limit (max 999,999,999.999).");
+        }
+        $scaled = $f * 1000.0;
+        $rounded = round($scaled);
+        if (abs($scaled - $rounded) > 0.001) {
+            throw new InvalidArgumentException("{$label} supports at most 3 decimal places.");
+        }
+        $milli = (int) $rounded;
+    } else {
+        throw new InvalidArgumentException("{$label} must be numeric.");
+    }
+
+    if (!$allowZero && $milli <= 0) {
+        throw new InvalidArgumentException("{$label} must be greater than zero.");
+    }
+    if ($milli > MAX_SCHEMA_STOCK_MILLI) {
+        throw new InvalidArgumentException("{$label} exceeds the supported limit (max 999,999,999.999).");
+    }
+    return $milli;
 }
 
 function from_milli(int $milli): float

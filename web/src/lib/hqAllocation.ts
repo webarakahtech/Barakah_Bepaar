@@ -1,24 +1,31 @@
 /**
  * HQ Warehouse -> Shop stock allocation planner (pure, unit-tested).
  *
- * All math is done in integer milli-units (3 decimals) so that splits never
- * create or lose stock (e.g. 10 Nos / 3 shops = 4 / 3 / 3, 1 Kg / 3 = 0.334 / 0.333 / 0.333).
+ * All input parsing uses BigInt integer milli-units against the MySQL DECIMAL(12,3)
+ * schema limit BEFORE converting to JS Numbers, preventing IEEE-754 precision loss
+ * and ensuring splits never create or lose stock.
  */
 import type { AdminProduct, AdminStoreData, ShopProfile, StockAllocationRecord } from './shopStore';
-import { sumShopStocks } from './uom';
+import { MAX_SCHEMA_STOCK_MILLI, sumShopStocks } from './uom';
 
 export type AllocationInputMode = 'PACK' | 'BASE';
 export const ALL_SHOPS_TARGET = '__ALL__';
 
 const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
 const DECIMAL_UNIT_RE = /^(kg|kgs|kilo|kilogram|kilograms|g|gm|gms|gram|grams|mg|milligram|milligrams|ltr|ltrs|l|lt|litre|liter|litres|liters|ml|millilitre|milliliter|millilitres|milliliters)$/i;
+const MAX_SCHEMA_MILLI_BIG = BigInt(MAX_SCHEMA_STOCK_MILLI);
+const MAX_SAFE_INT_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** Units that may be split into decimals (weight / volume). Everything else (Nos, Pcs, Box...) is whole-number only. */
 export function isDecimalUnit(unit: string | undefined | null): boolean {
   return DECIMAL_UNIT_RE.test(String(unit || '').trim());
 }
 
-const toMilli = (v: number): number => Math.round((v + Number.EPSILON) * 1000);
+const toMilli = (v: number): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 1000);
+};
 const fromMilli = (m: number): number => Math.round(m) / 1000;
 
 export interface AllocationShare {
@@ -33,6 +40,7 @@ export interface AllocationShare {
 export interface AllocationPlanOk {
   ok: true;
   totalBaseQty: number;
+  requestedPackCount?: number;
   hqBefore: number;
   hqAfter: number;
   targetShopCount: number;
@@ -55,33 +63,55 @@ export type AllocationPlan = AllocationPlanOk | AllocationPlanError;
  */
 export function supportsPackMode(product: Pick<AdminProduct, 'unit' | 'boxSize'>): boolean {
   const unitLower = String(product.unit || '').trim().toLowerCase();
-  return Number(product.boxSize) > 1 && !PACK_UNITS.has(unitLower);
+  return Number.isFinite(Number(product.boxSize)) && Number(product.boxSize) > 1 && !PACK_UNITS.has(unitLower);
 }
 
-export function computeAllocationPlan(params: {
-  product: AdminProduct;
-  shops: ShopProfile[];
-  targetShopId: string; // a shop id or ALL_SHOPS_TARGET
-  qtyInput: string | number;
-  inputMode: AllocationInputMode;
-}): AllocationPlan {
-  const { product, shops, targetShopId, inputMode } = params;
-  const rawStr = (typeof params.qtyInput === 'number'
-    ? (Number.isFinite(params.qtyInput) ? String(params.qtyInput) : '')
-    : String(params.qtyInput ?? '')).trim();
+/**
+ * Parses a decimal input string directly into exact BigInt milli-units without
+ * invoking unsafe floating-point conversion first.
+ */
+export function parseAllocationQtyToSafeMilli(params: {
+  rawInput: string | number;
+  unit: string;
+  decimalAllowed: boolean;
+  usePack: boolean;
+  boxSize: number;
+  hqMilli: number;
+}): { ok: true; totalMilli: number; rawQtyNumber: number } | { ok: false; error: string } {
+  const { unit, decimalAllowed, usePack, boxSize, hqMilli } = params;
+  const rawStr = (typeof params.rawInput === 'number'
+    ? (Number.isFinite(params.rawInput) && !/[eE]/.test(String(params.rawInput))
+      ? String(params.rawInput)
+      : '')
+    : String(params.rawInput ?? '')).trim();
+
+  if (typeof params.rawInput === 'number' && !Number.isFinite(params.rawInput)) {
+    return { ok: false, error: 'Quantity must be a positive number.' };
+  }
+  if (typeof params.rawInput === 'number' && /[eE]/.test(String(params.rawInput))) {
+    // Allow normal finite small numbers passed programmatically like 1e-3? Convert cleanly or reject huge 1e20.
+    const num = params.rawInput;
+    if (num <= 0 || num > MAX_SCHEMA_STOCK_MILLI / 1000) {
+      return {
+        ok: false,
+        error: `Quantity exceeds the supported limit (max 999,999,999.999 ${unit}). Available in HQ: ${fromMilli(hqMilli)} ${unit}.`
+      };
+    }
+    const fixedStr = decimalAllowed && !usePack ? num.toFixed(3).replace(/\.?0+$/, '') : String(Math.trunc(num));
+    if (Math.abs(num - Number(fixedStr)) > 1e-9) {
+      return { ok: false, error: `${unit} supports at most 3 decimal places (e.g. 0.250).` };
+    }
+    return parseAllocationQtyToSafeMilli({ ...params, rawInput: fixedStr });
+  }
+
   if (rawStr === '') {
     return { ok: false, error: 'Enter a quantity to send.' };
   }
 
-  // Reject scientific notation ("1e5"), hex ("0x10"), NaN, Infinity, signs, or >3 decimals up front.
+  // Strictly accept digits and optional single dot — blocks scientific notation ("1e5"), hex ("0x10"), NaN, Infinity, signs, pasted letters.
   if (!/^\d+(\.\d+)?$/.test(rawStr)) {
     return { ok: false, error: 'Quantity must be a positive number.' };
   }
-
-  const unit = product.unit || 'Nos';
-  const decimalAllowed = isDecimalUnit(unit);
-  const usePack = inputMode === 'PACK' && supportsPackMode(product);
-
   if (usePack && !/^\d+$/.test(rawStr)) {
     return { ok: false, error: 'Enter whole boxes only (e.g. 1, 2, 3). Switch to base unit for loose quantity.' };
   }
@@ -92,17 +122,67 @@ export function computeAllocationPlan(params: {
     return { ok: false, error: `${unit} supports at most 3 decimal places (e.g. 0.250).` };
   }
 
-  const qty = Number(rawStr);
-  if (!Number.isFinite(qty) || qty <= 0) {
+  const [wholeRaw, fracRaw = ''] = rawStr.split('.');
+  const wholeTrimmed = wholeRaw.replace(/^0+/, '') || '0';
+  const qtyMilliBig = BigInt(wholeTrimmed) * 1000n + BigInt(fracRaw.padEnd(3, '0'));
+  if (qtyMilliBig <= 0n) {
     return { ok: false, error: 'Quantity must be a number greater than 0.' };
   }
 
-  const totalMilli = toMilli(usePack ? qty * Number(product.boxSize) : qty);
-  if (totalMilli <= 0) {
-    return { ok: false, error: 'Quantity must be greater than 0.' };
+  // Prevent BigInt multiplication overflow: boxSize itself must be finite positive integer/3-decimal
+  const safeBoxMilliBig = usePack ? BigInt(Math.round(Number(boxSize) * 1000)) : 1000n;
+  if (safeBoxMilliBig <= 0n) {
+    return { ok: false, error: 'Invalid pack conversion size.' };
+  }
+  // totalMilli = (qtyMilli * safeBoxMilli) / 1000 when usePack; integer boxSize -> exact BigInt multiplication
+  const rawTotalNumerator = usePack ? qtyMilliBig * safeBoxMilliBig : qtyMilliBig * 1000n;
+  if (usePack && rawTotalNumerator % 1000n !== 0n) {
+    return { ok: false, error: 'Pack conversion produced unsupported decimal precision.' };
+  }
+  const totalMilliBig = rawTotalNumerator / 1000n;
+
+  if (totalMilliBig > MAX_SCHEMA_MILLI_BIG || totalMilliBig > MAX_SAFE_INT_BIG) {
+    return {
+      ok: false,
+      error: `Quantity exceeds the supported limit. Available in HQ: ${fromMilli(hqMilli)} ${unit}.`
+    };
   }
 
-  const hqMilli = toMilli(Number(product.centralStock) || 0);
+  const rawQtySafe = qtyMilliBig <= MAX_SAFE_INT_BIG ? Number(qtyMilliBig) / 1000 : 0;
+  return { ok: true, totalMilli: Number(totalMilliBig), rawQtyNumber: rawQtySafe };
+}
+
+export function computeAllocationPlan(params: {
+  product: AdminProduct;
+  shops: ShopProfile[];
+  targetShopId: string; // a shop id or ALL_SHOPS_TARGET
+  qtyInput: string | number;
+  inputMode: AllocationInputMode;
+}): AllocationPlan {
+  const { product, shops, targetShopId, inputMode } = params;
+  const unit = product.unit || 'Nos';
+  const decimalAllowed = isDecimalUnit(unit);
+  const usePack = inputMode === 'PACK' && supportsPackMode(product);
+
+  const rawCentral = Number(product.centralStock) || 0;
+  if (!Number.isFinite(rawCentral) || rawCentral < 0 || rawCentral > MAX_SCHEMA_STOCK_MILLI / 1000) {
+    return { ok: false, error: 'HQ Warehouse stock balance exceeds supported limits.' };
+  }
+  const hqMilli = toMilli(rawCentral);
+
+  const parsed = parseAllocationQtyToSafeMilli({
+    rawInput: params.qtyInput,
+    unit,
+    decimalAllowed,
+    usePack,
+    boxSize: Number(product.boxSize) || 1,
+    hqMilli
+  });
+  if (!parsed.ok) {
+    return parsed;
+  }
+
+  const totalMilli = parsed.totalMilli;
   if (totalMilli > hqMilli) {
     return {
       ok: false,
@@ -140,6 +220,9 @@ export function computeAllocationPlan(params: {
     const shareMilli = (baseSteps + extra) * step;
     if (shareMilli <= 0) continue;
     const beforeMilli = toMilli(Number(product.shopStocks?.[shop.id]) || 0);
+    if (beforeMilli + shareMilli > MAX_SCHEMA_STOCK_MILLI) {
+      return { ok: false, error: `${shop.code} post-allocation stock exceeds the supported schema limit.` };
+    }
     shares.push({
       shopId: shop.id,
       shopCode: shop.code,
@@ -153,6 +236,7 @@ export function computeAllocationPlan(params: {
   return {
     ok: true,
     totalBaseQty: fromMilli(totalMilli),
+    requestedPackCount: usePack ? parsed.rawQtyNumber : undefined,
     hqBefore: fromMilli(hqMilli),
     hqAfter: fromMilli(hqMilli - totalMilli),
     targetShopCount: targets.length,

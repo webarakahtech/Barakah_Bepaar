@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRightLeft, Layers, PackageCheck, X, ExternalLink, AlertCircle } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowRightLeft, Layers, PackageCheck, X, ExternalLink, AlertCircle, Info } from 'lucide-react';
 import { AdminProduct, AdminStoreData, formatINR, localTodayStr } from '../../lib/shopStore';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
 import {
@@ -27,10 +28,30 @@ export interface InventoryProductDialogProps {
   onNotify?: AdminNotifyFn;
   onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
   onOpenMasters?: () => void;
+  triggerElement?: HTMLElement | null;
   isEnglish?: boolean;
 }
 
 const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
+
+const FOCUSABLE_IN_DIALOG_SELECTOR = [
+  'button:not(:disabled)',
+  'input:not(:disabled):not([type="hidden"])',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  'a[href]',
+  '[tabindex]:not([tabindex="-1"]):not(:disabled)'
+].join(',');
+
+function getFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_IN_DIALOG_SELECTOR));
+  return candidates.filter(el => {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return true;
+  });
+}
 
 export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   store,
@@ -41,6 +62,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   onNotify,
   onOpenDispatchSlip,
   onOpenMasters,
+  triggerElement,
   isEnglish = true
 }) => {
   const activeShops = useMemo(() => {
@@ -71,6 +93,19 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const capturedTriggerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Capture triggering control synchronously on first render
+  if (capturedTriggerRef.current === null && typeof document !== 'undefined') {
+    capturedTriggerRef.current =
+      triggerElement ||
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  }
+
   // Guard pack/base toggle if a background poll changes product unit or boxSize while mounted
   useEffect(() => {
     if (!packAvailable && inputMode === 'PACK') {
@@ -92,16 +127,119 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
     }
   }, [activeShops, targetShopId]);
 
-  // Close cleanly on Escape
+  // Accessible modal containment: initial focus, Tab/Shift+Tab trap, Escape handling, background inert, focus restoration
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitLockRef.current) {
-        onClose();
+    const adminRoot = document.querySelector<HTMLElement>('.bb-admin-root');
+    const bgRegions: Array<{
+      el: HTMLElement;
+      hadInert: boolean;
+      prevAriaHidden: string | null;
+    }> = [];
+
+    if (adminRoot) {
+      for (const selector of ['aside.bb-sidebar', 'div.bb-main-area']) {
+        const region = adminRoot.querySelector<HTMLElement>(selector);
+        if (region && !region.contains(dialogRef.current)) {
+          bgRegions.push({
+            el: region,
+            hadInert: region.hasAttribute('inert'),
+            prevAriaHidden: region.getAttribute('aria-hidden')
+          });
+          region.setAttribute('inert', '');
+          region.setAttribute('aria-hidden', 'true');
+        }
+      }
+    }
+
+    // Move focus immediately inside the dialog without triggering form submission
+    closeBtnRef.current?.focus();
+
+    const isHigherModalOpen = (): boolean =>
+      Boolean(document.querySelector('[data-bb-top-modal="confirm"], [data-bb-top-modal="dispatch"]'));
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isHigherModalOpen()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!submitLockRef.current) {
+          onCloseRef.current();
+        }
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getFocusableElements(dialogRef.current);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current?.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+        if (!active || !dialogRef.current?.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+
+    const onFocusIn = (e: FocusEvent) => {
+      if (isHigherModalOpen()) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (!target) return;
+      if (dialogRef.current?.contains(target)) return;
+      if (target.closest('.bb-toast-viewport')) return;
+      const focusables = getFocusableElements(dialogRef.current);
+      if (focusables[0]) {
+        focusables[0].focus();
+      } else {
+        dialogRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
+
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
+      for (const item of bgRegions) {
+        if (!item.hadInert) {
+          item.el.removeAttribute('inert');
+        }
+        if (item.prevAriaHidden === null) {
+          item.el.removeAttribute('aria-hidden');
+        } else {
+          item.el.setAttribute('aria-hidden', item.prevAriaHidden);
+        }
+      }
+      const triggerEl = capturedTriggerRef.current;
+      const scheduleRestore =
+        typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame
+          : (cb: FrameRequestCallback) => window.setTimeout(cb, 0);
+      scheduleRestore(() => {
+        if (triggerEl && triggerEl.isConnected && !triggerEl.hasAttribute('disabled')) {
+          triggerEl.focus({ preventScroll: true });
+          return;
+        }
+        const fallback =
+          document.querySelector<HTMLElement>('.bb-table tbody tr[tabindex="0"]') ||
+          document.querySelector<HTMLElement>('.bb-search-pill input');
+        fallback?.focus({ preventScroll: true });
+      });
+    };
+  }, []);
 
   const hqFmt = formatPackAndPiecesBreakdown(product.centralStock, product.unit, product.boxSize, packUnitLabel);
   const activeVariants = (product.variants || []).filter(v => !v.archived);
@@ -179,7 +317,6 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       }
 
       if (!result.ok) {
-        // Server rejected (4xx/5xx) — AdminLayout already notified & rolled back UI state
         return;
       }
 
@@ -240,9 +377,15 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const hqAfterFmt = plan.ok
     ? formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel)
     : null;
+  const showPackSplitNotice = Boolean(
+    plan.ok &&
+    plan.targetShopCount > 1 &&
+    plan.requestedPackCount !== undefined
+  );
 
-  return (
+  const modalContent = (
     <div
+      data-bb-modal-backdrop="inventory"
       style={{
         position: 'fixed',
         inset: 0,
@@ -258,17 +401,21 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         className="bb-card"
         role="dialog"
         aria-modal="true"
-        aria-label={product.name}
+        aria-labelledby="inv-dialog-title"
+        data-bb-modal="inventory"
+        tabIndex={-1}
         style={{
           width: 'min(680px, 96vw)',
           maxHeight: '90vh',
           overflowY: 'auto',
           display: 'flex',
           flexDirection: 'column',
-          gap: 14
+          gap: 14,
+          outline: 'none'
         }}
         onClick={e => e.stopPropagation()}
       >
@@ -276,7 +423,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--bb-text-primary)' }}>
+              <h3 id="inv-dialog-title" style={{ margin: 0, fontSize: 17, fontWeight: 800, color: 'var(--bb-text-primary)' }}>
                 {product.name}
               </h3>
               <span className="bb-badge bb-badge-blue" style={{ fontSize: 11 }}>
@@ -292,6 +439,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
             </div>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={() => {
               if (!submitLockRef.current) onClose();
@@ -302,7 +450,8 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
               background: 'transparent',
               cursor: 'pointer',
               color: 'var(--bb-text-muted)',
-              padding: 4
+              padding: 4,
+              borderRadius: 6
             }}
           >
             <X size={19} />
@@ -523,7 +672,11 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                   <div style={{ fontWeight: 700, color: 'var(--bb-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <PackageCheck size={14} style={{ color: 'var(--bb-accent-link)' }} />
                     <span>
-                      {isEnglish ? 'Preview Before Confirming' : 'உறுதிப்படுத்துவதற்கு முன் முன்னோட்டம்'} ({plan.totalBaseQty} {plan.unit})
+                      {isEnglish ? 'Preview Before Confirming' : 'உறுதிப்படுத்துவதற்கு முன் முன்னோட்டம்'} (
+                      {plan.requestedPackCount !== undefined
+                        ? `${plan.requestedPackCount} ${packUnitLabel} × ${product.boxSize} = ${plan.totalBaseQty} ${plan.unit}`
+                        : `${plan.totalBaseQty} ${plan.unit}`}
+                      )
                     </span>
                   </div>
                   <div style={{ color: 'var(--bb-text-secondary)' }}>
@@ -545,6 +698,29 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                       </div>
                     );
                   })}
+                  {showPackSplitNotice && (
+                    <div
+                      style={{
+                        marginTop: 4,
+                        padding: '6px 9px',
+                        borderRadius: 8,
+                        background: 'var(--bb-surface)',
+                        border: '1px solid var(--bb-border-soft)',
+                        fontSize: 11.5,
+                        color: 'var(--bb-text-secondary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6
+                      }}
+                    >
+                      <Info size={13} style={{ color: 'var(--bb-accent-link)', flexShrink: 0 }} />
+                      <span>
+                        {isEnglish
+                          ? 'Equal splitting distributes stock in base units. Packs may be broken into individual units.'
+                          : 'சமப் பிரிவு அடிப்படை அளவுகளில் சரக்கைப் பிரிக்கிறது. முழுப் பெட்டிகள் தனித் தனி அலகுகளாகப் பிரிக்கப்படலாம்.'}
+                      </span>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>{plan.error}</div>
@@ -673,4 +849,10 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined') {
+    return modalContent;
+  }
+  const portalTarget = document.querySelector('.bb-admin-root') || document.body;
+  return createPortal(modalContent, portalTarget);
 };

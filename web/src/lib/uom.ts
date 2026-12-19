@@ -5,8 +5,14 @@
 
 export const ALL_BASE_UNITS = ['Kg', 'g', 'L', 'ml', 'Nos', 'Box', 'Bag', 'Pack', 'Dozen'] as const;
 
+/** Schema-compatible stock ceiling matching MySQL DECIMAL(12,3). */
+export const MAX_SCHEMA_STOCK_QTY = 999999999.999;
+export const MAX_SCHEMA_STOCK_MILLI = 999999999999;
+
 export function toMilliUnits(qty: number): number {
-  return Math.round((Number(qty) || 0) * 1000);
+  const n = Number(qty);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 1000);
 }
 
 export function fromMilliUnits(milli: number): number {

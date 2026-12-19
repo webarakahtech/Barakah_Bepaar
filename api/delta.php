@@ -528,11 +528,11 @@ if ($method === 'POST' && $action === 'allocate_stock') {
             if ($selExistingAlloc->fetchColumn()) {
                 continue; // Idempotent retry guard: already committed previously
             }
-            $qMilli = to_milli((float) ($alloc['qty'] ?? 0));
-            if ($qMilli <= 0) {
-                throw new InvalidArgumentException('Allocation quantity must be positive.');
-            }
+            $qMilli = parse_supported_stock_milli($alloc['qty'] ?? 0, 'Allocation quantity', false);
             $totalAllocMilli += $qMilli;
+            if ($totalAllocMilli > MAX_SCHEMA_STOCK_MILLI) {
+                throw new InvalidArgumentException('Total allocation exceeds the supported limit (max 999,999,999.999).');
+            }
             $pendingAllocs[] = ['id' => $allocId, 'toShopId' => $targetSid, 'alloc' => $alloc, 'qMilli' => $qMilli];
         }
         if (empty($pendingAllocs)) {
@@ -567,7 +567,11 @@ if ($method === 'POST' && $action === 'allocate_stock') {
             $selBal->execute([$toShopId, $productId]);
             $balRow = $selBal->fetch();
             $prevShop = $balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$toShopId] ?? 0);
-            $nextShop = from_milli(to_milli($prevShop) + to_milli($allocQty));
+            $nextShopMilli = to_milli($prevShop) + to_milli($allocQty);
+            if ($nextShopMilli > MAX_SCHEMA_STOCK_MILLI) {
+                throw new InvalidArgumentException(sprintf('Destination stock for %s exceeds supported limit (max 999,999,999.999).', $toShopId));
+            }
+            $nextShop = from_milli($nextShopMilli);
             $shopStocks[$toShopId] = $nextShop;
             sync_relational_shop_balance($pdo, $toShopId, $productId, $nextShop);
 
@@ -612,9 +616,13 @@ if ($method === 'POST' && $action === 'return_to_hq') {
     $shopId = ($auth['level'] === 'Administrator' && !empty($body['shopId']))
         ? (string) $body['shopId']
         : (string) ($auth['shopId'] ?? '');
-    $reqMilli = to_milli((float) ($body['qty'] ?? 0));
-    if ($productId === '' || $shopId === '' || $reqMilli <= 0) {
+    if ($productId === '' || $shopId === '') {
         json_error('Invalid Shop → HQ return payload.', 400);
+    }
+    try {
+        $reqMilli = parse_supported_stock_milli($body['qty'] ?? 0, 'Return quantity', false);
+    } catch (InvalidArgumentException $e) {
+        json_error($e->getMessage(), 422);
     }
 
     ensure_relational_stock_tables($pdo);
@@ -646,7 +654,11 @@ if ($method === 'POST' && $action === 'return_to_hq') {
         $shopStocks[$shopId] = $nextShop;
         sync_relational_shop_balance($pdo, $shopId, $productId, $nextShop);
 
-        $nextCentral = from_milli(to_milli((float) $prodRow['central_stock']) + $reqMilli);
+        $nextCentralMilli = to_milli((float) $prodRow['central_stock']) + $reqMilli;
+        if ($nextCentralMilli > MAX_SCHEMA_STOCK_MILLI) {
+            throw new InvalidArgumentException('Returned stock exceeds HQ supported limit (max 999,999,999.999).');
+        }
+        $nextCentral = from_milli($nextCentralMilli);
         $nextAllShop = sum_shop_stocks($shopStocks);
         $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?')
             ->execute([$nextCentral, $nextAllShop, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $productId]);
@@ -686,6 +698,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
 
     try {
         validate_shop_rates_against_base($p);
+        parse_supported_stock_milli($p['centralStock'] ?? 0, 'HQ stock', true);
     } catch (InvalidArgumentException $e) {
         json_error($e->getMessage(), 422);
     }

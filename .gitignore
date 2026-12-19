@@ -23,6 +23,12 @@ web/vercel.json
 # Live PHP database credentials (only config.example.php is committed)
 api/config.php
 
+# Isolated QA staging runtime state (ephemeral DB & local credentials)
+qa-staging/staging-db.json
+qa-staging/.qa-runtime.json
+web/test-results/
+web/playwright-report/
+
 # Logs & OS junk
 *.log
 npm-debug.log*

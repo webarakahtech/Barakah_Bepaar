@@ -220,4 +220,18 @@ assert_true(isset($auditPaisaAndSub['priceChanges']['sub_added:v-new']), 'Newly 
 assert_true(isset($auditPaisaAndSub['priceChanges']['sub_removed:v-old']), 'Removed Sub-Master must be logged');
 assert_true(!isset($auditPaisaAndSub['priceChanges']['shopRates']), 'Empty sub-map shopRates vs [] must not emit false diff');
 
-echo "All PHP stock_rules tests passed (30 assertions).\n";
+// 9. INV-01 schema quantity limits & overflow rejection (DECIMAL(12,3))
+assert_true(parse_supported_stock_milli('999999999.999') === 999999999999, 'Exact max schema qty 999999999.999 must parse to 999999999999 milli');
+assert_true(parse_supported_stock_milli(0, 'Opening', true) === 0, 'Zero must be allowed only when allowZero = true');
+
+foreach (['99999999999999999999', '1000000000', '1.0001', '-5', '1e5', '0x10', 'abc', '0'] as $badQty) {
+    $rejected = false;
+    try {
+        parse_supported_stock_milli($badQty);
+    } catch (InvalidArgumentException $e) {
+        $rejected = true;
+    }
+    assert_true($rejected, "Invalid or overflowing quantity '{$badQty}' must be rejected");
+}
+
+echo "All PHP stock_rules tests passed (40 assertions).\n";

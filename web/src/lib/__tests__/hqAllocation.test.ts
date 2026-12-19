@@ -180,4 +180,131 @@ describe('hqAllocation planner (Inventory -> Shop)', () => {
     const allInactive = shops.map(s => ({ ...s, status: 'Inactive' as const }));
     expect(computeAllocationPlan({ product: prod, shops: allInactive, targetShopId: ALL_SHOPS_TARGET, qtyInput: '10', inputMode: 'BASE' }).ok).toBe(false);
   });
+
+  it('prevents INV-01 unsafe numeric conversion across giant strings, safe integer/schema boundaries, and pack multiplication overflow', () => {
+    const shops = makeShops();
+    const clinicPlus = { ...arasanProduct(120), code: '1002', name: 'CLINIC PLUS 80ML', boxSize: 20 };
+    const kgProd = manjalProduct(100);
+
+    // 1. Observed INV-01 repro: 99999999999999999999 must NOT display 99999999999999980000
+    const giant = computeAllocationPlan({
+      product: clinicPlus,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '99999999999999999999',
+      inputMode: 'BASE'
+    });
+    expect(giant.ok).toBe(false);
+    if (!giant.ok) {
+      expect(giant.error).toContain('exceeds the supported limit');
+      expect(giant.error).not.toContain('99999999999999980000');
+      expect(giant.error).toContain('120 Nos');
+    }
+
+    // 2. Pack multiplication overflow (20,000,000 * 60 = 1,200,000,000 > 999,999,999.999 DECIMAL(12,3))
+    const packOverflow = computeAllocationPlan({
+      product: arasanProduct(120),
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '20000000',
+      inputMode: 'PACK'
+    });
+    expect(packOverflow.ok).toBe(false);
+    if (!packOverflow.ok) expect(packOverflow.error).toContain('exceeds the supported limit');
+
+    // 3. Number.MAX_SAFE_INTEGER and milli conversion boundary
+    const safeInt = computeAllocationPlan({
+      product: clinicPlus,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: String(Number.MAX_SAFE_INTEGER),
+      inputMode: 'BASE'
+    });
+    expect(safeInt.ok).toBe(false);
+    if (!safeInt.ok) expect(safeInt.error).toContain('exceeds the supported limit');
+
+    // 4. Schema limit exact boundary (999999999.999 Kg passes when HQ holds 999999999.999; 1000000000 fails)
+    const maxKgProd = manjalProduct(999999999.999);
+    const exactMax = computeAllocationPlan({
+      product: maxKgProd,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '999999999.999',
+      inputMode: 'BASE'
+    });
+    expect(exactMax.ok).toBe(true);
+    if (exactMax.ok) {
+      expect(exactMax.totalBaseQty).toBe(999999999.999);
+      expect(exactMax.hqAfter).toBe(0);
+    }
+
+    const overSchema = computeAllocationPlan({
+      product: kgProd,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '1000000000',
+      inputMode: 'BASE'
+    });
+    expect(overSchema.ok).toBe(false);
+    if (!overSchema.ok) expect(overSchema.error).toContain('exceeds the supported limit');
+
+    // 5. Exactly available HQ stock & excessive finite qty
+    const exactAvail = computeAllocationPlan({
+      product: clinicPlus,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '120',
+      inputMode: 'BASE'
+    });
+    expect(exactAvail.ok).toBe(true);
+
+    const exceedAvail = computeAllocationPlan({
+      product: clinicPlus,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '121',
+      inputMode: 'BASE'
+    });
+    expect(exceedAvail.ok).toBe(false);
+    if (!exceedAvail.ok) expect(exceedAvail.error).toContain('You tried to send 121 Nos');
+
+    // 6. Preserved validation suite (§6 exact outputs)
+    const split40 = computeAllocationPlan({
+      product: { ...arasanProduct(120), boxSize: 20 },
+      shops,
+      targetShopId: ALL_SHOPS_TARGET,
+      qtyInput: '2',
+      inputMode: 'PACK'
+    });
+    expect(split40.ok).toBe(true);
+    if (split40.ok) {
+      expect(split40.requestedPackCount).toBe(2);
+      expect(split40.totalBaseQty).toBe(40);
+      expect(split40.shares.map(s => s.qty)).toEqual([14, 13, 13]);
+    }
+
+    const split1001 = computeAllocationPlan({
+      product: kgProd,
+      shops,
+      targetShopId: ALL_SHOPS_TARGET,
+      qtyInput: '1.001',
+      inputMode: 'BASE'
+    });
+    expect(split1001.ok).toBe(true);
+    if (split1001.ok) {
+      expect(split1001.shares.map(s => s.qty)).toEqual([0.334, 0.334, 0.333]);
+    }
+
+    const split0001 = computeAllocationPlan({
+      product: kgProd,
+      shops,
+      targetShopId: ALL_SHOPS_TARGET,
+      qtyInput: '0.001',
+      inputMode: 'BASE'
+    });
+    expect(split0001.ok).toBe(true);
+    if (split0001.ok) {
+      expect(split0001.shares.map(s => s.qty)).toEqual([0.001]);
+    }
+  });
 });

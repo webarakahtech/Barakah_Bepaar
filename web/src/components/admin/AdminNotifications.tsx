@@ -73,7 +73,7 @@ export const AdminToastViewport: React.FC<{
 
   return (
     <div
-      className="bb-no-print"
+      className="bb-no-print bb-toast-viewport"
       style={{
         position: 'fixed',
         top: 18,
@@ -202,6 +202,7 @@ export const AdminConfirmModal: React.FC<{
   return (
     <div
       className="bb-no-print"
+      data-bb-top-modal="confirm"
       style={{
         position: 'fixed',
         inset: 0,
@@ -216,6 +217,9 @@ export const AdminConfirmModal: React.FC<{
     >
       <div
         className="bb-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={request.title}
         style={{ width: 'min(430px, 92vw)', padding: 0, overflow: 'hidden' }}
         onClick={e => e.stopPropagation()}
       >
@@ -278,6 +282,7 @@ export const DispatchSlipModal: React.FC<{
   return (
     <div
       className="bb-print-only-modal"
+      data-bb-top-modal="dispatch"
       style={{
         position: 'fixed',
         inset: 0,
@@ -290,7 +295,14 @@ export const DispatchSlipModal: React.FC<{
       }}
       onClick={onClose}
     >
-      <div className="bb-card" style={{ width: 'min(480px, 94vw)' }} onClick={e => e.stopPropagation()}>
+      <div
+        className="bb-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Stock Transfer / Allocation Voucher"
+        style={{ width: 'min(480px, 94vw)' }}
+        onClick={e => e.stopPropagation()}
+      >
         <div
           className="bb-no-print"
           style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}

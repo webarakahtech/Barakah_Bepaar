@@ -1,0 +1,229 @@
+/**
+ * Automated Browser Regression for v1.20.2 (INV-01, INV-02 focus containment, §5 pack-split guidance, POS keyboard nav).
+ * Runs ONLY against isolated local QA staging (http://127.0.0.1:4173). Never targets production.
+ */
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const QA_HOST = 'http://127.0.0.1:4173';
+const CREDS_PATH = path.resolve(import.meta.dirname, '../../qa-staging/.qa-runtime.json');
+
+function getQaCreds() {
+  if (fs.existsSync(CREDS_PATH)) {
+    return JSON.parse(fs.readFileSync(CREDS_PATH, 'utf8'));
+  }
+  return {
+    admin: process.env.QA_ADMIN_PASS || 'qa-admin-pass',
+    shop1: process.env.QA_SHOP1_PASS || 'qa-shop1-pass'
+  };
+}
+
+async function resetQaDb(request) {
+  const res = await request.post(`${QA_HOST}/api/qa_reset.php`);
+  expect(res.ok()).toBeTruthy();
+}
+
+async function loginAdminUi(page) {
+  const creds = getQaCreds();
+  await page.addInitScript(() => {
+    localStorage.setItem('barakah_language', 'english');
+  });
+  await page.goto(QA_HOST, { waitUntil: 'networkidle' });
+  await expect(page.locator('#qa-staging-ribbon')).toBeVisible();
+  await page.getByPlaceholder('admin').fill('QAADMIN');
+  await page.getByPlaceholder('••••••••').fill(creds.admin);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByRole('button', { name: 'Inventory' })).toBeVisible({ timeout: 15000 });
+}
+
+test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression', () => {
+  test.beforeEach(async ({ request }) => {
+    await resetQaDb(request);
+  });
+
+  test('INV-02: full modal accessibility, Tab/Shift+Tab wrap, background inert isolation, restoration & Light/Dark mode', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+
+    await loginAdminUi(page);
+    await page.getByRole('button', { name: 'Inventory' }).click();
+    await expect(page.getByText('HQ Warehouse & Shop Stock')).toBeVisible();
+
+    const countRow = page.getByRole('button', { name: 'Open QA-COUNT-60 stock details' });
+    await expect(countRow).toBeVisible();
+
+    // 1. Open via mouse click on product row & restore focus
+    await countRow.click();
+    const dialog = page.locator('[role="dialog"][aria-modal="true"][data-bb-modal="inventory"]');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('aria-labelledby', 'inv-dialog-title');
+
+    // Initial focus must be strictly inside the dialog
+    const initialInside = await page.evaluate(() => {
+      const dlg = document.querySelector('[role="dialog"][data-bb-modal="inventory"]');
+      return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+    });
+    expect(initialInside).toBe(true);
+
+    // Background regions must carry inert + aria-hidden so background rows cannot focus or activate
+    const bgInert = await page.evaluate(() => {
+      const s = document.querySelector('aside.bb-sidebar');
+      const m = document.querySelector('div.bb-main-area');
+      return Boolean(s?.hasAttribute('inert') && m?.hasAttribute('inert'));
+    });
+    expect(bgInert).toBe(true);
+
+    // Walk every enabled focusable control with Tab and verify loop wraps back inside dialog without escaping
+    const visited = [];
+    for (let i = 0; i < 16; i++) {
+      const activeInfo = await page.evaluate(() => {
+        const dlg = document.querySelector('[role="dialog"][data-bb-modal="inventory"]');
+        const el = document.activeElement;
+        return {
+          inDialog: Boolean(dlg && el && dlg.contains(el)),
+          tag: el?.tagName,
+          label: el?.getAttribute('aria-label') || el?.id || (el?.textContent || '').trim().slice(0, 30)
+        };
+      });
+      expect(activeInfo.inDialog).toBe(true);
+      visited.push(activeInfo.label);
+      await page.keyboard.press('Tab');
+    }
+    // Must wrap cleanly back onto the first focusable ('Close dialog')
+    expect(visited.filter(l => l === 'Close dialog').length).toBeGreaterThanOrEqual(2);
+
+    // Shift+Tab from Close dialog must wrap cleanly in reverse to the last enabled control inside dialog
+    while ((await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))) !== 'Close dialog') {
+      await page.keyboard.press('Tab');
+    }
+    await page.keyboard.press('Shift+Tab');
+    const afterReverseWrap = await page.evaluate(() => {
+      const dlg = document.querySelector('[role="dialog"][data-bb-modal="inventory"]');
+      return {
+        inDialog: Boolean(dlg && document.activeElement && dlg.contains(document.activeElement)),
+        text: (document.activeElement?.textContent || '').trim()
+      };
+    });
+    expect(afterReverseWrap.inDialog).toBe(true);
+    expect(afterReverseWrap.text).toContain('Confirm Send to Shop');
+
+    // Switch between tabs inside dialog while remaining trapped
+    await dialog.getByRole('button', { name: /Sub-Masters/i }).click();
+    await expect(dialog.getByText('QA-COUNT-60 Box')).toBeVisible();
+    await page.keyboard.press('Tab');
+    expect(
+      await page.evaluate(() => Boolean(document.querySelector('[role="dialog"]')?.contains(document.activeElement)))
+    ).toBe(true);
+    await dialog.getByRole('button', { name: /Send to Shop/i }).click();
+
+    // Escape closes dialog & restores focus to exact triggering row
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(60);
+    const restoredOnRow = await page.evaluate(() =>
+      document.activeElement?.getAttribute('aria-label') === 'Open QA-COUNT-60 stock details'
+    );
+    expect(restoredOnRow).toBe(true);
+
+    // 2. Open using Enter on row -> close via Close button -> focus restores to row
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(60);
+    expect(
+      await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Open QA-COUNT-60 stock details')
+    ).toBe(true);
+
+    // 3. Open using Space on row -> Escape -> focus restores
+    await page.keyboard.press('Space');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(60);
+    expect(
+      await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Open QA-COUNT-60 stock details')
+    ).toBe(true);
+
+    // 4. Open using exact "Send to Shop" button -> close -> focus restores to THAT button
+    const sendBtn = countRow.getByRole('button', { name: 'Send to Shop' });
+    await sendBtn.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(dialog).toBeHidden();
+    await page.waitForTimeout(60);
+    const restoredToButton = await page.evaluate(() => {
+      const ae = document.activeElement;
+      return ae?.tagName === 'BUTTON' && (ae.textContent || '').includes('Send to Shop') && Boolean(ae.closest('[aria-label="Open QA-COUNT-60 stock details"]'));
+    });
+    expect(restoredToButton).toBe(true);
+
+    // 5. Dark Mode repeated open/close check + contrast
+    await page.getByTitle('Toggle Light / Dark theme').click();
+    await expect(page.locator('.bb-admin-root.dark-mode')).toBeVisible();
+    await countRow.click();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('INV-01 & Pack Split Transparency: unsafe giant string warning & broken-pack guidance in live browser DOM', async ({ page }) => {
+    await loginAdminUi(page);
+    await page.getByRole('button', { name: 'Inventory' }).click();
+
+    // Test INV-01 in live DOM on QA-COUNT-20 (120 Nos HQ)
+    await page.getByRole('button', { name: 'Open QA-COUNT-20 stock details' }).click();
+    const dialog = page.locator('[role="dialog"][data-bb-modal="inventory"]');
+    await dialog.getByRole('button', { name: 'Nos', exact: true }).click();
+    await dialog.locator('#inv-alloc-qty').fill('99999999999999999999');
+
+    const warningText = await dialog.textContent();
+    expect(warningText).toContain('exceeds the supported limit');
+    expect(warningText).not.toContain('99999999999999980000');
+    await expect(dialog.getByRole('button', { name: 'Confirm Send to Shop' })).toBeDisabled();
+
+    // Test §5 Pack Split Transparency: 2 Boxes x 20 Nos = 40 Nos split across 3 shops -> 14, 13, 13 + guidance text
+    await dialog.getByRole('button', { name: /Box \(×20\)/i }).click();
+    await dialog.locator('#inv-alloc-shop').selectOption('__ALL__');
+    await dialog.locator('#inv-alloc-qty').fill('2');
+
+    await expect(dialog.getByText(/2 Box × 20 = 40 Nos/)).toBeVisible();
+    await expect(dialog.getByText(/\(\+14 Nos\)/)).toBeVisible();
+    await expect(dialog.getByText(/\(\+13 Nos\)/).first()).toBeVisible();
+    await expect(dialog.getByText('Equal splitting distributes stock in base units. Packs may be broken into individual units.')).toBeVisible();
+  });
+
+  test('Classic POS keyboard navigation & strict stock block remain intact alongside v1.20.2 modal changes', async ({ page }) => {
+    const creds = getQaCreds();
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+    });
+    await page.goto(QA_HOST, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
+    await page.getByPlaceholder('SHOP1').fill('QASHOP1');
+    await page.getByPlaceholder('••••••••').fill(creds.shop1);
+    await page.locator('button[type="submit"]').click();
+
+    await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.win-pos-docked')).toBeVisible();
+
+    // Ensure English POS language mode for clear warning assertion
+    const engCheckbox = page.locator('label', { hasText: 'ENG' }).locator('input[type="checkbox"]');
+    if (!(await engCheckbox.isChecked())) {
+      await engCheckbox.click();
+    }
+
+    // Verify Product Name box ([data-nav-order="110"]) + AutoComplete selection + Enter triggers strict stock block
+    const prodInput = page.locator('[data-nav-order="110"]');
+    await prodInput.click();
+    await prodInput.fill('QA-COUNT-60');
+    await page.getByText('QA-COUNT-60 Box').first().click();
+    await page.locator('[data-nav-order="130"]').press('Enter');
+
+    await expect(page.getByText('Stock Not Allocated to Shop')).toBeVisible();
+    await expect(page.getByText(/Allocate stock to SH1 in Admin -> Inventory before billing/)).toBeVisible();
+  });
+});

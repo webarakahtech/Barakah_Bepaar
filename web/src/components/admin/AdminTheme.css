@@ -653,6 +653,30 @@
   cursor: not-allowed;
 }
 
+.bb-btn-primary:focus-visible,
+.bb-btn-outline:focus-visible,
+.bb-table tbody tr[tabindex="0"]:focus-visible,
+.bb-card select:focus-visible,
+.bb-card input:focus-visible,
+[role="dialog"] button:focus-visible,
+[role="dialog"] select:focus-visible,
+[role="dialog"] input:focus-visible {
+  outline: 2px solid #1F4E63;
+  outline-offset: 2px;
+}
+
+.bb-admin-root.dark-mode .bb-btn-primary:focus-visible,
+.bb-admin-root.dark-mode .bb-btn-outline:focus-visible,
+.bb-admin-root.dark-mode .bb-table tbody tr[tabindex="0"]:focus-visible,
+.bb-admin-root.dark-mode .bb-card select:focus-visible,
+.bb-admin-root.dark-mode .bb-card input:focus-visible,
+.bb-admin-root.dark-mode [role="dialog"] button:focus-visible,
+.bb-admin-root.dark-mode [role="dialog"] select:focus-visible,
+.bb-admin-root.dark-mode [role="dialog"] input:focus-visible {
+  outline: 2px solid #38BDF8;
+  outline-offset: 2px;
+}
+
 .bb-admin-root.dark-mode .bb-table tbody tr:hover {
   background: rgba(51, 65, 85, 0.42);
 }
