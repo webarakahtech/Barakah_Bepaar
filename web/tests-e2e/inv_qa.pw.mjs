@@ -344,7 +344,7 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await expect(alertDialog).toContainText(/0 stock assigned|Not Allocated/i);
 
     // Background MDI / POS must be inert while alert is open
-    expect(await page.evaluate(() => Boolean(document.querySelector('.win-mdi-shell')?.hasAttribute('inert')))).toBe(true);
+    expect(await page.evaluate(() => Boolean(document.querySelector('.win-pos-docked')?.closest('[inert]')))).toBe(true);
 
     // Tab and Shift+Tab 8 times MUST remain strictly inside alertDialog (never escape to document.body or background buttons)
     for (let i = 0; i < 8; i++) {
@@ -372,7 +372,7 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await page.keyboard.press('Escape');
     await expect(alertDialog).toBeHidden();
     await page.waitForTimeout(80);
-    expect(await page.evaluate(() => Boolean(document.querySelector('.win-mdi-shell')?.hasAttribute('inert')))).toBe(false);
+    expect(await page.evaluate(() => Boolean(document.querySelector('.win-pos-docked')?.closest('[inert]')))).toBe(false);
     await expect(qtyInput).toBeFocused();
 
     // POS-02: Select QA-MANJAL-KOMBU (9109, ₹1.00/Kg, 18 Kg in shop-1)
