@@ -77,6 +77,7 @@ function get_pdo(): PDO
             PDO::ATTR_EMULATE_PREPARES => false,
         ]);
         $pdo->exec("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $pdo->exec("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
     } catch (PDOException $e) {
         error_log('Barakah DB connect error: ' . $e->getMessage());
         json_error('Database connection failed. Please try again later.', 503, ['code' => 'DB_CONNECT_FAILED']);
