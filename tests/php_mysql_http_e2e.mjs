@@ -264,9 +264,71 @@ async function main() {
   assert.ok(dbSnap.admin_audit_logs.some(a => a.action_type === 'HQ_CORRECTION'));
   assert.ok(dbSnap.admin_audit_logs.some(a => a.action_type === 'PRICE_CHANGE'));
 
+  // 9. POS-02 Weighted Pricing (₹1/Kg -> 250g = ₹0.25, 1g = ₹0.00 valid pass, spoofed 50g = ₹0.00 422 reject, 0.1255 Kg -> 0.126 conservation, lossless rate/cost metadata reload)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-spoof-0', billNo: 'SH1-WT-BAD0', shopId: 'shop-1', date: '2026-12-20', time: '10:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 250, grossAmount: 0, discountAmount: 0, netAmount: 0, paidAmount: 0, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU [g]', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.25, qty: 250, rate: 0, total: 0 }]
+    }
+  })).status, 422, 'Sub-paise ₹0.00 spoof against ₹0.001/g floor must be rejected 422');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-spoof-50g', billNo: 'SH1-WT-BAD50', shopId: 'shop-1', date: '2026-12-20', time: '10:01 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 50, grossAmount: 0, discountAmount: 0, netAmount: 0, paidAmount: 0, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU [g]', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.05, qty: 50, rate: 0.001, total: 0 }]
+    }
+  })).status, 422, 'Tampered ₹0.00 line total on 50g @ ₹0.001/g (min ₹0.05) must be rejected 422');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-250g', billNo: 'SH1-WT-250G', shopId: 'shop-1', date: '2026-12-20', time: '10:02 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 250, grossAmount: 0.25, discountAmount: 0, costTotal: 0.2, netAmount: 0.25, paidAmount: 0.25, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU [g]', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.25, qty: 250, rate: 0.001, cost: 0.00078, total: 0.25 }]
+    }
+  })).status, 201, 'Valid ₹1/Kg x 250g = ₹0.25 must save cleanly');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-1g', billNo: 'SH1-WT-1G', shopId: 'shop-1', date: '2026-12-20', time: '10:03 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 0, discountAmount: 0, costTotal: 0, netAmount: 0, paidAmount: 0, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU [g]', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.001, qty: 1, rate: 0.001, cost: 0.00078, total: 0 }]
+    }
+  })).status, 201, 'Legitimate 1g @ ₹0.001/g whose rounded monetary total is ₹0.00 must be accepted');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-4dec', billNo: 'SH1-WT-01255', shopId: 'shop-1', date: '2026-12-20', time: '10:04 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 0.1255, grossAmount: 23.22, discountAmount: 0, costTotal: 17.57, netAmount: 23, paidAmount: 23, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 0.126, qty: 0.1255, rate: 185, cost: 140, total: 23.22 }]
+    }
+  })).status, 201, '4-decimal 0.1255 Kg weighted line must persist and consume 0.126 Kg');
+
+  dbSnap = runSeeder('inspect');
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 14.874, '15 - 0.126 = 14.874 Kg');
+
+  const adminStoreReload = (await api('/api/store.php', { token: adminToken })).json.store;
+  const reloadedWtBill = adminStoreReload.bills.find(b => b.id === 'bill-wt-250g');
+  assert.ok(reloadedWtBill, 'Reloaded store must include weighted 250g bill');
+  assert.equal(Number(reloadedWtBill.items[0].rate), 0.001, 'bill_metadata must restore lossless sub-paise rate 0.001 on reload');
+  assert.equal(Number(reloadedWtBill.items[0].cost), 0.00078, 'bill_metadata must restore lossless sub-paise cost 0.00078 on reload');
+  assert.equal(Number(reloadedWtBill.items[0].factorToBase), 0.001, 'bill_metadata must restore exact factorToBase');
+
   console.log(JSON.stringify({
     ok: true,
-    engine: 'REAL_PHP_8_AND_MYSQL_8_INNODB',
+    engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',
     ledger,
     concurrentInnoDbRace: raceStatuses,
     movementsInMysql: dbSnap.stock_movements.length,
@@ -277,7 +339,9 @@ async function main() {
       'qa-count-20:hq': dbSnap.products['qa-count-20'].central_stock,
       'qa-count-20:sh1': dbSnap.shop_stock_balances['shop-1:qa-count-20'],
       'qa-count-20:sh2': dbSnap.shop_stock_balances['shop-2:qa-count-20'],
-      'qa-legacy-box:hq': dbSnap.products['qa-legacy-box'].central_stock
+      'qa-legacy-box:hq': dbSnap.products['qa-legacy-box'].central_stock,
+      'qa-manjal-kombu:sh1': dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'],
+      'qa-price-floor:sh1': dbSnap.shop_stock_balances['shop-1:qa-price-floor']
     }
   }, null, 2));
 }

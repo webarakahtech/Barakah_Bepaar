@@ -20,18 +20,27 @@ import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
   checkCumulativeCartMasterStock,
+  computeInclusiveTaxAmount,
+  computeInvoiceNetRoundOff,
+  computePosLineTotal,
   computePosUnitChangeQuote,
   filterAndRankPosProducts,
   findDirectPosProductMatch,
   findScaleBarcodeProductMatch,
+  formatPosQty,
+  formatPosUnitRate,
   formatStrictStockBlockMessage,
+  isRateBelowFloor,
   resolvePosRateAndFloorForTier,
+  round2,
+  roundRate6,
   validateEntireCartStrictStock
 } from '../lib/posBillingHelpers';
 import { formatPackAndPiecesBreakdown } from '../lib/masterHelpers';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import { scrollActiveRowIntoView } from '../lib/keyboardNav';
+import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
 const parseDMY = (rawStr: string): number | null => {
@@ -163,6 +172,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Modals, Payment Mode & Bill Edit state
   const [isSaveConfirmOpen, setIsSaveConfirmOpen] = useState(false);
+  const saveModalRef = useRef<HTMLDivElement>(null);
+  const holdModalRef = useRef<HTMLDivElement>(null);
+  const holdYesBtnRef = useRef<HTMLButtonElement>(null);
   const [savePaidAmt, setSavePaidAmt] = useState('0.00');
   const [savePayMode, setSavePayMode] = useState<PosPaymentMode>('CASH');
   const [saveUpiSlot, setSaveUpiSlot] = useState<UpiSlotId>('UPI_1');
@@ -280,12 +292,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
     const adminProd = loadAdminStore().products.find(p => p.id === (prod.baseProductId || prod.id) || p.code === prod.code);
-    const pCost = adminProd?.purchasePrice || Number((prod.rate * 0.85).toFixed(2));
+    const prodFactor = prod.factorToBase || 1;
+    const pCost = adminProd
+      ? roundRate6(adminProd.purchasePrice * prodFactor)
+      : roundRate6(prod.rate * 0.85);
     const floor = prod.hqBaseRate ?? prod.rate;
     const slabs: { mrp: number; rate: number; prate: number }[] = [];
     const pushUnique = (mrp: number, rate: number) => {
       const clampedRate = Math.max(floor, rate);
-      if (clampedRate > 0 && !slabs.some(s => Math.abs(s.rate - clampedRate) < 0.01)) {
+      if (clampedRate > 0 && !slabs.some(s => Math.abs(s.rate - clampedRate) < 1e-6)) {
         slabs.push({ mrp: mrp || clampedRate, rate: clampedRate, prate: pCost });
       }
     };
@@ -298,11 +313,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   const applyRateSlab = (slab: { mrp: number; rate: number; prate: number }) => {
-    setEntryMrp(slab.mrp.toFixed(2));
-    setEntryRate(slab.rate.toFixed(2));
-    setEntryPRate(slab.prate.toFixed(2));
+    setEntryMrp(formatPosUnitRate(slab.mrp));
+    setEntryRate(formatPosUnitRate(slab.rate));
+    setEntryPRate(formatPosUnitRate(slab.prate));
     const q = parseFloat(entryQty) || 1;
-    setEntryValue((q * slab.rate).toFixed(2));
+    setEntryValue(computePosLineTotal(q, slab.rate).toFixed(2));
     setIsRateSlabOpen(false);
     qtyRef.current?.focus();
   };
@@ -331,16 +346,16 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryCode(prod.code);
     setEntryBarcode(prod.barcode);
     setEntryName(prod.name);
-    setEntryMrp(prod.mrp.toFixed(2));
+    setEntryMrp(formatPosUnitRate(prod.mrp));
     const r = getProductRate(prod);
-    setEntryRate(r.toFixed(2));
+    setEntryRate(formatPosUnitRate(r));
     const q = prod.isDecimal ? '1.000' : '1';
     setEntryQty(q);
     setEntryUnit(prod.variantId ? '__variant__' : prod.unit);
-    setEntryValue((parseFloat(q) * r).toFixed(2));
+    setEntryValue(computePosLineTotal(parseFloat(q), r).toFixed(2));
     setEntryGst(String(getTaxPercentFromSlab(prod.taxSlabId)));
     const slabs = getProductSlabs(prod);
-    setEntryPRate(slabs[slabs.length - 1].prate.toFixed(2));
+    setEntryPRate(formatPosUnitRate(slabs[slabs.length - 1].prate));
     setIsAutoCompleteOpen(false);
     // Check near-expiry or expired batches for this product
     try {
@@ -391,16 +406,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       getTaxPercentFromSlab
     });
 
-    setEntryMrp(quote.mrp.toFixed(2));
-    setEntryRate(quote.rate.toFixed(2));
-    setEntryValue((q * quote.rate).toFixed(2));
+    setEntryMrp(formatPosUnitRate(quote.mrp));
+    setEntryRate(formatPosUnitRate(quote.rate));
+    setEntryValue(computePosLineTotal(q, quote.rate).toFixed(2));
     setEntryGst(String(quote.taxPct));
     const slabs = getProductSlabs(selectedProduct);
     const activeFactor = newUnit === '__variant__' ? (selectedProduct.factorToBase || 1) : quote.factor;
-    const slabScale = selectedProduct.variantId
-      ? (activeFactor / Math.max(0.0001, selectedProduct.factorToBase || 1))
-      : activeFactor;
-    setEntryPRate((slabs[slabs.length - 1].prate * slabScale).toFixed(2));
+    const slabScale = activeFactor / Math.max(1e-6, selectedProduct.factorToBase || 1);
+    setEntryPRate(formatPosUnitRate(slabs[slabs.length - 1].prate * slabScale));
   };
 
   // Live recalculation when cashier cycles Rate Type via F5 or dropdown while an item is selected
@@ -416,14 +429,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       getTaxPercentFromSlab
     });
     const q = parseFloat(entryQty) || 1;
-    setEntryMrp(quote.mrp.toFixed(2));
-    setEntryRate(quote.rate.toFixed(2));
-    setEntryValue((q * quote.rate).toFixed(2));
+    setEntryMrp(formatPosUnitRate(quote.mrp));
+    setEntryRate(formatPosUnitRate(quote.rate));
+    setEntryValue(computePosLineTotal(q, quote.rate).toFixed(2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rateType]);
 
   // Apply active supermarket offer / scheme rules (supports both Sub-Master & Parent Master codes)
-  const applyActiveOfferToLine = (prod: Product, q: number, r: number): { lineVal: number; promoNote?: string } => {
+  const applyActiveOfferToLine = (
+    prod: Product,
+    q: number,
+    r: number,
+    factorToBase?: number,
+    sellingUnit?: string
+  ): { lineVal: number; promoNote?: string } => {
     try {
       const adminStore = loadAdminStore();
       return applyActiveOfferWithSubMasters({
@@ -431,10 +450,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         qty: q,
         rate: r,
         schemes: adminStore.schemes || [],
-        adminProducts: adminStore.products
+        adminProducts: adminStore.products,
+        factorToBase,
+        sellingUnit
       });
     } catch {
-      return { lineVal: Number((q * r).toFixed(2)) };
+      return { lineVal: computePosLineTotal(q, r) };
     }
   };
 
@@ -462,11 +483,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const baseQtyDeducted = Number((q * activeFactor).toFixed(3));
     const hqFloor = quote.floor;
 
-    if (r + 0.009 < hqFloor) {
+    if (isRateBelowFloor(r, hqFloor)) {
+      const rFmt = formatPosUnitRate(r);
+      const floorFmt = formatPosUnitRate(hqFloor);
       void posAlert(
         isEnglishOnly
-          ? `Price ₹${r.toFixed(2)} cannot be below HQ base price ₹${hqFloor.toFixed(2)}. Cashiers can only adjust price upward.`
-          : `விலை ₹${r.toFixed(2)} தலைமை அடிப்படை விலையான ₹${hqFloor.toFixed(2)} விட குறைவாக இருக்கக்கூடாது.`,
+          ? `Price ₹${rFmt} cannot be below HQ base price ₹${floorFmt}. Cashiers can only adjust price upward.`
+          : `விலை ₹${rFmt} தலைமை அடிப்படை விலையான ₹${floorFmt} விட குறைவாக இருக்கக்கூடாது.`,
         { title: isEnglishOnly ? 'Minimum Price Floor' : 'குறைந்தபட்ச விலை', tone: 'warning' }
       );
       return;
@@ -495,9 +518,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
-    const { lineVal, promoNote } = applyActiveOfferToLine(prod, q, r);
+    const { lineVal, promoNote } = applyActiveOfferToLine(prod, q, r, activeFactor, isPackVariant ? prod.unit : activeUnitLabel);
     const taxP = !isGstEnabled ? 0 : (gstOverride !== undefined ? gstOverride : getTaxPercentFromSlab(prod.taxSlabId));
-    const taxAmt = taxP > 0 ? (lineVal - (lineVal / (1 + (taxP / 100)))) : 0;
+    const taxAmt = taxP > 0 ? computeInclusiveTaxAmount(lineVal, taxP) : 0;
+    const cgstAmt = round2(taxAmt / 2);
+    const sgstAmt = round2(taxAmt - cgstAmt);
 
     const newItem: CartItem = {
       serialNo: cartItems.length + 1,
@@ -506,14 +531,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       unit: isPackVariant ? prod.unit : activeUnitLabel,
       factorToBase: activeFactor,
       baseQtyDeducted,
-      rate: r,
+      rate: roundRate6(r),
       hqBaseRate: hqFloor,
       lineValue: lineVal,
       mrp: mrpVal,
       taxPercent: taxP,
       taxAmount: taxAmt,
-      cgstAmount: Number((taxAmt / 2).toFixed(2)),
-      sgstAmount: Number((taxAmt / 2).toFixed(2)),
+      cgstAmount: cgstAmt,
+      sgstAmount: sgstAmt,
       cessAmount: 0,
       additionalCess: 0,
       ...(promoNote ? { promoNote } : {})
@@ -583,7 +608,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         const wStr = decodedWeight.toFixed(3);
         setEntryQty(wStr);
         const r = parseFloat(entryRate) || (selectedProduct ? getProductRate(selectedProduct) : 0);
-        if (r > 0) setEntryValue((decodedWeight * r).toFixed(2));
+        if (r > 0) setEntryValue(computePosLineTotal(decodedWeight, r).toFixed(2));
         qtyRef.current?.focus();
       } else {
         await posAlert('Scale port opened, but no weight reading was received. Place item on scale and try again.', {
@@ -600,14 +625,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryQty(val);
     const q = parseFloat(val) || 0;
     const r = parseFloat(entryRate) || 0;
-    setEntryValue((q * r).toFixed(2));
+    setEntryValue(computePosLineTotal(q, r).toFixed(2));
   };
 
   const handleRateChange = (val: string) => {
     setEntryRate(val);
     const q = parseFloat(entryQty) || 0;
     const r = parseFloat(val) || 0;
-    setEntryValue((q * r).toFixed(2));
+    setEntryValue(computePosLineTotal(q, r).toFixed(2));
   };
 
   // Add Item to Table
@@ -704,18 +729,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         if (field === 'quantity' && num <= 0) {
           return item;
         }
-        const hqFloor = Number((item.hqBaseRate ?? ((item.product.hqBaseRate ?? item.product.rate) * (item.factorToBase || 1))).toFixed(2));
-        if (field === 'rate' && num + 0.009 < hqFloor) {
+        const nextFactor = item.factorToBase ?? item.product.factorToBase ?? 1;
+        const hqFloor = roundRate6(item.hqBaseRate ?? ((item.product.hqBaseRate ?? item.product.rate) * nextFactor));
+        if (field === 'rate' && isRateBelowFloor(num, hqFloor)) {
+          const nFmt = formatPosUnitRate(num);
+          const fFmt = formatPosUnitRate(hqFloor);
           void posAlert(
             isEnglishOnly
-              ? `Rate ₹${num.toFixed(2)} cannot be below HQ base price ₹${hqFloor.toFixed(2)}.`
-              : `விலை தலைமை விலை ₹${hqFloor.toFixed(2)} விட குறைவாக இருக்கக்கூடாது.`,
+              ? `Rate ₹${nFmt} cannot be below HQ base price ₹${fFmt}.`
+              : `விலை தலைமை விலை ₹${fFmt} விட குறைவாக இருக்கக்கூடாது.`,
             { title: isEnglishOnly ? 'Minimum Price Floor' : 'குறைந்தபட்ச விலை', tone: 'warning' }
           );
           return item;
         }
         const nextQty = field === 'quantity' ? num : item.quantity;
-        const nextFactor = item.factorToBase ?? item.product.factorToBase ?? 1;
         const nextBaseQty = Number((nextQty * nextFactor).toFixed(3));
         if (field === 'quantity') {
           const adminAllProducts = loadAdminStore().products;
@@ -737,14 +764,16 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             return item;
           }
         }
-        const nextRate = field === 'rate' ? num : item.rate;
+        const nextRate = field === 'rate' ? roundRate6(num) : item.rate;
         const nextMrp = field === 'mrp' ? num : item.mrp;
-        const offerRes = field === 'quantity'
-          ? applyActiveOfferToLine(item.product, nextQty, nextRate)
-          : { lineVal: Number((nextQty * nextRate).toFixed(2)), promoNote: field === 'rate' ? undefined : item.promoNote };
+        const offerRes = field === 'quantity' || field === 'rate'
+          ? applyActiveOfferToLine(item.product, nextQty, nextRate, nextFactor, item.unit)
+          : { lineVal: computePosLineTotal(nextQty, nextRate), promoNote: item.promoNote };
         const lineVal = offerRes.lineVal;
         const activeTaxPct = !isGstEnabled ? 0 : item.taxPercent;
-        const taxAmt = activeTaxPct > 0 ? lineVal - lineVal / (1 + activeTaxPct / 100) : 0;
+        const taxAmt = activeTaxPct > 0 ? computeInclusiveTaxAmount(lineVal, activeTaxPct) : 0;
+        const cgstAmt = round2(taxAmt / 2);
+        const sgstAmt = round2(taxAmt - cgstAmt);
         return {
           ...item,
           quantity: nextQty,
@@ -755,8 +784,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           mrp: nextMrp,
           lineValue: lineVal,
           taxAmount: taxAmt,
-          cgstAmount: Number((taxAmt / 2).toFixed(2)),
-          sgstAmount: Number((taxAmt / 2).toFixed(2)),
+          cgstAmount: cgstAmt,
+          sgstAmount: sgstAmt,
           ...(offerRes.promoNote ? { promoNote: offerRes.promoNote } : { promoNote: undefined })
         };
       })
@@ -1058,6 +1087,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     if (isEstimateMode && !editingBillId) {
+      const estSettlement = computeInvoiceNetRoundOff(totalNetAmt);
       // Estimate Mode: Save quotation with ZERO stock deduction & open preview
       const newEst: Estimation = {
         estimateCode: `EST-${Date.now().toString().slice(-4)}`,
@@ -1067,7 +1097,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         items: cartItems,
         grossAmount: totalGrossAmt,
         taxAmount: 0,
-        netAmount: Math.round(totalNetAmt),
+        netAmount: estSettlement.netAmount,
         status: 'ACTIVE'
       };
       setSavedEstimates(prev => [newEst, ...prev]);
@@ -1090,9 +1120,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         deliveryCharge: deliveryNum,
         miscAmount: Number((miscNum + otherNum).toFixed(2)),
         isGstBill: false,
-        roundOff: Math.round(totalNetAmt) - totalNetAmt,
-        netAmount: Math.round(totalNetAmt),
-        payment: { mode: 'CASH', amount: Math.round(totalNetAmt), paidAmount: 0, changeAmount: 0 },
+        roundOff: estSettlement.roundOff,
+        netAmount: estSettlement.netAmount,
+        payment: { mode: 'CASH', amount: estSettlement.netAmount, paidAmount: 0, changeAmount: 0 },
         isEstimate: true,
         estimateCode: newEst.estimateCode,
         createdAt: new Date().toISOString()
@@ -1125,8 +1155,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     const footerPaid = parseFloat(summaryPaidAmt) || 0;
-    const roundedTarget = Math.round(totalNetAmt);
-    const oldNetRounded = editingOriginalInv ? Math.round(editingOriginalInv.netAmount) : 0;
+    const roundedTarget = computeInvoiceNetRoundOff(totalNetAmt).netAmount;
+    const oldNetRounded = editingOriginalInv ? computeInvoiceNetRoundOff(editingOriginalInv.netAmount).netAmount : 0;
     const isWalkInCashEdit = Boolean(
       editingOriginalInv &&
       activeCustomer.code.toUpperCase() === 'F1' &&
@@ -1181,7 +1211,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const surchargePct = finalPayment.mode === 'CARD' ? (finalPayment.cardSurchargePercent || 0) : 0;
     const surchargeAdd = surchargePct > 0 ? Number(((totalNetAmt * surchargePct) / 100).toFixed(2)) : 0;
     const isWalkIn = activeCustomer.code.toUpperCase() === 'F1';
-    const roundedNet = Math.round(totalNetAmt + surchargeAdd);
+    const finalSettlement = computeInvoiceNetRoundOff(totalNetAmt + surchargeAdd);
+    const roundedNet = finalSettlement.netAmount;
     if (isWalkIn && (finalPayment.mode === 'CREDIT' || finalPayment.paidAmount + 0.01 < roundedNet)) {
       void posAlert(
         isEnglishOnly
@@ -1213,7 +1244,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       deliveryCharge: deliveryNum,
       miscAmount: combinedMisc,
       isGstBill: isGstEnabled,
-      roundOff: Number((roundedNet - (totalNetAmt + surchargeAdd)).toFixed(2)),
+      roundOff: finalSettlement.roundOff,
       netAmount: roundedNet,
       payment: finalPayment,
       isEstimate: false,
@@ -1328,15 +1359,17 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       let anyChanged = false;
       const next = prev.map(it => {
         const nextPct = isGstEnabled ? getTaxPercentFromSlab(it.product.taxSlabId) : 0;
-        const nextAmt = nextPct > 0 ? it.lineValue - it.lineValue / (1 + nextPct / 100) : 0;
-        if (Math.abs(nextPct - it.taxPercent) > 0.001 || Math.abs(nextAmt - it.taxAmount) > 0.01) {
+        const nextAmt = nextPct > 0 ? computeInclusiveTaxAmount(it.lineValue, nextPct) : 0;
+        const nextCgst = round2(nextAmt / 2);
+        const nextSgst = round2(nextAmt - nextCgst);
+        if (Math.abs(nextPct - it.taxPercent) > 0.001 || Math.abs(nextAmt - it.taxAmount) > 0.005) {
           anyChanged = true;
           return {
             ...it,
             taxPercent: nextPct,
             taxAmount: nextAmt,
-            cgstAmount: Number((nextAmt / 2).toFixed(2)),
-            sgstAmount: Number((nextAmt / 2).toFixed(2))
+            cgstAmount: nextCgst,
+            sgstAmount: nextSgst
           };
         }
         return it;
@@ -1363,8 +1396,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const miscNum = parseFloat(miscAmt) || 0;
   const otherNum = parseFloat(otherAmt) || 0;
   const rawNetTotal = Math.max(0, totalGrossAmt - billDiscNum - redeemedPtsNum + deliveryNum + miscNum + otherNum);
-  const totalNetAmt = Math.round(rawNetTotal * 100) / 100;
-  const totalTaxAmt = cartItems.reduce((sum, item) => sum + item.taxAmount, 0);
+  const totalNetAmt = round2(rawNetTotal);
+  const totalTaxAmt = round2(cartItems.reduce((sum, item) => sum + item.taxAmount, 0));
+  const netSettlement = computeInvoiceNetRoundOff(totalNetAmt);
 
   // Computed filtered lists for Sales List (Images 3 & 4) and Inline Search Customer (Image 2)
   const filteredSalesInvoices = invoicesHistory.filter(inv => {
@@ -1402,10 +1436,25 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     );
   });
 
+  useModalFocusTrap({
+    isOpen: isSaveConfirmOpen,
+    containerRef: saveModalRef,
+    higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
+    onClose: () => setIsSaveConfirmOpen(false)
+  });
+
+  useModalFocusTrap({
+    isOpen: isHoldConfirmOpen,
+    containerRef: holdModalRef,
+    initialFocusRef: holdYesBtnRef,
+    higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
+    onClose: () => setIsHoldConfirmOpen(false)
+  });
+
   // Keyboard Shortcuts & Row/Column Cell Navigation Hook
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isOverlayOpen || e.defaultPrevented) return;
+      if (isOverlayOpen || e.defaultPrevented || document.querySelector('[data-bb-top-modal="pos-dialog"]')) return;
       if (isPaymentModalOpen || isReceiptModalOpen || isSaveConfirmOpen || isHoldConfirmOpen) {
         if (e.key === 'Escape') {
           e.preventDefault();
@@ -2582,8 +2631,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               const masterPool = selectedProduct.masterStock ?? selectedProduct.currentStock;
               const activeU = entryUnit || selectedProduct.unit;
               const factor = getUnitFactorToBase(activeU, masterU, selectedProduct.boxSize || 1);
-              const converted = masterPool / Math.max(0.0001, factor);
-              return `Stock : ${converted.toFixed(2)} ${activeU}`;
+              const converted = masterPool / Math.max(1e-6, factor);
+              const dec = Math.abs(converted - Number(converted.toFixed(2))) > 0.0004 ? 3 : 2;
+              return `Stock : ${converted.toFixed(dec)} ${activeU}`;
             })()}
           </span>
         </div>
@@ -2992,7 +3042,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       <td style={{ padding: 0, ...cellCls(2) }}>
                         <GridNumericInput
                           value={item.rate}
-                          decimals={2}
+                          formatDisplay={formatPosUnitRate}
                           dataRow={idx}
                           dataCol={2}
                           commitOnBlur
@@ -3004,6 +3054,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       <td style={{ padding: 0, ...cellCls(3) }}>
                         <GridNumericInput
                           value={item.quantity}
+                          formatDisplay={formatPosQty}
                           dataRow={idx}
                           dataCol={3}
                           onFocusCell={() => { setSelectedRowIndex(idx); setSelectedColIndex(3); }}
@@ -3014,7 +3065,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       <td style={{ padding: 0, ...cellCls(4) }}>
                         <GridNumericInput
                           value={item.mrp}
-                          decimals={2}
+                          formatDisplay={formatPosUnitRate}
                           dataRow={idx}
                           dataCol={4}
                           onFocusCell={() => { setSelectedRowIndex(idx); setSelectedColIndex(4); }}
@@ -3077,7 +3128,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                         color: rIdx === slabRowIdx && slabColIdx === 0 ? '#FFFFFF' : '#000000'
                       }}
                     >
-                      {slab.mrp.toFixed(2)}
+                      {formatPosUnitRate(slab.mrp)}
                     </td>
                     <td
                       style={{
@@ -3087,7 +3138,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                         color: rIdx === slabRowIdx && slabColIdx === 1 ? '#FFFFFF' : '#000000'
                       }}
                     >
-                      {slab.rate.toFixed(2)}
+                      {formatPosUnitRate(slab.rate)}
                     </td>
                     <td
                       style={{
@@ -3097,7 +3148,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                         color: rIdx === slabRowIdx && slabColIdx === 2 ? '#FFFFFF' : '#000000'
                       }}
                     >
-                      {slab.prate.toFixed(2)}
+                      {formatPosUnitRate(slab.prate)}
                     </td>
                   </tr>
                 ))}
@@ -3188,12 +3239,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
           <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'ROff' : 'ரவுண்ட்'}</span>
-            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={((totalNetAmt >= 1 ? Math.round(totalNetAmt) : totalNetAmt) - totalNetAmt).toFixed(2)} />
+            <input type="text" data-nav-order="290" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={netSettlement.roundOff.toFixed(2)} />
           </div>
 
           <div className="pos-summary-cell">
             <span className="pos-summary-label">{isEnglishOnly ? 'Nett Amt' : 'மொத்தம்'}</span>
-            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold', background: '#F0FDF4', color: '#14532D' }} value={(totalNetAmt >= 1 ? Math.round(totalNetAmt) : totalNetAmt).toFixed(2)} />
+            <input type="text" data-nav-order="300" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold', background: '#F0FDF4', color: '#14532D' }} value={netSettlement.netAmount.toFixed(2)} />
           </div>
 
           <div className="pos-summary-cell">
@@ -3242,7 +3293,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               color: '#CC0000',
               lineHeight: 1.05
             }}>
-              {isSaveConfirmOpen ? Math.max(0, (parseFloat(savePaidAmt) || 0) - Math.round(totalNetAmt)).toFixed(2) : changeReturnedAmt}
+              {isSaveConfirmOpen ? Math.max(0, (parseFloat(savePaidAmt) || 0) - netSettlement.netAmount).toFixed(2) : changeReturnedAmt}
             </span>
           </div>
         </div>
@@ -3355,7 +3406,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
       {/* Unified Finalize Bill & Payment Dialog (Zero Bypass, Full Cash/UPI/Split/Card) */}
       {isSaveConfirmOpen && (() => {
-        const billRounded = Math.round(totalNetAmt);
+        const billRounded = netSettlement.netAmount;
         const paidNum = parseFloat(savePaidAmt) || 0;
         const splitC = Math.max(0, parseFloat(saveSplitCash) || 0);
         const splitU = Math.max(0, parseFloat(saveSplitUpi) || 0);
@@ -3430,6 +3481,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         return (
           <div className="win-modal-overlay" style={{ background: 'rgba(15, 23, 42, 0.28)' }}>
             <div
+              ref={saveModalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={isEnglishOnly ? 'Finalize Bill and Payment' : 'பில் சேமிப்பு'}
+              tabIndex={-1}
               className="win-modal-window"
               style={{
                 width: 'min(560px, 95vw)',
@@ -3677,10 +3733,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       {/* Image 3: Hold Data Modal */}
       {isHoldConfirmOpen && (
         <div className="win-modal-overlay" style={{ background: 'transparent' }}>
-          <div className="win-modal-window" style={{ width: 305, background: '#FFFFFF' }}>
+          <div
+            ref={holdModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={isEnglishOnly ? 'Hold Data' : 'நிறுத்தி வை'}
+            tabIndex={-1}
+            className="win-modal-window"
+            style={{ width: 305, background: '#FFFFFF' }}
+          >
             <div className="win-modal-titlebar">
               <span>{isEnglishOnly ? `Hold Data - ${cartItems.length}` : `நிறுத்தி வை - ${cartItems.length}`}</span>
-              <button className="win-control-btn" onClick={() => setIsHoldConfirmOpen(false)}>✕</button>
+              <button type="button" aria-label="Close" className="win-control-btn" onClick={() => setIsHoldConfirmOpen(false)}>✕</button>
             </div>
             <div style={{ padding: '18px 14px 12px 14px', fontSize: 12, background: '#FFFFFF' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
@@ -3695,14 +3759,16 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               </div>
               <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
                 <button
+                  ref={holdYesBtnRef}
+                  type="button"
                   className="win-btn-classic"
                   style={{ width: 78, height: 23, fontWeight: 'bold' }}
                   onClick={confirmHoldData}
-                  autoFocus
                 >
                   {isEnglishOnly ? 'Yes' : 'சரி'}
                 </button>
                 <button
+                  type="button"
                   className="win-btn-classic"
                   style={{ width: 78, height: 23 }}
                   onClick={() => setIsHoldConfirmOpen(false)}
@@ -3719,7 +3785,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       <PaymentModal
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
-        netAmount={Math.round(totalNetAmt)}
+        netAmount={netSettlement.netAmount}
         initialPayment={editingOriginalInv?.payment || null}
         upiAccounts={upiAccounts}
         isEnglish={isEnglishOnly}

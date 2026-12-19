@@ -11,14 +11,14 @@ jobs:
     runs-on: ubuntu-latest
     services:
       mysql:
-        image: mysql:8.0
+        image: mariadb:12.3
         env:
-          MYSQL_ROOT_PASSWORD: qa_root_password_local
-          MYSQL_DATABASE: barakah_bepaar_qa
+          MARIADB_ROOT_PASSWORD: qa_root_password_local
+          MARIADB_DATABASE: barakah_bepaar_qa
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -pqa_root_password_local"
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=12
@@ -41,10 +41,15 @@ jobs:
           npm test
           npm run build
 
+      - name: Setup PHP 8.3 & Test PHP Rules
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo, pdo_mysql, mbstring, json
+
       - name: Lint & Test PHP Rules
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq php-cli php-mysql
+          php -v
           for f in api/*.php; do php -l "$f"; done
           php tests/php_rules_test.php
 
@@ -52,7 +57,7 @@ jobs:
         working-directory: web
         run: npx playwright install chromium --with-deps
 
-      - name: Real PHP 8 + Real MySQL 8.0 HTTP Integration & Browser Suite
+      - name: Real PHP 8.3 + Real MariaDB 12.3 HTTP Integration & Browser Suite
         run: |
           cat > api/config.php <<'EOF'
           <?php
@@ -64,6 +69,8 @@ jobs:
               'db_charset' => 'utf8mb4',
           ];
           EOF
+          sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client
+          mariadb -h 127.0.0.1 -uroot -pqa_root_password_local -e "SET GLOBAL sql_mode='NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'; SELECT VERSION(), @@GLOBAL.sql_mode;"
           php tests/seed_mysql_qa.php schema
           PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8085 -t . tests/qa_php_router.php &
           PHP_PID=$!

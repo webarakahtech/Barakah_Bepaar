@@ -276,6 +276,12 @@ body, html {
   border-style: inset;
 }
 
+.win-control-btn:focus,
+.win-control-btn:focus-visible {
+  outline: 2px solid #FACC15;
+  outline-offset: 1px;
+}
+
 /* The 5 Iconic Top-Right Action Buttons Box */
 .action-buttons-box {
   display: flex;

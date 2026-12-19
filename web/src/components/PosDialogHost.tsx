@@ -1,46 +1,53 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
   PosDialogRequest,
   dismissPosDialog,
   subscribePosDialogs
 } from '../lib/posDialog';
+import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
 export const PosDialogHost: React.FC = () => {
   const [dialogs, setDialogs] = useState<PosDialogRequest[]>([]);
   const [promptValue, setPromptValue] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
   const okBtnRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const titleId = useId();
+  const messageId = useId();
 
   useEffect(() => subscribePosDialogs(setDialogs), []);
 
   const current = dialogs[0];
 
-  useEffect(() => {
-    if (!current) return;
-    if (current.kind === 'prompt') {
-      setPromptValue(current.defaultValue ?? '');
-      requestAnimationFrame(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      });
-    } else {
-      requestAnimationFrame(() => okBtnRef.current?.focus());
-    }
-  }, [current?.id]);
-
-  useEffect(() => {
-    if (!current) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        dismissPosDialog(
-          current.id,
-          current.kind === 'confirm' ? false : current.kind === 'prompt' ? null : undefined
-        );
-      } else if (e.key === 'Enter') {
+  useModalFocusTrap({
+    isOpen: Boolean(current),
+    containerRef: dialogRef,
+    initialFocusRef: current?.kind === 'prompt' ? inputRef : okBtnRef,
+    selectInitialText: current?.kind === 'prompt',
+    onClose: () => {
+      if (!current) return;
+      dismissPosDialog(
+        current.id,
+        current.kind === 'confirm' ? false : current.kind === 'prompt' ? null : undefined
+      );
+    },
+    onKeyDown: (e, dialogEl) => {
+      if (e.key === 'Enter' && current) {
+        if (e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          return true;
+        }
+        const active = document.activeElement;
+        if (active instanceof HTMLButtonElement && dialogEl.contains(active)) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          active.click();
+          return true;
+        }
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
@@ -48,11 +55,25 @@ export const PosDialogHost: React.FC = () => {
           current.id,
           current.kind === 'prompt' ? promptValue : current.kind === 'confirm' ? true : undefined
         );
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [current, promptValue]);
+      return false;
+    }
+  });
+
+  // Re-initialize prompt value & focus when moving to the next queued dialog
+  useEffect(() => {
+    if (!current) return;
+    if (current.kind === 'prompt') {
+      setPromptValue(current.defaultValue ?? '');
+      requestAnimationFrame(() => {
+        inputRef.current?.focus({ preventScroll: true });
+        inputRef.current?.select();
+      });
+    } else {
+      requestAnimationFrame(() => okBtnRef.current?.focus({ preventScroll: true }));
+    }
+  }, [current?.id]);
 
   if (!current) return null;
 
@@ -66,12 +87,17 @@ export const PosDialogHost: React.FC = () => {
   return (
     <div
       className="win-modal-overlay"
+      data-bb-top-modal="pos-dialog"
       style={{ zIndex: 250000, background: 'rgba(15, 23, 42, 0.42)' }}
     >
       <div
+        ref={dialogRef}
         className="win-modal-window"
-        role="dialog"
+        role={current.kind === 'alert' ? 'alertdialog' : 'dialog'}
         aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={messageId}
+        tabIndex={-1}
         style={{
           width: 'min(420px, 92vw)',
           background: '#FFFFFF',
@@ -91,7 +117,7 @@ export const PosDialogHost: React.FC = () => {
               : 'linear-gradient(90deg, #0A246A 0%, #1E40AF 100%)'
           }}
         >
-          <span style={{ fontSize: 12, fontWeight: 'bold', letterSpacing: 0.2 }}>
+          <span id={titleId} style={{ fontSize: 12, fontWeight: 'bold', letterSpacing: 0.2 }}>
             {current.title}
           </span>
           <button
@@ -104,6 +130,7 @@ export const PosDialogHost: React.FC = () => {
                 current.kind === 'confirm' ? false : current.kind === 'prompt' ? null : undefined
               )
             }
+            aria-label="Close"
             title="Close (Esc)"
           >
             ✕
@@ -132,7 +159,7 @@ export const PosDialogHost: React.FC = () => {
               {badgeColors.symbol}
             </div>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 12.5, lineHeight: 1.5, color: '#0F172A', fontWeight: 500, whiteSpace: 'pre-line' }}>
+              <div id={messageId} style={{ fontSize: 12.5, lineHeight: 1.5, color: '#0F172A', fontWeight: 500, whiteSpace: 'pre-line' }}>
                 {current.message}
               </div>
 

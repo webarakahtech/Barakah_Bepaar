@@ -91,6 +91,7 @@ export interface AdminBillLineItem {
   variantId?: string;
   variantLabel?: string;
   unit?: string;
+  factorToBase?: number;
   baseQtyDeducted?: number;
   stockMode?: 'master' | 'independent';
   hqBaseRate?: number;
@@ -2031,22 +2032,24 @@ export function recordPosInvoiceToAdminStore(
     const prod = store.products.find(p => p.id === baseProdId || p.code === it.product.code);
     const factor = it.factorToBase ?? it.product.factorToBase ?? 1;
     const baseQtyDeducted = it.baseQtyDeducted ?? Number((it.quantity * factor).toFixed(4));
-    const unitCost = prod ? prod.purchasePrice : Number((it.rate * 0.78).toFixed(2));
+    const unitCost = prod ? prod.purchasePrice : Number((it.rate * 0.78).toFixed(6));
     const stockMode = it.product.stockMode || 'master';
     const unitLabel = it.unit || it.product.unit;
     const rawName = it.product.name || '';
     const escapedUnit = unitLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const cleanedName = rawName.replace(new RegExp(`\\s*\\[${escapedUnit}\\]$`), '');
     const unitTag = it.unit && it.unit !== prod?.unit ? ` [${it.unit}]` : '';
+    const rawFloor = it.hqBaseRate ?? it.product.hqBaseRate ?? prod?.rate ?? it.rate;
     return {
       productId: prod?.id || baseProdId,
       shopId,
       variantId: it.product.variantId,
       variantLabel: it.product.variantLabel,
       unit: unitLabel,
+      factorToBase: Number(factor.toFixed(8)),
       baseQtyDeducted,
       stockMode: 'master',
-      hqBaseRate: Number((it.hqBaseRate ?? it.product.hqBaseRate ?? prod?.rate ?? it.rate).toFixed(2)),
+      hqBaseRate: Number((Math.max(0, rawFloor) * 1).toFixed(6)),
       ...(it.promoNote ? { promoNote: it.promoNote } : {}),
       ...(it.product.hsnCode || prod?.hsnCode ? { hsnCode: it.product.hsnCode || prod?.hsnCode } : {}),
       taxPercent: it.taxPercent,
@@ -2058,7 +2061,7 @@ export function recordPosInvoiceToAdminStore(
         : `${cleanedName}${unitTag}`,
       qty: it.quantity,
       rate: it.rate,
-      cost: Number((unitCost * factor).toFixed(2)),
+      cost: Number((Math.max(0, unitCost) * factor).toFixed(6)),
       total: it.lineValue
     };
   });
@@ -2563,7 +2566,7 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         wholesaleRate: v.wholesaleRate,
         branchRate: v.branchRate,
         taxSlabId: v.taxSlabId,
-        currentStock: Math.max(0, roundStock3(shopQty / Math.max(0.0001, v.factorToBase)))
+        currentStock: Math.max(0, roundStock3(shopQty / Math.max(1e-6, v.factorToBase)))
       };
     });
 
@@ -2616,7 +2619,7 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
     // Emit each active Sub-Master across every Shop POS with unique code, barcode, custom name, and shop rate
     for (let idx = 0; idx < activeVariants.length; idx++) {
       const v = activeVariants[idx];
-      const vStock = Math.max(0, roundStock3(shopQty / Math.max(0.0001, v.factorToBase)));
+      const vStock = Math.max(0, roundStock3(shopQty / Math.max(1e-6, v.factorToBase)));
       const subShopRate = resolveShopSubMasterRate(p, activeShopId, v.id);
       const displayName = v.label.toLowerCase().includes(p.name.toLowerCase())
         ? v.label
@@ -2797,8 +2800,10 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
       const items = (b.items || []).map((it, idx) => {
         const prod = prodMap.get(it.productId);
         const factor =
-          it.baseQtyDeducted && it.qty > 0
-            ? Number((it.baseQtyDeducted / it.qty).toFixed(4))
+          it.factorToBase && it.factorToBase > 0
+            ? it.factorToBase
+            : it.baseQtyDeducted && it.qty > 0
+            ? Number((it.baseQtyDeducted / it.qty).toFixed(6))
             : 1;
         const slabMatch = (store.taxSlabs || []).find(t => t.id === (prod?.taxSlabId || ''));
         const slabPct = slabMatch ? Number(slabMatch.cgst || 0) + Number(slabMatch.sgst || 0) + Number(slabMatch.cess || 0) : 0;

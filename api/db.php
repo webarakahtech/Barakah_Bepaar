@@ -76,6 +76,7 @@ function get_pdo(): PDO
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
         ]);
+        $pdo->exec("SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci");
     } catch (PDOException $e) {
         error_log('Barakah DB connect error: ' . $e->getMessage());
         json_error('Database connection failed. Please try again later.', 503, ['code' => 'DB_CONNECT_FAILED']);
@@ -471,7 +472,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote'] as $k) {
+        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
             if (isset($it[$k]) && $it[$k] !== '') {
                 $extra[$k] = $it[$k];
             }
@@ -512,7 +513,7 @@ function merge_bill_metadata(array $bill, array $meta): array
         foreach ($bill['items'] as $idx => &$item) {
             $extra = $meta['itemsExtra'][$idx] ?? null;
             if (is_array($extra)) {
-                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote'] as $k) {
+                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
                     if (isset($extra[$k])) {
                         $item[$k] = $extra[$k];
                     }
@@ -648,12 +649,12 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 ? $it['baseQty']
                 : (isset($it['milliUnits'])
                     ? (((float) $it['milliUnits']) / 1000.0)
-                    : ($soldQty * (isset($it['factorToBase']) ? parse_supported_decimal($it['factorToBase'], 'Unit factor', 4, 1000000.0, false) : 1.0))));
-        parse_supported_decimal($baseQtyRaw, 'Cart item base quantity', 4, MAX_SCHEMA_STOCK_QTY, false);
-        $soldRate = parse_supported_decimal($it['rate'] ?? 0, 'Line rate', 4, 9999999999.99, true);
-        parse_supported_decimal($it['cost'] ?? 0, 'Line cost', 4, 9999999999.99, true);
+                    : ($soldQty * (isset($it['factorToBase']) ? parse_supported_decimal($it['factorToBase'], 'Unit factor', 8, 1000000.0, false) : 1.0))));
+        parse_supported_decimal($baseQtyRaw, 'Cart item base quantity', 6, MAX_SCHEMA_STOCK_QTY, false);
+        $soldRate = parse_supported_decimal($it['rate'] ?? 0, 'Line rate', 6, 9999999999.99, true);
+        parse_supported_decimal($it['cost'] ?? 0, 'Line cost', 6, 9999999999.99, true);
         $soldTotal = isset($it['total'])
-            ? parse_supported_decimal($it['total'], 'Line total', 4, 9999999999.99, true)
+            ? parse_supported_decimal($it['total'], 'Line total', 2, 9999999999.99, true)
             : round($soldRate * $soldQty, 2);
         $itemsSumTotal += $soldTotal;
         $masterProdId = resolve_bill_item_master_id($it);
@@ -663,13 +664,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $cleanItems[] = $it;
     }
 
-    if ($discountAmount > $itemsSumTotal + 0.05 && $itemsSumTotal > 0.0) {
+    if ($discountAmount > $itemsSumTotal + 0.05) {
         throw new InvalidArgumentException('Discount amount cannot exceed cart gross total.');
     }
 
     $custCode = strtoupper(trim((string) ($b['customerCode'] ?? 'F1')));
     if ($custCode !== '' && $custCode !== 'F1') {
-        $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE')->execute([$custCode]);
+        $pdo->prepare('SELECT code FROM customers WHERE code = ? LIMIT 1 FOR UPDATE')->execute([$custCode]);
     }
 
     $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, paid_amount, pending_amount, status FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
@@ -758,13 +759,25 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $offerInfo = compute_offer_adjusted_floor($activeSchemes, $pRow, $it, $unitScaledFloor);
         $soldQty = (float) ($it['qty'] ?? 0);
         $soldRate = (float) ($it['rate'] ?? 0);
-        $effectiveRate = ($soldQty > 0 && isset($it['total'])) ? ((float) $it['total'] / $soldQty) : $soldRate;
-        $checkRate = min($soldRate, $effectiveRate);
-        $floorCheck = validate_pos_line_rate($checkRate, (float) $offerInfo['floor'], false);
+        // Check unit rate (up to 6-decimal precision) directly against offer-adjusted unit floor so legitimate
+        // low-value items whose rounded line total is ₹0.00 (e.g. 1g @ ₹0.001/g) pass when unit rate >= floor.
+        $floorCheck = validate_pos_line_rate($soldRate, (float) $offerInfo['floor'], false);
         if (empty($floorCheck['ok'])) {
             throw new InvalidArgumentException((string) ($floorCheck['error'] ?? 'Selling price below HQ base price is not permitted.'));
         }
-        // Anti-spoof line-total floor verification: qty/baseQty ratio spoofing cannot collapse floor below base-unit minimum
+        // Anti-spoof line-total verification: prevents client-tampered total < rate*qty or baseQty*floor.
+        $actualLineTotal = isset($it['total']) ? (float) $it['total'] : round($soldRate * $soldQty, 2);
+        $expectedUnitFloorTotal = round((float) $offerInfo['floor'] * $soldQty, 2);
+        if ($expectedUnitFloorTotal > 0.0 && ($actualLineTotal + 0.01) < $expectedUnitFloorTotal) {
+            throw new InvalidArgumentException(sprintf('Line total ₹%.2f cannot be lower than HQ base minimum ₹%.2f.', $actualLineTotal, $expectedUnitFloorTotal));
+        }
+        if (empty($offerInfo['hasOffer'])) {
+            $expectedSoldLineTotal = round($soldRate * $soldQty, 2);
+            if ($expectedSoldLineTotal > 0.0 && ($actualLineTotal + 0.01) < $expectedSoldLineTotal) {
+                throw new InvalidArgumentException(sprintf('Line total ₹%.2f does not match entered rate × qty (₹%.2f).', $actualLineTotal, $expectedSoldLineTotal));
+            }
+        }
+        // Anti-spoof baseQty ratio verification: qty/baseQty manipulation cannot collapse floor below base-unit minimum
         $lineBaseQty = resolve_bill_item_base_qty($it);
         $perBaseMin = get_submaster_pos_floor_rate($pRow, $pMeta, '__base__');
         if ($subId !== '' && $subId !== '__base__') {
@@ -783,12 +796,11 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             $baseTotalFloor = round($perBaseMin * $lineBaseQty, 2);
             $offerTotalAdjusted = compute_offer_adjusted_floor($activeSchemes, $pRow, $it, $baseTotalFloor);
             $minLineTotal = (float) $offerTotalAdjusted['floor'];
-            $actualLineTotal = isset($it['total']) ? (float) $it['total'] : round($soldRate * $soldQty, 2);
-            if ($minLineTotal > 0.0 && ($actualLineTotal + 0.05) < $minLineTotal) {
+            if ($minLineTotal > 0.0 && ($actualLineTotal + 0.01) < $minLineTotal) {
                 throw new InvalidArgumentException(sprintf('Line total ₹%.2f cannot be lower than HQ base minimum ₹%.2f.', $actualLineTotal, $minLineTotal));
             }
         }
-        $lineReqMilli = max(1, to_milli(parse_supported_decimal(resolve_bill_item_base_qty($it), 'Cart item base quantity', 4, MAX_SCHEMA_STOCK_QTY, false)));
+        $lineReqMilli = max(1, to_milli(parse_supported_decimal($lineBaseQty, 'Cart item base quantity', 6, MAX_SCHEMA_STOCK_QTY, false)));
         $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
     }
 
@@ -907,7 +919,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
              SET balance = GREATEST(0, balance - ?),
                  total_orders = GREATEST(0, total_orders - 1),
                  total_spent = GREATEST(0, total_spent - ?)
-             WHERE UPPER(code) = ?'
+             WHERE code = ?'
         )->execute([$oldPending, $oldNet, $oldCustCode]);
     }
 
@@ -916,7 +928,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $spentDelta = $customerSwapped ? $newNet : round($newNet - $oldNet, 2);
         $orderInc = ($isNewBill || $customerSwapped) ? 1 : 0;
 
-        $selCust = $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
+        $selCust = $pdo->prepare('SELECT code FROM customers WHERE code = ? LIMIT 1 FOR UPDATE');
         $selCust->execute([$custCode]);
         $custExists = (bool) $selCust->fetchColumn();
 

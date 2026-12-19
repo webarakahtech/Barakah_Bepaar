@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { PaymentDetails, PosPaymentMode, UpiSlotId } from '../types';
 import { getConfiguredUpiAccounts, UpiAccountConfig } from '../lib/shopStore';
+import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
 interface PaymentModalProps {
@@ -23,6 +24,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   isEnglish = true
 }) => {
   const accounts = upiAccounts && upiAccounts.length > 0 ? upiAccounts : getConfiguredUpiAccounts();
+  const modalRef = useRef<HTMLDivElement>(null);
   const [tenderMode, setTenderMode] = useState<PosPaymentMode>('UPI');
   const [upiSlot, setUpiSlot] = useState<UpiSlotId>('UPI_1');
   const [paidCash, setPaidCash] = useState<string>(netAmount.toFixed(2));
@@ -63,6 +65,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       );
     }
   }, [isOpen, netAmount, initialPayment]);
+
+  useModalFocusTrap({
+    isOpen,
+    containerRef: modalRef,
+    higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
+    onClose
+  });
 
   if (!isOpen) return null;
 
@@ -165,7 +174,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   return (
     <div className="win-modal-overlay">
-      <div className="win-modal-window" style={{ width: 640 }}>
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEnglish ? 'Settlement Details' : 'பணம் செலுத்தும் விவரம்'}
+        tabIndex={-1}
+        className="win-modal-window"
+        style={{ width: 640 }}
+      >
         {/* Title Bar matching Slide 36 / Image 5 */}
         <div className="win-modal-titlebar">
           <span>{isEnglish ? 'PAYMENT MODES · CASH / UPI 1-2-3 / SPLIT / CARD / SODEXHO' : 'கட்டண முறைகள் · ரொக்கம் / UPI / கார்டு'}</span>

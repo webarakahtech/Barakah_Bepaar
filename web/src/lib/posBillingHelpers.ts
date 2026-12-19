@@ -1,6 +1,81 @@
 import type { CartItem, Invoice, Product } from '../types';
 import type { AdminProduct, RetailSchemeRule } from './shopStore';
-import { decodeScaleBarcode, getUnitFactorToBase } from './uom';
+import { decodeScaleBarcode, getUnitFactorRatio } from './uom';
+
+export function round2(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.sign(n) * Math.round(Math.abs(n) * 100 + 1e-9) / 100;
+}
+
+export function roundRate6(n: number): number {
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 1_000_000 + 1e-9) / 1_000_000;
+}
+
+export function formatPosUnitRate(rate: number, maxDecimals = 6): string {
+  if (!Number.isFinite(rate) || rate === 0) return '0.00';
+  const rounded2 = round2(rate);
+  if (Math.abs(rate - rounded2) < 1e-7) {
+    return rounded2.toFixed(2);
+  }
+  const fixed = rate.toFixed(maxDecimals);
+  const trimmed = fixed.replace(/0+$/, '');
+  const parts = trimmed.split('.');
+  const frac = parts[1] || '';
+  if (frac.length < 2) {
+    return `${parts[0]}.${frac.padEnd(2, '0')}`;
+  }
+  return trimmed;
+}
+
+export function formatPosQty(qty: number): string {
+  if (!Number.isFinite(qty)) return '0';
+  if (Math.abs(qty - Math.round(qty)) < 1e-7) return String(Math.round(qty));
+  return Number(qty.toFixed(4)).toString();
+}
+
+export function computePosLineTotal(qty: number, rate: number): number {
+  return round2(Math.max(0, Number(qty) || 0) * Math.max(0, Number(rate) || 0));
+}
+
+export function computeInclusiveTaxAmount(lineTotal: number, taxPercent: number): number {
+  if (!Number.isFinite(lineTotal) || lineTotal <= 0 || !Number.isFinite(taxPercent) || taxPercent <= 0) {
+    return 0;
+  }
+  return round2(lineTotal - lineTotal / (1 + taxPercent / 100));
+}
+
+export function isRateBelowFloor(rate: number, floor: number): boolean {
+  if (!Number.isFinite(floor) || floor <= 0) return false;
+  if (!Number.isFinite(rate) || rate < 0) return true;
+  // Sub-paise rates (e.g. ₹0.001/g or ₹0.005/g) must reject ₹0.00 instead of using a ₹0.009 slack.
+  const tolerance = floor < 1 ? Math.min(1e-5, floor * 0.001) : 0.009;
+  return rate + tolerance < floor;
+}
+
+export function computeInvoiceNetRoundOff(rawNetTotal: number): { netAmount: number; roundOff: number } {
+  const safeRaw = Math.max(0, round2(rawNetTotal));
+  if (safeRaw === 0) return { netAmount: 0, roundOff: 0 };
+  if (safeRaw < 1) return { netAmount: safeRaw, roundOff: 0 };
+  const rounded = Math.round(safeRaw);
+  return {
+    netAmount: rounded,
+    roundOff: round2(rounded - safeRaw)
+  };
+}
+
+export function getTodayIstIso(now = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
 
 function normalizeStr(v?: string): string {
   return (v || '').trim().toLowerCase();
@@ -119,7 +194,7 @@ export function findScaleBarcodeProductMatch(
     } else if ((targetProd.factorToBase || 1) > 0 && unitLower === 'kg') {
       qty = scaleData.weightKg;
     } else {
-      qty = Number((scaleData.weightKg / Math.max(0.0001, targetProd.factorToBase || 1)).toFixed(3));
+      qty = Number((scaleData.weightKg / Math.max(1e-6, targetProd.factorToBase || 1)).toFixed(3));
     }
   } else if (scaleData.embeddedPrice !== undefined && activeRate > 0) {
     qty = Number((scaleData.embeddedPrice / activeRate).toFixed(3));
@@ -203,7 +278,8 @@ export function computePosUnitChangeQuote(params: {
   );
   const baseMasterUnit = selectedProduct.masterUnit || adminParent?.unit || selectedProduct.unit;
   const baseMasterBox = selectedProduct.boxSize || adminParent?.boxSize || 1;
-  const factor = getUnitFactorToBase(newUnit, baseMasterUnit, baseMasterBox);
+  const ratio = getUnitFactorRatio(newUnit, baseMasterUnit, baseMasterBox);
+  const factor = ratio.factor;
 
   // Prefer pre-resolved shopRates from selectedProduct.variants first!
   const resolvedPosVariant = selectedProduct.variants?.find(
@@ -228,16 +304,16 @@ export function computePosUnitChangeQuote(params: {
       ? (resolvedPosVariant.hqBaseRate || resolvedPosVariant.rate)
       : minVarFloor;
     return {
-      rate: nextRate,
-      mrp: resolvedPosVariant.mrp || nextRate,
+      rate: roundRate6(nextRate),
+      mrp: roundRate6(resolvedPosVariant.mrp || nextRate),
       taxPct: getTaxPercentFromSlab(resolvedPosVariant.taxSlabId || selectedProduct.taxSlabId),
-      floor: nextFloor,
+      floor: roundRate6(nextFloor),
       factor
     };
   }
 
-  // Fallback to Master compatibility pricing scaled by unit factor (respecting shopRates on __base__)
-  let baseRateSource = adminParent?.rate || selectedProduct.rate;
+  // Fallback to Master compatibility pricing scaled rationally by num/den (respecting shopRates on __base__)
+  let baseRateSource = adminParent?.rate ?? selectedProduct.rate;
   if (adminParent) {
     const activeShopId = shopId || 'shop-1';
     const shopBaseOverride = adminParent.shopRates?.[activeShopId]?.['__base__'];
@@ -250,14 +326,14 @@ export function computePosUnitChangeQuote(params: {
       baseRateSource = retailBase;
     }
   } else {
-    baseRateSource = resolvePosRateAndFloorForTier(selectedProduct, rateType).rate / Math.max(0.0001, selectedProduct.factorToBase || 1);
+    baseRateSource = resolvePosRateAndFloorForTier(selectedProduct, rateType).rate / Math.max(1e-6, selectedProduct.factorToBase || 1);
   }
 
-  const baseMrpSource = adminParent?.mrp || (selectedProduct.mrp / Math.max(0.0001, selectedProduct.factorToBase || 1));
-  const scaledRate = Number((baseRateSource * factor).toFixed(2));
-  const scaledMrp = Number((baseMrpSource * factor).toFixed(2));
+  const baseMrpSource = adminParent?.mrp || (selectedProduct.mrp / Math.max(1e-6, selectedProduct.factorToBase || 1));
+  const scaledRate = roundRate6((baseRateSource * ratio.num) / ratio.den);
+  const scaledMrp = roundRate6((baseMrpSource * ratio.num) / ratio.den);
 
-  // Floor scaled consistently in Master's unit (never inflating 250g rate*4 above 1Kg rate)
+  // Floor scaled rationally in Master's unit (never collapsing ₹1/Kg -> ₹0.00/g)
   const parentMinCandidates = adminParent
     ? [adminParent.rate, adminParent.branchRate, adminParent.wholesaleRate].filter(
         (n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
@@ -265,14 +341,14 @@ export function computePosUnitChangeQuote(params: {
     : [];
   const parentMinBase =
     parentMinCandidates.length > 0
-      ? (rateType.includes('1') ? (adminParent?.rate || scaledRate) : Math.min(...parentMinCandidates))
-      : scaledRate;
+      ? (rateType.includes('1') ? (adminParent?.rate || baseRateSource) : Math.min(...parentMinCandidates))
+      : baseRateSource;
 
   return {
     rate: scaledRate,
     mrp: scaledMrp,
     taxPct: getTaxPercentFromSlab(adminParent?.taxSlabId || selectedProduct.taxSlabId),
-    floor: Number((parentMinBase * factor).toFixed(2)),
+    floor: roundRate6((parentMinBase * ratio.num) / ratio.den),
     factor
   };
 }
@@ -288,21 +364,30 @@ export function applyActiveOfferWithSubMasters(params: {
   schemes: RetailSchemeRule[];
   adminProducts: AdminProduct[];
   todayIso?: string;
+  factorToBase?: number;
+  sellingUnit?: string;
 }): { lineVal: number; promoNote?: string } {
   const { prod, qty, rate, schemes, adminProducts } = params;
-  let lineVal = Number((qty * rate).toFixed(2));
+  let lineVal = computePosLineTotal(qty, rate);
   let promoNote: string | undefined;
-  const today = params.todayIso || new Date().toISOString().slice(0, 10);
+  const today = params.todayIso || getTodayIstIso();
 
   const parentProd = adminProducts.find(
     ap => ap.id === (prod.baseProductId || prod.id) || ap.code === prod.code
   );
   const prodCategory = parentProd?.category || '';
+  const prodCodeUpper = (prod.code || '').trim().toUpperCase();
+  const parentCodeUpper = (parentProd?.code || '').trim().toUpperCase();
   const matchCodes = new Set(
-    [prod.code, parentProd?.code]
-      .filter((c): c is string => Boolean(c && c.trim()))
-      .map(c => c.trim().toUpperCase())
+    [prodCodeUpper, parentCodeUpper].filter((c): c is string => Boolean(c))
   );
+
+  // When a weighted item (e.g. Kg product) is billed in a smaller sub-unit (e.g. g)
+  // while the BUY_X_GET_Y scheme targets the parent SKU, normalize qty to parent's base unit
+  // so 250g of ₹1/Kg does NOT earn 83g free on a "Buy 2 Get 1" scheme.
+  const baseUnitNorm = (prod.masterUnit || parentProd?.unit || prod.unit || '').trim().toLowerCase();
+  const sellUnitNorm = (params.sellingUnit || prod.unit || '').trim().toLowerCase();
+  const unitFactor = params.factorToBase && params.factorToBase > 0 ? params.factorToBase : 1;
 
   for (const s of schemes || []) {
     if (!s.active) continue;
@@ -313,18 +398,27 @@ export function applyActiveOfferWithSubMasters(params: {
     if (s.type === 'BUY_X_GET_Y' && matchCodes.has(sCode)) {
       const buy = Math.max(1, s.buyQty || 2);
       const free = Math.max(1, s.freeQty || 1);
-      const freeCount = Math.floor(qty / (buy + free)) * free;
-      if (freeCount > 0) {
-        lineVal = Math.max(0, Number(((qty - freeCount) * rate).toFixed(2)));
-        promoNote = `${s.name} (-${freeCount} free)`;
+      const targetsParentOnly = Boolean(parentProd && sCode === parentCodeUpper && sCode !== prodCodeUpper);
+      const switchedSubUnit = Boolean(baseUnitNorm && sellUnitNorm && sellUnitNorm !== baseUnitNorm && !prod.variantId);
+      const schemeQty = targetsParentOnly || switchedSubUnit ? qty * unitFactor : qty;
+      const freePackCount = Math.floor((schemeQty + 1e-9) / (buy + free)) * free;
+      if (freePackCount > 0) {
+        const freeInSoldUnit = targetsParentOnly || switchedSubUnit ? freePackCount / unitFactor : freePackCount;
+        lineVal = Math.max(0, round2((qty - freeInSoldUnit) * rate));
+        promoNote = `${s.name} (-${freePackCount} free)`;
         break;
       }
-    } else if (s.type === 'MIN_QTY_DISCOUNT' && matchCodes.has(sCode) && qty >= (s.buyQty || 2)) {
-      const pct = Math.max(0, s.discountPct || 0);
-      if (pct > 0) {
-        lineVal = Number((lineVal * (1 - pct / 100)).toFixed(2));
-        promoNote = `${s.name} (-${pct}%)`;
-        break;
+    } else if (s.type === 'MIN_QTY_DISCOUNT' && matchCodes.has(sCode)) {
+      const targetsParentOnly = Boolean(parentProd && sCode === parentCodeUpper && sCode !== prodCodeUpper);
+      const switchedSubUnit = Boolean(baseUnitNorm && sellUnitNorm && sellUnitNorm !== baseUnitNorm && !prod.variantId);
+      const schemeQty = targetsParentOnly || switchedSubUnit ? qty * unitFactor : qty;
+      if (schemeQty >= (s.buyQty || 2)) {
+        const pct = Math.min(100, Math.max(0, s.discountPct || 0));
+        if (pct > 0) {
+          lineVal = round2(lineVal * (1 - pct / 100));
+          promoNote = `${s.name} (-${pct}%)`;
+          break;
+        }
       }
     } else if (
       s.type === 'CATEGORY_PCT' &&
@@ -332,9 +426,9 @@ export function applyActiveOfferWithSubMasters(params: {
       prodCategory &&
       s.category.toLowerCase() === prodCategory.toLowerCase()
     ) {
-      const pct = Math.max(0, s.discountPct || 0);
+      const pct = Math.min(100, Math.max(0, s.discountPct || 0));
       if (pct > 0) {
-        lineVal = Number((lineVal * (1 - pct / 100)).toFixed(2));
+        lineVal = round2(lineVal * (1 - pct / 100));
         promoNote = `${s.name} (-${pct}%)`;
         break;
       }

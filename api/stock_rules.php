@@ -259,6 +259,21 @@ function validate_shop_rates_against_base(array $p): void
     }
 }
 
+function format_pos_inr(float $val): string
+{
+    $rounded2 = round($val, 2);
+    if (abs($val - $rounded2) < 0.0000001) {
+        return number_format($rounded2, 2, '.', '');
+    }
+    $trimmed = rtrim(number_format($val, 6, '.', ''), '0');
+    $parts = explode('.', $trimmed, 2);
+    $frac = $parts[1] ?? '';
+    if (strlen($frac) < 2) {
+        return $parts[0] . '.' . str_pad($frac, 2, '0');
+    }
+    return $trimmed;
+}
+
 function compute_pos_line_unit_scaled_floor(array $prod, array $meta, array $item, float $subFloor): float
 {
     if ($subFloor <= 0.0) {
@@ -292,13 +307,13 @@ function compute_pos_line_unit_scaled_floor(array $prod, array $meta, array $ite
             }
         }
     }
-    if (abs($qtyFactor - $expectedSubFactor) < 0.002) {
+    if (abs($qtyFactor - $expectedSubFactor) < 0.00005) {
         return $subFloor;
     }
 
     $parentFloor = get_submaster_pos_floor_rate($prod, $meta, '__base__');
     $perBaseFloor = $parentFloor > 0.0 ? $parentFloor : ($subFloor / $expectedSubFactor);
-    return round($perBaseFloor * $qtyFactor, 2);
+    return round($perBaseFloor * $qtyFactor, 6);
 }
 
 function find_matching_active_offer(array $schemes, array $prod, array $item, ?string $todayIso = null): ?array
@@ -308,7 +323,16 @@ function find_matching_active_offer(array $schemes, array $prod, array $item, ?s
     $codes = array_filter([$prodCode, $itemCode], static fn(string $c): bool => $c !== '');
     $prodCat = strtolower(trim((string) ($prod['category'] ?? '')));
     $qty = (float) ($item['qty'] ?? 0);
-    $today = $todayIso ?: date('Y-m-d');
+    $prodUnit = strtolower(trim((string) ($prod['unit'] ?? '')));
+    $itemUnit = strtolower(trim((string) ($item['unit'] ?? '')));
+    $baseQty = isset($item['baseQtyDeducted'])
+        ? (float) $item['baseQtyDeducted']
+        : (isset($item['baseQty'])
+            ? (float) $item['baseQty']
+            : (isset($item['milliUnits'])
+                ? ((float) $item['milliUnits'] / 1000.0)
+                : ($qty * (float) ($item['factorToBase'] ?? 1.0))));
+    $today = $todayIso ?: (new DateTimeImmutable('now', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
 
     foreach ($schemes as $s) {
         if (!is_array($s) || empty($s['active'])) {
@@ -324,14 +348,17 @@ function find_matching_active_offer(array $schemes, array $prod, array $item, ?s
         }
         $type = (string) ($s['type'] ?? '');
         $schemeCode = strtoupper(trim((string) ($s['productCode'] ?? '')));
+        $targetsParentOnly = ($prodCode !== '' && $schemeCode === $prodCode && $itemCode !== $prodCode);
+        $switchedSubUnit = ($prodUnit !== '' && $itemUnit !== '' && $itemUnit !== $prodUnit && empty($item['variantId']));
+        $schemeQty = ($targetsParentOnly || $switchedSubUnit) && $baseQty > 0.0 ? $baseQty : $qty;
         if ($type === 'BUY_X_GET_Y' && $schemeCode !== '' && in_array($schemeCode, $codes, true)) {
             $buy = max(1.0, (float) ($s['buyQty'] ?? 2));
             $free = max(1.0, (float) ($s['freeQty'] ?? 1));
-            if ($qty >= ($buy + $free)) {
+            if ($schemeQty + 1e-9 >= ($buy + $free)) {
                 return $s;
             }
         } elseif ($type === 'MIN_QTY_DISCOUNT' && $schemeCode !== '' && in_array($schemeCode, $codes, true)) {
-            if ($qty >= max(1.0, (float) ($s['buyQty'] ?? 2))) {
+            if ($schemeQty >= max(1.0, (float) ($s['buyQty'] ?? 2))) {
                 return $s;
             }
         } elseif ($type === 'CATEGORY_PCT' && $prodCat !== '' && strtolower(trim((string) ($s['category'] ?? ''))) === $prodCat) {
@@ -356,16 +383,32 @@ function compute_offer_adjusted_floor(array $schemes, array $prod, array $item, 
         return ['floor' => $baseFloor, 'hasOffer' => false];
     }
     $type = (string) ($s['type'] ?? '');
-    $qty = max(1.0, (float) ($item['qty'] ?? 1));
+    $qty = max(0.0001, (float) ($item['qty'] ?? 1));
     if ($type === 'BUY_X_GET_Y') {
         $buy = max(1.0, (float) ($s['buyQty'] ?? 2));
         $free = max(1.0, (float) ($s['freeQty'] ?? 1));
-        $freeCount = floor($qty / ($buy + $free)) * $free;
-        $factor = max(0.0, ($qty - $freeCount) / $qty);
-        return ['floor' => round($baseFloor * $factor, 2), 'hasOffer' => true];
+        $prodCode = strtoupper(trim((string) ($prod['code'] ?? '')));
+        $itemCode = strtoupper(trim((string) ($item['code'] ?? '')));
+        $schemeCode = strtoupper(trim((string) ($s['productCode'] ?? '')));
+        $prodUnit = strtolower(trim((string) ($prod['unit'] ?? '')));
+        $itemUnit = strtolower(trim((string) ($item['unit'] ?? '')));
+        $baseQty = isset($item['baseQtyDeducted'])
+            ? (float) $item['baseQtyDeducted']
+            : (isset($item['baseQty'])
+                ? (float) $item['baseQty']
+                : ($qty * (float) ($item['factorToBase'] ?? 1.0)));
+        $targetsParentOnly = ($prodCode !== '' && $schemeCode === $prodCode && $itemCode !== $prodCode);
+        $switchedSubUnit = ($prodUnit !== '' && $itemUnit !== '' && $itemUnit !== $prodUnit && empty($item['variantId']));
+        $useBase = ($targetsParentOnly || $switchedSubUnit) && $baseQty > 0.0;
+        $schemeQty = $useBase ? $baseQty : $qty;
+        $freePackCount = floor(($schemeQty + 1e-9) / ($buy + $free)) * $free;
+        $unitFactor = $useBase ? ($baseQty / $qty) : 1.0;
+        $freeInSoldUnit = $useBase && $unitFactor > 0.0 ? ($freePackCount / $unitFactor) : $freePackCount;
+        $factor = max(0.0, ($qty - $freeInSoldUnit) / $qty);
+        return ['floor' => round($baseFloor * $factor, 6), 'hasOffer' => true];
     }
     $pct = max(0.0, min(100.0, (float) ($s['discountPct'] ?? 0)));
-    return ['floor' => round($baseFloor * (1.0 - $pct / 100.0), 2), 'hasOffer' => true];
+    return ['floor' => round($baseFloor * (1.0 - $pct / 100.0), 6), 'hasOffer' => true];
 }
 
 function validate_pos_line_rate(float $soldRate, float $hqBaseRate, bool $hasActiveOffer = false): array
@@ -373,10 +416,11 @@ function validate_pos_line_rate(float $soldRate, float $hqBaseRate, bool $hasAct
     if ($hasActiveOffer || $hqBaseRate <= 0) {
         return ['ok' => true];
     }
-    if ($soldRate + 0.009 < $hqBaseRate) {
+    $tolerance = $hqBaseRate < 1.0 ? min(0.00001, $hqBaseRate * 0.001) : 0.009;
+    if ($soldRate + $tolerance < $hqBaseRate) {
         return [
             'ok' => false,
-            'error' => sprintf('Line rate ₹%.2f cannot be lower than HQ base price ₹%.2f (unless Admin offer applies).', $soldRate, $hqBaseRate),
+            'error' => sprintf('Line rate ₹%s cannot be lower than HQ base price ₹%s (unless Admin offer applies).', format_pos_inr($soldRate), format_pos_inr($hqBaseRate)),
         ];
     }
     return ['ok' => true];

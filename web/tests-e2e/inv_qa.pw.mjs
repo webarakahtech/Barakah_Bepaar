@@ -306,4 +306,141 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await page.keyboard.press('Escape');
     await expect(confirmModal).toBeHidden();
   });
+
+  test('POS-01 & POS-02: Classic POS weighted ₹1/Kg -> g pricing & alert focus containment', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+
+    const creds = getQaCreds();
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+    });
+    await page.goto(QA_HOST, { waitUntil: 'networkidle' });
+
+    // Sign in to Shop Counter POS as QASHOP1
+    await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
+    await page.getByPlaceholder('SHOP1').fill('QASHOP1');
+    await page.getByPlaceholder('••••••••').fill(creds.shop1);
+    await page.locator('button[type="submit"]').click();
+
+    const barcodeInput = page.locator('input[data-nav-order="90"]');
+    const rateInput = page.locator('input[data-nav-order="130"]');
+    const qtyInput = page.locator('input[data-nav-order="140"]');
+    const unitSelect = page.locator('select[data-nav-order="145"]');
+    const valueInput = page.locator('input[data-nav-order="150"]');
+    const netAmtInput = page.locator('input[data-nav-order="300"]');
+
+    await expect(barcodeInput).toBeVisible({ timeout: 15000 });
+
+    // POS-01 Scenario A: Trigger "Stock Not Allocated to Shop" on zero-allocated QA-COUNT-60 (code 9101-S1)
+    await barcodeInput.fill('9101-S1');
+    await barcodeInput.press('Enter');
+    await expect(qtyInput).toBeFocused();
+    await qtyInput.press('Enter');
+
+    const alertOverlay = page.locator('[data-bb-top-modal="pos-dialog"]');
+    const alertDialog = alertOverlay.locator('[role="alertdialog"]');
+    await expect(alertDialog).toBeVisible();
+    await expect(alertDialog).toContainText(/0 stock assigned|Not Allocated/i);
+
+    // Background MDI / POS must be inert while alert is open
+    expect(await page.evaluate(() => Boolean(document.querySelector('.win-mdi-shell')?.hasAttribute('inert')))).toBe(true);
+
+    // Tab and Shift+Tab 8 times MUST remain strictly inside alertDialog (never escape to document.body or background buttons)
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press('Tab');
+      const inAlert = await page.evaluate(() => {
+        const dlg = document.querySelector('[data-bb-top-modal="pos-dialog"] [role="alertdialog"]');
+        return Boolean(dlg && document.activeElement && dlg !== document.body && dlg.contains(document.activeElement));
+      });
+      expect(inAlert).toBe(true);
+    }
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press('Shift+Tab');
+      const inAlert = await page.evaluate(() => {
+        const dlg = document.querySelector('[data-bb-top-modal="pos-dialog"] [role="alertdialog"]');
+        return Boolean(dlg && document.activeElement && dlg !== document.body && dlg.contains(document.activeElement));
+      });
+      expect(inAlert).toBe(true);
+    }
+
+    // Pressing F2 or F6 behind the alert must NOT open background modals
+    await page.keyboard.press('F6');
+    await expect(alertDialog).toBeVisible();
+
+    // Pressing Escape dismisses the alert, clears inert, and restores focus to the originating billing control (Qty)
+    await page.keyboard.press('Escape');
+    await expect(alertDialog).toBeHidden();
+    await page.waitForTimeout(80);
+    expect(await page.evaluate(() => Boolean(document.querySelector('.win-mdi-shell')?.hasAttribute('inert')))).toBe(false);
+    await expect(qtyInput).toBeFocused();
+
+    // POS-02: Select QA-MANJAL-KOMBU (9109, ₹1.00/Kg, 18 Kg in shop-1)
+    await barcodeInput.fill('9109');
+    await barcodeInput.press('Enter');
+    await expect(rateInput).toHaveValue('1.00');
+
+    // Switch selling unit to grams ("g") -> rate displays 0.001 (NOT 0.00)
+    await unitSelect.selectOption('g');
+    await expect(rateInput).toHaveValue('0.001');
+
+    // Enter 250g -> Value shows 0.25
+    await qtyInput.fill('250');
+    await expect(valueInput).toHaveValue('0.25');
+
+    // Enter 1000g -> Value shows 1.00
+    await qtyInput.fill('1000');
+    await expect(valueInput).toHaveValue('1.00');
+
+    // POS-01 Scenario B: Trigger Insufficient Stock alert by trying 999 Kg (> 18 Kg shop stock) and verify Tab + Escape restoration
+    await unitSelect.selectOption('Kg');
+    await qtyInput.fill('999');
+    await qtyInput.press('Enter');
+    await expect(alertDialog).toBeVisible();
+    await expect(alertDialog).toContainText(/Insufficient/i);
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      const inAlert = await page.evaluate(() => Boolean(document.activeElement?.closest('[data-bb-top-modal="pos-dialog"]')));
+      expect(inAlert).toBe(true);
+    }
+    await page.keyboard.press('Escape');
+    await expect(alertDialog).toBeHidden();
+    await page.waitForTimeout(80);
+    await expect(qtyInput).toBeFocused();
+
+    // Add 250g line to cart cleanly -> cart line total 0.25 & footer Nett Amt 0.25 (consistent!)
+    await unitSelect.selectOption('g');
+    await expect(rateInput).toHaveValue('0.001');
+    await qtyInput.fill('250');
+    await expect(valueInput).toHaveValue('0.25');
+    await qtyInput.press('Enter');
+
+    await expect(netAmtInput).toHaveValue('0.25');
+    const gridRateValue = await page.locator('table.vanigam-grid input[data-row="0"][data-col="2"]').inputValue();
+    const gridLineValue = await page.locator('table.vanigam-grid input[data-row="0"][data-col="5"]').inputValue();
+    expect(gridRateValue).toBe('0.001');
+    expect(gridLineValue).toBe('0.25');
+
+    // Finalize & save ₹0.25 bill cleanly (F2 or Ctrl+S -> verify Tot Amt = 0.25, then save & reload verify persistence!)
+    await page.keyboard.press('Control+s');
+    const saveDialog = page.locator('[role="dialog"][aria-label*="Finalize Bill"]');
+    await expect(saveDialog).toBeVisible();
+    await expect(saveDialog).toContainText(/0\.25/);
+    await page.getByRole('button', { name: /Finalize & Save Bill/i }).click();
+    const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
+    await expect(receiptDialog).toBeVisible();
+    await expect(receiptDialog).toContainText('0.001');
+    await expect(receiptDialog).toContainText('0.25');
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+
+    // Reload page and confirm Saved Bill & reduced stock persist cleanly (0.25 bill & 17.75 Kg remaining)
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(barcodeInput).toBeVisible({ timeout: 15000 });
+    await barcodeInput.fill('9109');
+    await barcodeInput.press('Enter');
+    await expect(page.getByText(/Stock\s*:\s*17\.75\s*Kg/i)).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });

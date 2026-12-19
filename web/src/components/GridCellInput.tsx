@@ -3,6 +3,7 @@ import React, { useRef, useState } from 'react';
 interface GridNumericInputProps {
   value: number;
   decimals?: number;
+  formatDisplay?: (val: number) => string;
   dataRow: number;
   dataCol: number;
   className?: string;
@@ -20,6 +21,7 @@ interface GridNumericInputProps {
 export const GridNumericInput: React.FC<GridNumericInputProps> = ({
   value,
   decimals,
+  formatDisplay,
   dataRow,
   dataCol,
   className = 'vanigam-grid-cell-input',
@@ -33,7 +35,11 @@ export const GridNumericInput: React.FC<GridNumericInputProps> = ({
   const [draft, setDraft] = useState('');
   const committedViaEnterRef = useRef(false);
 
-  const formatted = decimals !== undefined ? value.toFixed(decimals) : String(value);
+  const formatted = formatDisplay
+    ? formatDisplay(value)
+    : decimals !== undefined
+    ? value.toFixed(decimals)
+    : String(value);
 
   return (
     <input

@@ -418,7 +418,7 @@ export const App: React.FC = () => {
             onOpenSettings={() => setIsSettingsOpen(true)}
             isEnglishMode={isEnglish}
             onToggleLanguage={handleToggleLanguage}
-            isOverlayOpen={activeModule !== 'sales_billing' && activeModule !== 'none'}
+            isOverlayOpen={isSettingsOpen || (activeModule !== 'sales_billing' && activeModule !== 'none')}
             cashierUsername={currentUser?.username}
             shopId={currentUser?.shopId}
           />

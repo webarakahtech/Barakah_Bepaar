@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { BarakahBridgeDiagnostic } from '../types';
 import { APP_VERSION_TAG } from '../lib/version';
+import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
 export interface AppSettings {
@@ -31,6 +32,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [baudRate, setBaudRate] = useState(settings.baudRate);
   const [scaleModel, setScaleModel] = useState(settings.scaleModel);
   const [cardTerminal, setCardTerminal] = useState(settings.cardTerminal);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [diag, setDiag] = useState<BarakahBridgeDiagnostic | null>(null);
   const [scaleProbeMsg, setScaleProbeMsg] = useState<string | null>(null);
 
@@ -50,6 +52,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [isOpen, settings]);
 
+  useModalFocusTrap({
+    isOpen,
+    containerRef: modalRef,
+    higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
+    onClose
+  });
+
   if (!isOpen) return null;
 
   const handleSave = () => {
@@ -68,10 +77,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div className="win-modal-overlay">
-      <div className="win-modal-window" style={{ width: 510 }}>
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isEng ? 'Settings and System Configuration' : 'அமைப்புகள் & கணினி கட்டமைப்பு'}
+        tabIndex={-1}
+        className="win-modal-window"
+        style={{ width: 510 }}
+      >
         <div className="win-modal-titlebar">
           <span>{isEng ? '⚙ Settings & System Configuration' : '⚙ அமைப்புகள் & கணினி கட்டமைப்பு'}</span>
-          <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+          <button type="button" aria-label="Close" className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
         </div>
 
         <div style={{ padding: 12 }}>

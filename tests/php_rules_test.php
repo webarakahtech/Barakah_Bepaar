@@ -254,4 +254,35 @@ foreach ([['x'], true, '1e20', -1.5, '99999999999.99'] as $badDec) {
 }
 assert_true(parse_supported_decimal('183.50', 'Price', 2) === 183.5, 'Valid 2-decimal string must parse cleanly');
 
-echo "All PHP stock_rules tests passed (47 assertions).\n";
+// 11. POS-02 Sub-paise weighted UOM floor precision (₹1/Kg, ₹5/Kg, ₹35/Kg, ₹165/Kg) & bypass guard
+$kombuRow = ['id' => 'p-kombu', 'code' => '144', 'category' => 'Spices', 'unit' => 'Kg', 'rate' => 1.0, 'wholesale_rate' => 1.0, 'branch_rate' => 1.0];
+$kombuGramFloor = compute_pos_line_unit_scaled_floor(
+    $kombuRow,
+    ['variants' => []],
+    ['qty' => 250, 'unit' => 'g', 'baseQtyDeducted' => 0.25, 'variantId' => '__base__'],
+    1.0
+);
+assert_true(abs($kombuGramFloor - 0.001) < 0.000001, "₹1/Kg switched to grams must return exact 0.001 floor (never 0.00), got {$kombuGramFloor}");
+assert_true((validate_pos_line_rate(0.0, $kombuGramFloor, false)['ok'] ?? true) === false, 'Sub-paise ₹0.00 bypass against 0.001 floor must be rejected');
+assert_true((validate_pos_line_rate(0.001, $kombuGramFloor, false)['ok'] ?? false) === true, 'Valid sub-paise rate 0.001 against 0.001 floor must pass');
+
+foreach ([5.0 => 0.005, 35.0 => 0.035, 165.0 => 0.165] as $kgRate => $expectedGramRate) {
+    $row = ['code' => 'W', 'category' => 'Spices', 'unit' => 'Kg', 'rate' => $kgRate, 'wholesale_rate' => $kgRate, 'branch_rate' => $kgRate];
+    $gFloor = compute_pos_line_unit_scaled_floor($row, ['variants' => []], ['qty' => 500, 'unit' => 'g', 'baseQtyDeducted' => 0.5, 'variantId' => '__base__'], (float) $kgRate);
+    assert_true(abs($gFloor - $expectedGramRate) < 0.000001, "₹{$kgRate}/Kg in g must scale floor to {$expectedGramRate}, got {$gFloor}");
+}
+
+// 12. Weighted BUY_X_GET_Y scheme must not fire on 250g (< 3 Kg) when base unit is Kg
+$weightedSchemes = [
+    ['id' => 'sch-wt', 'name' => 'Buy 2 Kg Get 1 Kg', 'type' => 'BUY_X_GET_Y', 'productCode' => '144', 'buyQty' => 2, 'freeQty' => 1, 'active' => true, 'validFrom' => '2026-01-01', 'validTo' => '2027-12-31'],
+];
+assert_true(
+    find_matching_active_offer($weightedSchemes, $kombuRow, ['code' => '144', 'unit' => 'g', 'qty' => 250, 'baseQtyDeducted' => 0.25], '2026-12-20') === null,
+    '250g (0.25 Kg) must NOT satisfy Buy 2 Kg Get 1 Kg free'
+);
+assert_true(
+    find_matching_active_offer($weightedSchemes, $kombuRow, ['code' => '144', 'unit' => 'g', 'qty' => 3000, 'baseQtyDeducted' => 3.0], '2026-12-20') !== null,
+    '3000g (3.0 Kg) MUST satisfy Buy 2 Kg Get 1 Kg free'
+);
+
+echo "All PHP stock_rules tests passed (55 assertions).\n";

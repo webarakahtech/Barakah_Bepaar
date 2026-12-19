@@ -261,6 +261,30 @@ export function buildQaFixtures() {
       barcode: '8909900009108',
       taxSlabId: 'T0',
       lastSoldDaysAgo: 0
+    },
+    {
+      id: 'qa-manjal-kombu',
+      code: '9109',
+      name: 'QA-MANJAL-KOMBU',
+      tamilName: 'மஞ்சள் கொம்பு',
+      category: 'QA Groceries',
+      unit: 'Kg',
+      boxSize: 50,
+      purchasePrice: 0.78,
+      mrp: 1.1,
+      rate: 1.0,
+      wholesaleRate: 1.0,
+      branchRate: 1.0,
+      extraRates: [],
+      variants: [],
+      shopRates: {},
+      currentStock: 18,
+      lowStockThreshold: 5,
+      centralStock: 200,
+      shopStocks: { 'shop-1': 18 },
+      barcode: '8909900009109',
+      taxSlabId: 'T1',
+      lastSoldDaysAgo: 0
     }
   ];
 
@@ -356,7 +380,7 @@ export function buildQaFixtures() {
     users,
     sessions: {},
     store,
-    shopStockBalances: { 'shop-1:qa-price-floor': 20, 'shop-1:qa-offer': 20 },
+    shopStockBalances: { 'shop-1:qa-price-floor': 20, 'shop-1:qa-offer': 20, 'shop-1:qa-manjal-kombu': 18 },
     stockMovements: [],
     adminAuditLogs: []
   };

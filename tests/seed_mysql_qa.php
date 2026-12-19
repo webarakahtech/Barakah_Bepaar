@@ -185,6 +185,13 @@ $products = [
         'lowStockThreshold' => 5, 'barcode' => '890910800001',
         'variants' => [],
     ],
+    [
+        'id' => 'qa-manjal-kombu', 'code' => '9109', 'name' => 'QA-MANJAL-KOMBU', 'unit' => 'Kg', 'boxSize' => 50,
+        'purchasePrice' => 0.78, 'mrp' => 1.1, 'rate' => 1.0, 'wholesaleRate' => 1.0, 'branchRate' => 1.0,
+        'centralStock' => 200, 'shopStocks' => ['shop-1' => 18],
+        'lowStockThreshold' => 5, 'barcode' => '890910900001',
+        'variants' => [],
+    ],
 ];
 
 $insProd = $pdo->prepare(

@@ -475,7 +475,10 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
             const cur = byProd.get(key) || { code: it.code, name: it.name, cat: prod?.category || 'General', qty: 0, rev: 0, cost: 0 };
             cur.qty += it.qty || 0;
             cur.rev += it.total || 0;
-            cur.cost += (it.cost || prod?.purchasePrice || 0) * (it.qty || 0);
+            const lineUnitCost = it.cost !== undefined && it.cost !== null
+              ? it.cost
+              : ((prod?.purchasePrice ?? 0) * (it.factorToBase ?? 1));
+            cur.cost += lineUnitCost * (it.qty || 0);
             byProd.set(key, cur);
           });
         });

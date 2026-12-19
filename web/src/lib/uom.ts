@@ -101,54 +101,75 @@ export function getCompatibleUnits(baseUnit: string): string[] {
  *  - base='Nos', selected='Dozen' -> 12
  *  - base='Nos', selected='Box'   -> boxSize
  */
-export function getUnitFactorToBase(selectedUnit: string, baseUnit: string, boxSize = 1): number {
+export interface UnitFactorRatio {
+  num: number;
+  den: number;
+  factor: number;
+}
+
+/**
+ * Computes exact rational conversion ratio (num / den) from a POS selling unit
+ * into the product's Base Master unit so intermediate unit-price scaling
+ * never loses sub-paise or repeating-decimal precision.
+ */
+export function getUnitFactorRatio(selectedUnit: string, baseUnit: string, boxSize = 1): UnitFactorRatio {
   const sel = (selectedUnit || '').trim().toLowerCase();
   const base = (baseUnit || '').trim().toLowerCase();
   const pack = Math.max(1, Number(boxSize) || 1);
 
-  if (sel === base) return 1;
+  if (sel === base) return { num: 1, den: 1, factor: 1 };
 
   // Bulk pack units relative to base unit
   if (sel === 'bag' || sel === 'box') {
-    return base === 'bag' || base === 'box' ? 1 : pack;
+    const num = base === 'bag' || base === 'box' ? 1 : pack;
+    return { num, den: 1, factor: num };
   }
   if (sel === 'pack') {
-    if (base === 'box' || base === 'bag') return Number((1 / pack).toFixed(6));
-    return 1;
+    if (base === 'box' || base === 'bag') {
+      return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
+    }
+    return { num: 1, den: 1, factor: 1 };
   }
   if (sel === 'dozen') {
-    if (base === 'bag' || base === 'box') return Number((12 / pack).toFixed(6));
-    return 12;
+    if (base === 'bag' || base === 'box') {
+      return { num: 12, den: pack, factor: Number((12 / pack).toFixed(8)) };
+    }
+    return { num: 12, den: 1, factor: 12 };
   }
 
   // Weight conversions
   if (base === 'kg') {
-    if (sel === 'g' || sel === 'gram' || sel === 'grams') return 0.001;
+    if (sel === 'g' || sel === 'gram' || sel === 'grams') return { num: 1, den: 1000, factor: 0.001 };
   }
   if (base === 'g' || base === 'gram' || base === 'grams') {
-    if (sel === 'kg') return 1000;
+    if (sel === 'kg') return { num: 1000, den: 1, factor: 1000 };
   }
 
   // Volume conversions
   if (base === 'l' || base === 'ltr' || base === 'litre' || base === 'liter') {
-    if (sel === 'ml') return 0.001;
+    if (sel === 'ml') return { num: 1, den: 1000, factor: 0.001 };
   }
   if (base === 'ml') {
-    if (sel === 'l' || sel === 'ltr' || sel === 'litre' || sel === 'liter') return 1000;
+    if (sel === 'l' || sel === 'ltr' || sel === 'litre' || sel === 'liter') return { num: 1000, den: 1, factor: 1000 };
   }
 
   // Splitting from Dozen/Bag/Box into individual/weight units
   if (base === 'dozen' && (sel === 'nos' || sel === 'pack')) {
-    return Number((1 / 12).toFixed(6));
+    return { num: 1, den: 12, factor: Number((1 / 12).toFixed(8)) };
   }
   if ((base === 'bag' || base === 'box') && (sel === 'kg' || sel === 'nos' || sel === 'l')) {
-    return Number((1 / pack).toFixed(6));
+    return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
   }
   if ((base === 'bag' || base === 'box') && (sel === 'g' || sel === 'ml')) {
-    return Number((0.001 / pack).toFixed(6));
+    const den = pack * 1000;
+    return { num: 1, den, factor: Number((1 / den).toFixed(8)) };
   }
 
-  return 1;
+  return { num: 1, den: 1, factor: 1 };
+}
+
+export function getUnitFactorToBase(selectedUnit: string, baseUnit: string, boxSize = 1): number {
+  return getUnitFactorRatio(selectedUnit, baseUnit, boxSize).factor;
 }
 
 export interface GeneratedVariantPreset {

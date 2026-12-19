@@ -1,0 +1,258 @@
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+
+const MODAL_FOCUSABLE_SELECTOR = [
+  'button:not(:disabled)',
+  'input:not(:disabled):not([type="hidden"])',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  'a[href]',
+  '[tabindex]:not([tabindex="-1"]):not(:disabled)'
+].join(',');
+
+export function getModalFocusableElements(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE_SELECTOR));
+  return candidates.filter(el => {
+    if (el.closest('[inert]')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0 || el === document.activeElement;
+  });
+}
+
+export interface UseModalFocusTrapOptions {
+  isOpen: boolean;
+  containerRef: RefObject<HTMLElement | null>;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  onClose?: () => void;
+  higherModalSelector?: string;
+  fallbackRestoreSelector?: string;
+  selectInitialText?: boolean;
+  onKeyDown?: (e: KeyboardEvent, activeContainer: HTMLElement) => boolean | void;
+}
+
+/**
+ * Accessible modal containment hook for Classic POS dialogs:
+ * - Captures triggering focus before open & restores it cleanly after inert removal
+ * - Marks sibling background branches inert + aria-hidden so focus cannot escape via Tab/mouse
+ * - Traps Tab/Shift+Tab inside active dialog (including single-button alerts)
+ * - Prevents background function/arrow/Ctrl/Alt shortcuts from firing behind the dialog
+ */
+export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
+  const {
+    isOpen,
+    containerRef,
+    initialFocusRef,
+    onClose,
+    higherModalSelector,
+    fallbackRestoreSelector = '[data-nav-order="10"], .win-pos-docked input:not(:disabled)',
+    selectInitialText = false,
+    onKeyDown
+  } = options;
+
+  const wasOpenRef = useRef(false);
+  const capturedTriggerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const onKeyDownRef = useRef(onKeyDown);
+  onCloseRef.current = onClose;
+  onKeyDownRef.current = onKeyDown;
+
+  // Capture triggering control synchronously during the false -> true transition before autoFocus fires
+  if (isOpen && !wasOpenRef.current && typeof document !== 'undefined') {
+    const active = document.activeElement;
+    capturedTriggerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
+  }
+  wasOpenRef.current = isOpen;
+
+  useLayoutEffect(() => {
+    if (!isOpen || typeof document === 'undefined') return;
+    const dialogEl = containerRef.current;
+    if (!dialogEl) return;
+
+    // Walk up from overlay wrapper (or dialog itself) to document.body and mark sibling subtrees inert
+    const bgRegions: Array<{
+      el: HTMLElement;
+      hadInert: boolean;
+      prevAriaHidden: string | null;
+    }> = [];
+
+    let cur: HTMLElement | null = dialogEl.parentElement?.classList.contains('win-modal-overlay')
+      ? dialogEl.parentElement
+      : dialogEl;
+
+    while (cur && cur.parentElement && cur !== document.body) {
+      const parent: HTMLElement = cur.parentElement;
+      for (const child of Array.from(parent.children)) {
+        if (!(child instanceof HTMLElement) || child === cur) continue;
+        if (child.classList.contains('bb-toast-viewport')) continue;
+        if (child.hasAttribute('data-bb-top-modal')) continue;
+        bgRegions.push({
+          el: child,
+          hadInert: child.hasAttribute('inert'),
+          prevAriaHidden: child.getAttribute('aria-hidden')
+        });
+        child.setAttribute('inert', '');
+        child.setAttribute('aria-hidden', 'true');
+      }
+      cur = parent;
+    }
+
+    const focusInitial = () => {
+      if (higherModalSelector && document.querySelector(higherModalSelector)) return;
+      const target = initialFocusRef?.current || getModalFocusableElements(dialogEl)[0] || dialogEl;
+      if (target && dialogEl.contains(target)) {
+        target.focus({ preventScroll: true });
+        if (selectInitialText && target instanceof HTMLInputElement) {
+          target.select();
+        }
+      }
+    };
+
+    focusInitial();
+    const rafId = typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame(focusInitial) : 0;
+
+    return () => {
+      if (rafId && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+      }
+      for (const region of bgRegions) {
+        if (!region.hadInert) {
+          region.el.removeAttribute('inert');
+        }
+        if (region.prevAriaHidden === null) {
+          region.el.removeAttribute('aria-hidden');
+        } else {
+          region.el.setAttribute('aria-hidden', region.prevAriaHidden);
+        }
+      }
+      const triggerEl = capturedTriggerRef.current;
+      capturedTriggerRef.current = null;
+      const scheduleRestore =
+        typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame
+          : (cb: FrameRequestCallback) => window.setTimeout(cb, 0);
+      scheduleRestore(() => {
+        if (higherModalSelector && document.querySelector(higherModalSelector)) return;
+        if (
+          triggerEl &&
+          triggerEl.isConnected &&
+          !triggerEl.hasAttribute('disabled') &&
+          !triggerEl.closest('[inert]')
+        ) {
+          triggerEl.focus({ preventScroll: true });
+          return;
+        }
+        const fallback = document.querySelector<HTMLElement>(fallbackRestoreSelector);
+        if (fallback && !fallback.closest('[inert]')) {
+          fallback.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, [isOpen, containerRef, initialFocusRef, higherModalSelector, fallbackRestoreSelector, selectInitialText]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+
+    const isBlockedByHigher = () =>
+      Boolean(higherModalSelector && document.querySelector(higherModalSelector));
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (isBlockedByHigher()) return;
+      const dialogEl = containerRef.current;
+      if (!dialogEl) return;
+
+      if (onKeyDownRef.current && onKeyDownRef.current(e, dialogEl) === true) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (e.repeat) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        onCloseRef.current?.();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const focusables = getModalFocusableElements(dialogEl);
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogEl.focus();
+          return;
+        }
+        if (focusables.length === 1) {
+          e.preventDefault();
+          focusables[0].focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!active || !dialogEl.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+          return;
+        }
+        if (e.shiftKey && active === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+
+      // Prevent background POS / MDI global function, nav, or modifier shortcuts from firing behind dialog
+      if (/^F\d{1,2}$/.test(e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        const k = e.key.toLowerCase();
+        // Allow standard clipboard shortcuts inside inputs
+        if ((e.ctrlKey || e.metaKey) && ['a', 'c', 'v', 'x', 'z', 'y'].includes(k)) {
+          e.stopPropagation();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    };
+
+    const handleFocusIn = (e: FocusEvent) => {
+      if (isBlockedByHigher()) return;
+      const dialogEl = containerRef.current;
+      if (!dialogEl) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (!target || dialogEl.contains(target)) return;
+      if (target.closest('.bb-toast-viewport')) return;
+      const focusables = getModalFocusableElements(dialogEl);
+      (focusables[0] || dialogEl).focus({ preventScroll: true });
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('focusin', handleFocusIn, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('focusin', handleFocusIn, true);
+    };
+  }, [isOpen, containerRef, higherModalSelector]);
+}

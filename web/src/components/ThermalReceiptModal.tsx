@@ -1,7 +1,9 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Invoice } from '../types';
+import { formatPosQty, formatPosUnitRate } from '../lib/posBillingHelpers';
 import { extractTamilSegment } from '../lib/tamilKeyboard';
 import { loadAdminStore } from '../lib/shopStore';
+import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
 interface ThermalReceiptModalProps {
@@ -17,6 +19,8 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   invoice,
   isEnglish = true
 }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+  const printBtnRef = useRef<HTMLButtonElement>(null);
   const handlePrint = () => {
     document.body.classList.add('bb-printing-receipt');
     const cleanup = () => document.body.classList.remove('bb-printing-receipt');
@@ -25,17 +29,23 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     window.setTimeout(cleanup, 4000);
   };
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
+  useModalFocusTrap({
+    isOpen: Boolean(isOpen && invoice),
+    containerRef: modalRef,
+    initialFocusRef: printBtnRef,
+    higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
+    onClose,
+    onKeyDown: e => {
       if (e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         handlePrint();
+        return true;
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen]);
+      return false;
+    }
+  });
 
   if (!isOpen || !invoice) return null;
 
@@ -49,14 +59,22 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
   return (
     <div className="win-modal-overlay">
-      <div className="win-modal-window" style={{ width: 350, maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}>
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={invoice.isEstimate ? (isEnglish ? 'Estimate Slip' : 'மதிப்பீட்டு ரசீது') : (isEnglish ? 'Thermal Receipt' : 'அச்சு ரசீது')}
+        tabIndex={-1}
+        className="win-modal-window"
+        style={{ width: 350, maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}
+      >
         <div className="win-modal-titlebar">
           <span>
             {invoice.isEstimate
               ? (isEnglish ? 'Estimate Slip' : 'மதிப்பீட்டு ரசீது')
               : (isEnglish ? 'Thermal Receipt' : 'அச்சு ரசீது')}
           </span>
-          <button className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+          <button type="button" aria-label="Close" className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
         </div>
 
         {/* Thermal Receipt Format */}
@@ -150,10 +168,10 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   {item.product.name}
                 </span>
                 <span style={{ width: '16%', textAlign: 'right' }}>
-                  {item.quantity % 1 === 0 ? item.quantity : item.quantity.toFixed(2)}{receiptUnit ? ` ${receiptUnit}` : ''}
+                  {formatPosQty(item.quantity)}{receiptUnit ? ` ${receiptUnit}` : ''}
                 </span>
-                <span style={{ width: '15%', textAlign: 'right' }}>{(item.mrp || item.product.mrp || item.rate).toFixed(2)}</span>
-                <span style={{ width: '14%', textAlign: 'right' }}>{item.rate.toFixed(2)}</span>
+                <span style={{ width: '15%', textAlign: 'right' }}>{formatPosUnitRate(item.mrp || item.product.mrp || item.rate)}</span>
+                <span style={{ width: '14%', textAlign: 'right' }}>{formatPosUnitRate(item.rate)}</span>
                 <span style={{ width: '15%', textAlign: 'right' }}>{item.lineValue.toFixed(2)}</span>
               </div>
               {(() => {
@@ -247,10 +265,10 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
         })()}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: 6, background: '#ECE9D8', borderTop: '1px solid #808080' }}>
-          <button className="win-btn-classic" style={{ width: 95, fontWeight: 'bold' }} onClick={handlePrint}>
+          <button ref={printBtnRef} type="button" className="win-btn-classic" style={{ width: 95, fontWeight: 'bold' }} onClick={handlePrint}>
             {isEnglish ? 'Print (Alt+P)' : 'அச்சிடு (Alt+P)'}
           </button>
-          <button className="win-btn-classic" style={{ width: 70 }} onClick={onClose}>
+          <button type="button" className="win-btn-classic" style={{ width: 70 }} onClick={onClose}>
             {isEnglish ? 'Close' : 'மூடு'}
           </button>
         </div>
