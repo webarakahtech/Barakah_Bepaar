@@ -30,6 +30,8 @@ export interface InventoryProductDialogProps {
   isEnglish?: boolean;
 }
 
+const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
+
 export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   store,
   product,
@@ -42,12 +44,24 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   isEnglish = true
 }) => {
   const activeShops = useMemo(() => {
-    const active = store.shops.filter(s => s.status === 'Active');
-    return active.length > 0 ? active : store.shops;
+    return store.shops.filter(s => String(s.status || '').trim().toLowerCase() === 'active');
   }, [store.shops]);
 
   const packAvailable = supportsPackMode(product);
+  const unitLower = String(product.unit || '').trim().toLowerCase();
+  const isNativePackUnit = PACK_UNITS.has(unitLower);
   const packUnitLabel = isDecimalUnit(product.unit) ? 'Bag' : 'Box';
+  const packConversionText = useMemo(() => {
+    if (product.boxSize <= 1) {
+      return `${isEnglish ? 'Base Unit:' : 'அடிப்படை அலகு:'} ${product.unit}`;
+    }
+    if (isNativePackUnit) {
+      return isEnglish ? `1 ${product.unit} = ${product.boxSize} Nos` : `1 ${product.unit} = ${product.boxSize} எண்`;
+    }
+    const labelEn = isDecimalUnit(product.unit) ? 'Bag' : 'Box';
+    const labelTa = isDecimalUnit(product.unit) ? 'பை' : 'பெட்டி';
+    return isEnglish ? `1 ${labelEn} = ${product.boxSize} ${product.unit}` : `1 ${labelTa} = ${product.boxSize} ${product.unit}`;
+  }, [product.boxSize, product.unit, isNativePackUnit, isEnglish]);
 
   const [activeTab, setActiveTab] = useState<'send' | 'details'>('send');
   const [targetShopId, setTargetShopId] = useState<string>(activeShops[0]?.id || 'shop-1');
@@ -57,16 +71,26 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
 
-  // Sync default shop if activeShops changes
+  // Guard pack/base toggle if a background poll changes product unit or boxSize while mounted
   useEffect(() => {
-    if (
-      targetShopId !== ALL_SHOPS_TARGET &&
-      !store.shops.some(s => s.id === targetShopId) &&
-      activeShops[0]
-    ) {
+    if (!packAvailable && inputMode === 'PACK') {
+      setInputMode('BASE');
+    }
+  }, [packAvailable, inputMode]);
+
+  // Keep targetShopId pointed at a valid Active shop when shops hydrate or deactivate
+  useEffect(() => {
+    if (targetShopId === ALL_SHOPS_TARGET) {
+      if (activeShops.length === 1) {
+        setTargetShopId(activeShops[0].id);
+      }
+      return;
+    }
+    const stillActive = activeShops.some(s => s.id === targetShopId);
+    if (!stillActive && activeShops[0]) {
       setTargetShopId(activeShops[0].id);
     }
-  }, [store.shops, activeShops, targetShopId]);
+  }, [activeShops, targetShopId]);
 
   // Close cleanly on Escape
   useEffect(() => {
@@ -155,14 +179,15 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       }
 
       if (!result.ok) {
-        // Server rejected (4xx) — AdminLayout already notified & rolled back UI state
+        // Server rejected (4xx/5xx) — AdminLayout already notified & rolled back UI state
         return;
       }
 
-      if (plan.shares.length === 1) {
+      if (plan.shares.length === 1 && plan.targetShopCount === 1) {
         const share = plan.shares[0];
+        const refSuffix = allocations[0]?.id?.split('-').slice(-2).join('').toUpperCase() || Date.now().toString().slice(-6);
         const slip: DispatchSlipData = {
-          refNo: allocations[0]?.id?.slice(0, 14).toUpperCase() || `ALLOC-${Date.now().toString().slice(-4)}`,
+          refNo: `ALLOC-${refSuffix}`,
           date: today,
           fromLocation: 'HQ Central Warehouse',
           toLocation: `${share.shopCode} · ${share.shopName}`,
@@ -188,7 +213,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
             icon: 'whatsapp',
             onClick: () => {
               const msg = encodeURIComponent(
-                `*${store.company?.name || 'Barakah Bepaar'} Stock Allocation*\nShop: ${share.shopName}\nItem: ${product.name}\nQty Issued: *${share.qty} ${product.unit}*\nNew Shop Stock: ${share.after} ${product.unit}`
+                `*${store.company?.name || 'Barakah Bepaar'} Stock Allocation (${slip.refNo})*\nShop: ${share.shopName}\nItem: ${product.name}\nQty Issued: *${share.qty} ${product.unit}*\nNew Shop Stock: ${share.after} ${product.unit}`
               );
               window.open(`https://wa.me/?text=${msg}`, '_blank');
             }
@@ -198,7 +223,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
         onNotify?.({
           type: 'success',
           title: isEnglish ? 'Equal Split Completed' : 'சம பங்கு முடிந்தது',
-          message: `${plan.totalBaseQty} ${product.unit} of ${product.name} sent across ${plan.shares.length} shop(s).`,
+          message: `${plan.totalBaseQty} ${product.unit} of ${product.name} sent across ${plan.shares.length} active shop(s).`,
           meta: `HQ Remaining: ${plan.hqAfter} ${product.unit}`
         });
       }
@@ -212,6 +237,9 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   };
 
   const allowStep = inputMode === 'BASE' && isDecimalUnit(product.unit) ? '0.001' : '1';
+  const hqAfterFmt = plan.ok
+    ? formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel)
+    : null;
 
   return (
     <div
@@ -235,7 +263,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
         aria-modal="true"
         aria-label={product.name}
         style={{
-          width: 'min(660px, 96vw)',
+          width: 'min(680px, 96vw)',
           maxHeight: '90vh',
           overflowY: 'auto',
           display: 'flex',
@@ -260,9 +288,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
             </div>
             <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 3 }}>
               {product.tamilName ? `${product.tamilName} · ` : ''}
-              {product.boxSize > 1
-                ? `1 ${packUnitLabel} = ${product.boxSize} ${product.unit}`
-                : `${isEnglish ? 'Base Unit:' : 'அடிப்படை அலகு:'} ${product.unit}`}
+              {packConversionText}
             </div>
           </div>
           <button
@@ -397,17 +423,21 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
               </div>
             ) : null}
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 1.4fr) minmax(165px, 1fr) minmax(150px, 1fr)', gap: 10 }}>
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                <label htmlFor="inv-alloc-shop" style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
                   {isEnglish ? 'Target Shop' : 'பெறும் கடை'}
                 </label>
                 <select
+                  id="inv-alloc-shop"
                   value={targetShopId}
                   onChange={e => setTargetShopId(e.target.value)}
-                  disabled={isSubmitting}
-                  style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+                  disabled={isSubmitting || activeShops.length === 0}
+                  style={{ width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
                 >
+                  {activeShops.length === 0 && (
+                    <option value="">{isEnglish ? 'No active shops' : 'செயலில் கடை இல்லை'}</option>
+                  )}
                   {activeShops.map(s => (
                     <option key={s.id} value={s.id}>
                       {s.code} — {s.name}
@@ -423,42 +453,26 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                  <label style={{ fontSize: 12, fontWeight: 700 }}>
+                  <label htmlFor="inv-alloc-qty" style={{ fontSize: 12, fontWeight: 700 }}>
                     {isEnglish ? 'Quantity' : 'அளவு'}
                   </label>
                   {packAvailable && (
                     <div style={{ display: 'flex', gap: 4 }}>
                       <button
                         type="button"
+                        className={inputMode === 'PACK' ? 'bb-btn-primary' : 'bb-btn-outline'}
                         onClick={() => setInputMode('PACK')}
                         disabled={isSubmitting}
-                        style={{
-                          padding: '2px 7px',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          borderRadius: 6,
-                          border: '1px solid var(--bb-border)',
-                          cursor: 'pointer',
-                          background: inputMode === 'PACK' ? 'var(--bb-accent-link)' : 'var(--bb-surface)',
-                          color: inputMode === 'PACK' ? '#fff' : 'var(--bb-text-secondary)'
-                        }}
+                        style={{ padding: '2px 7px', fontSize: 11, borderRadius: 6 }}
                       >
                         {packUnitLabel} (×{product.boxSize})
                       </button>
                       <button
                         type="button"
+                        className={inputMode === 'BASE' ? 'bb-btn-primary' : 'bb-btn-outline'}
                         onClick={() => setInputMode('BASE')}
                         disabled={isSubmitting}
-                        style={{
-                          padding: '2px 7px',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          borderRadius: 6,
-                          border: '1px solid var(--bb-border)',
-                          cursor: 'pointer',
-                          background: inputMode === 'BASE' ? 'var(--bb-accent-link)' : 'var(--bb-surface)',
-                          color: inputMode === 'BASE' ? '#fff' : 'var(--bb-text-secondary)'
-                        }}
+                        style={{ padding: '2px 7px', fontSize: 11, borderRadius: 6 }}
                       >
                         {product.unit}
                       </button>
@@ -466,6 +480,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                   )}
                 </div>
                 <input
+                  id="inv-alloc-qty"
                   type="number"
                   step={allowStep}
                   min="0"
@@ -478,10 +493,11 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                <label htmlFor="inv-alloc-note" style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
                   {isEnglish ? 'Note (Optional)' : 'குறிப்பு (விருப்பம்)'}
                 </label>
                 <input
+                  id="inv-alloc-note"
                   type="text"
                   value={noteInput}
                   disabled={isSubmitting}
@@ -512,9 +528,9 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                   </div>
                   <div style={{ color: 'var(--bb-text-secondary)' }}>
                     <strong>HQ Warehouse:</strong> {plan.hqBefore} → <strong>{plan.hqAfter} {plan.unit}</strong>
-                    {packAvailable && (
+                    {hqAfterFmt?.breakdown && (
                       <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>
-                        ({formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel).breakdown})
+                        ({hqAfterFmt.breakdown})
                       </span>
                     )}
                   </div>

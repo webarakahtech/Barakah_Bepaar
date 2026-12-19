@@ -196,6 +196,9 @@ function record_admin_audit_log(
 ): void {
     ensure_relational_stock_tables($pdo);
     $id = 'aud-' . bin2hex(random_bytes(8));
+    $safeSummary = function_exists('mb_substr')
+        ? mb_substr($summary, 0, 255, 'UTF-8')
+        : substr($summary, 0, 255);
     $pdo->prepare(
         'INSERT INTO admin_audit_logs (id, entity_type, entity_id, action_type, actor, summary, old_value_json, new_value_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -205,7 +208,7 @@ function record_admin_audit_log(
         $entityId,
         $actionType,
         $actor,
-        substr($summary, 0, 255),
+        $safeSummary,
         json_encode($oldVal, JSON_UNESCAPED_UNICODE),
         json_encode($newVal, JSON_UNESCAPED_UNICODE),
         gmdate('c'),

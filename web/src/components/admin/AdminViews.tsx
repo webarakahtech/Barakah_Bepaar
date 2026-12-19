@@ -84,7 +84,7 @@ import { AdminDeltaAction } from '../../lib/apiClient';
 export const AdminShopsView: React.FC<{
   store: AdminStoreData;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<AdminDeltaResult>;
   onNotify?: AdminNotifyFn;
   onOpenDispatchSlip?: (slip: DispatchSlipData) => void;
   onNavigate?: (tab: string) => void;
@@ -110,7 +110,24 @@ export const AdminShopsView: React.FC<{
   const [settleMode, setSettleMode] = useState<'CASH' | 'UPI' | 'BANK'>('UPI');
   const [settleNote, setSettleNote] = useState('');
 
-  const handleReturnToHq = (e: React.FormEvent) => {
+  // Keep branch & product dropdown selections valid after cloud store hydration
+  useEffect(() => {
+    const firstShop = store.shops[0]?.id || '';
+    const secondShop = store.shops[1]?.id || firstShop;
+    if (firstShop) {
+      if (!store.shops.some(s => s.id === inspectShopId)) setInspectShopId(firstShop);
+      if (!store.shops.some(s => s.id === retShopId)) setRetShopId(firstShop);
+      if (!store.shops.some(s => s.id === trFromShopId)) setTrFromShopId(firstShop);
+      if (!store.shops.some(s => s.id === trToShopId)) setTrToShopId(secondShop);
+    }
+    const firstProd = store.products[0]?.id || '';
+    if (firstProd) {
+      if (!store.products.some(p => p.id === retProductId)) setRetProductId(firstProd);
+      if (!store.products.some(p => p.id === trProductId)) setTrProductId(firstProd);
+    }
+  }, [store.shops, store.products, inspectShopId, retShopId, trFromShopId, trToShopId, retProductId, trProductId]);
+
+  const handleReturnToHq = async (e: React.FormEvent) => {
     e.preventDefault();
     const res = applyShopToHqReturn(store, {
       productId: retProductId,
@@ -123,12 +140,13 @@ export const AdminShopsView: React.FC<{
       return;
     }
     if (onDeltaUpdate) {
-      onDeltaUpdate(res.store, 'return_to_hq', {
+      const outcome = await onDeltaUpdate(res.store, 'return_to_hq', {
         productId: retProductId,
         shopId: retShopId,
         qty: roundStock3(Number(retQty)),
         note: retNote
       });
+      if (outcome && !outcome.ok) return;
     } else {
       onUpdateStore(res.store);
     }
@@ -320,7 +338,7 @@ export const AdminShopsView: React.FC<{
                             type="button"
                             className="bb-btn-outline"
                             style={{ padding: '4px 8px', fontSize: 11 }}
-                            onClick={() => {
+                            onClick={async () => {
                               const chk = validateShopRateOverride(p, inspectShopId, sr.subId, Number(draft));
                               if (!chk.ok) {
                                 onNotify?.({ type: 'error', title: 'Minimum Price Floor', message: chk.error });
@@ -339,10 +357,11 @@ export const AdminShopsView: React.FC<{
                                 products: store.products.map(pr => (pr.id === p.id ? { ...pr, shopRates: nextRates } : pr))
                               };
                               if (onDeltaUpdate) {
-                                onDeltaUpdate(nextStore, 'upsert_shop_rates', {
+                                const outcome = await onDeltaUpdate(nextStore, 'upsert_shop_rates', {
                                   productId: p.id,
                                   shopRates: { [inspectShopId]: { [sr.subId]: chk.rate } }
                                 });
+                                if (outcome && !outcome.ok) return;
                               } else {
                                 onUpdateStore(nextStore);
                               }
@@ -742,7 +761,7 @@ export const AdminInventoryView: React.FC<{
   });
 
   const filteredProducts = store.products.filter(p => {
-    const qtyForShop = shopFilter === 'all' ? p.currentStock : p.shopStocks[shopFilter] ?? 0;
+    const qtyForShop = shopFilter === 'all' ? sumShopStocks(p.shopStocks) : roundStock3(p.shopStocks?.[shopFilter] ?? 0);
     if (lowStockOnly && qtyForShop > p.lowStockThreshold) return false;
     return (
       !searchQuery ||
@@ -877,7 +896,7 @@ export const AdminInventoryView: React.FC<{
                 style={{ cursor: 'pointer' }}
                 onClick={() => setDetailProductId(p.id)}
                 onKeyDown={e => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                     e.preventDefault();
                     setDetailProductId(p.id);
                   }
@@ -966,6 +985,7 @@ export const AdminInventoryView: React.FC<{
 
       {detailProduct && (
         <InventoryProductDialog
+          key={detailProduct.id}
           store={store}
           product={detailProduct}
           onClose={() => setDetailProductId(null)}

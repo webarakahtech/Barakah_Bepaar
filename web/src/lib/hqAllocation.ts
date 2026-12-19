@@ -10,14 +10,15 @@ import { sumShopStocks } from './uom';
 export type AllocationInputMode = 'PACK' | 'BASE';
 export const ALL_SHOPS_TARGET = '__ALL__';
 
-const DECIMAL_UNIT_RE = /^(kg|kgs|kilo|kilogram|g|gm|gms|gram|grams|ltr|ltrs|l|lt|litre|liter|litres|liters|ml)$/i;
+const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
+const DECIMAL_UNIT_RE = /^(kg|kgs|kilo|kilogram|kilograms|g|gm|gms|gram|grams|mg|milligram|milligrams|ltr|ltrs|l|lt|litre|liter|litres|liters|ml|millilitre|milliliter|millilitres|milliliters)$/i;
 
 /** Units that may be split into decimals (weight / volume). Everything else (Nos, Pcs, Box...) is whole-number only. */
 export function isDecimalUnit(unit: string | undefined | null): boolean {
   return DECIMAL_UNIT_RE.test(String(unit || '').trim());
 }
 
-const toMilli = (v: number): number => Math.round(v * 1000);
+const toMilli = (v: number): number => Math.round((v + Number.EPSILON) * 1000);
 const fromMilli = (m: number): number => Math.round(m) / 1000;
 
 export interface AllocationShare {
@@ -34,6 +35,7 @@ export interface AllocationPlanOk {
   totalBaseQty: number;
   hqBefore: number;
   hqAfter: number;
+  targetShopCount: number;
   shares: AllocationShare[];
   unit: string;
 }
@@ -45,9 +47,15 @@ export interface AllocationPlanError {
 
 export type AllocationPlan = AllocationPlanOk | AllocationPlanError;
 
-/** True when the product offers a "Boxes (x N)" entry mode. */
-export function supportsPackMode(product: Pick<AdminProduct, 'boxSize'>): boolean {
-  return Number(product.boxSize) > 1;
+/**
+ * True when the product is stored in loose/count base units (e.g. Nos, Kg) while also
+ * tracking a secondary box/bag pack size (boxSize > 1). Un-normalized pack Masters
+ * (unit = 'Box' | 'Bag' | 'Pack' | 'Dozen') already count whole boxes natively, so
+ * enabling PACK mode on them would double-multiply by boxSize.
+ */
+export function supportsPackMode(product: Pick<AdminProduct, 'unit' | 'boxSize'>): boolean {
+  const unitLower = String(product.unit || '').trim().toLowerCase();
+  return Number(product.boxSize) > 1 && !PACK_UNITS.has(unitLower);
 }
 
 export function computeAllocationPlan(params: {
@@ -58,28 +66,40 @@ export function computeAllocationPlan(params: {
   inputMode: AllocationInputMode;
 }): AllocationPlan {
   const { product, shops, targetShopId, inputMode } = params;
-  const raw = typeof params.qtyInput === 'number' ? params.qtyInput : String(params.qtyInput ?? '').trim();
-  if (raw === '' || raw === null) {
+  const rawStr = (typeof params.qtyInput === 'number'
+    ? (Number.isFinite(params.qtyInput) ? String(params.qtyInput) : '')
+    : String(params.qtyInput ?? '')).trim();
+  if (rawStr === '') {
     return { ok: false, error: 'Enter a quantity to send.' };
   }
-  const qty = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(qty) || qty <= 0) {
-    return { ok: false, error: 'Quantity must be a number greater than 0.' };
+
+  // Reject scientific notation ("1e5"), hex ("0x10"), NaN, Infinity, signs, or >3 decimals up front.
+  if (!/^\d+(\.\d+)?$/.test(rawStr)) {
+    return { ok: false, error: 'Quantity must be a positive number.' };
   }
 
   const unit = product.unit || 'Nos';
   const decimalAllowed = isDecimalUnit(unit);
   const usePack = inputMode === 'PACK' && supportsPackMode(product);
-  if (usePack && toMilli(qty) % 1000 !== 0) {
-    return { ok: false, error: 'Enter whole boxes only (e.g. 1, 2, 3). Use the base unit for loose quantity.' };
+
+  if (usePack && !/^\d+$/.test(rawStr)) {
+    return { ok: false, error: 'Enter whole boxes only (e.g. 1, 2, 3). Switch to base unit for loose quantity.' };
+  }
+  if (!decimalAllowed && !/^\d+$/.test(rawStr)) {
+    return { ok: false, error: `${unit} must be a whole number (no decimals).` };
+  }
+  if (decimalAllowed && !usePack && !/^\d+(\.\d{1,3})?$/.test(rawStr)) {
+    return { ok: false, error: `${unit} supports at most 3 decimal places (e.g. 0.250).` };
+  }
+
+  const qty = Number(rawStr);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return { ok: false, error: 'Quantity must be a number greater than 0.' };
   }
 
   const totalMilli = toMilli(usePack ? qty * Number(product.boxSize) : qty);
   if (totalMilli <= 0) {
     return { ok: false, error: 'Quantity must be greater than 0.' };
-  }
-  if (!decimalAllowed && totalMilli % 1000 !== 0) {
-    return { ok: false, error: `${unit} must be a whole number (no decimals).` };
   }
 
   const hqMilli = toMilli(Number(product.centralStock) || 0);
@@ -92,20 +112,19 @@ export function computeAllocationPlan(params: {
 
   let targets: ShopProfile[];
   if (targetShopId === ALL_SHOPS_TARGET) {
-    const active = shops.filter(s => s.status === 'Active');
-    targets = active.length > 0 ? active : shops;
+    targets = shops.filter(s => String(s.status || '').trim().toLowerCase() === 'active');
+    if (targets.length === 0) {
+      return { ok: false, error: 'No active shops available. Activate or add a shop in Settings first.' };
+    }
   } else {
     const shop = shops.find(s => s.id === targetShopId);
     if (!shop) {
       return { ok: false, error: 'Select a valid shop.' };
     }
-    if (shop.status === 'Inactive') {
+    if (String(shop.status || '').trim().toLowerCase() === 'inactive') {
       return { ok: false, error: `${shop.code} is inactive. Activate the shop in Settings first.` };
     }
     targets = [shop];
-  }
-  if (targets.length === 0) {
-    return { ok: false, error: 'No shops available. Add a shop in Settings first.' };
   }
 
   // Split in the smallest indivisible step: 1000 milli (1 unit) for whole units, 1 milli for decimal units.
@@ -136,6 +155,7 @@ export function computeAllocationPlan(params: {
     totalBaseQty: fromMilli(totalMilli),
     hqBefore: fromMilli(hqMilli),
     hqAfter: fromMilli(hqMilli - totalMilli),
+    targetShopCount: targets.length,
     shares,
     unit
   };
@@ -155,9 +175,9 @@ export function applyAllocationPlanToStore(
   plan: AllocationPlanOk,
   params: { date: string; note?: string }
 ): { store: AdminStoreData; updatedProduct: AdminProduct; allocations: StockAllocationRecord[] } {
-  const isSplit = plan.shares.length > 1;
+  const isSplit = plan.targetShopCount > 1;
   const note = (params.note || '').trim()
-    || (isSplit ? `Equal split (${plan.totalBaseQty} ${plan.unit} ÷ ${plan.shares.length} shops)` : 'Admin HQ allocation');
+    || (isSplit ? `Equal split (${plan.totalBaseQty} ${plan.unit} ÷ ${plan.targetShopCount} shops)` : 'Admin HQ allocation');
 
   const nextShopStocks: Record<string, number> = { ...(product.shopStocks || {}) };
   const allocations: StockAllocationRecord[] = plan.shares.map((sh, idx) => {

@@ -41,13 +41,21 @@ function encode_product_meta_payload(array $p): string
     $shopRates = is_array($p['shopRates'] ?? null) ? $p['shopRates'] : [];
     $hsnCode = trim((string) ($p['hsnCode'] ?? ''));
 
-    if (!empty($variants) || $hsnCode !== '' || !empty($shopRates)) {
+    $cleanShopRates = [];
+    foreach ($shopRates as $sid => $subMap) {
+        if (!is_array($subMap) || empty($subMap)) {
+            continue;
+        }
+        $cleanShopRates[(string) $sid] = $subMap;
+    }
+
+    if (!empty($variants) || $hsnCode !== '' || !empty($cleanShopRates)) {
         $payload = ['extraRates' => $extraRates, 'variants' => $variants];
         if ($hsnCode !== '') {
             $payload['hsnCode'] = $hsnCode;
         }
-        if (!empty($shopRates)) {
-            $payload['shopRates'] = $shopRates;
+        if (!empty($cleanShopRates)) {
+            $payload['shopRates'] = $cleanShopRates;
         }
         return json_encode($payload, JSON_UNESCAPED_UNICODE);
     }
@@ -294,6 +302,8 @@ function detect_product_audit_changes(array $oldRow, array $newProd): array
     $newHq = from_milli(to_milli((float) ($newProd['centralStock'] ?? 0)));
     $hqChanged = to_milli($oldHq) !== to_milli($newHq);
 
+    $toPaise = static fn(float $v): int => (int) round($v * 100);
+
     $priceChanges = [];
     $fieldPairs = [
         'purchasePrice' => ['purchase_price', 'purchasePrice'],
@@ -305,7 +315,7 @@ function detect_product_audit_changes(array $oldRow, array $newProd): array
     foreach ($fieldPairs as $label => [$dbCol, $camelKey]) {
         $oldVal = round((float) ($oldRow[$dbCol] ?? $oldRow[$camelKey] ?? 0), 2);
         $newVal = round((float) ($newProd[$camelKey] ?? 0), 2);
-        if (abs($oldVal - $newVal) >= 0.01) {
+        if ($toPaise($oldVal) !== $toPaise($newVal)) {
             $priceChanges[$label] = ['old' => $oldVal, 'new' => $newVal];
         }
     }
@@ -320,26 +330,77 @@ function detect_product_audit_changes(array $oldRow, array $newProd): array
             $oldVarsById[(string) $v['id']] = $v;
         }
     }
+    $newVarsById = [];
     foreach ($newProd['variants'] ?? [] as $v) {
         if (!is_array($v) || empty($v['id'])) {
             continue;
         }
         $vid = (string) $v['id'];
+        $newVarsById[$vid] = $v;
         $prevV = $oldVarsById[$vid] ?? null;
         if (!$prevV) {
+            $priceChanges["sub_added:{$vid}"] = [
+                'label' => (string) ($v['label'] ?? $vid),
+                'old' => null,
+                'new' => [
+                    'mrp' => round((float) ($v['mrp'] ?? 0), 2),
+                    'rate' => round((float) ($v['rate'] ?? 0), 2),
+                    'wholesaleRate' => round((float) ($v['wholesaleRate'] ?? 0), 2),
+                    'branchRate' => round((float) ($v['branchRate'] ?? 0), 2),
+                    'factorToBase' => (float) ($v['factorToBase'] ?? 1),
+                ],
+            ];
             continue;
         }
         foreach (['mrp', 'rate', 'wholesaleRate', 'branchRate'] as $k) {
             $ov = round((float) ($prevV[$k] ?? 0), 2);
             $nv = round((float) ($v[$k] ?? 0), 2);
-            if (abs($ov - $nv) >= 0.01) {
+            if ($toPaise($ov) !== $toPaise($nv)) {
                 $priceChanges["sub:{$vid}:{$k}"] = ['label' => (string) ($v['label'] ?? $vid), 'old' => $ov, 'new' => $nv];
             }
         }
+        $oldArchived = !empty($prevV['archived']);
+        $newArchived = !empty($v['archived']);
+        if ($oldArchived !== $newArchived) {
+            $priceChanges["sub:{$vid}:archived"] = ['label' => (string) ($v['label'] ?? $vid), 'old' => $oldArchived, 'new' => $newArchived];
+        }
+        $oldFactor = round((float) ($prevV['factorToBase'] ?? 1), 6);
+        $newFactor = round((float) ($v['factorToBase'] ?? 1), 6);
+        if (abs($oldFactor - $newFactor) >= 0.00001) {
+            $priceChanges["sub:{$vid}:factorToBase"] = ['label' => (string) ($v['label'] ?? $vid), 'old' => $oldFactor, 'new' => $newFactor];
+        }
+    }
+    foreach ($oldVarsById as $vid => $prevV) {
+        if (!isset($newVarsById[$vid])) {
+            $priceChanges["sub_removed:{$vid}"] = [
+                'label' => (string) ($prevV['label'] ?? $vid),
+                'old' => [
+                    'mrp' => round((float) ($prevV['mrp'] ?? 0), 2),
+                    'rate' => round((float) ($prevV['rate'] ?? 0), 2),
+                ],
+                'new' => null,
+            ];
+        }
     }
 
-    $oldShopRates = is_array($oldMeta['shopRates'] ?? null) ? $oldMeta['shopRates'] : [];
-    $newShopRates = is_array($newProd['shopRates'] ?? null) ? $newProd['shopRates'] : [];
+    $normalizeShopRates = static function (mixed $raw): array {
+        if (!is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $sid => $subMap) {
+            if (!is_array($subMap) || empty($subMap)) {
+                continue;
+            }
+            $out[(string) $sid] = [];
+            foreach ($subMap as $subId => $rVal) {
+                $out[(string) $sid][(string) $subId] = round((float) $rVal, 2);
+            }
+        }
+        return $out;
+    };
+    $oldShopRates = $normalizeShopRates($oldMeta['shopRates'] ?? []);
+    $newShopRates = $normalizeShopRates($newProd['shopRates'] ?? []);
     if ($oldShopRates != $newShopRates) {
         $priceChanges['shopRates'] = ['old' => $oldShopRates, 'new' => $newShopRates];
     }

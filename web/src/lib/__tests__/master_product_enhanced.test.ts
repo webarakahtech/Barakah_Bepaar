@@ -630,6 +630,18 @@ describe('Enhanced Master Product, Sub-Master, Bulk Import & Barcode Suite', () 
       const boxFmt = formatPackAndPiecesBreakdown(10, 'Box', 60);
       expect(boxFmt.primary).toBe('10 Box');
       expect(boxFmt.breakdown).toBe('10 Box + 0 Nos (600 Nos)');
+
+      // Weight/volume bulk Bag (1 Bag = 25 Kg with 1 Kg sub-unit) must NEVER normalize to Nos
+      expect(
+        shouldAutoNormalizePackToNos({
+          unit: 'Bag',
+          boxSize: 25,
+          variants: [makeVariant({ id: 'b1', unit: 'Kg', factorToBase: 0.04 })]
+        })
+      ).toBe(false);
+
+      // Guard non-finite qty
+      expect(formatPackAndPiecesBreakdown(Infinity, 'Nos', 60).primary).toBe('0 Nos');
     });
   });
 });

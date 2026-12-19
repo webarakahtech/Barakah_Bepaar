@@ -328,6 +328,7 @@ if ($method === 'POST' && $action === 'record_pos_event') {
         require_permission($pdo, $auth, 'receiptInformation');
     }
 
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
         if ($type === 'sales_return') {
@@ -515,16 +516,28 @@ if ($method === 'POST' && $action === 'allocate_stock') {
         }
 
         $centralMilli = to_milli((float) $prodRow['central_stock']);
+        $selExistingAlloc = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
+        $pendingAllocs = [];
         $totalAllocMilli = 0;
         foreach ($allocList as $alloc) {
             if (!is_array($alloc)) continue;
             $targetSid = trim((string) ($alloc['toShopId'] ?? ''));
             validate_allocation_target_shop($shopsById, $targetSid);
+            $allocId = (string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999)));
+            $selExistingAlloc->execute([$allocId]);
+            if ($selExistingAlloc->fetchColumn()) {
+                continue; // Idempotent retry guard: already committed previously
+            }
             $qMilli = to_milli((float) ($alloc['qty'] ?? 0));
             if ($qMilli <= 0) {
                 throw new InvalidArgumentException('Allocation quantity must be positive.');
             }
             $totalAllocMilli += $qMilli;
+            $pendingAllocs[] = ['id' => $allocId, 'toShopId' => $targetSid, 'alloc' => $alloc, 'qMilli' => $qMilli];
+        }
+        if (empty($pendingAllocs)) {
+            $pdo->commit();
+            json_ok(['action' => 'allocate_stock', 'idempotent' => true]);
         }
         if ($totalAllocMilli > $centralMilli) {
             throw new InvalidArgumentException(
@@ -542,19 +555,13 @@ if ($method === 'POST' && $action === 'allocate_stock') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE qty = VALUES(qty), note = VALUES(note)'
         );
-        $selExistingAlloc = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
         $appliedAllocMilli = 0;
-        foreach ($allocList as $alloc) {
-            if (!is_array($alloc)) continue;
-            $allocId = (string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999)));
-            $selExistingAlloc->execute([$allocId]);
-            if ($selExistingAlloc->fetchColumn()) {
-                continue; // Idempotent retry guard: already committed
-            }
-            $toShopId = trim((string) ($alloc['toShopId'] ?? ''));
-            validate_allocation_target_shop($shopsById, $toShopId);
-            $allocQty = from_milli(to_milli((float) ($alloc['qty'] ?? 0)));
-            $appliedAllocMilli += to_milli($allocQty);
+        foreach ($pendingAllocs as $item) {
+            $allocId = $item['id'];
+            $toShopId = $item['toShopId'];
+            $alloc = $item['alloc'];
+            $allocQty = from_milli($item['qMilli']);
+            $appliedAllocMilli += $item['qMilli'];
 
             $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
             $selBal->execute([$toShopId, $productId]);
@@ -684,91 +691,99 @@ if ($method === 'POST' && $action === 'upsert_product') {
     }
 
     ensure_relational_stock_tables($pdo);
-    $selExistingProd = $pdo->prepare(
-        'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json FROM products WHERE id = ? LIMIT 1'
-    );
-    $selExistingProd->execute([(string) $p['id']]);
-    $existingProdRow = $selExistingProd->fetch() ?: null;
+    $pdo->beginTransaction();
+    try {
+        $selExistingProd = $pdo->prepare(
+            'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE'
+        );
+        $selExistingProd->execute([(string) $p['id']]);
+        $existingProdRow = $selExistingProd->fetch() ?: null;
 
-    $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
-    if (!empty($body['preserveShopStocks']) && $existingProdRow && is_string($existingProdRow['shop_stocks_json'])) {
-        $decodedLive = json_decode($existingProdRow['shop_stocks_json'], true);
-        if (is_array($decodedLive)) {
-            $shopStocks = $decodedLive;
+        $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
+        if (!empty($body['preserveShopStocks']) && $existingProdRow && is_string($existingProdRow['shop_stocks_json'])) {
+            $decodedLive = json_decode($existingProdRow['shop_stocks_json'], true);
+            if (is_array($decodedLive)) {
+                $shopStocks = $decodedLive;
+            }
         }
-    }
-    $allShopStock = sum_shop_stocks($shopStocks);
-    $stmt = $pdo->prepare(
-        'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-            code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name),
-            category = VALUES(category), unit = VALUES(unit), box_size = VALUES(box_size),
-            purchase_price = VALUES(purchase_price), mrp = VALUES(mrp), rate = VALUES(rate),
-            wholesale_rate = VALUES(wholesale_rate), branch_rate = VALUES(branch_rate),
-            extra_rates_json = VALUES(extra_rates_json), current_stock = VALUES(current_stock),
-            low_stock_threshold = VALUES(low_stock_threshold), central_stock = VALUES(central_stock),
-            shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
-            tax_slab_id = VALUES(tax_slab_id), last_sold_days_ago = VALUES(last_sold_days_ago)'
-    );
-    $stmt->execute([
-        (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
-        (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
-        (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
-        (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
-        encode_product_meta($p),
-        $allShopStock, (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
-        json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-        (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
-    ]);
-    foreach ($shopStocks as $sid => $sqty) {
-        sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
-    }
-    if ($existingProdRow) {
-        $auditDiff = detect_product_audit_changes($existingProdRow, $p);
-        $actor = (string) ($auth['username'] ?? 'SYSTEM');
-        $prodName = (string) ($p['name'] ?? $p['id']);
-        $unitLbl = (string) ($p['unit'] ?? 'Nos');
-        if (!empty($auditDiff['hqChanged'])) {
-            $oldHq = (float) $auditDiff['oldHq'];
-            $newHq = (float) $auditDiff['newHq'];
-            $deltaHq = abs(from_milli(to_milli($newHq) - to_milli($oldHq)));
-            $fromLoc = $newHq >= $oldHq ? 'MANUAL_COUNT' : 'HQ';
-            $toLoc = $newHq >= $oldHq ? 'HQ' : 'MANUAL_COUNT';
-            record_stock_movement(
-                $pdo,
-                'HQ_CORRECTION',
-                (string) $p['id'],
-                $fromLoc,
-                $toLoc,
-                $deltaHq,
-                null,
-                $actor,
-                sprintf('HQ Stock changed %.3g -> %.3g %s', $oldHq, $newHq, $unitLbl)
-            );
-            record_admin_audit_log(
-                $pdo,
-                'product',
-                (string) $p['id'],
-                'HQ_CORRECTION',
-                $actor,
-                sprintf('%s: HQ Stock %.3g -> %.3g %s', $prodName, $oldHq, $newHq, $unitLbl),
-                ['centralStock' => $oldHq],
-                ['centralStock' => $newHq]
-            );
+        $allShopStock = sum_shop_stocks($shopStocks);
+        $stmt = $pdo->prepare(
+            'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                code = VALUES(code), name = VALUES(name), tamil_name = VALUES(tamil_name),
+                category = VALUES(category), unit = VALUES(unit), box_size = VALUES(box_size),
+                purchase_price = VALUES(purchase_price), mrp = VALUES(mrp), rate = VALUES(rate),
+                wholesale_rate = VALUES(wholesale_rate), branch_rate = VALUES(branch_rate),
+                extra_rates_json = VALUES(extra_rates_json), current_stock = VALUES(current_stock),
+                low_stock_threshold = VALUES(low_stock_threshold), central_stock = VALUES(central_stock),
+                shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
+                tax_slab_id = VALUES(tax_slab_id), last_sold_days_ago = VALUES(last_sold_days_ago)'
+        );
+        $stmt->execute([
+            (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
+            (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), (float) ($p['boxSize'] ?? 1),
+            (float) ($p['purchasePrice'] ?? 0), (float) ($p['mrp'] ?? 0), (float) ($p['rate'] ?? 0),
+            (float) ($p['wholesaleRate'] ?? 0), (float) ($p['branchRate'] ?? 0),
+            encode_product_meta($p),
+            $allShopStock, (float) ($p['lowStockThreshold'] ?? 10), (float) ($p['centralStock'] ?? 0),
+            json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
+            (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
+        ]);
+        foreach ($shopStocks as $sid => $sqty) {
+            sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
         }
-        if (!empty($auditDiff['priceChanges'])) {
-            record_admin_audit_log(
-                $pdo,
-                'product',
-                (string) $p['id'],
-                'PRICE_CHANGE',
-                $actor,
-                sprintf('%s: Master/Sub-Master price updated (%d field(s))', $prodName, count($auditDiff['priceChanges'])),
-                array_map(static fn(array $c) => $c['old'], $auditDiff['priceChanges']),
-                array_map(static fn(array $c) => $c['new'], $auditDiff['priceChanges'])
-            );
+        if ($existingProdRow) {
+            $auditDiff = detect_product_audit_changes($existingProdRow, $p);
+            $actor = (string) ($auth['username'] ?? 'SYSTEM');
+            $prodName = (string) ($p['name'] ?? $p['id']);
+            $unitLbl = (string) ($p['unit'] ?? 'Nos');
+            if (!empty($auditDiff['hqChanged'])) {
+                $oldHq = (float) $auditDiff['oldHq'];
+                $newHq = (float) $auditDiff['newHq'];
+                $deltaHq = abs(from_milli(to_milli($newHq) - to_milli($oldHq)));
+                $fromLoc = $newHq >= $oldHq ? 'MANUAL_COUNT' : 'HQ';
+                $toLoc = $newHq >= $oldHq ? 'HQ' : 'MANUAL_COUNT';
+                record_stock_movement(
+                    $pdo,
+                    'HQ_CORRECTION',
+                    (string) $p['id'],
+                    $fromLoc,
+                    $toLoc,
+                    $deltaHq,
+                    null,
+                    $actor,
+                    sprintf('HQ Stock changed %.3g -> %.3g %s', $oldHq, $newHq, $unitLbl)
+                );
+                record_admin_audit_log(
+                    $pdo,
+                    'product',
+                    (string) $p['id'],
+                    'HQ_CORRECTION',
+                    $actor,
+                    sprintf('%s: HQ Stock %.3g -> %.3g %s', $prodName, $oldHq, $newHq, $unitLbl),
+                    ['centralStock' => $oldHq],
+                    ['centralStock' => $newHq]
+                );
+            }
+            if (!empty($auditDiff['priceChanges'])) {
+                record_admin_audit_log(
+                    $pdo,
+                    'product',
+                    (string) $p['id'],
+                    'PRICE_CHANGE',
+                    $actor,
+                    sprintf('%s: Master/Sub-Master price updated (%d field(s))', $prodName, count($auditDiff['priceChanges'])),
+                    array_map(static fn(array $c) => $c['old'], $auditDiff['priceChanges']),
+                    array_map(static fn(array $c) => $c['new'], $auditDiff['priceChanges'])
+                );
+            }
         }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah upsert_product error: ' . $e->getMessage());
+        json_error('Failed to save product.', 500);
     }
     json_ok(['action' => 'upsert_product', 'id' => $p['id']]);
 }
@@ -782,6 +797,7 @@ if ($method === 'POST' && $action === 'bulk_upsert_products') {
     $incomingCategories = is_array($body['categories'] ?? null) ? $body['categories'] : [];
     $incomingBaseUnits = $body['baseUnits'] ?? null;
 
+    ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
         $stmtCat = $pdo->prepare(
@@ -875,12 +891,16 @@ if ($method === 'POST' && $action === 'upsert_shop_rates') {
         $oldShopRatesSnapshot = is_array($meta['shopRates'] ?? null) ? $meta['shopRates'] : [];
         $mergedShopRates = $oldShopRatesSnapshot;
         foreach ($incomingRates as $shopId => $subMap) {
-            if (!is_array($subMap)) continue;
-            if (!isset($mergedShopRates[$shopId]) || !is_array($mergedShopRates[$shopId])) {
-                $mergedShopRates[$shopId] = [];
+            $sid = trim((string) $shopId);
+            if ($sid === '' || !is_array($subMap) || empty($subMap)) continue;
+            if (!isset($mergedShopRates[$sid]) || !is_array($mergedShopRates[$sid])) {
+                $mergedShopRates[$sid] = [];
             }
             foreach ($subMap as $subId => $rateVal) {
-                $mergedShopRates[$shopId][$subId] = (float) $rateVal;
+                if (!is_numeric($rateVal)) {
+                    throw new InvalidArgumentException('Shop price must be numeric.');
+                }
+                $mergedShopRates[$sid][(string) $subId] = round((float) $rateVal, 2);
             }
         }
         $checkProd = ['rate' => (float) $row['rate'], 'variants' => $meta['variants'], 'shopRates' => $mergedShopRates];
@@ -1446,7 +1466,9 @@ if ($method === 'POST' && $action === 'verify_staff_pin') {
 }
 
 if ($method === 'POST' && $action === 'stock_adjust') {
-    require_permission($pdo, $auth, 'stockUpdate', 'stockConvertor');
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required for stock adjustment.', 403);
+    }
     $body = read_json_body();
     $prodId = (string) ($body['productId'] ?? '');
     if ($prodId === '') {
@@ -1455,7 +1477,7 @@ if ($method === 'POST' && $action === 'stock_adjust') {
     ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
-        $sel = $pdo->prepare('SELECT current_stock, central_stock, rate, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
+        $sel = $pdo->prepare('SELECT name, current_stock, central_stock, rate, shop_stocks_json FROM products WHERE id = ? FOR UPDATE');
         $sel->execute([$prodId]);
         $row = $sel->fetch();
         if (!$row) {
@@ -1466,27 +1488,21 @@ if ($method === 'POST' && $action === 'stock_adjust') {
         if (!is_array($prevShops)) {
             $prevShops = [];
         }
+        $incomingShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
         $nextShops = $prevShops;
-        if ($auth['level'] !== 'Administrator') {
-            $shopId = (string) ($auth['shopId'] ?? '');
-            $incomingShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
-            if ($shopId !== '' && array_key_exists($shopId, $incomingShops)) {
-                $nextShops[$shopId] = max(0.0, (float) $incomingShops[$shopId]);
+        foreach ($incomingShops as $sid => $sqty) {
+            $cleanSid = trim((string) $sid);
+            if ($cleanSid !== '') {
+                $nextShops[$cleanSid] = from_milli(max(0, to_milli((float) $sqty)));
             }
-            $pdo->prepare('UPDATE products SET current_stock = ?, shop_stocks_json = ? WHERE id = ?')->execute([
-                sum_shop_stocks($nextShops),
-                json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
-                $prodId,
-            ]);
-        } else {
-            $nextShops = is_array($body['shopStocks'] ?? null) ? $body['shopStocks'] : [];
-            $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
-                sum_shop_stocks($nextShops),
-                max(0.0, (float) ($body['rate'] ?? $row['rate'])),
-                json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
-                $prodId,
-            ]);
         }
+        $nextRate = is_numeric($body['rate'] ?? null) ? max(0.0, (float) $body['rate']) : (float) $row['rate'];
+        $pdo->prepare('UPDATE products SET current_stock = ?, rate = ?, shop_stocks_json = ? WHERE id = ?')->execute([
+            sum_shop_stocks($nextShops),
+            $nextRate,
+            json_encode(!empty($nextShops) ? $nextShops : new stdClass(), JSON_UNESCAPED_UNICODE),
+            $prodId,
+        ]);
         foreach ($nextShops as $sid => $sqty) {
             sync_relational_shop_balance($pdo, (string) $sid, $prodId, max(0.0, (float) $sqty));
             $prevVal = (float) ($prevShops[$sid] ?? 0);
@@ -1987,11 +2003,22 @@ if ($method === 'POST' && $action === 'save_erp_state') {
     if (!is_array($erpState)) {
         json_error('Invalid ERP state payload.', 400);
     }
-    $existingErpState = load_app_setting_json($pdo, 'erp_state');
-    if (!is_array($existingErpState)) {
-        $existingErpState = [];
+    $pdo->beginTransaction();
+    try {
+        $sel = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE');
+        $sel->execute(['erp_state']);
+        $raw = $sel->fetchColumn();
+        $existingErpState = is_string($raw) ? (json_decode($raw, true) ?: []) : [];
+        if (!is_array($existingErpState)) {
+            $existingErpState = [];
+        }
+        save_app_setting_json($pdo, 'erp_state', array_merge($existingErpState, $erpState));
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Barakah save_erp_state error: ' . $e->getMessage());
+        json_error('Failed to save ERP state.', 500);
     }
-    save_app_setting_json($pdo, 'erp_state', array_merge($existingErpState, $erpState));
     json_ok(['action' => 'save_erp_state']);
 }
 

@@ -2,6 +2,12 @@ import type { AdminProduct, ProductVariant } from './shopStore';
 import { getUnitFactorToBase, roundStock3 } from './uom';
 
 const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
+const COUNT_SUB_UNITS = new Set(['nos', 'pcs', 'piece', 'pieces']);
+const WEIGHT_VOLUME_SUB_UNITS = new Set([
+  'kg', 'kgs', 'kilo', 'kilogram', 'kilograms',
+  'g', 'gm', 'gms', 'gram', 'grams',
+  'l', 'lt', 'ltr', 'ltrs', 'litre', 'liter', 'litres', 'liters', 'ml'
+]);
 
 /**
  * Preserves up to 6 decimals for repeating pack fractions like 1/24 (0.041667)
@@ -292,7 +298,10 @@ export function shouldAutoNormalizePackToNos(params: {
   const active = (params.variants || []).filter(v => !v.archived);
   return active.some(v => {
     const vu = (v.unit || '').trim().toLowerCase();
-    return ['nos', 'pcs', 'piece', 'pieces'].includes(vu) || (v.factorToBase || 1) < 0.999;
+    if (COUNT_SUB_UNITS.has(vu)) return true;
+    // Never turn a weight/volume bulk Bag (e.g. 1 Bag = 25 Kg with 1 Kg sub-units) into Nos.
+    if (WEIGHT_VOLUME_SUB_UNITS.has(vu)) return false;
+    return unitLower !== 'bag' && (v.factorToBase || 1) < 0.999;
   });
 }
 
@@ -305,8 +314,10 @@ export function formatPackAndPiecesBreakdown(
   boxSize = 1,
   packLabel = 'Box'
 ): { primary: string; breakdown: string; boxes: number; loosePieces: number } {
-  const qty = roundStock3(Math.max(0, Number(totalQty) || 0));
-  const box = Math.max(1, Number(boxSize) || 1);
+  const safeRaw = Number.isFinite(Number(totalQty)) ? Number(totalQty) : 0;
+  const qty = roundStock3(Math.max(0, safeRaw));
+  const rawBox = Number(boxSize);
+  const box = Number.isFinite(rawBox) && rawBox > 1 ? rawBox : 1;
   const uTrim = (unit || 'Nos').trim();
   const uLower = uTrim.toLowerCase();
 

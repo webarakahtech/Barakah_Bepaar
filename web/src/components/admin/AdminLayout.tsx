@@ -167,6 +167,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     action: AdminDeltaAction,
     data: Record<string, unknown>
   ): Promise<AdminDeltaResult> => {
+    const prevStore = store;
     setStore(next);
     saveAdminStore(next);
     if (!getApiToken()) return Promise.resolve({ ok: true, queued: true });
@@ -183,10 +184,28 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       .catch((err): AdminDeltaResult => {
         if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
           rejected = true;
+          // Roll UI and localStorage back immediately so invalid optimistic numbers never linger.
+          setStore(prevStore);
+          saveAdminStore(prevStore);
           handleNotify({
             type: 'error',
-            title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
-            message: err.message
+            title: err.status === 401
+              ? (isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது')
+              : (isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது'),
+            message: err.status === 401
+              ? (isEnglish ? 'Your session has expired. Please sign in again.' : 'தயவுசெய்து மீண்டும் உள்நுழையவும்.')
+              : err.message
+          });
+          return { ok: false, error: err.message };
+        }
+        if (err instanceof ApiError && err.status >= 500) {
+          rejected = true;
+          setStore(prevStore);
+          saveAdminStore(prevStore);
+          handleNotify({
+            type: 'error',
+            title: isEnglish ? 'Server Error' : 'சேவையகப் பிழை',
+            message: err.message || (isEnglish ? 'Could not save to server; changes were reverted.' : 'சேமிக்க முடியவில்லை; மாற்றங்கள் மீட்டமைக்கப்பட்டன.')
           });
           return { ok: false, error: err.message };
         }
@@ -196,7 +215,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       .finally(() => {
         inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
         if (rejected) {
-          // Server refused the change: roll the screen back to the server's real numbers.
           void fetchStoreFromApi()
             .then(res => {
               if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
@@ -206,7 +224,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               }
             })
             .catch(() => {
-              // Keep local view if refetch fails; next live poll will reconcile.
+              // Pre-mutation prevStore is already restored locally.
             });
         }
       });

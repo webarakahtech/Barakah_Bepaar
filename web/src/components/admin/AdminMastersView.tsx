@@ -446,8 +446,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         if (p.id !== editingProdId) return p;
         const keptShopStocks = { ...(p.shopStocks || {}) };
         if (autoNormalizedPack && p.unit.trim().toLowerCase() !== 'nos') {
+          const priorBoxScale = Math.max(1, Number(p.boxSize) > 1 ? Number(p.boxSize) : boxSizeVal);
           for (const [sid, qtyVal] of Object.entries(keptShopStocks)) {
-            keptShopStocks[sid] = roundStock3((qtyVal || 0) * boxSizeVal);
+            keptShopStocks[sid] = roundStock3((qtyVal || 0) * priorBoxScale);
           }
         }
         const { nextShopRates, floorAdjustedCount: adjusted } = sanitizeShopRatesOnSave(

@@ -647,6 +647,12 @@
   color: #F8FAFC;
 }
 
+.bb-btn-primary:disabled,
+.bb-btn-outline:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .bb-admin-root.dark-mode .bb-table tbody tr:hover {
   background: rgba(51, 65, 85, 0.42);
 }

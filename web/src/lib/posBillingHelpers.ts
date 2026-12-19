@@ -447,7 +447,7 @@ export function formatStrictStockBlockMessage(
 ): string {
   if (!isEnglishOnly) {
     if (res.reason === 'NOT_ALLOCATED') {
-      return `${res.productName}: ${shopCode} கடையில் இருப்பு ஒதுக்கப்படவில்லை (தலைமை கிடங்கில் ${res.hqStock} ${res.masterUnit} உள்ளது). முதலில் Shops பகுதியில் இருந்து இருப்பு ஒதுக்கவும்.`;
+      return `${res.productName}: ${shopCode} கடையில் இருப்பு ஒதுக்கப்படவில்லை (தலைமை கிடங்கில் ${res.hqStock} ${res.masterUnit} உள்ளது). முதலில் Inventory பகுதியில் இருந்து இருப்பு ஒதுக்கவும்.`;
     }
     if (res.reason === 'OUT_OF_STOCK') {
       return `${res.productName}: ${shopCode} கடையில் இருப்பு இல்லை (0 ${res.masterUnit}). முதலில் கொள்முதல் / இருப்பு சேர்க்கவும்.`;
@@ -455,7 +455,7 @@ export function formatStrictStockBlockMessage(
     return `போதுமான கடை இருப்பு இல்லை! கோரப்பட்டது: ${res.requestedBaseQty} ${res.masterUnit}, உள்ள இருப்பு: ${res.availableMasterStock} ${res.masterUnit}.`;
   }
   if (res.reason === 'NOT_ALLOCATED') {
-    return `${res.productName} has 0 stock assigned to ${shopCode}! HQ Warehouse holds ${res.hqStock} ${res.masterUnit}. Allocate stock to ${shopCode} in Admin -> Shops before billing.`;
+    return `${res.productName} has 0 stock assigned to ${shopCode}! HQ Warehouse holds ${res.hqStock} ${res.masterUnit}. Allocate stock to ${shopCode} in Admin -> Inventory before billing.`;
   }
   if (res.reason === 'OUT_OF_STOCK') {
     return `${res.productName} is Out of Stock in ${shopCode} (0 ${res.masterUnit}). Record a Purchase Inward or Opening Stock first.`;

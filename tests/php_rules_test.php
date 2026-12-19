@@ -185,4 +185,39 @@ $auditChanged = detect_product_audit_changes([
 assert_true($auditChanged['hqChanged'] === true && $auditChanged['oldHq'] === 600.0 && $auditChanged['newHq'] === 540.0, 'HQ stock delta must be detected');
 assert_true(isset($auditChanged['priceChanges']['sub:v1:rate']) && isset($auditChanged['priceChanges']['shopRates']), 'Sub-Master & shopRates price edits must be detected');
 
-echo "All PHP stock_rules tests passed (24 assertions).\n";
+// 8. 1-paisa IEEE-754 delta, PDO string/NULL row columns, new/removed Sub-Masters, and empty shopRates normalization
+$auditPaisaAndSub = detect_product_audit_changes([
+    'central_stock' => '600.000',
+    'purchase_price' => '10.02',
+    'mrp' => null,
+    'rate' => '10.02',
+    'wholesale_rate' => '10.00',
+    'branch_rate' => '10.01',
+    'extra_rates_json' => encode_product_meta_payload([
+        'variants' => [
+            ['id' => 'v1', 'label' => 'Box', 'mrp' => 100, 'rate' => 90, 'factorToBase' => 10],
+            ['id' => 'v-old', 'label' => 'Old', 'mrp' => 50, 'rate' => 45, 'factorToBase' => 5],
+        ],
+        'shopRates' => ['shop-1' => []],
+    ]),
+], [
+    'centralStock' => 600,
+    'purchasePrice' => 10.02,
+    'mrp' => 0,
+    'rate' => 10.03,
+    'wholesaleRate' => 10.00,
+    'branchRate' => 10.01,
+    'variants' => [
+        ['id' => 'v1', 'label' => 'Box', 'mrp' => 100, 'rate' => 90, 'factorToBase' => 10, 'archived' => true],
+        ['id' => 'v-new', 'label' => 'New Pack', 'mrp' => 200, 'rate' => 180, 'factorToBase' => 20],
+    ],
+    'shopRates' => [],
+]);
+assert_true($auditPaisaAndSub['hqChanged'] === false, 'PDO string "600.000" equal to 600 must not log HQ_CORRECTION');
+assert_true(isset($auditPaisaAndSub['priceChanges']['rate']), 'Exact 1-paisa price change (10.02 -> 10.03) must be detected');
+assert_true(isset($auditPaisaAndSub['priceChanges']['sub:v1:archived']), 'Sub-Master archive toggle must be detected');
+assert_true(isset($auditPaisaAndSub['priceChanges']['sub_added:v-new']), 'Newly added Sub-Master must be logged');
+assert_true(isset($auditPaisaAndSub['priceChanges']['sub_removed:v-old']), 'Removed Sub-Master must be logged');
+assert_true(!isset($auditPaisaAndSub['priceChanges']['shopRates']), 'Empty sub-map shopRates vs [] must not emit false diff');
+
+echo "All PHP stock_rules tests passed (30 assertions).\n";

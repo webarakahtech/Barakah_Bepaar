@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ALL_SHOPS_TARGET,
   applyAllocationPlanToStore,
-  computeAllocationPlan
+  computeAllocationPlan,
+  supportsPackMode
 } from '../hqAllocation';
 import { hydrateAdminStoreDefaults, type AdminProduct, type AdminStoreData, type ShopProfile } from '../shopStore';
 
@@ -76,6 +77,26 @@ describe('hqAllocation planner (Inventory -> Shop)', () => {
     expect(applied.allocations[0].id).toMatch(/^alloc-/);
   });
 
+  it('disables PACK mode on un-normalized Box/Bag/Pack/Dozen masters to prevent double multiplication', () => {
+    const shops = makeShops();
+    const legacyBoxProd = { ...arasanProduct(10), unit: 'Box', boxSize: 60 };
+    expect(supportsPackMode(legacyBoxProd)).toBe(false);
+    expect(supportsPackMode({ unit: 'Nos', boxSize: 60 })).toBe(true);
+
+    // Even if inputMode is passed as 'PACK', 1 Box stays 1 Box (never 60 Boxes)
+    const plan = computeAllocationPlan({
+      product: legacyBoxProd,
+      shops,
+      targetShopId: 'shop-1',
+      qtyInput: '1',
+      inputMode: 'PACK'
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.totalBaseQty).toBe(1);
+    expect(plan.hqAfter).toBe(9);
+  });
+
   it('rejects over-allocation beyond HQ warehouse stock (T3)', () => {
     const prod = arasanProduct(480);
     const plan = computeAllocationPlan({
@@ -89,7 +110,7 @@ describe('hqAllocation planner (Inventory -> Shop)', () => {
     if (!plan.ok) expect(plan.error).toContain('480');
   });
 
-  it('conserves exact integer units on Equal Split across 3 active shops (T4: 10 Nos -> 4 / 3 / 3)', () => {
+  it('conserves exact integer & small indivisible splits across 3 active shops (T4)', () => {
     const prod = arasanProduct(20);
     const plan = computeAllocationPlan({
       product: prod,
@@ -103,6 +124,22 @@ describe('hqAllocation planner (Inventory -> Shop)', () => {
     expect(plan.hqAfter).toBe(10);
     expect(plan.shares.map(s => s.qty)).toEqual([4, 3, 3]);
     expect(plan.shares.some(s => s.shopId === 'shop-4')).toBe(false);
+
+    // Indivisible 2 Nos across 3 active shops -> [1, 1] and split note shows 3 shops
+    const twoNos = computeAllocationPlan({
+      product: arasanProduct(5),
+      shops: makeShops(),
+      targetShopId: ALL_SHOPS_TARGET,
+      qtyInput: '2',
+      inputMode: 'BASE'
+    });
+    expect(twoNos.ok).toBe(true);
+    if (!twoNos.ok) return;
+    expect(twoNos.targetShopCount).toBe(3);
+    expect(twoNos.shares.map(s => s.qty)).toEqual([1, 1]);
+    const store = hydrateAdminStoreDefaults({} as AdminStoreData);
+    const applied = applyAllocationPlanToStore(store, arasanProduct(5), twoNos, { date: '2026-12-19' });
+    expect(applied.allocations[0].note).toContain('3 shops');
   });
 
   it('conserves 3 decimals on Equal Split of 1 Kg across 3 active shops (T5: 0.334 / 0.333 / 0.333)', () => {
@@ -121,26 +158,26 @@ describe('hqAllocation planner (Inventory -> Shop)', () => {
     expect(plan.shares.reduce((s, x) => s + x.qty, 0)).toBeCloseTo(1, 3);
   });
 
-  it('rejects 0, negative, non-numeric, fractional Nos/Box, and inactive/unknown shops (T8, T15)', () => {
+  it('rejects 0, negative, scientific/hex literals, >3 decimals, fractional Nos/Box, and inactive/empty/unknown shops (T8, T15)', () => {
     const shops = makeShops();
     const prod = arasanProduct(600);
+    const kgProd = manjalProduct(10);
 
-    for (const bad of ['0', '-5', 'abc', '2.5', '']) {
-      const r = computeAllocationPlan({
-        product: prod,
-        shops,
-        targetShopId: 'shop-1',
-        qtyInput: bad,
-        inputMode: 'BASE'
-      });
-      expect(r.ok).toBe(false);
+    for (const bad of ['0', '-5', 'abc', '2.5', '2.0001', '1e5', '0x10', 'NaN', 'Infinity', '   ', '']) {
+      expect(
+        computeAllocationPlan({ product: prod, shops, targetShopId: 'shop-1', qtyInput: bad, inputMode: 'BASE' }).ok
+      ).toBe(false);
     }
 
-    expect(
-      computeAllocationPlan({ product: prod, shops, targetShopId: 'shop-4', qtyInput: '10', inputMode: 'BASE' }).ok
-    ).toBe(false);
-    expect(
-      computeAllocationPlan({ product: prod, shops, targetShopId: 'shop-999', qtyInput: '10', inputMode: 'BASE' }).ok
-    ).toBe(false);
+    // Kg rejects >3 decimals, scientific notation, and fractional Box in PACK mode
+    expect(computeAllocationPlan({ product: kgProd, shops, targetShopId: 'shop-1', qtyInput: '2.0006', inputMode: 'BASE' }).ok).toBe(false);
+    expect(computeAllocationPlan({ product: kgProd, shops, targetShopId: 'shop-1', qtyInput: '1.5', inputMode: 'PACK' }).ok).toBe(false);
+    expect(computeAllocationPlan({ product: kgProd, shops, targetShopId: 'shop-1', qtyInput: '1.250', inputMode: 'BASE' }).ok).toBe(true);
+
+    // Rejects inactive single shop, unknown shop, or ALL_SHOPS_TARGET when all shops inactive
+    expect(computeAllocationPlan({ product: prod, shops, targetShopId: 'shop-4', qtyInput: '10', inputMode: 'BASE' }).ok).toBe(false);
+    expect(computeAllocationPlan({ product: prod, shops, targetShopId: 'shop-999', qtyInput: '10', inputMode: 'BASE' }).ok).toBe(false);
+    const allInactive = shops.map(s => ({ ...s, status: 'Inactive' as const }));
+    expect(computeAllocationPlan({ product: prod, shops: allInactive, targetShopId: ALL_SHOPS_TARGET, qtyInput: '10', inputMode: 'BASE' }).ok).toBe(false);
   });
 });
