@@ -119,8 +119,8 @@ foreach ($userDefs as [$u, $p, $lvl, $sid, $perms]) {
 }
 
 // Seed Categories & Tax Slabs
-$pdo->prepare('INSERT INTO categories (id, name, icon) VALUES (?, ?, ?)')->execute(['cat-1', 'Groceries', 'Package']);
-$pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, igst) VALUES (?, ?, ?, ?, ?)')->execute(['tax-0', 'Exempt 0%', 0, 0, 0]);
+$pdo->prepare('INSERT INTO categories (id, code, name, tamil_name, description) VALUES (?, ?, ?, ?, ?)')->execute(['cat-1', 'CAT01', 'Groceries', '', 'General groceries']);
+$pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)')->execute(['tax-0', 'Exempt 0%', 0, 0, 0]);
 
 // Seed §8 QA Products
 $products = [
