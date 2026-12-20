@@ -2,6 +2,14 @@ import { AdminBill, AdminStoreData } from './shopStore';
 import { UserAccount, UserLevel, UserPermissions } from './userStore';
 
 const API_TOKEN_KEY = 'barakah_api_token_v1';
+const API_IDENTITY_KEY = 'barakah_api_identity_v1';
+
+export interface AuthSessionIdentity {
+  username: string;
+  role: UserLevel;
+  shopId?: string;
+  expiresAt?: string;
+}
 
 export class ApiError extends Error {
   status: number;
@@ -13,8 +21,10 @@ export class ApiError extends Error {
   }
 }
 
+// Tab-scoped sessionStorage prevents Admin and SHOP1 tabs in the same browser profile
+// from silently overwriting each other's credentials.
 function tokenStorage(): Storage {
-  return localStorage;
+  return sessionStorage;
 }
 
 export function getApiToken(): string | null {
@@ -25,14 +35,42 @@ export function getApiToken(): string | null {
   }
 }
 
+export function getApiSessionIdentity(): AuthSessionIdentity | null {
+  try {
+    const raw = tokenStorage().getItem(API_IDENTITY_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.username === 'string' && typeof parsed.role === 'string') {
+      return parsed as AuthSessionIdentity;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setApiSessionIdentity(identity: AuthSessionIdentity | null): void {
+  try {
+    if (identity) {
+      tokenStorage().setItem(API_IDENTITY_KEY, JSON.stringify(identity));
+    } else {
+      tokenStorage().removeItem(API_IDENTITY_KEY);
+    }
+  } catch {}
+}
+
 export function setApiToken(token: string | null): void {
   try {
     if (token) {
       tokenStorage().setItem(API_TOKEN_KEY, token);
+      // Clear any legacy origin-shared token so tabs remain strictly isolated
+      localStorage.removeItem(API_TOKEN_KEY);
     } else {
       tokenStorage().removeItem(API_TOKEN_KEY);
+      tokenStorage().removeItem(API_IDENTITY_KEY);
       localStorage.removeItem(API_TOKEN_KEY);
       sessionStorage.removeItem(API_TOKEN_KEY);
+      sessionStorage.removeItem(API_IDENTITY_KEY);
     }
   } catch {}
 }
@@ -95,6 +133,12 @@ export async function loginWithApi(
     body: JSON.stringify({ username, password, loginMode })
   });
   setApiToken(res.token);
+  setApiSessionIdentity({
+    username: res.user.username,
+    role: res.user.role,
+    shopId: res.user.shopId,
+    expiresAt: res.expiresAt
+  });
   return res;
 }
 
@@ -117,14 +161,25 @@ export async function logoutApi(): Promise<void> {
   }
 }
 
-export async function fetchStoreFromApi(): Promise<{ empty: boolean; store: AdminStoreData | null }> {
+export async function fetchStoreFromApi(): Promise<{
+  empty: boolean;
+  storeRevision?: number;
+  store: AdminStoreData | null;
+}> {
   return apiRequest('/api/store.php', { method: 'GET' });
 }
 
-export async function saveStoreToApi(store: AdminStoreData): Promise<void> {
-  await apiRequest('/api/store.php', {
+export async function saveStoreToApi(
+  store: AdminStoreData,
+  expectedRevision?: number | null
+): Promise<{ saved?: boolean; storeRevision?: number }> {
+  const payload: Record<string, unknown> = { store };
+  if (typeof expectedRevision === 'number' && Number.isFinite(expectedRevision)) {
+    payload.expectedRevision = expectedRevision;
+  }
+  return apiRequest('/api/store.php', {
     method: 'POST',
-    body: JSON.stringify({ store })
+    body: JSON.stringify(payload)
   });
 }
 
@@ -343,6 +398,7 @@ export type AdminDeltaAction =
   | 'verify_staff_pin'
   | 'upsert_shop_rates'
   | 'return_to_hq'
+  | 'approve_bill_edit'
   | 'delete_product'
   | 'delete_category'
   | 'delete_vendor'
@@ -350,7 +406,36 @@ export type AdminDeltaAction =
   | 'delete_tax_slab'
   | 'save_accounting_masters'
   | 'purchase_return'
-  | 'convert_stock';
+  | 'convert_stock'
+  | 'create_purchase_order'
+  | 'confirm_grn';
+
+export interface AdminDeltaApiResponse {
+  ok?: boolean;
+  action?: string;
+  operationId?: string | null;
+  idempotent?: boolean;
+  storeRevision?: number;
+  [key: string]: unknown;
+}
+
+export interface OperationReceiptApiResponse {
+  found: boolean;
+  operationId: string;
+  operationType?: string;
+  entityId?: string;
+  committedAt?: string;
+  result?: Record<string, unknown>;
+}
+
+export async function fetchOperationReceiptFromApi(
+  operationId: string
+): Promise<OperationReceiptApiResponse> {
+  return apiRequest<OperationReceiptApiResponse>(
+    `/api/delta.php?action=operation_receipt&operationId=${encodeURIComponent(operationId)}`,
+    { method: 'GET' }
+  );
+}
 
 export async function verifyStaffPinFromApi(staffId: string, pin: string): Promise<boolean> {
   try {
@@ -366,11 +451,13 @@ export async function verifyStaffPinFromApi(staffId: string, pin: string): Promi
 
 export async function sendAdminDeltaToApi(
   action: AdminDeltaAction,
-  data: Record<string, unknown>
-): Promise<void> {
-  await apiRequest(`/api/delta.php?action=${encodeURIComponent(action)}`, {
+  data: Record<string, unknown>,
+  operationId?: string
+): Promise<AdminDeltaApiResponse> {
+  const payload = operationId ? { ...data, operationId } : data;
+  return apiRequest<AdminDeltaApiResponse>(`/api/delta.php?action=${encodeURIComponent(action)}`, {
     method: 'POST',
-    body: JSON.stringify(data)
+    body: JSON.stringify(payload)
   });
 }
 

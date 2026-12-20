@@ -51,10 +51,21 @@ export interface DispatchSlipData {
 export type AdminNotifyFn = (toast: Omit<AdminToastItem, 'id'>) => void;
 export type AdminConfirmFn = (req: AdminConfirmRequest) => void;
 
-/** Outcome of an admin delta save: ok=false only when the server explicitly rejected it (4xx). */
+export type AdminOperationStatus =
+  | 'committed'
+  | 'queued'
+  | 'auth_required'
+  | 'storage_failed'
+  | 'rejected'
+  | 'outcome_unknown';
+
+/** Explicit typed outcome of an admin persistence operation. */
 export interface AdminDeltaResult {
   ok: boolean;
+  status?: AdminOperationStatus;
   queued?: boolean;
+  operationId?: string;
+  storeRevision?: number;
   error?: string;
 }
 

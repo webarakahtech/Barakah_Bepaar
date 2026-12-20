@@ -473,7 +473,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
             if (isset($it[$k]) && $it[$k] !== '') {
                 $extra[$k] = $it[$k];
             }
@@ -482,7 +482,7 @@ function extract_bill_meta_payload(array $b): array
     }
 
     $meta = ['itemsExtra' => $itemsExtra];
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($b[$field]) && $b[$field] !== null) {
             $meta[$field] = $b[$field];
         }
@@ -505,7 +505,7 @@ function save_bill_metadata(PDO $pdo, array $b): void
 
 function merge_bill_metadata(array $bill, array $meta): array
 {
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($meta[$field])) {
             $bill[$field] = $meta[$field];
         }
@@ -514,7 +514,7 @@ function merge_bill_metadata(array $bill, array $meta): array
         foreach ($bill['items'] as $idx => &$item) {
             $extra = $meta['itemsExtra'][$idx] ?? null;
             if (is_array($extra)) {
-                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
                     if (isset($extra[$k])) {
                         $item[$k] = $extra[$k];
                     }
@@ -644,9 +644,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             continue;
         }
         $soldQty = parse_supported_decimal($it['qty'] ?? 0, 'Cart item quantity', 4, MAX_SCHEMA_STOCK_QTY, false);
-        if (!empty($it['unit'])) {
-            validate_selling_quantity_for_unit($soldQty, (string) $it['unit'], 'Cart item quantity');
-        }
         $baseQtyRaw = isset($it['baseQtyDeducted'])
             ? $it['baseQtyDeducted']
             : (isset($it['baseQty'])
@@ -695,9 +692,10 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
     }
 
     $oldRestoreItems = [];
+    $oldMeta = [];
     if (!$isNewBill) {
         $oldShopId = (string) ($existingRow['shop_id'] ?: $shopId);
-        $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
+        $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1 FOR UPDATE');
         $selOldMeta->execute([$billId]);
         $oldMetaRaw = $selOldMeta->fetchColumn();
         $oldMeta = is_string($oldMetaRaw) ? (json_decode($oldMetaRaw, true) ?: []) : [];
@@ -746,6 +744,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
     // Server-side POS price floor & strict shop-stock enforcement
     $erpState = load_app_setting_json($pdo, 'erp_state');
     $activeSchemes = is_array($erpState['schemes'] ?? null) ? $erpState['schemes'] : [];
+    $erpBaseUnits = is_array($erpState['baseUnits'] ?? null) ? $erpState['baseUnits'] : [];
     $requestedMilliByMaster = [];
     foreach ($cleanItems as $it) {
         $masterProdId = resolve_bill_item_master_id($it);
@@ -774,7 +773,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             : $prodBaseUnit;
         $sellingUnit = trim((string) ($it['unit'] ?? $defaultUnitForLine)) ?: $defaultUnitForLine;
         $soldQty = (float) ($it['qty'] ?? 0);
-        validate_selling_quantity_for_unit($soldQty, $sellingUnit, 'Cart item quantity');
+        $prodBaseUnitId = (string) ($pMeta['baseUnitId'] ?? '');
+        validate_selling_quantity_for_unit($soldQty, $sellingUnit, 'Cart item quantity', $erpBaseUnits, $prodBaseUnitId);
 
         $subFactorOverride = null;
         if ($subVariant !== null) {
@@ -784,7 +784,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             }
         }
         $clientBaseRaw = $it['baseQtyDeducted'] ?? ($it['baseQty'] ?? null);
-        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride);
+        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride, $erpBaseUnits, $prodBaseUnitId);
         $lineBaseQty = from_milli($lineReqMilli);
 
         $subFloor = get_submaster_pos_floor_rate($pRow, $pMeta, $subId);
@@ -934,7 +934,44 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
     }
 
+    unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory']);
+    if ($isNewBill) {
+        $b['isEdited'] = false;
+        $b['editCount'] = 0;
+        $b['editHistory'] = [];
+    } else {
+        $oldEditCount = max(0, (int) ($oldMeta['editCount'] ?? 0));
+        if (isset($oldMeta['approvedEditCount'])) {
+            $b['approvedEditCount'] = $oldMeta['approvedEditCount'];
+        }
+        if (isset($oldMeta['editApprovedAt'])) {
+            $b['editApprovedAt'] = $oldMeta['editApprovedAt'];
+        }
+        if (isset($oldMeta['editApprovedBy'])) {
+            $b['editApprovedBy'] = $oldMeta['editApprovedBy'];
+        }
+        if (is_array($oldMeta['approvalHistory'] ?? null)) {
+            $b['approvalHistory'] = $oldMeta['approvalHistory'];
+        }
+        if (!empty($b['isEdited'])) {
+            $b['editCount'] = $oldEditCount + 1;
+            $oldHistory = is_array($oldMeta['editHistory'] ?? null) ? $oldMeta['editHistory'] : [];
+            $incomingHistory = is_array($b['editHistory'] ?? null) ? $b['editHistory'] : [];
+            if (count($incomingHistory) > count($oldHistory)) {
+                $b['editHistory'] = array_merge($oldHistory, array_slice($incomingHistory, count($oldHistory)));
+            } elseif (!empty($oldHistory)) {
+                $b['editHistory'] = $oldHistory;
+            }
+        } else {
+            $b['isEdited'] = !empty($oldMeta['isEdited']);
+            $b['editCount'] = $oldEditCount;
+            if (is_array($oldMeta['editHistory'] ?? null)) {
+                $b['editHistory'] = $oldMeta['editHistory'];
+            }
+        }
+    }
     save_bill_metadata($pdo, $b);
+    bump_store_revision($pdo);
 
     $newPending = $pendingAmount;
     $newNet = $netAmount;
@@ -1163,4 +1200,153 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
         'level' => $row['level'],
         'shopId' => $row['shop_id'] ?: 'shop-1',
     ];
+}
+
+function resolve_authenticated_store_scope(array $auth): string
+{
+    if (($auth['level'] ?? '') === 'Administrator') {
+        return '__hq__';
+    }
+    $sid = trim((string) ($auth['shopId'] ?? ''));
+    return $sid !== '' ? $sid : 'shop-1';
+}
+
+function ensure_sync_operation_receipts_table(PDO $pdo): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS sync_operation_receipts (
+            store_id VARCHAR(64) NOT NULL,
+            operation_id VARCHAR(64) NOT NULL,
+            operation_type VARCHAR(48) NOT NULL,
+            request_fingerprint CHAR(64) NOT NULL,
+            entity_id VARCHAR(96) NOT NULL,
+            result_json LONGTEXT NULL,
+            committed_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+            PRIMARY KEY (store_id, operation_id),
+            INDEX ix_sync_receipt_entity (store_id, operation_type, entity_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+    );
+}
+
+function canonicalize_for_fingerprint(mixed $value): mixed
+{
+    if (!is_array($value)) {
+        return $value;
+    }
+    $isAssoc = array_keys($value) !== range(0, count($value) - 1);
+    if ($isAssoc) {
+        ksort($value, SORT_STRING);
+    }
+    $out = [];
+    foreach ($value as $k => $v) {
+        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision'], true)) {
+            continue;
+        }
+        $out[$k] = canonicalize_for_fingerprint($v);
+    }
+    return $out;
+}
+
+function compute_request_fingerprint(string $opType, array $payload): string
+{
+    $normalized = canonicalize_for_fingerprint($payload);
+    $encoded = json_encode(['op' => $opType, 'payload' => $normalized], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return hash('sha256', is_string($encoded) ? $encoded : '');
+}
+
+function extract_operation_id(array $body): string
+{
+    $raw = trim((string) ($body['operationId'] ?? ($body['opId'] ?? '')));
+    if ($raw === '') {
+        return '';
+    }
+    return strlen($raw) > 64 ? substr($raw, 0, 64) : $raw;
+}
+
+function check_sync_operation_receipt(
+    PDO $pdo,
+    string $storeId,
+    string $operationId,
+    string $opType,
+    string $fingerprint
+): ?array {
+    if ($operationId === '') {
+        return null;
+    }
+    ensure_sync_operation_receipts_table($pdo);
+    $stmt = $pdo->prepare(
+        'SELECT operation_type, request_fingerprint, entity_id, result_json, committed_at
+         FROM sync_operation_receipts
+         WHERE store_id = ? AND operation_id = ?
+         LIMIT 1 FOR UPDATE'
+    );
+    $stmt->execute([$storeId, $operationId]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        return null;
+    }
+    if ((string) $row['operation_type'] !== $opType || !hash_equals((string) $row['request_fingerprint'], $fingerprint)) {
+        throw new DomainException("Operation ID '{$operationId}' was already committed with a different payload.");
+    }
+    $decoded = is_string($row['result_json'] ?? null) ? json_decode($row['result_json'], true) : [];
+    return [
+        'operationId' => $operationId,
+        'operationType' => (string) $row['operation_type'],
+        'entityId' => (string) $row['entity_id'],
+        'committedAt' => (string) $row['committed_at'],
+        'result' => is_array($decoded) ? $decoded : [],
+        'replayed' => true,
+    ];
+}
+
+function record_sync_operation_receipt(
+    PDO $pdo,
+    string $storeId,
+    string $operationId,
+    string $opType,
+    string $fingerprint,
+    string $entityId,
+    array $result = []
+): void {
+    if ($operationId === '') {
+        return;
+    }
+    ensure_sync_operation_receipts_table($pdo);
+    $stmt = $pdo->prepare(
+        'INSERT INTO sync_operation_receipts (store_id, operation_id, operation_type, request_fingerprint, entity_id, result_json)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    $stmt->execute([
+        $storeId,
+        $operationId,
+        $opType,
+        $fingerprint,
+        strlen($entityId) > 96 ? substr($entityId, 0, 96) : $entityId,
+        json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+    ]);
+}
+
+function get_store_revision(PDO $pdo, bool $forUpdate = false): int
+{
+    $sql = 'SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1' . ($forUpdate ? ' FOR UPDATE' : '');
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute(['store_revision']);
+    $raw = $stmt->fetchColumn();
+    return is_numeric($raw) ? max(1, (int) $raw) : 1;
+}
+
+function bump_store_revision(PDO $pdo): int
+{
+    $next = get_store_revision($pdo, true) + 1;
+    $stmt = $pdo->prepare(
+        'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+    );
+    $stmt->execute(['store_revision', (string) $next]);
+    return $next;
 }

@@ -366,11 +366,311 @@ async function main() {
   ]);
   assert.deepEqual([ud1.status, ud2.status].sort(), [200, 422], 'CON-01: Concurrent overlapping collect_udhar must serialize and reject over-collection');
 
+  // Phase 0/1: Order Edit Approval Revision Safety (forged new-bill edit ignored, 403 non-admin, 409 stale, 200 exact, server actor/timestamp, duplicate idempotency, approvalHistory preserved)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 5,
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  const storeAfterNewForged = (await api('/api/store.php', { token: adminToken })).json.store;
+  const newForgedBill = storeAfterNewForged.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Boolean(newForgedBill.isEdited), false, 'New bill must ignore forged isEdited');
+  assert.equal(Number(newForgedBill.editCount || 0), 0, 'New bill must ignore forged editCount');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 99, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' }],
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: shop1Token,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
+  })).status, 403, 'Non-admin cannot approve bill edits');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 99 }
+  })).status, 409, 'Stale/mismatched edit revision must be rejected with 409');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
+  })).status, 200, 'Exact edit revision v1 approval must succeed');
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 2, approvedEditCount: 2, editApprovedAt: '2026-12-20T10:09:30Z',
+      editHistory: [
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' },
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }
+      ],
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  const storeAfterForgedEdit = (await api('/api/store.php', { token: adminToken })).json.store;
+  const forgedBillCheck = storeAfterForgedEdit.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(forgedBillCheck.editCount), 2, 'Server editCount must be 2');
+  assert.equal(Number(forgedBillCheck.approvedEditCount), 1, 'Client-supplied approvedEditCount in pos_bill.php must NOT forge approval');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
+  })).status, 409, 'Approving stale v1 after concurrent v2 edit must return 409 Conflict');
+  const approveV2First = await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 2, editApprovedAt: '1999-01-01T00:00:00Z' }
+  });
+  assert.equal(approveV2First.status, 200, 'Approving v2 edit must succeed');
+  assert.equal(approveV2First.json.editApprovedBy, 'QAADMIN', 'Approving actor must be derived from authenticated server identity');
+  assert.notEqual(approveV2First.json.editApprovedAt, '1999-01-01T00:00:00Z', 'Approval timestamp must be server-generated');
+  const approveV2Dup = await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 2 }
+  });
+  assert.equal(approveV2Dup.status, 200, 'Duplicate approval of v2 must be safe/idempotent');
+  assert.equal(approveV2Dup.json.idempotent, true);
+  assert.equal(approveV2Dup.json.editApprovedAt, approveV2First.json.editApprovedAt, 'Duplicate approval must preserve original timestamp');
+  assert.equal(approveV2Dup.json.editApprovedBy, approveV2First.json.editApprovedBy, 'Duplicate approval must preserve original actor');
+  const storeAfterV2Approve = (await api('/api/store.php', { token: adminToken })).json.store;
+  const approvedV2Bill = storeAfterV2Approve.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(approvedV2Bill.approvedEditCount), 2, 'v2 approval must persist after independent retrieval');
+  assert.equal(approvedV2Bill.editApprovedBy, 'QAADMIN');
+  assert.ok(approvedV2Bill.editApprovedAt, 'editApprovedAt must persist');
+  assert.ok(Array.isArray(approvedV2Bill.approvalHistory) && approvedV2Bill.approvalHistory.length >= 2, 'approvalHistory must retain previous revisions');
+  assert.equal(approvedV2Bill.editHistory.length, 2, 'Historical edit information must be retained');
+
+  // 14. Phase 0 Closure Gate: UOM Persistence (baseUnitId, semanticType, canonicalCode, isDefaultCount),
+  //     Nos -> Pcs & Kg -> Kilogram rename, 3 Box (20) + 2 Pcs = 62 Pcs sale & return, weighted Bag
+  const renamedBaseUnits = [
+    { id: 'unit-seed-1', code: 'U-01', name: 'Kilogram', description: 'Standard UOM', semanticType: 'weight', canonicalCode: 'KG' },
+    { id: 'unit-seed-2', code: 'U-02', name: 'g', description: 'Standard UOM', semanticType: 'weight', canonicalCode: 'G' },
+    { id: 'unit-seed-3', code: 'U-03', name: 'L', description: 'Standard UOM', semanticType: 'volume', canonicalCode: 'L' },
+    { id: 'unit-seed-4', code: 'U-04', name: 'ml', description: 'Standard UOM', semanticType: 'volume', canonicalCode: 'ML' },
+    { id: 'unit-seed-5', code: 'U-05', name: 'Pcs', description: 'Standard UOM', semanticType: 'count', canonicalCode: 'NOS', isDefaultCount: true },
+    { id: 'unit-seed-6', code: 'U-06', name: 'Box', description: 'Standard UOM', semanticType: 'pack', canonicalCode: 'BOX' },
+    { id: 'unit-seed-7', code: 'U-07', name: 'Bag', description: 'Weighted Sack', semanticType: 'weight', canonicalCode: 'KG' }
+  ];
+  assert.equal((await api('/api/delta.php?action=save_erp_state', {
+    method: 'POST', token: adminToken,
+    body: { erpState: { baseUnits: renamedBaseUnits } }
+  })).status, 200, 'Saving renamed Base Units with semantic metadata must succeed');
+
+  const syncAfterUomRes = await api('/api/sync.php?action=catalog', { token: shop1Token });
+  assert.equal(syncAfterUomRes.status, 200);
+  const syncAfterUom = syncAfterUomRes.json;
+  const syncedPcsUnit = (syncAfterUom.catalog?.baseUnits || []).find(u => u.id === 'unit-seed-5');
+  assert.equal(syncedPcsUnit?.name, 'Pcs');
+  assert.equal(syncedPcsUnit?.semanticType, 'count');
+  assert.equal(syncedPcsUnit?.canonicalCode, 'NOS');
+  assert.equal(syncedPcsUnit?.isDefaultCount, true);
+
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      product: {
+        id: 'qa-uom-pcs', code: '9201', name: 'QA-UOM-PCS', category: 'Spices',
+        unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 20, purchasePrice: 10, mrp: 20, rate: 15,
+        wholesaleRate: 14, branchRate: 15, centralStock: 100, shopStocks: { 'shop-1': 100 }, lowStockThreshold: 5,
+        variants: [
+          { id: 'qa-uom-pcs-box', code: '9201-BOX', label: 'QA-UOM-PCS Box', unit: 'Box', factorToBase: 20, stockMode: 'master', mrp: 400, rate: 300, wholesaleRate: 280, branchRate: 300 },
+          { id: 'qa-uom-pcs-one', code: '9201-PCS', label: 'QA-UOM-PCS Pcs', unit: 'Pcs', factorToBase: 1, stockMode: 'master', mrp: 20, rate: 15, wholesaleRate: 14, branchRate: 15 }
+        ]
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      product: {
+        id: 'qa-uom-bag', code: '9202', name: 'QA-UOM-BAG', category: 'Spices',
+        unit: 'Bag', baseUnitId: 'unit-seed-7', boxSize: 1, purchasePrice: 40, mrp: 60, rate: 50,
+        wholesaleRate: 48, branchRate: 50, centralStock: 10, shopStocks: { 'shop-1': 10 }, lowStockThreshold: 2
+      }
+    }
+  })).status, 200);
+
+  const storeAfterUomProd = (await api('/api/store.php', { token: adminToken })).json.store;
+  const reloadedUomProd = storeAfterUomProd.products.find(p => p.id === 'qa-uom-pcs');
+  assert.equal(reloadedUomProd?.baseUnitId, 'unit-seed-5', 'Product baseUnitId must survive server write/read round trip');
+
+  // Spoofed semanticType / baseQtyDeducted on fractional Pcs must still be rejected by PHP
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-uom-frac-fail', billNo: 'SH1-UOM-FAIL', shopId: 'shop-1', date: '2026-12-20', time: '10:15 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1.5, grossAmount: 22.5, discountAmount: 0, costTotal: 15, netAmount: 22.5, paidAmount: 22.5, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-uom-pcs__qa-uom-pcs-one', variantId: 'qa-uom-pcs-one', code: '9201-PCS', name: 'QA-UOM-PCS Pcs', unit: 'Pcs', semanticType: 'weight', factorToBase: 1, baseQtyDeducted: 1.5, qty: 1.5, rate: 15, cost: 10, total: 22.5 }]
+    }
+  })).status, 422, 'Fractional Pcs must be rejected even with spoofed semanticType');
+
+  // 3 Box (20) + 2 Pcs = 62 Pcs sale
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-uom-62', billNo: 'SH1-UOM-62', shopId: 'shop-1', date: '2026-12-20', time: '10:16 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 2, totalQty: 5, grossAmount: 930, discountAmount: 0, costTotal: 620, netAmount: 930, paidAmount: 930, pendingAmount: 0, paymentMode: 'CASH',
+      items: [
+        { productId: 'qa-uom-pcs__qa-uom-pcs-box', variantId: 'qa-uom-pcs-box', code: '9201-BOX', name: 'QA-UOM-PCS Box', unit: 'Box', factorToBase: 20, baseQtyDeducted: 60, qty: 3, rate: 300, cost: 200, total: 900 },
+        { productId: 'qa-uom-pcs__qa-uom-pcs-one', variantId: 'qa-uom-pcs-one', code: '9201-PCS', name: 'QA-UOM-PCS Pcs', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 15, cost: 10, total: 30 }
+      ]
+    }
+  })).status, 201, '3 Box (20) + 2 Pcs sale must succeed');
+  let uomSnap = runSeeder('inspect');
+  assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-pcs'], 38, '100 - 62 = 38 Pcs remaining after 3 Box + 2 Pcs sale');
+
+  // Return 62 Pcs via cancel_return_bill
+  assert.equal((await api('/api/delta.php?action=cancel_return_bill', {
+    method: 'POST', token: shop1Token,
+    body: {
+      billId: 'bill-uom-62',
+      salesReturn: { id: 'sr-uom-62', returnNo: 'SR-UOM-62', originalBillNo: 'SH1-UOM-62', date: '2026-12-20', shopId: 'shop-1', shopName: 'QA Store 1', customerName: 'Cash', amount: 930, reason: 'Closure gate UOM return' }
+    }
+  })).status, 200);
+  uomSnap = runSeeder('inspect');
+  assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-pcs'], 100, 'Sales return must restore exact 62 Pcs (38 + 62 = 100)');
+
+  // Weighted Bag retains weight-based semantics
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-uom-bag', billNo: 'SH1-UOM-BAG', shopId: 'shop-1', date: '2026-12-20', time: '10:18 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 0.25, grossAmount: 12.5, discountAmount: 0, costTotal: 10, netAmount: 12.5, paidAmount: 12.5, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-uom-bag', code: '9202', name: 'QA-UOM-BAG', unit: 'Bag', factorToBase: 1, baseQtyDeducted: 0.25, qty: 0.25, rate: 50, cost: 40, total: 12.5 }]
+    }
+  })).status, 201, 'Weighted Bag must accept 0.250 quantity');
+  uomSnap = runSeeder('inspect');
+  assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-bag'], 9.75, '10 - 0.25 = 9.75 Bag');
+
+  // 15. Phase 01 (v1.20.5) Full Isolated Business Lifecycle:
+  //     100 Nos HQ -> Supplier -> PO (20x30, stock unchanged) -> Over-receipt rollback (422) ->
+  //     GRN 20 (HQ 120, liability 600) -> Lost ack retry (idempotent, no double stock/liability) ->
+  //     Changed payload same opId (409) -> Cross-branch receipt isolation -> Allocate 60 SH1 (60/60) ->
+  //     Stale full-store snapshot rejected (409) -> Independent reauth reload
+  const p1ProdPayload = {
+    operationId: 'p1-op-prod-1',
+    product: {
+      id: 'p1-life-prod', code: '9301', name: 'P1-LIFE-COUNT', category: 'Spices',
+      unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 20, purchasePrice: 30, mrp: 44, rate: 44,
+      wholesaleRate: 40, branchRate: 42, centralStock: 100, shopStocks: {}, lowStockThreshold: 10
+    }
+  };
+  const p1Prod1 = await api('/api/delta.php?action=upsert_product', { method: 'POST', token: adminToken, body: p1ProdPayload });
+  assert.equal(p1Prod1.status, 200, 'Create P1-LIFE product with 100 HQ stock');
+  const p1ProdReplay = await api('/api/delta.php?action=upsert_product', { method: 'POST', token: adminToken, body: p1ProdPayload });
+  assert.equal(p1ProdReplay.status, 200);
+  assert.equal(p1ProdReplay.json.idempotent, true, 'Repeated identical product opId must replay receipt');
+  const p1ProdConflict = await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: { ...p1ProdPayload, product: { ...p1ProdPayload.product, centralStock: 999 } }
+  });
+  assert.equal(p1ProdConflict.status, 409, 'Changed payload with same operationId must return 409 Conflict');
+
+  assert.equal((await api('/api/delta.php?action=upsert_vendor', {
+    method: 'POST', token: adminToken,
+    body: { operationId: 'p1-op-vend-1', vendor: { id: 'p1-life-vend', code: 'SUP-P1', name: 'P1 Test Supplier', phone: '9000000001', category: 'Spices' } }
+  })).status, 200, 'Create P1 supplier');
+
+  const p1PoPayload = {
+    operationId: 'p1-op-po-1',
+    purchaseOrder: {
+      id: 'p1-life-po', poNumber: 'PO-P1-001', vendorId: 'p1-life-vend', productId: 'p1-life-prod',
+      orderedQty: 20, unitCost: 30, taxRatePct: 0, targetLocation: 'Central', date: '2026-12-20'
+    }
+  };
+  assert.equal((await api('/api/delta.php?action=create_purchase_order', { method: 'POST', token: adminToken, body: p1PoPayload })).status, 200);
+  let p1Snap = runSeeder('inspect');
+  assert.equal(p1Snap.products['p1-life-prod'].central_stock, 100, 'PO creation must NOT increase HQ stock');
+
+  // Atomic rollback on over-receipt (25 > 20)
+  assert.equal((await api('/api/delta.php?action=confirm_grn', {
+    method: 'POST', token: adminToken,
+    body: { operationId: 'p1-op-grn-bad', poId: 'p1-life-po', grnId: 'p1-life-grn-bad', receivedQty: 25, paidNow: 0, batchNo: 'P1-BAD-LOT' }
+  })).status, 422, 'Over-receipt GRN must fail atomically with 422');
+  p1Snap = runSeeder('inspect');
+  assert.equal(p1Snap.products['p1-life-prod'].central_stock, 100, 'Failed GRN must not change HQ stock');
+
+  // Valid GRN 20 Nos @ ₹30 (₹600 unpaid liability)
+  const p1GrnPayload = {
+    operationId: 'p1-op-grn-1',
+    poId: 'p1-life-po', grnId: 'p1-life-grn-1', grnNo: 'GRN-P1-001',
+    receivedQty: 20, paidNow: 0, batchNo: 'P1-LOT-1', binCode: 'A1-SPICE', date: '2026-12-20'
+  };
+  const p1GrnRes = await api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: p1GrnPayload });
+  assert.equal(p1GrnRes.status, 200, 'GRN 20 Nos must commit');
+  assert.equal(p1GrnRes.json.centralStock, 120, 'Post-GRN HQ stock must be 120');
+  assert.equal(p1GrnRes.json.vendorBalanceDue, 600, 'Supplier liability must be ₹600');
+
+  // Simulate lost acknowledgment & repeat delivery
+  const p1GrnReplay = await api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: p1GrnPayload });
+  assert.equal(p1GrnReplay.status, 200);
+  assert.equal(p1GrnReplay.json.idempotent, true, 'Duplicate GRN retry must replay stored receipt');
+  assert.equal(p1GrnReplay.json.centralStock, 120, 'Duplicate GRN must NOT double HQ stock');
+  assert.equal(p1GrnReplay.json.vendorBalanceDue, 600, 'Duplicate GRN must NOT double liability');
+
+  // Changed payload with same GRN opId -> 409
+  assert.equal((await api('/api/delta.php?action=confirm_grn', {
+    method: 'POST', token: adminToken,
+    body: { ...p1GrnPayload, receivedQty: 10 }
+  })).status, 409, 'Changed GRN payload with same opId must return 409');
+
+  // Authorized operation receipt lookup (Admin sees it; SHOP1 scope does NOT)
+  const adminRec = await api('/api/delta.php?action=operation_receipt&operationId=p1-op-grn-1', { token: adminToken });
+  assert.equal(adminRec.json.found, true, 'Admin must retrieve own GRN receipt');
+  const shop1Rec = await api('/api/delta.php?action=operation_receipt&operationId=p1-op-grn-1', { token: shop1Token });
+  assert.equal(shop1Rec.json.found, false, 'SHOP1 must not see HQ operation receipt');
+
+  // Allocate 60 Nos HQ -> SH1 (60 / 60 / Total 120)
+  const p1AllocPayload = {
+    operationId: 'p1-op-alloc-1',
+    productId: 'p1-life-prod',
+    allocations: [{ id: 'p1-alloc-60', date: '2026-12-20', toShopId: 'shop-1', toShopName: 'QA Store 1', productName: 'P1-LIFE-COUNT', qty: 60, unitLabel: 'Pcs', note: 'P1 Lifecycle D1' }]
+  };
+  assert.equal((await api('/api/delta.php?action=allocate_stock', { method: 'POST', token: adminToken, body: p1AllocPayload })).status, 200);
+  const p1AllocReplay = await api('/api/delta.php?action=allocate_stock', { method: 'POST', token: adminToken, body: p1AllocPayload });
+  assert.equal(p1AllocReplay.status, 200);
+  assert.equal(p1AllocReplay.json.idempotent, true, 'Repeated allocation opId must replay receipt');
+
+  // Stale full-store snapshot protection (expectedRevision: 1 is stale)
+  const currentStoreRes = await api('/api/store.php', { token: adminToken });
+  assert.ok(currentStoreRes.json.storeRevision > 1, 'storeRevision must have incremented');
+  const staleStoreRes = await api('/api/store.php', {
+    method: 'POST', token: adminToken,
+    body: { expectedRevision: 1, store: currentStoreRes.json.store }
+  });
+  assert.equal(staleStoreRes.status, 409, 'Stale full-store snapshot must be rejected with 409');
+
+  // Terminate session & reauthenticate independently
+  await api('/api/auth.php?action=logout', { method: 'POST', token: adminToken });
+  assert.equal((await api('/api/store.php', { token: adminToken })).status, 401, 'Logged-out token must fail with 401');
+  const freshAdminToken = await login('QAADMIN', creds.admin);
+
+  const freshStore = (await api('/api/store.php', { token: freshAdminToken })).json.store;
+  const freshProd = freshStore.products.find(p => p.id === 'p1-life-prod');
+  const freshVend = freshStore.vendors.find(v => v.id === 'p1-life-vend');
+  const freshPo = (freshStore.purchaseOrders || []).find(o => o.id === 'p1-life-po');
+  assert.equal(freshProd.centralStock, 60, 'Independent reload: HQ must be 60 Nos');
+  assert.equal(freshProd.shopStocks['shop-1'], 60, 'Independent reload: SH1 must be 60 Nos');
+  assert.equal(freshVend.balanceDue, 600, 'Independent reload: supplier liability must be ₹600');
+  assert.equal(freshPo.status, 'GRN Completed', 'Independent reload: PO status must be GRN Completed');
+
   dbSnap = runSeeder('inspect');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');
-  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 13.875, '15 - 0.125 - 1 = 13.875 Kg');
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 12.875, '15 - 0.125 - 1 - 1 = 12.875 Kg');
 
-  const adminStoreReload = (await api('/api/store.php', { token: adminToken })).json.store;
+  const adminStoreReload = (await api('/api/store.php', { token: freshAdminToken })).json.store;
   const reloadedWtBill = adminStoreReload.bills.find(b => b.id === 'bill-wt-250g');
   assert.ok(reloadedWtBill, 'Reloaded store must include weighted 250g bill');
   assert.equal(Number(reloadedWtBill.items[0].rate), 0.001, 'bill_metadata must restore lossless sub-paise rate 0.001 on reload');

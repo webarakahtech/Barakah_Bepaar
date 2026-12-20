@@ -303,6 +303,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       });
 
       const payload: Record<string, unknown> = {
+        operationId: allocations[0]?.id ? `op-${allocations[0].id}` : `op-alloc-${Date.now()}`,
         productId: product.id,
         centralStock: updatedProduct.centralStock,
         currentStock: updatedProduct.currentStock,

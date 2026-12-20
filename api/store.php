@@ -57,6 +57,7 @@ if ($method === 'GET') {
             'variants' => $meta['variants'],
             'shopRates' => json_object_or_empty($meta['shopRates'] ?? null),
             'hsnCode' => $meta['hsnCode'] ?? '',
+            ...(!empty($meta['baseUnitId']) ? ['baseUnitId' => $meta['baseUnitId']] : []),
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],
@@ -362,6 +363,7 @@ if ($method === 'GET') {
 
     json_ok([
         'empty' => false,
+        'storeRevision' => get_store_revision($pdo),
         'store' => $storePayload,
     ]);
 }
@@ -369,6 +371,9 @@ if ($method === 'GET') {
 if ($method === 'POST') {
     $body = read_json_body();
     $store = $body['store'] ?? $body;
+    $expectedRevision = isset($body['expectedRevision']) && is_numeric($body['expectedRevision'])
+        ? (int) $body['expectedRevision']
+        : null;
     if (!is_array($store) || !isset($store['shops']) || !is_array($store['shops'])) {
         json_error('Invalid store snapshot payload.', 400);
     }
@@ -382,6 +387,7 @@ if ($method === 'POST') {
     ensure_bill_metadata_table($pdo);
     ensure_shop_transfer_meta_table($pdo);
     ensure_relational_stock_tables($pdo);
+    ensure_sync_operation_receipts_table($pdo);
 
     $existingStaffPins = [];
     foreach ($pdo->query('SELECT id, pin_fallback FROM staff')->fetchAll() as $pinRow) {
@@ -392,6 +398,11 @@ if ($method === 'POST') {
 
     $pdo->beginTransaction();
     try {
+        $currentRevision = get_store_revision($pdo, true);
+        if ($existingShops > 0 && $expectedRevision !== null && $expectedRevision !== $currentRevision) {
+            $pdo->rollBack();
+            json_error("Stale full-store snapshot rejected (expected rev {$expectedRevision}, server rev {$currentRevision}). Refresh before retrying.", 409);
+        }
         $tablesToReset = [
             'shop_stock_balances',
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
@@ -707,17 +718,18 @@ if ($method === 'POST') {
             ]);
         }
 
+        $nextRevision = bump_store_revision($pdo);
         $pdo->commit();
     } catch (InvalidArgumentException $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
-        $pdo->rollBack();
+        if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah store save error: ' . $e->getMessage());
         json_error('Failed to save store data.', 500);
     }
 
-    json_ok(['saved' => true]);
+    json_ok(['saved' => true, 'storeRevision' => $nextRevision]);
 }
 
 function undefined_to_null(): null

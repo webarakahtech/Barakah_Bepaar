@@ -311,4 +311,14 @@ try {
 }
 assert_true($stkThrew, '0.1255 Kg must be rejected under 3-decimal stock precision');
 
-echo "All PHP stock_rules tests passed (64 assertions).\n";
+// 14. Phase 0: Renamed Base Units preserve semanticType & canonicalCode
+$renamedUnits = [
+    ['id' => 'u-kg', 'code' => 'U-01', 'name' => 'Kilogram', 'semanticType' => 'weight', 'canonicalCode' => 'KG'],
+    ['id' => 'u-pcs', 'code' => 'U-05', 'name' => 'Tin', 'semanticType' => 'count', 'canonicalCode' => 'NOS', 'isDefaultCount' => true],
+];
+assert_true(get_uom_family('Kilogram', $renamedUnits, 'u-kg') === 'weight', 'Renamed Kg -> Kilogram must stay weight');
+assert_true(is_discrete_selling_unit('Kilogram', $renamedUnits, 'u-kg') === false, 'Kilogram must accept fractional weight');
+assert_true(is_discrete_selling_unit('Tin', $renamedUnits, 'u-pcs') === true, 'Renamed count unit Tin must stay discrete');
+assert_true(resolve_trusted_bill_base_milli(250.0, 'g', 'Kilogram', 1.0, 0.25, null, $renamedUnits, 'u-kg') === 250, '250g -> Kilogram must resolve to 250 milli');
+
+echo "All PHP stock_rules tests passed (68 assertions).\n";

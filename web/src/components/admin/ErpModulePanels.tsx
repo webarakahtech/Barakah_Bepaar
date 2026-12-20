@@ -21,11 +21,13 @@ import {
   localTodayStr
 } from '../../lib/shopStore';
 import { addStock3, subStock3, sumShopStocks } from '../../lib/uom';
-import { AdminNotifyFn } from './AdminNotifications';
+import { AdminDeltaAction } from '../../lib/apiClient';
+import { AdminDeltaResult, AdminNotifyFn } from './AdminNotifications';
 
 interface PanelProps {
   store: AdminStoreData;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult>;
   onNotify?: AdminNotifyFn;
   isEnglish?: boolean;
 }
@@ -36,6 +38,7 @@ interface PanelProps {
 export const MmProcurementPanel: React.FC<PanelProps> = ({
   store,
   onUpdateStore,
+  onDeltaUpdate,
   onNotify,
   isEnglish = true
 }) => {
@@ -58,7 +61,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
   const orders = store.purchaseOrders || [];
   const bins = store.ewmBins || [];
 
-  const handleCreatePo = (e: React.FormEvent) => {
+  const handleCreatePo = async (e: React.FormEvent) => {
     e.preventDefault();
     const vendor = store.vendors.find(v => v.id === vendorId);
     const prod = store.products.find(p => p.id === productId);
@@ -94,11 +97,24 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
       note: poNote.trim() || undefined
     };
 
-    onUpdateStore({ ...store, purchaseOrders: [newPo, ...orders] });
+    const nextStore = { ...store, purchaseOrders: [newPo, ...orders] };
+    let resStatus = 'committed';
+    if (onDeltaUpdate) {
+      const res = await onDeltaUpdate(nextStore, 'create_purchase_order', {
+        operationId: `op-${newPo.id}`,
+        purchaseOrder: newPo
+      });
+      if (res && !res.ok) return;
+      resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
+    } else {
+      onUpdateStore(nextStore);
+    }
     setPoNote('');
     onNotify?.({
-      type: 'success',
-      title: isEnglish ? `Purchase Order ${poNumber} Created` : `கொள்முதல் ஆணை ${poNumber} உருவாக்கப்பட்டது`,
+      type: resStatus === 'committed' ? 'success' : 'warning',
+      title: resStatus === 'committed'
+        ? (isEnglish ? `Purchase Order ${poNumber} Created` : `கொள்முதல் ஆணை ${poNumber} உருவாக்கப்பட்டது`)
+        : (isEnglish ? `PO ${poNumber} Queued Locally` : `PO ${poNumber} உள்ளூர் வரிசையில்`),
       message: `${qty} ${prod.unit} ${prod.name} → ${vendor.name} (${formatINR(total)})`
     });
   };
@@ -116,7 +132,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
     setGrnBinCode(preferredBin);
   };
 
-  const handleConfirmGrn = (e: React.FormEvent) => {
+  const handleConfirmGrn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!grnPo) return;
     const recQty = Number(grnQty) || 0;
@@ -219,7 +235,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
         : o
     );
 
-    onUpdateStore({
+    const nextStore = {
       ...store,
       products: nextProducts,
       vendors: nextVendors,
@@ -227,13 +243,35 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
       purchaseOrders: nextOrders,
       stockBatches: [newBatch, ...(store.stockBatches || [])],
       warehouseTasks: [putawayTask, ...(store.warehouseTasks || [])]
-    });
+    };
+
+    let resStatus = 'committed';
+    if (onDeltaUpdate) {
+      const res = await onDeltaUpdate(nextStore, 'confirm_grn', {
+        operationId: `op-${newPurchase.id}`,
+        poId: grnPo.id,
+        grnId: newPurchase.id,
+        grnNo,
+        receivedQty: recQty,
+        paidNow: paid,
+        batchNo: newBatch.batchNo,
+        expiryDate: grnExpiry || undefined,
+        binCode: grnBinCode,
+        date: localTodayStr(0)
+      });
+      if (res && !res.ok) return;
+      resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
+    } else {
+      onUpdateStore(nextStore);
+    }
 
     setGrnPo(null);
     onNotify?.({
-      type: 'success',
-      title: `Stock Received (${grnNo})`,
-      message: `Added ${recQty} ${prod.unit} ${prod.name}. Batch ${newBatch.batchNo} & shelf putaway task created.`
+      type: resStatus === 'committed' ? 'success' : 'warning',
+      title: resStatus === 'committed' ? `Stock Received (${grnNo})` : `GRN (${grnNo}) Queued Locally`,
+      message: resStatus === 'committed'
+        ? `Added ${recQty} ${prod.unit} ${prod.name}. Batch ${newBatch.batchNo} & shelf putaway task created.`
+        : `GRN ${grnNo} saved locally; pending server commit confirmation.`
     });
   };
 

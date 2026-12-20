@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GridNumericInput } from '../../components/GridCellInput';
-import { setApiToken } from '../apiClient';
+import { setApiSessionIdentity, setApiToken } from '../apiClient';
 import { scrollActiveRowIntoView } from '../keyboardNav';
 import {
   clearPendingAdminSync,
@@ -87,6 +87,7 @@ describe('Offline Outbox Replay, Concurrency & Grid Controls Suite', () => {
     vi.stubGlobal('navigator', { onLine: true });
     clearPendingAdminSync();
     setApiToken('tok-test-v1194');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
   });
 
   afterEach(() => {

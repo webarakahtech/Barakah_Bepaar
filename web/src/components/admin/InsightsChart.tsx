@@ -89,7 +89,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
 
   useEffect(() => {
     const el = cardRef.current;
-    if (!el) {
+    if (!el || typeof IntersectionObserver === 'undefined') {
       setIsInView(true);
       return;
     }
@@ -100,7 +100,7 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
           observer.disconnect();
         }
       },
-      { threshold: 0.16 }
+      { threshold: 0.05 }
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -126,7 +126,8 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
     let hBills = 0;
     let hSales = 0;
     scopedBills.forEach(bill => {
-      if (bill.date === todayIso) {
+      const billDate = (bill.date || '').slice(0, 10);
+      if (billDate === todayIso) {
         const h = parseBillHour(bill.time);
         const slotHour = String(Math.floor(h / 2) * 2).padStart(2, '0');
         if (hourlyMap[slotHour]) {
@@ -138,11 +139,17 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
       }
     });
 
-    const hourlyArr: HourlySlot[] = Object.entries(hourlyMap).map(([hour, v]) => ({
-      hour,
-      count: v.count,
-      sales: Math.round(v.sales)
-    }));
+    // Build chronological 00..22 array explicitly (Object.entries sorts '10'..'22' before '00'..'08' in JS)
+    const hourlyArr: HourlySlot[] = [];
+    for (let i = 0; i < 24; i += 2) {
+      const hour = String(i).padStart(2, '0');
+      const v = hourlyMap[hour];
+      hourlyArr.push({
+        hour,
+        count: v.count,
+        sales: Math.round(v.sales)
+      });
+    }
 
     // 2. Day-wise (7 days or 14 days) using local calendar dates
     const daysCount = trafficView === 'daily14' ? 14 : 7;
@@ -284,7 +291,41 @@ export const InsightsChart: React.FC<InsightsChartProps> = ({ bills, shops }) =>
       </header>
 
       {/* Chart Area */}
-      <div style={{ padding: '16px 18px 18px 18px' }}>
+      <div style={{ padding: '16px 18px 18px 18px', position: 'relative' }}>
+        {trafficView === 'hourly' && hourlyBillsTotal === 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: '24px 24px 44px 44px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'none',
+              zIndex: 2
+            }}
+          >
+            <div
+              style={{
+                padding: '8px 14px',
+                borderRadius: 8,
+                background: 'var(--bb-surface-soft)',
+                border: '1px dashed var(--bb-border)',
+                fontSize: 12,
+                color: 'var(--bb-text-muted)',
+                pointerEvents: 'auto'
+              }}
+            >
+              No bills billed today ({getLocalISODate(0)}) yet —{' '}
+              <button
+                type="button"
+                onClick={() => setTrafficView('weekly')}
+                style={{ background: 'none', border: 'none', padding: 0, color: 'var(--bb-accent-link)', fontWeight: 700, cursor: 'pointer', textDecoration: 'underline' }}
+              >
+                view Weekly (7 Days)
+              </button>
+            </div>
+          </div>
+        )}
         <div style={{ width: '100%', height: 270 }}>
           {isInView && (
             <ResponsiveContainer width="100%" height="100%">

@@ -30,6 +30,7 @@ import {
   RetailSchemeRule,
   formatINR,
   getAvailableBaseUnits,
+  getDefaultCountUnitName,
   getHqBaseRateForSubMaster,
   resolveShopSubMasterRate,
   validateShopRateOverride
@@ -42,6 +43,7 @@ import {
   getCompatibleUnits,
   getPresetVariantsForBaseUnit,
   getUnitFactorToBase,
+  inferUomMetadata,
   roundStock3,
   sumShopStocks
 } from '../../lib/uom';
@@ -250,15 +252,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPCode(String(nextNum));
     setPName('');
     setTamilKbOpen(false);
-    setPCategory(categories[0]?.name || 'Groceries');
-    setPUnit('Nos');
+    setPCategory(categories[0]?.name || '');
+    setPUnit(getDefaultCountUnitName(store));
     setPBoxSize('1');
     setPPurchasePrice('');
     setPCentralStock('');
     setPLowThresh('10');
     setPBarcode(`890100000${nextNum}`);
     setPHsnCode('');
-    setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || 'TAX-5');
+    setPTaxSlabId('');
     setPVariants([]);
     setSizeDrafts({});
     setRateDrafts({});
@@ -280,7 +282,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPLowThresh(String(p.lowStockThreshold ?? 10));
     setPBarcode(p.barcode);
     setPHsnCode(p.hsnCode || '');
-    setPTaxSlabId(p.taxSlabId || 'TAX-5');
+    setPTaxSlabId(p.taxSlabId || '');
     setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
     setSizeDrafts({});
     setRateDrafts({});
@@ -466,6 +468,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           rateVal
         );
         floorAdjustedCount += adjusted;
+        const matchedBaseUnit = (store.baseUnits || []).find(
+          u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
+        );
         updatedProd = {
           ...p,
           code: trimmedCode,
@@ -473,6 +478,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           tamilName: derivedTamil,
           category: pCategory,
           unit: saveUnit,
+          baseUnitId: matchedBaseUnit?.id || p.baseUnitId,
           boxSize: boxSizeVal,
           purchasePrice: savePurchaseVal,
           mrp: compatRates.mrp,
@@ -510,6 +516,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         message: `${cleanName} (#${trimmedCode}) synced (${saveHqQty} ${saveUnit} HQ).${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
       });
     } else {
+      const matchedNewBaseUnit = (store.baseUnits || []).find(
+        u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
+      );
       const newProd: AdminProduct = {
         id: `prod-${Date.now()}`,
         code: pCode.trim(),
@@ -517,6 +526,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         tamilName: derivedTamil,
         category: pCategory,
         unit: saveUnit,
+        baseUnitId: matchedNewBaseUnit?.id,
         boxSize: boxSizeVal,
         purchasePrice: savePurchaseVal,
         mrp: compatRates.mrp,
@@ -540,17 +550,27 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         lastSoldDaysAgo: 0
       };
       const nextStore = { ...store, products: [newProd, ...store.products] };
+      let resStatus: string = 'committed';
       if (onDeltaUpdate) {
-        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: newProd });
+        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: newProd, operationId: `prod-${newProd.id}` });
         if (res && !res.ok) return;
+        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
       } else {
         onUpdateStore(nextStore);
       }
-      onNotify({
-        type: 'success',
-        title: 'New Product Added to HQ',
-        message: `${newProd.name} created with ${saveHqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated under Shops).${autoNormalizedPack ? ` Auto-normalized ${hqQty} ${pUnit} × ${boxSizeVal} = ${saveHqQty} Nos.` : ''}`
-      });
+      if (resStatus === 'committed') {
+        onNotify({
+          type: 'success',
+          title: 'New Product Added to HQ',
+          message: `${newProd.name} created with ${saveHqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated under Shops).${autoNormalizedPack ? ` Auto-normalized ${hqQty} ${pUnit} × ${boxSizeVal} = ${saveHqQty} Nos.` : ''}`
+        });
+      } else {
+        onNotify({
+          type: 'warning',
+          title: resStatus === 'outcome_unknown' ? 'Product Saved Locally — Confirming Server' : 'Product Queued Offline',
+          message: `${newProd.name} is saved locally and will sync to HQ when connection & auth are verified.`
+        });
+      }
     }
     setSizeDrafts({});
     setRateDrafts({});
@@ -631,6 +651,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       const nextProducts = renamed
         ? store.products.map(p => ({
           ...p,
+          baseUnitId: p.unit === oldName ? (targetUnit?.id || p.baseUnitId) : p.baseUnitId,
           unit: p.unit === oldName ? clean : p.unit,
           variants: (p.variants || []).map(v => (v.unit === oldName ? { ...v, unit: clean } : v))
         }))
@@ -647,11 +668,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({ type: 'success', title: 'Base Unit Updated', message: `"${clean}" updated.` });
       setEditingUnitId(null);
     } else {
+      const nextCode = `U-${String(baseUnits.length + 1).padStart(2, '0')}`;
+      const inferred = inferUomMetadata(clean, nextCode);
       const created: AdminBaseUnit = {
         id: `unit-${Date.now()}`,
-        code: `U-${String(baseUnits.length + 1).padStart(2, '0')}`,
+        code: nextCode,
         name: clean,
-        description: unitDesc.trim() || 'Custom product unit'
+        description: unitDesc.trim() || 'Custom product unit',
+        ...inferred
       };
       const nextUnits = [...baseUnits, created];
       const nextStore = { ...store, baseUnits: nextUnits };
@@ -666,7 +690,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setUnitDesc('');
   };
 
-  const handleAddSupplier = (e: React.FormEvent) => {
+  const handleAddSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supName.trim() || !supPhone.trim()) {
       onNotify({ type: 'error', title: 'Missing Supplier Info', message: 'Enter both Supplier Name and Phone Number.' });
@@ -684,12 +708,19 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         ...store,
         vendors: store.vendors.map(v => (v.id === editingSupId ? updatedVendor : v))
       };
+      let resStatus = 'committed';
       if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: updatedVendor });
+        const res = await onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: updatedVendor, operationId: `vend-upd-${updatedVendor.id}-${Date.now()}` });
+        if (res && !res.ok) return;
+        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
       } else {
         onUpdateStore(nextStore);
       }
-      onNotify({ type: 'success', title: 'Supplier Updated', message: `${supName.trim()} details saved.` });
+      onNotify({
+        type: resStatus === 'committed' ? 'success' : 'warning',
+        title: resStatus === 'committed' ? 'Supplier Updated' : 'Supplier Update Queued',
+        message: resStatus === 'committed' ? `${supName.trim()} details saved.` : `${supName.trim()} saved locally; pending server confirmation.`
+      });
       setEditingSupId(null);
     } else {
       const created: AdminVendor = {
@@ -703,12 +734,21 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         balanceDue: 0
       };
       const nextStore = { ...store, vendors: [created, ...store.vendors] };
+      let resStatus = 'committed';
       if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: created });
+        const res = await onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: created, operationId: `vend-${created.id}` });
+        if (res && !res.ok) return;
+        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
       } else {
         onUpdateStore(nextStore);
       }
-      onNotify({ type: 'success', title: 'Supplier Added', message: `${created.name} (${created.code}) added to Vendor Ledger.` });
+      onNotify({
+        type: resStatus === 'committed' ? 'success' : 'warning',
+        title: resStatus === 'committed' ? 'Supplier Added' : 'Supplier Queued Locally',
+        message: resStatus === 'committed'
+          ? `${created.name} (${created.code}) added to Vendor Ledger.`
+          : `${created.name} (${created.code}) saved locally; pending server confirmation.`
+      });
     }
     setSupName('');
     setSupPhone('');
@@ -1836,6 +1876,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'GST Tax Slab' : 'GST வரி பிரிவு'}</label>
                 <select value={pTaxSlabId} onChange={e => setPTaxSlabId(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  <option value="">{isEnglish ? '— Select GST Slab —' : '— GST வரி பிரிவைத் தேர்ந்தெடுக்கவும் —'}</option>
                   {pTaxSlabId && !taxSlabs.some(t => t.id === pTaxSlabId) && (
                     <option value={pTaxSlabId}>{pTaxSlabId}</option>
                   )}
@@ -1901,9 +1942,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           unit: 'Box',
                           factorToBase: boxFactor
                         });
+                        const defaultPieceUnit = getDefaultCountUnitName(store);
                         const pieceSub = createEmptySubMaster(usedCodes, usedBarcodes, {
                           label: `${shortName} Piece`,
-                          unit: 'Nos',
+                          unit: defaultPieceUnit,
                           factorToBase: pieceFactor
                         });
                         setPVariants(prev => [...prev, boxSub, pieceSub]);
@@ -2279,7 +2321,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 95, padding: 16 }}
             onClick={() => setBarcodeProd(null)}
           >
-            <div className="bb-card" style={{ width: 'min(580px, 94vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div className="bb-card" style={{ width: 'min(780px, 95vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
               <div className="bb-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
                 <strong style={{ fontSize: 15.5, color: 'var(--bb-accent-link)' }}>{isEnglish ? 'Barcode Sticker Print:' : 'பார்கோடு லேபல் அச்சு:'} {stickerTitle}</strong>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -2297,31 +2339,59 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                   )}
                   <input type="number" min="1" max="24" value={labelQty} onChange={e => setLabelQty(e.target.value)} style={{ width: 60, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }} />
                   <button type="button" className="bb-btn-primary" onClick={() => window.print()}><Printer size={14} /> {isEnglish ? 'Print Labels' : 'அச்சிடு'}</button>
-                  <button type="button" className="bb-btn-outline" onClick={() => setBarcodeProd(null)}><X size={14} /></button>
+                  <button type="button" className="bb-btn-outline" style={{ color: 'var(--bb-text-muted)' }} aria-label="Close barcode sticker print" onClick={() => setBarcodeProd(null)}><X size={14} /></button>
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
-                {Array.from({ length: Math.min(24, Math.max(1, Number(labelQty) || 1)) }, (_, idx) => (
-                  <div key={idx} style={{ border: '1px dashed #94A3B8', borderRadius: 6, padding: 10, textAlign: 'center', background: '#FFFFFF', color: '#0F172A' }}>
-                    <div style={{ fontSize: 10, fontWeight: 700 }}>BARAKAH BEPAAR</div>
-                    <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 2 }}>{stickerTitle}</div>
-                    <div style={{ fontSize: 10, color: '#475569' }}>{stickerSubText}</div>
-                    <svg
-                      viewBox={`0 0 ${svgData.totalWidth} 28`}
-                      style={{ margin: '6px auto', height: 28, width: '88%', display: 'block' }}
-                      aria-label={`Barcode ${stickerBarcode || barcodeProd.code}`}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))', gap: 10 }}>
+                {Array.from({ length: Math.min(24, Math.max(1, Number(labelQty) || 1)) }, (_, idx) => {
+                  const showSubLine = Boolean(stickerSubText && !stickerTitle.includes(stickerSubText));
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        border: '1px dashed #94A3B8',
+                        borderRadius: 4,
+                        padding: '6px 10px',
+                        textAlign: 'center',
+                        background: '#FFFFFF',
+                        color: '#0F172A',
+                        aspectRatio: '2 / 1',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        boxSizing: 'border-box'
+                      }}
                     >
-                      {svgData.bars.map((b, bi) => (
-                        <rect key={bi} x={b.x} y={0} width={b.w} height={28} fill="#0F172A" />
-                      ))}
-                    </svg>
-                    <div style={{ fontSize: 10, fontFamily: 'monospace' }}>{stickerBarcode}</div>
-                    <div style={{ fontSize: 12.5, fontWeight: 800, marginTop: 2 }}>
-                      MRP {formatINR(stickerMrp)} · Rate {formatINR(stickerRate)}
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 9, fontWeight: 700, letterSpacing: 0.4, color: '#334155' }}>
+                          <span>{(store.company?.name || 'STORE').toUpperCase()}</span>
+                          <span>#{barcodeProd.code}</span>
+                        </div>
+                        <div style={{ fontSize: 11, fontWeight: 700, lineHeight: 1.15, marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {stickerTitle}{showSubLine ? ` · ${stickerSubText}` : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <svg
+                          viewBox={`0 0 ${svgData.totalWidth} 32`}
+                          preserveAspectRatio="none"
+                          style={{ margin: '2px auto', height: 32, width: '94%', display: 'block' }}
+                          aria-label={`Barcode ${stickerBarcode || barcodeProd.code}`}
+                        >
+                          {svgData.bars.map((b, bi) => (
+                            <rect key={bi} x={b.x} y={0} width={b.w} height={32} fill="#0F172A" />
+                          ))}
+                        </svg>
+                        <div style={{ fontSize: 9.5, fontFamily: 'monospace', letterSpacing: 1.2, lineHeight: 1 }}>{stickerBarcode}</div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, fontWeight: 800, borderTop: '1px solid #E2E8F0', paddingTop: 2 }}>
+                        <span>MRP {formatINR(stickerMrp)}</span>
+                        <span>Rate {formatINR(stickerRate)}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
