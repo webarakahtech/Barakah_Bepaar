@@ -631,13 +631,9 @@ async function main() {
   // Terminate session & reauthenticate independently
   await api('/api/auth.php?action=logout', { method: 'POST', token: adminToken });
   assert.equal((await api('/api/store.php', { token: adminToken })).status, 401, 'Logged-out token must fail with 401');
-  const freshAdminLogin = await api('/api/auth.php?action=login', {
-    method: 'POST', body: { username: creds.admin.username, password: creds.admin.password, loginMode: 'admin' }
-  });
-  assert.equal(freshAdminLogin.status, 200);
-  adminToken = freshAdminLogin.json.token;
+  const freshAdminToken = await login('QAADMIN', creds.admin);
 
-  const freshStore = (await api('/api/store.php', { token: adminToken })).json.store;
+  const freshStore = (await api('/api/store.php', { token: freshAdminToken })).json.store;
   const freshProd = freshStore.products.find(p => p.id === 'p1-life-prod');
   const freshVend = freshStore.vendors.find(v => v.id === 'p1-life-vend');
   const freshPo = (freshStore.purchaseOrders || []).find(o => o.id === 'p1-life-po');
@@ -650,7 +646,7 @@ async function main() {
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 12.875, '15 - 0.125 - 1 - 1 = 12.875 Kg');
 
-  const adminStoreReload = (await api('/api/store.php', { token: adminToken })).json.store;
+  const adminStoreReload = (await api('/api/store.php', { token: freshAdminToken })).json.store;
   const reloadedWtBill = adminStoreReload.bills.find(b => b.id === 'bill-wt-250g');
   assert.ok(reloadedWtBill, 'Reloaded store must include weighted 250g bill');
   assert.equal(Number(reloadedWtBill.items[0].rate), 0.001, 'bill_metadata must restore lossless sub-paise rate 0.001 on reload');
