@@ -34,12 +34,15 @@ import {
 import { APP_VERSION_TAG } from '../../lib/version';
 import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi } from '../../lib/apiClient';
 import {
+  acknowledgeQueuedDeltaOp,
   clearPendingAdminSync,
   enqueueAdminDeltaOp,
   enqueueAdminStoreSync,
+  generateOperationId,
   hasPendingAdminSync,
   STORE_SYNCED_EVENT,
   syncOfflineData,
+  updateQueuedDeltaOpStatus,
   useNetworkStatus
 } from '../../lib/offlineSync';
 import { AdminDashboard } from './AdminDashboard';
@@ -115,7 +118,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<AdminConfirmRequest | null>(null);
   const [dispatchSlip, setDispatchSlip] = useState<DispatchSlipData | null>(null);
-  const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
+  const {
+    isOnline,
+    isSyncing,
+    authRequired,
+    outboxUnreadable,
+    pendingCount,
+    rejectedCount,
+    outcomeUnknownCount,
+    statusKind,
+    lastSyncAt,
+    syncNow
+  } = useNetworkStatus();
 
   const handleNotify = (toast: Omit<AdminToastItem, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -130,32 +144,76 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const inFlightSaveCountRef = useRef(0);
+  const storeRevisionRef = useRef<number | null>(null);
 
   const handleUpdateStore = (next: AdminStoreData) => {
+    const savedLocally = saveAdminStore(next);
+    if (!savedLocally) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Local Storage Failed' : 'உள்ளூர் சேமிப்பு தோல்வி',
+        message: isEnglish
+          ? 'Browser storage is unavailable or full. Changes were not persisted locally.'
+          : 'உலாவி சேமிப்பகம் கிடைக்கவில்லை அல்லது நிரம்பிவிட்டது.'
+      });
+      return;
+    }
     setStore(next);
-    saveAdminStore(next);
-    if (!getApiToken()) return;
+
+    if (!getApiToken()) {
+      handleNotify({
+        type: 'warning',
+        title: isEnglish ? 'Authorization Required' : 'அனுமதி தேவை',
+        message: isEnglish
+          ? 'You are not signed in to the cloud API. Changes are only in this browser until you sign in.'
+          : 'கிளவுட் உள்நுழைவு இல்லை. மீண்டும் உள்நுழையும் வரை சேவையகத்தில் சேமிக்கப்படவில்லை.'
+      });
+      return;
+    }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      enqueueAdminStoreSync();
+      const queued = enqueueAdminStoreSync();
+      if (!queued) {
+        handleNotify({
+          type: 'error',
+          title: isEnglish ? 'Queue Persistence Failed' : 'வரிசை சேமிப்பு தோல்வி',
+          message: isEnglish ? 'Could not enqueue offline changes safely.' : 'ஆஃப்லைன் மாற்றங்களை வரிசையில் சேமிக்க முடியவில்லை.'
+        });
+      }
       return;
     }
 
     inFlightSaveCountRef.current += 1;
-    void saveStoreToApi(next)
-      .then(() => {
+    void saveStoreToApi(next, storeRevisionRef.current)
+      .then((res) => {
+        if (typeof res?.storeRevision === 'number') {
+          storeRevisionRef.current = res.storeRevision;
+        }
         clearPendingAdminSync();
       })
       .catch((err) => {
-        if (err instanceof ApiError && (err.status === 0 || err.code === 'NETWORK_ERROR')) {
+        if (err instanceof ApiError && err.status === 401) {
           enqueueAdminStoreSync();
+          handleNotify({
+            type: 'error',
+            title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
+            message: isEnglish ? 'Please sign in again to sync your changes.' : 'மாற்றங்களை ஒத்திசைக்க மீண்டும் உள்நுழையவும்.'
+          });
+          return;
+        }
+        if (err instanceof ApiError && err.status === 409) {
+          handleNotify({
+            type: 'error',
+            title: isEnglish ? 'Server Conflict — Refresh Required' : 'சேவையக முரண்பாடு — புதுப்பிக்கவும்',
+            message: err.message
+          });
           return;
         }
         enqueueAdminStoreSync();
         handleNotify({
           type: 'warning',
-          title: isEnglish ? 'Queued for Cloud Sync' : 'கிளவுட் ஒத்திசைவுக்கு வரிசைப்படுத்தப்பட்டது',
-          message: err instanceof Error ? err.message : 'Saved locally; will auto-sync when connection stabilizes.'
+          title: isEnglish ? 'Sync Pending (Saved Locally)' : 'ஒத்திசைவு நிலுவை (உள்ளூர் சேமிப்பு)',
+          message: err instanceof Error ? err.message : 'Saved locally; will retry when connection stabilizes.'
         });
       })
       .finally(() => {
@@ -169,68 +227,141 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     data: Record<string, unknown>
   ): Promise<AdminDeltaResult> => {
     const prevStore = store;
+    const operationId = typeof data.operationId === 'string' && data.operationId.trim() !== ''
+      ? data.operationId.trim()
+      : generateOperationId('adm');
+
+    // Phase 01B: Never return fake ok:true/queued:true when API token is unavailable
+    if (!getApiToken()) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Required' : 'அனுமதி தேவை',
+        message: isEnglish
+          ? 'Please sign in to save this operation. No changes were committed.'
+          : 'இந்தச் செயலைச் சேமிக்க உள்நுழையவும். மாற்றங்கள் சேமிக்கப்படவில்லை.'
+      });
+      return Promise.resolve({
+        ok: false,
+        status: 'auth_required',
+        operationId,
+        error: 'Authorization required. Sign in again to save changes.'
+      });
+    }
+
+    // Phase 01F: Record recoverable write-ahead outbox entry BEFORE online submit
+    const enq = enqueueAdminDeltaOp(action, data, { operationId });
+    if (!enq.ok) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Local Queue Error' : 'உள்ளூர் வரிசை பிழை',
+        message: enq.error || (isEnglish ? 'Unable to persist operation queue safely.' : 'செயல் வரிசையைச் சேமிக்க முடியவில்லை.')
+      });
+      return Promise.resolve({
+        ok: false,
+        status: 'storage_failed',
+        operationId,
+        error: enq.error || 'Unable to persist local sync queue.'
+      });
+    }
+
+    const savedLocally = saveAdminStore(next);
+    if (!savedLocally) {
+      acknowledgeQueuedDeltaOp(operationId);
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Local Storage Failed' : 'உள்ளூர் சேமிப்பு தோல்வி',
+        message: isEnglish ? 'Browser storage is full or unavailable.' : 'உலாவி சேமிப்பகம் கிடைக்கவில்லை.'
+      });
+      return Promise.resolve({
+        ok: false,
+        status: 'storage_failed',
+        operationId,
+        error: 'Browser storage is full or unavailable.'
+      });
+    }
     setStore(next);
-    saveAdminStore(next);
-    if (!getApiToken()) return Promise.resolve({ ok: true, queued: true });
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      enqueueAdminDeltaOp(action, data);
-      return Promise.resolve({ ok: true, queued: true });
+      return Promise.resolve({ ok: true, status: 'queued', queued: true, operationId });
     }
 
     inFlightSaveCountRef.current += 1;
     let rejected = false;
-    return sendAdminDeltaToApi(action, data)
-      .then((): AdminDeltaResult => ({ ok: true }))
+    return sendAdminDeltaToApi(action, data, operationId)
+      .then((res): AdminDeltaResult => {
+        if (typeof res?.storeRevision === 'number') {
+          storeRevisionRef.current = res.storeRevision;
+        }
+        acknowledgeQueuedDeltaOp(operationId);
+        return {
+          ok: true,
+          status: 'committed',
+          queued: false,
+          operationId,
+          storeRevision: typeof res?.storeRevision === 'number' ? res.storeRevision : undefined
+        };
+      })
       .catch((err): AdminDeltaResult => {
-        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        const status = err instanceof ApiError ? err.status : 0;
+        const message = err instanceof Error ? err.message : 'Request failed';
+        if (status === 401) {
+          updateQueuedDeltaOpStatus(operationId, 'pending', {
+            lastError: 'Session expired. Sign in again to resume.',
+            lastHttpStatus: 401
+          });
+          handleNotify({
+            type: 'error',
+            title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
+            message: isEnglish
+              ? 'Your session has expired. Operation is held in queue until you sign in again.'
+              : 'அமர்வு முடிந்தது. மீண்டும் உள்நுழையும் வரை செயல் வரிசையில் பாதுகாக்கப்படுகிறது.'
+          });
+          return { ok: false, status: 'auth_required', operationId, error: message };
+        }
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
           rejected = true;
-          // Only revert synchronously if no newer optimistic mutation is in flight; otherwise .finally() hydrates server truth
+          acknowledgeQueuedDeltaOp(operationId);
           if (inFlightSaveCountRef.current <= 1) {
             setStore(prevStore);
             saveAdminStore(prevStore);
           }
           handleNotify({
             type: 'error',
-            title: err.status === 401
-              ? (isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது')
-              : (isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது'),
-            message: err.status === 401
-              ? (isEnglish ? 'Your session has expired. Please sign in again.' : 'தயவுசெய்து மீண்டும் உள்நுழையவும்.')
-              : err.message
+            title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
+            message
           });
-          return { ok: false, error: err.message };
+          return { ok: false, status: 'rejected', operationId, error: message };
         }
-        if (err instanceof ApiError && err.status >= 500) {
-          rejected = true;
-          if (inFlightSaveCountRef.current <= 1) {
-            setStore(prevStore);
-            saveAdminStore(prevStore);
-          }
-          handleNotify({
-            type: 'error',
-            title: isEnglish ? 'Server Error' : 'சேவையகப் பிழை',
-            message: err.message || (isEnglish ? 'Could not save to server; changes were reverted.' : 'சேமிக்க முடியவில்லை; மாற்றங்கள் மீட்டமைக்கப்பட்டன.')
-          });
-          return { ok: false, error: err.message };
-        }
-        enqueueAdminDeltaOp(action, data);
-        return { ok: true, queued: true };
+        // Network error / 408 / 429 / 5xx: server commit outcome is unknown -> keep in queue for receipt reconciliation
+        updateQueuedDeltaOpStatus(operationId, 'outcome_unknown', {
+          lastError: message,
+          lastHttpStatus: status,
+          attempts: 1
+        });
+        handleNotify({
+          type: 'warning',
+          title: isEnglish ? 'Server Outcome Pending' : 'சேவையக உறுதிப்படுத்தல் நிலுவை',
+          message: isEnglish
+            ? 'Connection interrupted before confirmation. Operation is queued and will reconcile automatically.'
+            : 'உறுதிப்படுத்தும் முன் இணைப்பு துண்டிக்கப்பட்டது. தானாகவே சரிபார்க்கப்படும்.'
+        });
+        return { ok: true, status: 'outcome_unknown', queued: true, operationId, error: message };
       })
       .finally(() => {
         inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
         if (rejected) {
           void fetchStoreFromApi()
             .then(res => {
+              if (typeof res.storeRevision === 'number') {
+                storeRevisionRef.current = res.storeRevision;
+              }
               if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
                 const hydrated = hydrateAdminStoreDefaults(res.store);
                 setStore(hydrated);
                 saveAdminStore(hydrated);
               }
             })
-            .catch(() => {
-              // Pre-mutation prevStore is already restored locally.
-            });
+            .catch(() => {});
         }
       });
   };
@@ -280,6 +411,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
       const res = await fetchStoreFromApi();
       if (cancelled) return;
+      if (typeof res.storeRevision === 'number') {
+        storeRevisionRef.current = res.storeRevision;
+      }
       if (res.empty) {
         await saveStoreToApi(store);
       } else if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
@@ -521,26 +655,48 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </button>
             </div>
 
-            {/* Offline-First Network & Sync Status Pill */}
+            {/* Phase 01I: Accurate Sync Status Pill */}
             <button
               onClick={() => { void syncNow(); }}
-              className={`bb-btn-outline ${isOnline ? (pendingCount > 0 ? 'bb-sync-pill--pending' : 'bb-sync-pill--online') : 'bb-sync-pill--offline'}`}
+              className={`bb-btn-outline ${
+                statusKind === 'synced'
+                  ? 'bb-sync-pill--online'
+                  : statusKind === 'offline' || statusKind === 'rejected' || statusKind === 'storage_error' || statusKind === 'auth_required'
+                    ? 'bb-sync-pill--offline'
+                    : 'bb-sync-pill--pending'
+              }`}
               style={{
                 padding: '5px 11px',
                 fontSize: 12,
                 borderRadius: 999
               }}
-              title={isEnglish ? 'Network & Cloud Sync Status (click to sync)' : 'நெட்வொர்க் & கிளவுட் ஒத்திசைவு நிலை'}
+              title={
+                [
+                  `Status: ${statusKind}`,
+                  `Pending: ${pendingCount}`,
+                  `Rejected: ${rejectedCount}`,
+                  `Unknown: ${outcomeUnknownCount}`,
+                  lastSyncAt ? `Last synced: ${new Date(lastSyncAt).toLocaleTimeString()}` : 'Not synced yet'
+                ].join(' | ')
+              }
             >
-              {isSyncing ? <RefreshCw size={13} /> : isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
+              {isSyncing ? <RefreshCw size={13} /> : isOnline && !authRequired && !outboxUnreadable ? <Wifi size={13} /> : <WifiOff size={13} />}
               <span>
-                {isSyncing
-                  ? (isEnglish ? 'Syncing...' : 'ஒத்திசைக்கிறது...')
-                  : !isOnline
-                    ? (isEnglish ? `Offline (${pendingCount})` : `ஆஃப்லைன் (${pendingCount})`)
-                    : pendingCount > 0
-                      ? (isEnglish ? `Sync (${pendingCount})` : `ஒத்திசை (${pendingCount})`)
-                      : (isEnglish ? 'Cloud Live' : 'கிளவுட் இணைப்பு')}
+                {statusKind === 'storage_error'
+                  ? (isEnglish ? 'Storage Error' : 'சேமிப்பு பிழை')
+                  : statusKind === 'auth_required'
+                    ? (isEnglish ? 'Sign In Required' : 'உள்நுழைவு தேவை')
+                    : statusKind === 'syncing'
+                      ? (isEnglish ? 'Syncing...' : 'ஒத்திசைக்கிறது...')
+                      : statusKind === 'offline'
+                        ? (isEnglish ? `Offline (${pendingCount})` : `ஆஃப்லைன் (${pendingCount})`)
+                        : statusKind === 'rejected'
+                          ? (isEnglish ? `Rejected (${rejectedCount})` : `நிராகரிப்பு (${rejectedCount})`)
+                          : statusKind === 'outcome_unknown'
+                            ? (isEnglish ? `Verify Sync (${outcomeUnknownCount})` : `சரிபார் (${outcomeUnknownCount})`)
+                            : statusKind === 'pending'
+                              ? (isEnglish ? `Pending (${pendingCount})` : `நிலுவை (${pendingCount})`)
+                              : (isEnglish ? 'Synced' : 'ஒத்திசைந்தது')}
               </span>
             </button>
 

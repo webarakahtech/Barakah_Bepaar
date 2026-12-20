@@ -1179,3 +1179,152 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
         'shopId' => $row['shop_id'] ?: 'shop-1',
     ];
 }
+
+function resolve_authenticated_store_scope(array $auth): string
+{
+    if (($auth['level'] ?? '') === 'Administrator') {
+        return '__hq__';
+    }
+    $sid = trim((string) ($auth['shopId'] ?? ''));
+    return $sid !== '' ? $sid : 'shop-1';
+}
+
+function ensure_sync_operation_receipts_table(PDO $pdo): void
+{
+    static $done = false;
+    if ($done) {
+        return;
+    }
+    $done = true;
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS sync_operation_receipts (
+            store_id VARCHAR(64) NOT NULL,
+            operation_id VARCHAR(64) NOT NULL,
+            operation_type VARCHAR(48) NOT NULL,
+            request_fingerprint CHAR(64) NOT NULL,
+            entity_id VARCHAR(96) NOT NULL,
+            result_json LONGTEXT NULL,
+            committed_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+            PRIMARY KEY (store_id, operation_id),
+            INDEX ix_sync_receipt_entity (store_id, operation_type, entity_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+    );
+}
+
+function canonicalize_for_fingerprint(mixed $value): mixed
+{
+    if (!is_array($value)) {
+        return $value;
+    }
+    $isAssoc = array_keys($value) !== range(0, count($value) - 1);
+    if ($isAssoc) {
+        ksort($value, SORT_STRING);
+    }
+    $out = [];
+    foreach ($value as $k => $v) {
+        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision'], true)) {
+            continue;
+        }
+        $out[$k] = canonicalize_for_fingerprint($v);
+    }
+    return $out;
+}
+
+function compute_request_fingerprint(string $opType, array $payload): string
+{
+    $normalized = canonicalize_for_fingerprint($payload);
+    $encoded = json_encode(['op' => $opType, 'payload' => $normalized], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return hash('sha256', is_string($encoded) ? $encoded : '');
+}
+
+function extract_operation_id(array $body): string
+{
+    $raw = trim((string) ($body['operationId'] ?? ($body['opId'] ?? '')));
+    if ($raw === '') {
+        return '';
+    }
+    return strlen($raw) > 64 ? substr($raw, 0, 64) : $raw;
+}
+
+function check_sync_operation_receipt(
+    PDO $pdo,
+    string $storeId,
+    string $operationId,
+    string $opType,
+    string $fingerprint
+): ?array {
+    if ($operationId === '') {
+        return null;
+    }
+    ensure_sync_operation_receipts_table($pdo);
+    $stmt = $pdo->prepare(
+        'SELECT operation_type, request_fingerprint, entity_id, result_json, committed_at
+         FROM sync_operation_receipts
+         WHERE store_id = ? AND operation_id = ?
+         LIMIT 1 FOR UPDATE'
+    );
+    $stmt->execute([$storeId, $operationId]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        return null;
+    }
+    if ((string) $row['operation_type'] !== $opType || !hash_equals((string) $row['request_fingerprint'], $fingerprint)) {
+        throw new DomainException("Operation ID '{$operationId}' was already committed with a different payload.");
+    }
+    $decoded = is_string($row['result_json'] ?? null) ? json_decode($row['result_json'], true) : [];
+    return [
+        'operationId' => $operationId,
+        'operationType' => (string) $row['operation_type'],
+        'entityId' => (string) $row['entity_id'],
+        'committedAt' => (string) $row['committed_at'],
+        'result' => is_array($decoded) ? $decoded : [],
+        'replayed' => true,
+    ];
+}
+
+function record_sync_operation_receipt(
+    PDO $pdo,
+    string $storeId,
+    string $operationId,
+    string $opType,
+    string $fingerprint,
+    string $entityId,
+    array $result = []
+): void {
+    if ($operationId === '') {
+        return;
+    }
+    ensure_sync_operation_receipts_table($pdo);
+    $stmt = $pdo->prepare(
+        'INSERT INTO sync_operation_receipts (store_id, operation_id, operation_type, request_fingerprint, entity_id, result_json)
+         VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    $stmt->execute([
+        $storeId,
+        $operationId,
+        $opType,
+        $fingerprint,
+        strlen($entityId) > 96 ? substr($entityId, 0, 96) : $entityId,
+        json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+    ]);
+}
+
+function get_store_revision(PDO $pdo, bool $forUpdate = false): int
+{
+    $sql = 'SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1' . ($forUpdate ? ' FOR UPDATE' : '');
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute(['store_revision']);
+    $raw = $stmt->fetchColumn();
+    return is_numeric($raw) ? max(1, (int) $raw) : 1;
+}
+
+function bump_store_revision(PDO $pdo): int
+{
+    $next = get_store_revision($pdo, true) + 1;
+    $stmt = $pdo->prepare(
+        'INSERT INTO app_settings (setting_key, setting_value) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)'
+    );
+    $stmt->execute(['store_revision', (string) $next]);
+    return $next;
+}

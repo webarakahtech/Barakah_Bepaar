@@ -530,6 +530,122 @@ async function main() {
   uomSnap = runSeeder('inspect');
   assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-bag'], 9.75, '10 - 0.25 = 9.75 Bag');
 
+  // 15. Phase 01 (v1.20.5) Full Isolated Business Lifecycle:
+  //     100 Nos HQ -> Supplier -> PO (20x30, stock unchanged) -> Over-receipt rollback (422) ->
+  //     GRN 20 (HQ 120, liability 600) -> Lost ack retry (idempotent, no double stock/liability) ->
+  //     Changed payload same opId (409) -> Cross-branch receipt isolation -> Allocate 60 SH1 (60/60) ->
+  //     Stale full-store snapshot rejected (409) -> Independent reauth reload
+  const p1ProdPayload = {
+    operationId: 'p1-op-prod-1',
+    product: {
+      id: 'p1-life-prod', code: '9301', name: 'P1-LIFE-COUNT', category: 'Spices',
+      unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 20, purchasePrice: 30, mrp: 44, rate: 44,
+      wholesaleRate: 40, branchRate: 42, centralStock: 100, shopStocks: {}, lowStockThreshold: 10
+    }
+  };
+  const p1Prod1 = await api('/api/delta.php?action=upsert_product', { method: 'POST', token: adminToken, body: p1ProdPayload });
+  assert.equal(p1Prod1.status, 200, 'Create P1-LIFE product with 100 HQ stock');
+  const p1ProdReplay = await api('/api/delta.php?action=upsert_product', { method: 'POST', token: adminToken, body: p1ProdPayload });
+  assert.equal(p1ProdReplay.status, 200);
+  assert.equal(p1ProdReplay.json.idempotent, true, 'Repeated identical product opId must replay receipt');
+  const p1ProdConflict = await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: { ...p1ProdPayload, product: { ...p1ProdPayload.product, centralStock: 999 } }
+  });
+  assert.equal(p1ProdConflict.status, 409, 'Changed payload with same operationId must return 409 Conflict');
+
+  assert.equal((await api('/api/delta.php?action=upsert_vendor', {
+    method: 'POST', token: adminToken,
+    body: { operationId: 'p1-op-vend-1', vendor: { id: 'p1-life-vend', code: 'SUP-P1', name: 'P1 Test Supplier', phone: '9000000001', category: 'Spices' } }
+  })).status, 200, 'Create P1 supplier');
+
+  const p1PoPayload = {
+    operationId: 'p1-op-po-1',
+    purchaseOrder: {
+      id: 'p1-life-po', poNumber: 'PO-P1-001', vendorId: 'p1-life-vend', productId: 'p1-life-prod',
+      orderedQty: 20, unitCost: 30, taxRatePct: 0, targetLocation: 'Central', date: '2026-12-20'
+    }
+  };
+  assert.equal((await api('/api/delta.php?action=create_purchase_order', { method: 'POST', token: adminToken, body: p1PoPayload })).status, 200);
+  let p1Snap = runSeeder('inspect');
+  assert.equal(p1Snap.products['p1-life-prod'].central_stock, 100, 'PO creation must NOT increase HQ stock');
+
+  // Atomic rollback on over-receipt (25 > 20)
+  assert.equal((await api('/api/delta.php?action=confirm_grn', {
+    method: 'POST', token: adminToken,
+    body: { operationId: 'p1-op-grn-bad', poId: 'p1-life-po', grnId: 'p1-life-grn-bad', receivedQty: 25, paidNow: 0, batchNo: 'P1-BAD-LOT' }
+  })).status, 422, 'Over-receipt GRN must fail atomically with 422');
+  p1Snap = runSeeder('inspect');
+  assert.equal(p1Snap.products['p1-life-prod'].central_stock, 100, 'Failed GRN must not change HQ stock');
+
+  // Valid GRN 20 Nos @ ₹30 (₹600 unpaid liability)
+  const p1GrnPayload = {
+    operationId: 'p1-op-grn-1',
+    poId: 'p1-life-po', grnId: 'p1-life-grn-1', grnNo: 'GRN-P1-001',
+    receivedQty: 20, paidNow: 0, batchNo: 'P1-LOT-1', binCode: 'A1-SPICE', date: '2026-12-20'
+  };
+  const p1GrnRes = await api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: p1GrnPayload });
+  assert.equal(p1GrnRes.status, 200, 'GRN 20 Nos must commit');
+  assert.equal(p1GrnRes.json.centralStock, 120, 'Post-GRN HQ stock must be 120');
+  assert.equal(p1GrnRes.json.vendorBalanceDue, 600, 'Supplier liability must be ₹600');
+
+  // Simulate lost acknowledgment & repeat delivery
+  const p1GrnReplay = await api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: p1GrnPayload });
+  assert.equal(p1GrnReplay.status, 200);
+  assert.equal(p1GrnReplay.json.idempotent, true, 'Duplicate GRN retry must replay stored receipt');
+  assert.equal(p1GrnReplay.json.centralStock, 120, 'Duplicate GRN must NOT double HQ stock');
+  assert.equal(p1GrnReplay.json.vendorBalanceDue, 600, 'Duplicate GRN must NOT double liability');
+
+  // Changed payload with same GRN opId -> 409
+  assert.equal((await api('/api/delta.php?action=confirm_grn', {
+    method: 'POST', token: adminToken,
+    body: { ...p1GrnPayload, receivedQty: 10 }
+  })).status, 409, 'Changed GRN payload with same opId must return 409');
+
+  // Authorized operation receipt lookup (Admin sees it; SHOP1 scope does NOT)
+  const adminRec = await api('/api/delta.php?action=operation_receipt&operationId=p1-op-grn-1', { token: adminToken });
+  assert.equal(adminRec.json.found, true, 'Admin must retrieve own GRN receipt');
+  const shop1Rec = await api('/api/delta.php?action=operation_receipt&operationId=p1-op-grn-1', { token: shop1Token });
+  assert.equal(shop1Rec.json.found, false, 'SHOP1 must not see HQ operation receipt');
+
+  // Allocate 60 Nos HQ -> SH1 (60 / 60 / Total 120)
+  const p1AllocPayload = {
+    operationId: 'p1-op-alloc-1',
+    productId: 'p1-life-prod',
+    allocations: [{ id: 'p1-alloc-60', date: '2026-12-20', toShopId: 'shop-1', toShopName: 'QA Store 1', productName: 'P1-LIFE-COUNT', qty: 60, unitLabel: 'Pcs', note: 'P1 Lifecycle D1' }]
+  };
+  assert.equal((await api('/api/delta.php?action=allocate_stock', { method: 'POST', token: adminToken, body: p1AllocPayload })).status, 200);
+  const p1AllocReplay = await api('/api/delta.php?action=allocate_stock', { method: 'POST', token: adminToken, body: p1AllocPayload });
+  assert.equal(p1AllocReplay.status, 200);
+  assert.equal(p1AllocReplay.json.idempotent, true, 'Repeated allocation opId must replay receipt');
+
+  // Stale full-store snapshot protection (expectedRevision: 1 is stale)
+  const currentStoreRes = await api('/api/store.php', { token: adminToken });
+  assert.ok(currentStoreRes.json.storeRevision > 1, 'storeRevision must have incremented');
+  const staleStoreRes = await api('/api/store.php', {
+    method: 'POST', token: adminToken,
+    body: { expectedRevision: 1, store: currentStoreRes.json.store }
+  });
+  assert.equal(staleStoreRes.status, 409, 'Stale full-store snapshot must be rejected with 409');
+
+  // Terminate session & reauthenticate independently
+  await api('/api/auth.php?action=logout', { method: 'POST', token: adminToken });
+  assert.equal((await api('/api/store.php', { token: adminToken })).status, 401, 'Logged-out token must fail with 401');
+  const freshAdminLogin = await api('/api/auth.php?action=login', {
+    method: 'POST', body: { username: creds.admin.username, password: creds.admin.password, loginMode: 'admin' }
+  });
+  assert.equal(freshAdminLogin.status, 200);
+  adminToken = freshAdminLogin.json.token;
+
+  const freshStore = (await api('/api/store.php', { token: adminToken })).json.store;
+  const freshProd = freshStore.products.find(p => p.id === 'p1-life-prod');
+  const freshVend = freshStore.vendors.find(v => v.id === 'p1-life-vend');
+  const freshPo = (freshStore.purchaseOrders || []).find(o => o.id === 'p1-life-po');
+  assert.equal(freshProd.centralStock, 60, 'Independent reload: HQ must be 60 Nos');
+  assert.equal(freshProd.shopStocks['shop-1'], 60, 'Independent reload: SH1 must be 60 Nos');
+  assert.equal(freshVend.balanceDue, 600, 'Independent reload: supplier liability must be ₹600');
+  assert.equal(freshPo.status, 'GRN Completed', 'Independent reload: PO status must be GRN Completed');
+
   dbSnap = runSeeder('inspect');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 12.875, '15 - 0.125 - 1 - 1 = 12.875 Kg');

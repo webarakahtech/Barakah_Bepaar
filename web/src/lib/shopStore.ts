@@ -1873,10 +1873,13 @@ export function collectCustomerUdharPayment(
   };
 }
 
-export function saveAdminStore(data: AdminStoreData): void {
+export function saveAdminStore(data: AdminStoreData): boolean {
   try {
     localStorage.setItem(ADMIN_STORE_KEY, JSON.stringify(data));
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function resetAdminStore(): AdminStoreData {

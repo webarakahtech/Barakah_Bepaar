@@ -542,17 +542,27 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         lastSoldDaysAgo: 0
       };
       const nextStore = { ...store, products: [newProd, ...store.products] };
+      let resStatus: string = 'committed';
       if (onDeltaUpdate) {
-        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: newProd });
+        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: newProd, operationId: `prod-${newProd.id}` });
         if (res && !res.ok) return;
+        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
       } else {
         onUpdateStore(nextStore);
       }
-      onNotify({
-        type: 'success',
-        title: 'New Product Added to HQ',
-        message: `${newProd.name} created with ${saveHqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated under Shops).${autoNormalizedPack ? ` Auto-normalized ${hqQty} ${pUnit} × ${boxSizeVal} = ${saveHqQty} Nos.` : ''}`
-      });
+      if (resStatus === 'committed') {
+        onNotify({
+          type: 'success',
+          title: 'New Product Added to HQ',
+          message: `${newProd.name} created with ${saveHqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated under Shops).${autoNormalizedPack ? ` Auto-normalized ${hqQty} ${pUnit} × ${boxSizeVal} = ${saveHqQty} Nos.` : ''}`
+        });
+      } else {
+        onNotify({
+          type: 'warning',
+          title: resStatus === 'outcome_unknown' ? 'Product Saved Locally — Confirming Server' : 'Product Queued Offline',
+          message: `${newProd.name} is saved locally and will sync to HQ when connection & auth are verified.`
+        });
+      }
     }
     setSizeDrafts({});
     setRateDrafts({});
@@ -672,7 +682,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setUnitDesc('');
   };
 
-  const handleAddSupplier = (e: React.FormEvent) => {
+  const handleAddSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supName.trim() || !supPhone.trim()) {
       onNotify({ type: 'error', title: 'Missing Supplier Info', message: 'Enter both Supplier Name and Phone Number.' });
@@ -690,12 +700,19 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         ...store,
         vendors: store.vendors.map(v => (v.id === editingSupId ? updatedVendor : v))
       };
+      let resStatus = 'committed';
       if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: updatedVendor });
+        const res = await onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: updatedVendor, operationId: `vend-upd-${updatedVendor.id}-${Date.now()}` });
+        if (res && !res.ok) return;
+        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
       } else {
         onUpdateStore(nextStore);
       }
-      onNotify({ type: 'success', title: 'Supplier Updated', message: `${supName.trim()} details saved.` });
+      onNotify({
+        type: resStatus === 'committed' ? 'success' : 'warning',
+        title: resStatus === 'committed' ? 'Supplier Updated' : 'Supplier Update Queued',
+        message: resStatus === 'committed' ? `${supName.trim()} details saved.` : `${supName.trim()} saved locally; pending server confirmation.`
+      });
       setEditingSupId(null);
     } else {
       const created: AdminVendor = {
@@ -709,12 +726,21 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         balanceDue: 0
       };
       const nextStore = { ...store, vendors: [created, ...store.vendors] };
+      let resStatus = 'committed';
       if (onDeltaUpdate) {
-        onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: created });
+        const res = await onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: created, operationId: `vend-${created.id}` });
+        if (res && !res.ok) return;
+        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
       } else {
         onUpdateStore(nextStore);
       }
-      onNotify({ type: 'success', title: 'Supplier Added', message: `${created.name} (${created.code}) added to Vendor Ledger.` });
+      onNotify({
+        type: resStatus === 'committed' ? 'success' : 'warning',
+        title: resStatus === 'committed' ? 'Supplier Added' : 'Supplier Queued Locally',
+        message: resStatus === 'committed'
+          ? `${created.name} (${created.code}) added to Vendor Ledger.`
+          : `${created.name} (${created.code}) saved locally; pending server confirmation.`
+      });
     }
     setSupName('');
     setSupPhone('');

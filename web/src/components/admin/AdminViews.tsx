@@ -2156,6 +2156,7 @@ export const AdminPurchaseView: React.FC<{
       <MmProcurementPanel
         store={store}
         onUpdateStore={onUpdateStore}
+        onDeltaUpdate={onDeltaUpdate as any}
         onNotify={onNotify}
         isEnglish={isEnglish}
       />
