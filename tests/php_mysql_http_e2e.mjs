@@ -506,12 +506,12 @@ async function main() {
   let uomSnap = runSeeder('inspect');
   assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-pcs'], 38, '100 - 62 = 38 Pcs remaining after 3 Box + 2 Pcs sale');
 
-  // Return 62 Pcs via sales_return
-  assert.equal((await api('/api/delta.php?action=sales_return', {
+  // Return 62 Pcs via cancel_return_bill
+  assert.equal((await api('/api/delta.php?action=cancel_return_bill', {
     method: 'POST', token: shop1Token,
     body: {
-      salesReturn: { id: 'ret-uom-62', returnNo: 'SR-UOM-62', billNo: 'SH1-UOM-62', date: '2026-12-20', shopId: 'shop-1', customerCode: 'F1', customerName: 'Cash', refundAmount: 930, refundMode: 'CASH', reason: 'Closure gate UOM return', items: [{ productId: 'qa-uom-pcs__qa-uom-pcs-box', variantId: 'qa-uom-pcs-box', qty: 3, baseQtyRestored: 60 }, { productId: 'qa-uom-pcs__qa-uom-pcs-one', variantId: 'qa-uom-pcs-one', qty: 2, baseQtyRestored: 2 }] },
-      billUpdate: { id: 'bill-uom-62', status: 'Cancelled' }
+      billId: 'bill-uom-62',
+      salesReturn: { id: 'sr-uom-62', returnNo: 'SR-UOM-62', originalBillNo: 'SH1-UOM-62', date: '2026-12-20', shopId: 'shop-1', shopName: 'QA Store 1', customerName: 'Cash', amount: 930, reason: 'Closure gate UOM return' }
     }
   })).status, 200);
   uomSnap = runSeeder('inspect');
