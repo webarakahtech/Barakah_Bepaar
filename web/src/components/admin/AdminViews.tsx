@@ -37,6 +37,7 @@ import {
   settleShopTransferCredit,
   getBillPaymentTotals,
   getBillOriginalPaymentAttribution,
+  isBillEditPendingReview,
   summarizeUdharCollections,
   computeDayEndCashReconciliation,
   localTodayStr,
@@ -266,284 +267,11 @@ export const AdminShopsView: React.FC<{
   };
 
   const soldAnalytics = useMemo(() => computeSoldPriceAnalytics(store), [store]);
+  void onNavigate;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* Shop Inventory, Custom Pricing (HQ Price vs Shop Price) & Sold Price Audit */}
-      <div className="bb-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-              {isEnglish ? 'Shop Stock, Shop Pricing & Sold Price Audit' : 'கடை இருப்பு, விலை & விற்பனை விலை தணிக்கை'}
-            </h2>
-            <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
-              {isEnglish
-                ? 'Inspect branch-assigned stock, override shop prices (>= HQ Base Price), and track avg/min/max sold prices. Manage/add branches under Settings.'
-                : 'கடை வாரியான இருப்பு மற்றும் விலைகளை நிர்வகிக்கவும் (புதிய கடை சேர்க்க Settings-க்கு செல்லவும்).'}
-            </div>
-          </div>
-          <select
-            value={inspectShopId}
-            onChange={e => setInspectShopId(e.target.value)}
-            style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13, fontWeight: 700 }}
-          >
-            {store.shops.map(sh => (
-              <option key={sh.id} value={sh.id}>{sh.code} — {sh.name}</option>
-            ))}
-          </select>
-        </div>
-
-        <div style={{ overflowX: 'auto' }}>
-          <table className="bb-table">
-            <thead>
-              <tr>
-                <th>{isEnglish ? 'Product / Sub-Master' : 'பொருள் / துணைப் பெயர்'}</th>
-                <th>{isEnglish ? 'HQ Stock' : 'தலைமை இருப்பு'}</th>
-                <th>{isEnglish ? 'Shop Assigned Stock' : 'கடை இருப்பு'}</th>
-                <th>{isEnglish ? 'HQ Price' : 'தலைமை விலை'}</th>
-                <th>{isEnglish ? 'Shop Price (₹)' : 'கடை விலை (₹)'}</th>
-                <th>{isEnglish ? 'Sold Qty & Price (Avg / Min-Max)' : 'விற்ற அளவு & விலை'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {store.products.flatMap(p => {
-                const shopStock = roundStock3(p.shopStocks?.[inspectShopId] ?? 0);
-                const activeSubs = (p.variants || []).filter(v => !v.archived);
-                const subRows: { subId: string; code: string; label: string; hqRate: number }[] =
-                  activeSubs.length > 0
-                    ? activeSubs.map(v => ({
-                        subId: v.id,
-                        code: v.code || p.code,
-                        label: `${p.name} → ${v.label}`,
-                        hqRate: v.rate
-                      }))
-                    : [{ subId: '__base__', code: p.code, label: `${p.name} (Legacy Direct ${p.unit})`, hqRate: p.rate }];
-                return subRows.map((sr, srIdx) => {
-                  const key = `${inspectShopId}::${p.id}::${sr.subId}::${sr.hqRate}`;
-                  const activeShopPrice = resolveShopSubMasterRate(p, inspectShopId, sr.subId);
-                  const draft = inlinePriceDrafts[key] ?? String(activeShopPrice);
-                  const stat = soldAnalytics.find(
-                    a => a.shopId === inspectShopId && a.productId === p.id && a.subMasterId === sr.subId
-                  );
-                  const isPriceOverridden = activeShopPrice > sr.hqRate;
-                  return (
-                    <tr key={key}>
-                      <td>
-                        <div style={{ fontWeight: srIdx === 0 ? 700 : 500 }}>
-                          <span style={{ color: 'var(--bb-accent-link)', fontFamily: 'monospace', marginRight: 6 }}>#{sr.code}</span>
-                          {sr.label}
-                        </div>
-                      </td>
-                      <td style={{ color: 'var(--bb-text-muted)' }}>
-                        {srIdx === 0 ? (() => {
-                          const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
-                          return (
-                            <>
-                              <div>{fmt.primary}</div>
-                              {fmt.breakdown && <div style={{ fontSize: 10.5 }}>{fmt.breakdown}</div>}
-                            </>
-                          );
-                        })() : 'Shared HQ Pool'}
-                      </td>
-                      <td style={{ fontWeight: 700, color: shopStock <= 0 ? 'var(--bb-status-red)' : 'var(--bb-status-teal)' }}>
-                        {srIdx === 0 ? (() => {
-                          const fmt = formatPackAndPiecesBreakdown(shopStock, p.unit, p.boxSize);
-                          return (
-                            <>
-                              <div>{fmt.primary}</div>
-                              {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
-                            </>
-                          );
-                        })() : 'From Shop Pool'}
-                      </td>
-                      <td style={{ fontWeight: 600 }}>{formatINR(sr.hqRate)}</td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <input
-                            type="number"
-                            step="0.5"
-                            min={sr.hqRate}
-                            value={draft}
-                            onChange={e => setInlinePriceDrafts(prev => ({ ...prev, [key]: e.target.value }))}
-                            style={{ width: 78, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--bb-border)', fontWeight: 700 }}
-                          />
-                          <button
-                            type="button"
-                            className="bb-btn-outline"
-                            style={{ padding: '4px 8px', fontSize: 11 }}
-                            onClick={async () => {
-                              const chk = validateShopRateOverride(p, inspectShopId, sr.subId, Number(draft));
-                              if (!chk.ok) {
-                                onNotify?.({ type: 'error', title: 'Minimum Price Floor', message: chk.error });
-                                setInlinePriceDrafts(prev => ({ ...prev, [key]: String(sr.hqRate) }));
-                                return;
-                              }
-                              const nextRates = {
-                                ...(p.shopRates || {}),
-                                [inspectShopId]: {
-                                  ...(p.shopRates?.[inspectShopId] || {}),
-                                  [sr.subId]: chk.rate
-                                }
-                              };
-                              const nextStore = {
-                                ...store,
-                                products: store.products.map(pr => (pr.id === p.id ? { ...pr, shopRates: nextRates } : pr))
-                              };
-                              if (onDeltaUpdate) {
-                                const outcome = await onDeltaUpdate(nextStore, 'upsert_shop_rates', {
-                                  productId: p.id,
-                                  shopRates: { [inspectShopId]: { [sr.subId]: chk.rate } }
-                                });
-                                if (outcome && !outcome.ok) return;
-                              } else {
-                                onUpdateStore(nextStore);
-                              }
-                              onNotify?.({
-                                type: 'success',
-                                title: 'Shop Price Updated',
-                                message: `${sr.label} at ${store.shops.find(s => s.id === inspectShopId)?.code || inspectShopId}: ${formatINR(chk.rate)}`
-                              });
-                            }}
-                          >
-                            Save
-                          </button>
-                          {isPriceOverridden && (
-                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
-                              Shop Price ↑
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td style={{ fontSize: 12 }}>
-                        {stat ? (
-                          <div>
-                            <strong>{stat.qtySold}</strong> sold · Avg <strong>{formatINR(stat.avgSoldPrice)}</strong>{' '}
-                            <span style={{ color: 'var(--bb-text-muted)' }}>({formatINR(stat.minSoldPrice)}–{formatINR(stat.maxSoldPrice)})</span>
-                            {stat.soldAboveHq && (
-                              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--bb-status-amber)' }}>
-                                {stat.shopCode} sold at {formatINR(stat.maxSoldPrice)} vs HQ {formatINR(stat.hqPrice)}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <span style={{ color: 'var(--bb-text-muted)' }}>No sales yet</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                });
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* HQ -> Shop Redirect Banner + Distribution Logs + Shop -> HQ Return */}
-      <div className="bb-card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 10,
-            padding: '10px 14px',
-            borderRadius: 10,
-            border: '1px solid var(--bb-border)',
-            background: 'var(--bb-surface-soft)',
-            marginBottom: 14
-          }}
-        >
-          <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-text-primary)' }}>
-            {isEnglish
-              ? 'HQ → Shop stock allocation has moved to Inventory. Click any product row there to send stock to a shop.'
-              : 'தலைமை கிடங்கு → கடை சரக்கு அனுப்புதல் Inventory பிரிவுக்கு மாற்றப்பட்டுள்ளது.'}
-          </div>
-          {onNavigate && (
-            <button
-              type="button"
-              className="bb-btn-primary"
-              style={{ fontSize: 12.5, padding: '6px 12px' }}
-              onClick={() => onNavigate('inventory')}
-            >
-              <ArrowRightLeft size={13} /> {isEnglish ? 'Open Inventory →' : 'Inventory திறக்கவும் →'}
-            </button>
-          )}
-        </div>
-
-        <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 8 }}>
-          {isEnglish ? 'Recent Stock Distribution Logs:' : 'சமீபத்திய சரக்கு விநியோக பதிவுகள்:'}
-        </div>
-        <table className="bb-table">
-          <thead>
-            <tr>
-              <th>{isEnglish ? 'Date' : 'தேதி'}</th>
-              <th>{isEnglish ? 'From' : 'இருந்து'}</th>
-              <th>{isEnglish ? 'To Shop' : 'பெறும் கடை'}</th>
-              <th>{isEnglish ? 'Product' : 'பொருள்'}</th>
-              <th>{isEnglish ? 'Qty Issued' : 'வழங்கிய அளவு'}</th>
-              <th>{isEnglish ? 'Note' : 'குறிப்பு'}</th>
-            </tr>
-          </thead>
-            <tbody>
-              {store.allocations.slice(0, 5).map(a => (
-                <tr key={a.id}>
-                  <td>{a.date}</td>
-                  <td>{a.fromLocation}</td>
-                  <td style={{ fontWeight: 600 }}>{a.toShopName}</td>
-                  <td>{a.productName}</td>
-                  <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{a.qty} {a.unitLabel}</td>
-                  <td>{a.note}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-
-          {/* Shop -> HQ Return */}
-          <div style={{ marginTop: 18, paddingTop: 14, borderTop: '1px dashed var(--bb-border-soft)' }}>
-            <h4 style={{ margin: '0 0 8px', fontSize: 14, fontWeight: 700 }}>
-              {isEnglish ? 'Return Shop Surplus Stock → HQ Warehouse' : 'கடை அதிகப்படியான சரக்கை தலைமை கிடங்கிற்குத் திருப்பு'}
-            </h4>
-            <form onSubmit={handleReturnToHq} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-              <select
-                value={retShopId}
-                onChange={e => setRetShopId(e.target.value)}
-                style={{ minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-              >
-                {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
-              </select>
-              <select
-                value={retProductId}
-                onChange={e => setRetProductId(e.target.value)}
-                style={{ flex: 2, minWidth: 210, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-              >
-                {store.products.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} (Shop: {roundStock3(p.shopStocks?.[retShopId] ?? 0)} {p.unit} | HQ: {roundStock3(p.centralStock)} {p.unit})
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={retQty}
-                onChange={e => setRetQty(e.target.value)}
-                style={{ width: 90, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-              />
-              <input
-                value={retNote}
-                onChange={e => setRetNote(e.target.value)}
-                placeholder="Reason"
-                style={{ flex: 1, minWidth: 150, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
-              />
-              <button type="submit" className="bb-btn-outline" disabled={isReturningHq}>
-                <RotateCcw size={13} /> {isReturningHq ? (isEnglish ? 'Returning...' : 'திரும்புகிறது...') : (isEnglish ? 'Return to HQ' : 'தலைமைக்கு திருப்பு')}
-              </button>
-            </form>
-          </div>
-      </div>
-
-      {/* Shop-to-Shop Stock Transfer (IST) with Dispatch & Receive Records */}
+      {/* Shop-to-Shop Stock Transfer (IST) at Top of Shops View */}
       <div className="bb-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
           <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700 }}>
@@ -551,7 +279,7 @@ export const AdminShopsView: React.FC<{
           </h3>
           <span style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
             {store.shops.length < 2
-              ? (isEnglish ? 'Add a 2nd branch above to dispatch live between shops' : 'கடைகளுக்கு இடையே அனுப்ப மேலே 2வது கிளையைச் சேர்க்கவும்')
+              ? (isEnglish ? 'Add a 2nd branch in Settings to dispatch live between shops' : 'கடைகளுக்கு இடையே அனுப்ப Settings-இல் 2வது கிளையைச் சேர்க்கவும்')
               : (isEnglish ? `${store.shops.length} Branches ready for inter-shop transfer` : `${store.shops.length} கிளைகள் சரக்கு மாற்றத்திற்கு தயார்`)}
           </span>
         </div>
@@ -740,6 +468,218 @@ export const AdminShopsView: React.FC<{
           </tbody>
         </table>
       </div>
+
+      {/* Shop Inventory, Custom Pricing (HQ Price vs Shop Price) & Sold Price Audit */}
+      <div className="bb-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
+              {isEnglish ? 'Shop Stock, Shop Pricing & Sold Price Audit' : 'கடை இருப்பு, விலை & விற்பனை விலை தணிக்கை'}
+            </h2>
+            <div style={{ fontSize: 12.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
+              {isEnglish
+                ? 'Inspect branch-assigned stock, override shop prices (>= HQ Base Price), and track avg/min/max sold prices. Manage/add branches under Settings.'
+                : 'கடை வாரியான இருப்பு மற்றும் விலைகளை நிர்வகிக்கவும் (புதிய கடை சேர்க்க Settings-க்கு செல்லவும்).'}
+            </div>
+          </div>
+          <select
+            value={inspectShopId}
+            onChange={e => setInspectShopId(e.target.value)}
+            style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13, fontWeight: 700 }}
+          >
+            {store.shops.map(sh => (
+              <option key={sh.id} value={sh.id}>{sh.code} — {sh.name}</option>
+            ))}
+          </select>
+        </div>
+
+        <div style={{ overflowX: 'auto' }}>
+          <table className="bb-table">
+            <thead>
+              <tr>
+                <th>{isEnglish ? 'Product / Sub-Master' : 'பொருள் / துணைப் பெயர்'}</th>
+                <th>{isEnglish ? 'HQ Stock' : 'தலைமை இருப்பு'}</th>
+                <th>{isEnglish ? 'Shop Assigned Stock' : 'கடை இருப்பு'}</th>
+                <th>{isEnglish ? 'HQ Price' : 'தலைமை விலை'}</th>
+                <th>{isEnglish ? 'Shop Price (₹)' : 'கடை விலை (₹)'}</th>
+                <th>{isEnglish ? 'Sold Qty & Price (Avg / Min-Max)' : 'விற்ற அளவு & விலை'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {store.products.flatMap(p => {
+                const shopStock = roundStock3(p.shopStocks?.[inspectShopId] ?? 0);
+                const activeSubs = (p.variants || []).filter(v => !v.archived);
+                const subRows: { subId: string; code: string; label: string; hqRate: number }[] =
+                  activeSubs.length > 0
+                    ? activeSubs.map(v => ({
+                        subId: v.id,
+                        code: v.code || p.code,
+                        label: `${p.name} → ${v.label}`,
+                        hqRate: v.rate
+                      }))
+                    : [{ subId: '__base__', code: p.code, label: `${p.name} (Legacy Direct ${p.unit})`, hqRate: p.rate }];
+                return subRows.map((sr, srIdx) => {
+                  const key = `${inspectShopId}::${p.id}::${sr.subId}::${sr.hqRate}`;
+                  const activeShopPrice = resolveShopSubMasterRate(p, inspectShopId, sr.subId);
+                  const draft = inlinePriceDrafts[key] ?? String(activeShopPrice);
+                  const stat = soldAnalytics.find(
+                    a => a.shopId === inspectShopId && a.productId === p.id && a.subMasterId === sr.subId
+                  );
+                  const isPriceOverridden = activeShopPrice > sr.hqRate;
+                  return (
+                    <tr key={key}>
+                      <td>
+                        <div style={{ fontWeight: srIdx === 0 ? 700 : 500 }}>
+                          <span style={{ color: 'var(--bb-accent-link)', fontFamily: 'monospace', marginRight: 6 }}>#{sr.code}</span>
+                          {sr.label}
+                        </div>
+                      </td>
+                      <td style={{ color: 'var(--bb-text-muted)' }}>
+                        {srIdx === 0 ? (() => {
+                          const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
+                          return (
+                            <>
+                              <div>{fmt.primary}</div>
+                              {fmt.breakdown && <div style={{ fontSize: 10.5 }}>{fmt.breakdown}</div>}
+                            </>
+                          );
+                        })() : 'Shared HQ Pool'}
+                      </td>
+                      <td style={{ fontWeight: 700, color: shopStock <= 0 ? 'var(--bb-status-red)' : 'var(--bb-status-teal)' }}>
+                        {srIdx === 0 ? (() => {
+                          const fmt = formatPackAndPiecesBreakdown(shopStock, p.unit, p.boxSize);
+                          return (
+                            <>
+                              <div>{fmt.primary}</div>
+                              {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
+                            </>
+                          );
+                        })() : 'From Shop Pool'}
+                      </td>
+                      <td style={{ fontWeight: 600 }}>{formatINR(sr.hqRate)}</td>
+                      <td>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={sr.hqRate}
+                            value={draft}
+                            onChange={e => setInlinePriceDrafts(prev => ({ ...prev, [key]: e.target.value }))}
+                            style={{ width: 78, padding: '4px 6px', borderRadius: 6, border: '1px solid var(--bb-border)', fontWeight: 700 }}
+                          />
+                          <button
+                            type="button"
+                            className="bb-btn-outline"
+                            style={{ padding: '4px 8px', fontSize: 11 }}
+                            onClick={async () => {
+                              const chk = validateShopRateOverride(p, inspectShopId, sr.subId, Number(draft));
+                              if (!chk.ok) {
+                                onNotify?.({ type: 'error', title: 'Minimum Price Floor', message: chk.error });
+                                setInlinePriceDrafts(prev => ({ ...prev, [key]: String(sr.hqRate) }));
+                                return;
+                              }
+                              const nextRates = {
+                                ...(p.shopRates || {}),
+                                [inspectShopId]: {
+                                  ...(p.shopRates?.[inspectShopId] || {}),
+                                  [sr.subId]: chk.rate
+                                }
+                              };
+                              const nextStore = {
+                                ...store,
+                                products: store.products.map(pr => (pr.id === p.id ? { ...pr, shopRates: nextRates } : pr))
+                              };
+                              if (onDeltaUpdate) {
+                                const outcome = await onDeltaUpdate(nextStore, 'upsert_shop_rates', {
+                                  productId: p.id,
+                                  shopRates: { [inspectShopId]: { [sr.subId]: chk.rate } }
+                                });
+                                if (outcome && !outcome.ok) return;
+                              } else {
+                                onUpdateStore(nextStore);
+                              }
+                              onNotify?.({
+                                type: 'success',
+                                title: 'Shop Price Updated',
+                                message: `${sr.label} at ${store.shops.find(s => s.id === inspectShopId)?.code || inspectShopId}: ${formatINR(chk.rate)}`
+                              });
+                            }}
+                          >
+                            Save
+                          </button>
+                          {isPriceOverridden && (
+                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
+                              Shop Price ↑
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ fontSize: 12 }}>
+                        {stat ? (
+                          <div>
+                            <strong>{stat.qtySold}</strong> sold · Avg <strong>{formatINR(stat.avgSoldPrice)}</strong>{' '}
+                            <span style={{ color: 'var(--bb-text-muted)' }}>({formatINR(stat.minSoldPrice)}–{formatINR(stat.maxSoldPrice)})</span>
+                            {stat.soldAboveHq && (
+                              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--bb-status-amber)' }}>
+                                {stat.shopCode} sold at {formatINR(stat.maxSoldPrice)} vs HQ {formatINR(stat.hqPrice)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span style={{ color: 'var(--bb-text-muted)' }}>No sales yet</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                });
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Shop -> HQ Return */}
+      <div className="bb-card">
+        <h4 style={{ margin: '0 0 8px', fontSize: 14, fontWeight: 700 }}>
+          {isEnglish ? 'Return Shop Surplus Stock → HQ Warehouse' : 'கடை அதிகப்படியான சரக்கை தலைமை கிடங்கிற்குத் திருப்பு'}
+        </h4>
+        <form onSubmit={handleReturnToHq} style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            value={retShopId}
+            onChange={e => setRetShopId(e.target.value)}
+            style={{ minWidth: 160, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+          >
+            {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
+          </select>
+          <select
+            value={retProductId}
+            onChange={e => setRetProductId(e.target.value)}
+            style={{ flex: 2, minWidth: 210, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+          >
+            {store.products.map(p => (
+              <option key={p.id} value={p.id}>
+                {p.name} (Shop: {roundStock3(p.shopStocks?.[retShopId] ?? 0)} {p.unit} | HQ: {roundStock3(p.centralStock)} {p.unit})
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={retQty}
+            onChange={e => setRetQty(e.target.value)}
+            style={{ width: 90, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+          />
+          <input
+            value={retNote}
+            onChange={e => setRetNote(e.target.value)}
+            placeholder="Reason"
+            style={{ flex: 1, minWidth: 150, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+          />
+          <button type="submit" className="bb-btn-outline" disabled={isReturningHq}>
+            <RotateCcw size={13} /> {isReturningHq ? (isEnglish ? 'Returning...' : 'திரும்புகிறது...') : (isEnglish ? 'Return to HQ' : 'தலைமைக்கு திருப்பு')}
+          </button>
+        </form>
+      </div>
     </div>
   );
 };
@@ -770,11 +710,12 @@ export const AdminInventoryView: React.FC<{
 
   const healthyCount = store.products.filter(p => p.currentStock > p.lowStockThreshold).length;
   const accuracyPct = Math.round((healthyCount / Math.max(store.products.length, 1)) * 100);
-  const centralUsed = store.products.reduce((s, p) => s + p.centralStock, 0);
-  const centralCapacity = (store.ewmBins || [])
-    .filter(b => b.locationId === 'Central')
-    .reduce((s, b) => s + (b.capacityUnits || 0), 0) || 5000;
-  const utilPct = Math.min(100, Math.max(0, Math.round((centralUsed / centralCapacity) * 100)));
+  const hqStockUnits = store.products.reduce((s, p) => s + Math.max(0, Number(p.centralStock || 0)), 0);
+  const shopStockUnits = store.products.reduce((s, p) => s + Math.max(0, sumShopStocks(p.shopStocks)), 0);
+  const totalCombinedUnits = hqStockUnits + shopStockUnits;
+  const hqSharePct = totalCombinedUnits > 0 ? Math.min(100, Math.max(0, Math.round((hqStockUnits / totalCombinedUnits) * 100))) : 0;
+  const hqStockValue = store.products.reduce((s, p) => s + Math.max(0, Number(p.rate || 0)) * Math.max(0, Number(p.centralStock || 0)), 0);
+  const shopStockValue = store.products.reduce((s, p) => s + Math.max(0, Number(p.rate || 0)) * Math.max(0, sumShopStocks(p.shopStocks)), 0);
 
   const monthNamesShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const turnoverData = Array.from({ length: 6 }, (_, idx) => {
@@ -834,18 +775,20 @@ export const AdminInventoryView: React.FC<{
           <TurnoverSplineChart data={turnoverData} />
         </div>
 
-        {/* Right: Warehouse Utilization + Inventory Accuracy Gauge */}
+        {/* Right: Headquarters Unassigned Stock Share + Inventory Accuracy Gauge */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div className="bb-card">
-            <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Warehouse' : 'கிடங்கு'}</h3>
-            <div style={{ textAlign: 'center', fontSize: 24, fontWeight: 700 }}>{utilPct}%</div>
-            <div style={{ textAlign: 'center', fontSize: 12.5, color: 'var(--bb-text-muted)', marginBottom: 12 }}>{isEnglish ? 'Utilization' : 'பயன்பாடு'}</div>
-            <div style={{ height: 7, background: 'var(--bb-surface-track)', borderRadius: 99, overflow: 'hidden' }}>
-              <div className="bb-bar-grow" style={{ width: `${utilPct}%`, height: '100%', background: 'var(--bb-accent-link)' }} />
+            <h3 style={{ margin: '0 0 10px 0', fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Headquarters' : 'தலைமையகம் (HQ)'}</h3>
+            <div style={{ textAlign: 'center', fontSize: 24, fontWeight: 700 }}>{hqSharePct}%</div>
+            <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--bb-text-muted)', marginBottom: 10 }}>
+              {isEnglish ? 'Unassigned in HQ' : 'கடைக்கு ஒதுக்கப்படாத HQ இருப்பு'}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 6 }}>
-              <span>0%</span>
-              <span>100%</span>
+            <div style={{ height: 7, background: 'var(--bb-surface-track)', borderRadius: 99, overflow: 'hidden' }}>
+              <div className="bb-bar-grow" style={{ width: `${hqSharePct}%`, height: '100%', background: 'var(--bb-accent-link)' }} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--bb-text-muted)', marginTop: 6, gap: 6 }}>
+              <span>HQ: {formatINR(hqStockValue)}</span>
+              <span>Shops: {formatINR(shopStockValue)}</span>
             </div>
           </div>
 
@@ -1102,6 +1045,33 @@ export const AdminOrdersView: React.FC<{
   const totalPages = Math.max(1, Math.ceil(filteredBills.length / pageSize));
   const pagedBills = filteredBills.slice((page - 1) * pageSize, page * pageSize);
 
+  const handleApproveBillEdit = async (billId: string) => {
+    const target = store.bills.find(b => b.id === billId);
+    if (!target || !target.isEdited) return;
+    const approvedEditCount = Math.max(1, Number(target.editCount || 1));
+    const editApprovedAt = new Date().toISOString();
+    const nextStore: AdminStoreData = {
+      ...store,
+      bills: store.bills.map(b =>
+        b.id === billId ? { ...b, approvedEditCount, editApprovedAt } : b
+      )
+    };
+    if (onDeltaUpdate) {
+      await onDeltaUpdate(nextStore, 'approve_bill_edit', {
+        billId,
+        approvedEditCount,
+        editApprovedAt
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
+    onNotify?.({
+      type: 'success',
+      title: isEnglish ? 'Edit Approved' : 'திருத்தம் அங்கீகரிக்கப்பட்டது',
+      message: `${target.billNo} edit review marked checked.`
+    });
+  };
+
   const handleSettleBillPayment = (billId: string, payAmt: number) => {
     if (!payAmt || payAmt <= 0) return;
     const targetBill = store.bills.find(b => b.id === billId);
@@ -1326,8 +1296,24 @@ export const AdminOrdersView: React.FC<{
               )}
               {matchedBill.isEdited && matchedBill.editHistory && matchedBill.editHistory.length > 0 && (
                 <div className="bb-banner-amber" style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, fontSize: 11.5 }}>
-                  <div style={{ fontWeight: 800, color: 'var(--bb-status-amber)', marginBottom: 4 }}>
-                    {isEnglish ? 'POS Bill Edit Audit Log' : 'பில் திருத்த பதிவுகள்'}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+                    <span style={{ fontWeight: 800, color: 'var(--bb-status-amber)' }}>
+                      {isEnglish ? 'POS Bill Edit Audit Log' : 'பில் திருத்த பதிவுகள்'}
+                    </span>
+                    {isBillEditPendingReview(matchedBill) ? (
+                      <button
+                        type="button"
+                        className="bb-btn-primary"
+                        style={{ padding: '3px 10px', fontSize: 11 }}
+                        onClick={() => handleApproveBillEdit(matchedBill.id)}
+                      >
+                        <CheckCircle2 size={12} /> {isEnglish ? 'Approve / Mark Checked' : 'அங்கீகரி'}
+                      </button>
+                    ) : (
+                      <span className="bb-badge bb-badge-green" style={{ fontSize: 10.5, fontWeight: 700 }}>
+                        ✓ {isEnglish ? 'Approved' : 'அங்கீகரிக்கப்பட்டது'}
+                      </span>
+                    )}
                   </div>
                   {matchedBill.editHistory.map((eh, i) => (
                     <div key={i} style={{ color: 'var(--bb-text-secondary)', marginBottom: 2 }}>
@@ -1407,8 +1393,10 @@ export const AdminOrdersView: React.FC<{
                 {
                   key: 'edited',
                   label: isEnglish
-                    ? `Edited (${store.bills.filter(b => b.isEdited).length})`
-                    : `திருத்தப்பட்டவை (${store.bills.filter(b => b.isEdited).length})`
+                    ? (store.bills.filter(isBillEditPendingReview).length > 0
+                        ? `Edited (${store.bills.filter(isBillEditPendingReview).length})`
+                        : `Edited (${store.bills.filter(b => b.isEdited).length})`)
+                    : `திருத்தப்பட்டவை (${store.bills.filter(isBillEditPendingReview).length || store.bills.filter(b => b.isEdited).length})`
                 },
                 {
                   key: 'sales_orders',
@@ -1550,9 +1538,28 @@ export const AdminOrdersView: React.FC<{
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span>{b.billNo}</span>
                       {b.isEdited && (
-                        <span className="bb-badge bb-badge-amber" style={{ fontSize: 10, padding: '1px 6px', fontWeight: 800 }}>
-                          EDITED{b.editCount && b.editCount > 1 ? ` ×${b.editCount}` : ''}
-                        </span>
+                        isBillEditPendingReview(b) ? (
+                          <>
+                            <span className="bb-badge bb-badge-amber" style={{ fontSize: 10, padding: '1px 6px', fontWeight: 800 }}>
+                              EDITED{b.editCount && b.editCount > 1 ? ` ×${b.editCount}` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              className="bb-btn-outline"
+                              style={{ padding: '1px 7px', fontSize: 10.5 }}
+                              onClick={e => {
+                                e.stopPropagation();
+                                void handleApproveBillEdit(b.id);
+                              }}
+                            >
+                              {isEnglish ? 'Approve' : 'அங்கீகரி'}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="bb-badge bb-badge-green" style={{ fontSize: 10, padding: '1px 6px', fontWeight: 700 }}>
+                            ✓ EDITED APPROVED
+                          </span>
+                        )
                       )}
                     </div>
                     {b.isEdited && b.editHistory?.[0] && (

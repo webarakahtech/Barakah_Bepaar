@@ -343,6 +343,7 @@ export type AdminDeltaAction =
   | 'verify_staff_pin'
   | 'upsert_shop_rates'
   | 'return_to_hq'
+  | 'approve_bill_edit'
   | 'delete_product'
   | 'delete_category'
   | 'delete_vendor'

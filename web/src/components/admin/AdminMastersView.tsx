@@ -251,7 +251,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPName('');
     setTamilKbOpen(false);
     setPCategory(categories[0]?.name || 'Groceries');
-    setPUnit('Nos');
+    const defaultCountUnit =
+      availableBaseUnits.find(u => ['nos', 'pcs', 'piece', 'pieces'].includes(u.toLowerCase())) ||
+      availableBaseUnits[0] ||
+      'Nos';
+    setPUnit(defaultCountUnit);
     setPBoxSize('1');
     setPPurchasePrice('');
     setPCentralStock('');
@@ -1901,9 +1905,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           unit: 'Box',
                           factorToBase: boxFactor
                         });
+                        const defaultPieceUnit =
+                          availableBaseUnits.find(u => ['nos', 'pcs', 'piece', 'pieces'].includes(u.toLowerCase())) ||
+                          availableBaseUnits[0] ||
+                          'Nos';
                         const pieceSub = createEmptySubMaster(usedCodes, usedBarcodes, {
                           label: `${shortName} Piece`,
-                          unit: 'Nos',
+                          unit: defaultPieceUnit,
                           factorToBase: pieceFactor
                         });
                         setPVariants(prev => [...prev, boxSub, pieceSub]);
@@ -2279,7 +2287,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 95, padding: 16 }}
             onClick={() => setBarcodeProd(null)}
           >
-            <div className="bb-card" style={{ width: 'min(580px, 94vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div className="bb-card" style={{ width: 'min(780px, 95vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
               <div className="bb-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
                 <strong style={{ fontSize: 15.5, color: 'var(--bb-accent-link)' }}>{isEnglish ? 'Barcode Sticker Print:' : 'பார்கோடு லேபல் அச்சு:'} {stickerTitle}</strong>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -2297,31 +2305,59 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                   )}
                   <input type="number" min="1" max="24" value={labelQty} onChange={e => setLabelQty(e.target.value)} style={{ width: 60, padding: '5px 8px', borderRadius: 6, border: '1px solid var(--bb-border)' }} />
                   <button type="button" className="bb-btn-primary" onClick={() => window.print()}><Printer size={14} /> {isEnglish ? 'Print Labels' : 'அச்சிடு'}</button>
-                  <button type="button" className="bb-btn-outline" onClick={() => setBarcodeProd(null)}><X size={14} /></button>
+                  <button type="button" className="bb-btn-outline" style={{ color: 'var(--bb-text-muted)' }} aria-label="Close barcode sticker print" onClick={() => setBarcodeProd(null)}><X size={14} /></button>
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 10 }}>
-                {Array.from({ length: Math.min(24, Math.max(1, Number(labelQty) || 1)) }, (_, idx) => (
-                  <div key={idx} style={{ border: '1px dashed #94A3B8', borderRadius: 6, padding: 10, textAlign: 'center', background: '#FFFFFF', color: '#0F172A' }}>
-                    <div style={{ fontSize: 10, fontWeight: 700 }}>BARAKAH BEPAAR</div>
-                    <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 2 }}>{stickerTitle}</div>
-                    <div style={{ fontSize: 10, color: '#475569' }}>{stickerSubText}</div>
-                    <svg
-                      viewBox={`0 0 ${svgData.totalWidth} 28`}
-                      style={{ margin: '6px auto', height: 28, width: '88%', display: 'block' }}
-                      aria-label={`Barcode ${stickerBarcode || barcodeProd.code}`}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))', gap: 10 }}>
+                {Array.from({ length: Math.min(24, Math.max(1, Number(labelQty) || 1)) }, (_, idx) => {
+                  const showSubLine = Boolean(stickerSubText && !stickerTitle.includes(stickerSubText));
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        border: '1px dashed #94A3B8',
+                        borderRadius: 4,
+                        padding: '6px 10px',
+                        textAlign: 'center',
+                        background: '#FFFFFF',
+                        color: '#0F172A',
+                        aspectRatio: '2 / 1',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        boxSizing: 'border-box'
+                      }}
                     >
-                      {svgData.bars.map((b, bi) => (
-                        <rect key={bi} x={b.x} y={0} width={b.w} height={28} fill="#0F172A" />
-                      ))}
-                    </svg>
-                    <div style={{ fontSize: 10, fontFamily: 'monospace' }}>{stickerBarcode}</div>
-                    <div style={{ fontSize: 12.5, fontWeight: 800, marginTop: 2 }}>
-                      MRP {formatINR(stickerMrp)} · Rate {formatINR(stickerRate)}
+                      <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 9, fontWeight: 700, letterSpacing: 0.4, color: '#334155' }}>
+                          <span>BARAKAH BEPAAR</span>
+                          <span>#{barcodeProd.code}</span>
+                        </div>
+                        <div style={{ fontSize: 11, fontWeight: 700, lineHeight: 1.15, marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {stickerTitle}{showSubLine ? ` · ${stickerSubText}` : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <svg
+                          viewBox={`0 0 ${svgData.totalWidth} 32`}
+                          preserveAspectRatio="none"
+                          style={{ margin: '2px auto', height: 32, width: '94%', display: 'block' }}
+                          aria-label={`Barcode ${stickerBarcode || barcodeProd.code}`}
+                        >
+                          {svgData.bars.map((b, bi) => (
+                            <rect key={bi} x={b.x} y={0} width={b.w} height={32} fill="#0F172A" />
+                          ))}
+                        </svg>
+                        <div style={{ fontSize: 9.5, fontFamily: 'monospace', letterSpacing: 1.2, lineHeight: 1 }}>{stickerBarcode}</div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, fontWeight: 800, borderTop: '1px solid #E2E8F0', paddingTop: 2 }}>
+                        <span>MRP {formatINR(stickerMrp)}</span>
+                        <span>Rate {formatINR(stickerRate)}</span>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

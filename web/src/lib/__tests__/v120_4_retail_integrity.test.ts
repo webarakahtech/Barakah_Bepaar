@@ -6,6 +6,7 @@ import {
   AdminStoreData,
   computeDayEndCashReconciliation,
   getBillOriginalPaymentAttribution,
+  isBillEditPendingReview,
   summarizeUdharCollections
 } from '../shopStore';
 
@@ -184,5 +185,24 @@ describe('v1.20.4 Retail Integrity Regression Suite', () => {
         { quantity: 2, unit: 'Nos', baseQtyDeducted: 2, baseUnit: 'Nos' }
       ]).text
     ).toBe('2 Lines · 0.25 Kg + 2 Nos');
+  });
+
+  it('ORDERS: tracks edited order approval and re-flags if the same order is edited again', () => {
+    const baseBill = {
+      id: 'b-edit', billNo: 'SH1-E1', shopId: 'shop-1', shopName: 'Main', date: '2026-12-20', time: '10:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix',
+      grossAmount: 100, discountAmount: 0, costTotal: 80, netAmount: 100, paidAmount: 100, pendingAmount: 0,
+      paymentMode: 'CASH', status: 'Completed', saleType: 'Retail'
+    } as AdminBill;
+
+    expect(isBillEditPendingReview(baseBill)).toBe(false);
+    const editedOnce: AdminBill = { ...baseBill, isEdited: true, editCount: 1 };
+    expect(isBillEditPendingReview(editedOnce)).toBe(true);
+
+    const approvedOnce: AdminBill = { ...editedOnce, approvedEditCount: 1, editApprovedAt: '2026-12-20T11:00:00Z' };
+    expect(isBillEditPendingReview(approvedOnce)).toBe(false);
+
+    const editedAgain: AdminBill = { ...approvedOnce, editCount: 2 };
+    expect(isBillEditPendingReview(editedAgain)).toBe(true);
   });
 });

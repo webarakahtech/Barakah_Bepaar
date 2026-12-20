@@ -482,7 +482,7 @@ function extract_bill_meta_payload(array $b): array
     }
 
     $meta = ['itemsExtra' => $itemsExtra];
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($b[$field]) && $b[$field] !== null) {
             $meta[$field] = $b[$field];
         }
@@ -505,7 +505,7 @@ function save_bill_metadata(PDO $pdo, array $b): void
 
 function merge_bill_metadata(array $bill, array $meta): array
 {
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($meta[$field])) {
             $bill[$field] = $meta[$field];
         }

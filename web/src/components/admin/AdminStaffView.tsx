@@ -481,46 +481,58 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Top 4 KPI Tiles */}
       <div className="bb-grid-4">
-        <div className="bb-kpi-tile" style={{ background: 'linear-gradient(135deg, #1F4E63 0%, #2D6A4F 100%)', color: '#FFFFFF' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 12, opacity: 0.85 }}>{isEnglish ? 'On Duty Today' : 'இன்று பணியில்'}</span>
-            <CheckCircle2 size={18} />
+        <div
+          className="bb-kpi-tile bb-kpi-tile--stack"
+          style={{ background: 'linear-gradient(135deg, #1F4E63 0%, #2D6A4F 100%)', color: '#FFFFFF', justifyContent: 'space-between', padding: '14px 16px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, opacity: 0.9 }}>{isEnglish ? 'On Duty Today' : 'இன்று பணியில்'}</span>
+            <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
           </div>
-          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6 }}>
-            {onDutyCount} <span style={{ fontSize: 13, fontWeight: 500, opacity: 0.8 }}>/ {staffList.length} {isEnglish ? 'Staff' : 'ஊழியர்கள்'}</span>
+          <div style={{ fontSize: 25, fontWeight: 800, marginTop: 4, lineHeight: 1.2 }}>
+            {onDutyCount} <span style={{ fontSize: 13, fontWeight: 500, opacity: 0.85, whiteSpace: 'nowrap' }}>/ {staffList.length} {isEnglish ? 'Staff' : 'ஊழியர்கள்'}</span>
           </div>
-          <div style={{ fontSize: 11.5, opacity: 0.8, marginTop: 4 }}>{isEnglish ? 'Live biometric & RFID check-ins' : 'பயோமெட்ரிக் & RFID வருகை'}</div>
+          <div style={{ fontSize: 11.5, opacity: 0.85, marginTop: 4 }}>{isEnglish ? 'Live biometric & RFID check-ins' : 'பயோமெட்ரிக் & RFID வருகை'}</div>
         </div>
 
-        <div className="bb-kpi-tile" style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--bb-text-muted)' }}>
-            <span style={{ fontSize: 12 }}>{isEnglish ? 'Late / On Leave' : 'தாமதம் / விடுப்பு'}</span>
-            <Clock size={18} color="var(--bb-status-amber)" />
+        <div
+          className="bb-kpi-tile bb-kpi-tile--stack"
+          style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)', justifyContent: 'space-between', padding: '14px 16px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, color: 'var(--bb-text-muted)' }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Late / On Leave' : 'தாமதம் / விடுப்பு'}</span>
+            <Clock size={18} color="var(--bb-status-amber)" style={{ flexShrink: 0 }} />
           </div>
-          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6, color: 'var(--bb-text-primary)' }}>
+          <div style={{ fontSize: 24, fontWeight: 800, marginTop: 4, lineHeight: 1.2, color: 'var(--bb-text-primary)' }}>
             {lateCount} <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-status-amber)' }}>{isEnglish ? 'Late' : 'தாமதம்'}</span> · {leaveCount}{' '}
             <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Leave' : 'விடுப்பு'}</span>
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 4 }}>{isEnglish ? 'Auto-evaluated against shift grace' : 'ஷிப்ட் நேரத்தின்படி கணக்கிடப்பட்டது'}</div>
         </div>
 
-        <div className="bb-kpi-tile" style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--bb-text-muted)' }}>
-            <span style={{ fontSize: 12 }}>{isEnglish ? 'Biometric Enrolled' : 'பயோமெட்ரிக் பதிவு'}</span>
-            <Fingerprint size={18} color="var(--bb-status-teal)" />
+        <div
+          className="bb-kpi-tile bb-kpi-tile--stack"
+          style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)', justifyContent: 'space-between', padding: '14px 16px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, color: 'var(--bb-text-muted)' }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Biometric Enrolled' : 'பயோமெட்ரிக் பதிவு'}</span>
+            <Fingerprint size={18} color="var(--bb-status-teal)" style={{ flexShrink: 0 }} />
           </div>
-          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6, color: 'var(--bb-text-primary)' }}>
+          <div style={{ fontSize: 25, fontWeight: 800, marginTop: 4, lineHeight: 1.2, color: 'var(--bb-text-primary)', whiteSpace: 'nowrap' }}>
             {enrolledCount} / {staffList.length}
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 4 }}>{isEnglish ? 'Fingerprint + RFID/PIN fallback' : 'விரல் ரேகை + RFID/PIN'}</div>
         </div>
 
-        <div className="bb-kpi-tile" style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: 'var(--bb-text-muted)' }}>
-            <span style={{ fontSize: 12 }}>{isEnglish ? `Est. Net Payroll (${monthPrefix})` : `நிகர சம்பளம் (${monthPrefix})`}</span>
-            <IndianRupee size={18} color="var(--bb-status-green)" />
+        <div
+          className="bb-kpi-tile bb-kpi-tile--stack"
+          style={{ background: 'var(--bb-surface-card)', border: '1px solid var(--bb-border)', justifyContent: 'space-between', padding: '14px 16px' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, color: 'var(--bb-text-muted)' }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Est. Net Payroll (${monthPrefix})` : `நிகர சம்பளம் (${monthPrefix})`}</span>
+            <IndianRupee size={18} color="var(--bb-status-green)" style={{ flexShrink: 0 }} />
           </div>
-          <div style={{ fontSize: 26, fontWeight: 800, marginTop: 6, color: 'var(--bb-text-primary)' }}>
+          <div style={{ fontSize: 25, fontWeight: 800, marginTop: 4, lineHeight: 1.2, color: 'var(--bb-text-primary)', overflowWrap: 'anywhere' }}>
             {formatINR(totalNetPayroll)}
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 4 }}>{isEnglish ? 'After OT & staff advance deductions' : 'OT & முன்பணம் கழித்த பிறகு'}</div>

@@ -2281,6 +2281,30 @@ if ($method === 'POST' && $action === 'convert_stock') {
     json_ok(['action' => 'convert_stock']);
 }
 
+if ($method === 'POST' && $action === 'approve_bill_edit') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Administrator permission required', 403);
+    }
+    $body = read_json_body();
+    $billId = trim((string) ($body['billId'] ?? ''));
+    $approvedEditCount = max(1, (int) ($body['approvedEditCount'] ?? 1));
+    $approvedAt = trim((string) ($body['editApprovedAt'] ?? gmdate('c')));
+    if ($billId === '') {
+        json_error('Bill ID is required.', 400);
+    }
+    ensure_bill_metadata_table($pdo);
+    $selMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
+    $selMeta->execute([$billId]);
+    $rawMeta = $selMeta->fetchColumn();
+    $meta = is_string($rawMeta) ? (json_decode($rawMeta, true) ?: []) : [];
+    $meta['approvedEditCount'] = $approvedEditCount;
+    $meta['editApprovedAt'] = $approvedAt;
+    $pdo->prepare(
+        'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
+    )->execute([$billId, json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+    json_ok(['action' => 'approve_bill_edit', 'billId' => $billId, 'approvedEditCount' => $approvedEditCount]);
+}
+
 if ($method === 'POST' && $action === 'save_erp_state') {
     if ($auth['level'] !== 'Administrator') {
         json_error('Administrator permission required.', 403);

@@ -27,6 +27,7 @@ import {
   AdminProduct,
   hydrateAdminStoreDefaults,
   loadAdminStore,
+  isBillEditPendingReview,
   saveAdminStore,
   resetAdminStore
 } from '../../lib/shopStore';
@@ -377,7 +378,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   const lowOrOutCount = store.products.filter(p => p.currentStock <= p.lowStockThreshold).length;
   const udhaarCount = store.bills.filter(b => b.pendingAmount > 0 && b.status !== 'Cancelled').length;
-  const editedBillsCount = store.bills.filter(b => b.isEdited).length;
+  const editedBillsCount = store.bills.filter(isBillEditPendingReview).length;
   const totalAlerts = lowOrOutCount + udhaarCount;
 
   const navItems: { id: AdminTab; label: string; icon: React.ReactNode }[] = [

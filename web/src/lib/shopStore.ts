@@ -145,6 +145,8 @@ export interface AdminBill {
   items?: AdminBillLineItem[];
   isEdited?: boolean;
   editCount?: number;
+  approvedEditCount?: number;
+  editApprovedAt?: string;
   lastEditedAt?: string;
   lastEditedBy?: string;
   editHistory?: BillEditEntry[];
@@ -1889,6 +1891,13 @@ export function exportRowsToCSV(filename: string, headers: string[], rows: (stri
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+export function isBillEditPendingReview(b: AdminBill): boolean {
+  if (!b.isEdited) return false;
+  const currentEdits = Math.max(1, Number(b.editCount || 1));
+  const approvedEdits = Math.max(0, Number(b.approvedEditCount || 0));
+  return currentEdits > approvedEdits;
 }
 
 export function getBillPaymentTotals(b: AdminBill): {
