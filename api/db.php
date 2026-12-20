@@ -644,9 +644,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             continue;
         }
         $soldQty = parse_supported_decimal($it['qty'] ?? 0, 'Cart item quantity', 4, MAX_SCHEMA_STOCK_QTY, false);
-        if (!empty($it['unit'])) {
-            validate_selling_quantity_for_unit($soldQty, (string) $it['unit'], 'Cart item quantity');
-        }
         $baseQtyRaw = isset($it['baseQtyDeducted'])
             ? $it['baseQtyDeducted']
             : (isset($it['baseQty'])
