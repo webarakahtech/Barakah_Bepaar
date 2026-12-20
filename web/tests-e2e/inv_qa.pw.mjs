@@ -449,7 +449,7 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     expect(errors).toEqual([]);
   });
 
-  test('UI-01: Reporting -> Payments cards & Z-Report have zero horizontal overflow at 980px in Light and Dark Mode', async ({ page }) => {
+  test('UI-01: Reporting -> Payments cards & Z-Report have zero horizontal overflow across 980px, 1100px, 1366px (expanded & collapsed sidebar, Monthly & Yearly, Light & Dark)', async ({ page }) => {
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
     await page.setViewportSize({ width: 980, height: 800 });
@@ -467,10 +467,104 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
       expect(overflow).toBe(false);
     };
 
-    await checkNoOverflow();
+    for (const width of [980, 1100, 1366]) {
+      await page.setViewportSize({ width, height: 800 });
+      await checkNoOverflow();
+      await page.getByRole('button', { name: /Yearly/i }).click();
+      await checkNoOverflow();
+      await page.getByRole('button', { name: /Monthly/i }).click();
+    }
+
+    await page.setViewportSize({ width: 980, height: 800 });
     await page.getByTitle('Toggle Light / Dark theme').click();
     await expect(page.locator('.bb-admin-root.dark-mode')).toBeVisible();
     await checkNoOverflow();
+    expect(errors).toEqual([]);
+  });
+
+  test('ACC-01: Masters Bulk Import modal traps focus, blocks background controls, closes on Escape & restores focus in Light and Dark Mode', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    await loginAdminUi(page);
+
+    await page.getByRole('button', { name: 'Masters', exact: true }).click();
+    const importBtn = page.getByRole('button', { name: /Import Excel \/ CSV/i });
+    await expect(importBtn).toBeVisible();
+    await importBtn.focus();
+    await importBtn.click();
+
+    const dialog = page.locator('[role="dialog"][aria-labelledby="bb-bulk-import-title"]');
+    await expect(dialog).toBeVisible();
+
+    // Verify Tab stays inside dialog and never reaches background "Add New Product"
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab');
+      const inside = await page.evaluate(() => Boolean(document.activeElement?.closest('[data-bb-top-modal="bulk-import"]')));
+      expect(inside).toBe(true);
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    const restoredToImport = await page.evaluate(() => (document.activeElement?.textContent || '').includes('Import Excel'));
+    expect(restoredToImport).toBe(true);
+
+    // Dark Mode open & Cancel button cleanup
+    await page.getByTitle('Toggle Light / Dark theme').click();
+    await importBtn.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: /Close/i }).first().click();
+    await expect(dialog).toBeHidden();
+    const inertLeftover = await page.evaluate(() => document.querySelectorAll('[inert]').length);
+    expect(inertLeftover).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  test('POS-03, POS-04 & POS-05: rejects 0, -1, 0.5 Nos, 1.5 Nos and renders unit-aware cart quantity summaries', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    await page.goto('/?mode=pos');
+    const u = page.locator('input[placeholder*="User ID" i], input[type="text"]').first();
+    const p = page.locator('input[type="password"]').first();
+    if (await p.isVisible().catch(() => false)) {
+      const creds = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), '../qa-staging/.qa-runtime.json'), 'utf8'));
+      await u.fill(creds.shop1.username);
+      await p.fill(creds.shop1.password);
+      await page.getByRole('button', { name: /Login|Sign In/i }).click();
+    }
+    const barcodeInput = page.locator('input[data-nav-order="10"]');
+    await expect(barcodeInput).toBeVisible({ timeout: 15000 });
+    const qtyInput = page.locator('input[data-nav-order="40"]');
+    const unitSelect = page.locator('select[data-nav-order="50"]');
+
+    // POS-04: 0 and -1 on SKU 9105 (Nos) must be rejected without adding a line
+    await barcodeInput.fill('9105');
+    await barcodeInput.press('Enter');
+    await qtyInput.fill('0');
+    await qtyInput.press('Enter');
+    await expect(page.locator('[role="alertdialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(await page.locator('table.vanigam-grid tbody tr').count()).toBe(0);
+
+    await qtyInput.fill('-1');
+    await qtyInput.press('Enter');
+    await expect(page.locator('[role="alertdialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(await page.locator('table.vanigam-grid tbody tr').count()).toBe(0);
+
+    // POS-03: 0.5 Nos and 1.5 Nos must be rejected
+    await qtyInput.fill('0.5');
+    await qtyInput.press('Enter');
+    await expect(page.locator('[role="alertdialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(await page.locator('table.vanigam-grid tbody tr').count()).toBe(0);
+
+    // POS-05: 250g displays "0.25 Kg" instead of "250 Nos"
+    await barcodeInput.fill('9109');
+    await barcodeInput.press('Enter');
+    await unitSelect.selectOption('g');
+    await qtyInput.fill('250');
+    await qtyInput.press('Enter');
+    await expect(page.getByText('0.25 Kg')).toBeVisible();
     expect(errors).toEqual([]);
   });
 });

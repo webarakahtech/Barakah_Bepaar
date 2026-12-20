@@ -87,6 +87,71 @@ export function isDiscreteSellingUnit(unit: string): boolean {
   return getUomFamily(unit) === 'count';
 }
 
+export interface PosQtySummaryLine {
+  quantity: number;
+  unit?: string;
+  baseQtyDeducted?: number;
+  baseUnit?: string;
+}
+
+function fmtSummaryQty(n: number): string {
+  const r = Math.round(n * 1000) / 1000;
+  return Number.isInteger(r) ? String(r) : r.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * POS-05: unit-aware cart quantity summary. Never labels everything "Nos" and never adds
+ * incompatible dimensions. Weight normalizes to Kg, volume to L; count lines normalize to the
+ * shared Master base unit when every count line shares one, else listed per selling unit.
+ */
+export function summarizePosCartQuantities(lines: PosQtySummaryLine[]): { text: string; lineCount: number; isMixed: boolean } {
+  const lineCount = lines.length;
+  if (lineCount === 0) return { text: '0 Items', lineCount: 0, isMixed: false };
+  let kg = 0;
+  let litres = 0;
+  let hasWeight = false;
+  let hasVolume = false;
+  const countLines: PosQtySummaryLine[] = [];
+  for (const l of lines) {
+    const unit = (l.unit || l.baseUnit || 'Nos').trim();
+    const u = unit.toLowerCase();
+    const fam = getUomFamily(unit);
+    const q = Number(l.quantity) || 0;
+    if (fam === 'weight') {
+      hasWeight = true;
+      kg += u === 'kg' ? q : q / 1000;
+    } else if (fam === 'volume') {
+      hasVolume = true;
+      litres += u === 'ml' ? q / 1000 : q;
+    } else {
+      countLines.push({ ...l, unit });
+    }
+  }
+  const parts: string[] = [];
+  if (hasWeight) parts.push(`${fmtSummaryQty(kg)} Kg`);
+  if (hasVolume) parts.push(`${fmtSummaryQty(litres)} L`);
+  if (countLines.length > 0) {
+    const sellUnits = new Set(countLines.map(l => (l.unit || '').toLowerCase()));
+    const baseUnits = new Set(countLines.map(l => (l.baseUnit || '').toLowerCase()));
+    const sharedBase = baseUnits.size === 1 ? countLines[0].baseUnit || '' : '';
+    if (sellUnits.size === 1) {
+      parts.push(`${fmtSummaryQty(countLines.reduce((s, l) => s + (Number(l.quantity) || 0), 0))} ${countLines[0].unit}`);
+    } else if (sharedBase && getUomFamily(sharedBase) === 'count' && countLines.every(l => Number.isFinite(l.baseQtyDeducted))) {
+      parts.push(`${fmtSummaryQty(countLines.reduce((s, l) => s + Number(l.baseQtyDeducted || 0), 0))} ${sharedBase}`);
+    } else {
+      const byUnit = new Map<string, number>();
+      for (const l of countLines) {
+        const key = l.unit || 'Nos';
+        byUnit.set(key, (byUnit.get(key) || 0) + (Number(l.quantity) || 0));
+      }
+      byUnit.forEach((v, k) => parts.push(`${fmtSummaryQty(v)} ${k}`));
+    }
+  }
+  const isMixed = parts.length > 1;
+  const text = isMixed ? `${lineCount} Lines · ${parts.join(' + ')}` : parts[0];
+  return { text, lineCount, isMixed };
+}
+
 export function isExactThreeDecimalStockQty(qty: number): boolean {
   if (!Number.isFinite(qty) || qty < 0.001 - 1e-9) return false;
   const scaled = qty * 1000;

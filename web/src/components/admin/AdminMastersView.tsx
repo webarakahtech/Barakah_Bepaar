@@ -58,6 +58,7 @@ import {
 import { AdminNotifyFn, AdminConfirmFn, AdminDeltaResult } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 import { TamilKeyboardPopover } from '../TamilKeyboardPopover';
+import { useModalFocusTrap } from '../../lib/useModalFocusTrap';
 import { extractTamilSegment, formatUnifiedProductName } from '../../lib/tamilKeyboard';
 import {
   applyImportedProductsToStore,
@@ -132,6 +133,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [importDupMode, setImportDupMode] = useState<'skip' | 'update'>('skip');
   const [importFilter, setImportFilter] = useState<'all' | 'issues'>('all');
   const importFileRef = React.useRef<HTMLInputElement | null>(null);
+  const importDialogRef = React.useRef<HTMLDivElement | null>(null);
+  const importCloseBtnRef = React.useRef<HTMLButtonElement | null>(null);
+  useModalFocusTrap({
+    isOpen: importModalOpen,
+    containerRef: importDialogRef,
+    initialFocusRef: importCloseBtnRef,
+    onClose: () => setImportModalOpen(false)
+  });
 
   const handleImportFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -2326,22 +2335,35 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           onClick={() => setImportModalOpen(false)}
         >
           <div
+            ref={importDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="bb-bulk-import-title"
+            tabIndex={-1}
+            data-bb-top-modal="bulk-import"
             className="bb-card"
             style={{ width: 'min(1040px, 96vw)', maxHeight: '90vh', display: 'flex', flexDirection: 'column', gap: 14, overflow: 'hidden' }}
             onClick={e => e.stopPropagation()}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <FileSpreadsheet size={18} color="var(--bb-accent-link)" />
+                <h3 id="bb-bulk-import-title" style={{ margin: 0, fontSize: 16.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <FileSpreadsheet size={18} color="var(--bb-accent-link)" aria-hidden="true" />
                   {isEnglish ? 'Bulk Import Products & Sub-Masters (Excel / CSV)' : 'பொருட்களை மொத்தமாக இறக்குமதி செய் (Excel / CSV)'}
                 </h3>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
                   Supports Barakah 3-sheet template (Products, SubMasters, ShopOpeningStock) or Client Draft format with validation highlights.
                 </div>
               </div>
-              <button type="button" className="bb-btn-outline" onClick={() => setImportModalOpen(false)}>
-                <X size={15} />
+              <button
+                ref={importCloseBtnRef}
+                type="button"
+                className="bb-btn-outline"
+                aria-label={isEnglish ? 'Close bulk import dialog' : 'இறக்குமதி சாளரத்தை மூடு'}
+                style={{ color: 'var(--bb-text-muted)' }}
+                onClick={() => setImportModalOpen(false)}
+              >
+                <X size={15} aria-hidden="true" />
               </button>
             </div>
 

@@ -16,7 +16,7 @@ import {
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
-import { getCompatibleUnits, getUnitFactorToBase, validatePosSellingAndBaseQty } from '../lib/uom';
+import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
   checkCumulativeCartMasterStock,
@@ -1446,6 +1446,17 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Calculate totals
   const totalItemsCount = cartItems.length;
   const totalQtySum = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const cartQtySummary = summarizePosCartQuantities(
+    cartItems.map(item => {
+      const master = loadAdminStore().products.find(p => p.id === (item.product.baseProductId || item.product.id));
+      return {
+        quantity: item.quantity,
+        unit: item.unit || item.product.unit,
+        baseQtyDeducted: item.baseQtyDeducted,
+        baseUnit: master?.unit || item.product.unit
+      };
+    })
+  );
   const totalGrossAmt = cartItems.reduce((sum, item) => sum + item.lineValue, 0);
 
   // Recompute bill discount ₹ when % > 0 and cart gross changes
@@ -1780,9 +1791,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             {totalNetAmt.toFixed(2)}
           </span>
           <span style={{ fontSize: 20, fontWeight: 'bold', color: '#000080' }}>
-            {isEnglishOnly
-              ? `${totalQtySum % 1 === 0 ? totalQtySum : totalQtySum.toFixed(2)} Nos`
-              : `${totalQtySum % 1 === 0 ? totalQtySum : totalQtySum.toFixed(2)} எண்`}
+            {cartQtySummary.text}
           </span>
           {parseFloat(changeReturnedAmt) > 0 && (
             <span style={{ fontSize: 26, fontWeight: 'bold', fontFamily: 'Arial, Helvetica, sans-serif', color: '#CC0000', marginLeft: 8 }}>

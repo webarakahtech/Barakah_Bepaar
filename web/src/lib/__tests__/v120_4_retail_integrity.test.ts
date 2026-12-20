@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validatePosSellingAndBaseQty } from '../uom';
+import { summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../uom';
 import { computeInvoiceNetRoundOff } from '../posBillingHelpers';
 import {
   AdminBill,
@@ -156,5 +156,33 @@ describe('v1.20.4 Retail Integrity Regression Suite', () => {
   it('FIN-01: preserves sub-₹1 totals at 2 decimals and rounds >= ₹1 to nearest rupee', () => {
     expect(computeInvoiceNetRoundOff(0.25)).toEqual({ netAmount: 0.25, roundOff: 0 });
     expect(computeInvoiceNetRoundOff(22.59)).toEqual({ netAmount: 23, roundOff: 0.41 });
+  });
+
+  it('POS-04: rejects zero, negative, and NaN quantities without coercing to 1', () => {
+    expect(validatePosSellingAndBaseQty(0, 'Nos', 'Nos', 1).ok).toBe(false);
+    expect(validatePosSellingAndBaseQty(-1, 'Nos', 'Nos', 1).ok).toBe(false);
+    expect(validatePosSellingAndBaseQty(-0.5, 'Kg', 'Kg', 1).ok).toBe(false);
+    expect(validatePosSellingAndBaseQty(Number.NaN, 'Nos', 'Nos', 1).ok).toBe(false);
+  });
+
+  it('POS-05: formats unit-aware POS cart quantity summaries without mislabeling as Nos', () => {
+    expect(summarizePosCartQuantities([{ quantity: 0.25, unit: 'Kg', baseUnit: 'Kg' }]).text).toBe('0.25 Kg');
+    expect(summarizePosCartQuantities([{ quantity: 250, unit: 'g', baseUnit: 'Kg' }]).text).toBe('0.25 Kg');
+    expect(summarizePosCartQuantities([{ quantity: 1000, unit: 'g', baseUnit: 'Kg' }]).text).toBe('1 Kg');
+    expect(summarizePosCartQuantities([{ quantity: 1, unit: 'Box', baseUnit: 'Box' }]).text).toBe('1 Box');
+    // 3 Boxes of 20 Nos + 2 Nos -> 62 Nos
+    expect(
+      summarizePosCartQuantities([
+        { quantity: 3, unit: 'Box', baseQtyDeducted: 60, baseUnit: 'Nos' },
+        { quantity: 2, unit: 'Nos', baseQtyDeducted: 2, baseUnit: 'Nos' }
+      ]).text
+    ).toBe('62 Nos');
+    // Incompatible dimensions kept separate with line count
+    expect(
+      summarizePosCartQuantities([
+        { quantity: 250, unit: 'g', baseQtyDeducted: 0.25, baseUnit: 'Kg' },
+        { quantity: 2, unit: 'Nos', baseQtyDeducted: 2, baseUnit: 'Nos' }
+      ]).text
+    ).toBe('2 Lines · 0.25 Kg + 2 Nos');
   });
 });
