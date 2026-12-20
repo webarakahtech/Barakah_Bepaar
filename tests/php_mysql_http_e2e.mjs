@@ -441,7 +441,9 @@ async function main() {
     body: { erpState: { baseUnits: renamedBaseUnits } }
   })).status, 200, 'Saving renamed Base Units with semantic metadata must succeed');
 
-  const syncAfterUom = (await api('/api/sync.php', { token: shop1Token })).json;
+  const syncAfterUomRes = await api('/api/sync.php?action=catalog', { token: shop1Token });
+  assert.equal(syncAfterUomRes.status, 200);
+  const syncAfterUom = syncAfterUomRes.json;
   const syncedPcsUnit = (syncAfterUom.catalog?.baseUnits || []).find(u => u.id === 'unit-seed-5');
   assert.equal(syncedPcsUnit?.name, 'Pcs');
   assert.equal(syncedPcsUnit?.semanticType, 'count');
