@@ -366,14 +366,29 @@ async function main() {
   ]);
   assert.deepEqual([ud1.status, ud2.status].sort(), [200, 422], 'CON-01: Concurrent overlapping collect_udhar must serialize and reject over-collection');
 
-  // Phase 0: Order Edit Approval Revision Safety (403 non-admin, 409 stale revision, 200 exact revision, monotonic preserve on re-edit)
+  // Phase 0/1: Order Edit Approval Revision Safety (forged new-bill edit ignored, 403 non-admin, 409 stale, 200 exact, server actor/timestamp, duplicate idempotency, approvalHistory preserved)
   assert.equal((await api('/api/pos_bill.php', {
     method: 'POST', token: shop1Token,
     body: {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
-      isEdited: true, editCount: 1, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' }],
+      isEdited: true, editCount: 5,
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  const storeAfterNewForged = (await api('/api/store.php', { token: adminToken })).json.store;
+  const newForgedBill = storeAfterNewForged.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Boolean(newForgedBill.isEdited), false, 'New bill must ignore forged isEdited');
+  assert.equal(Number(newForgedBill.editCount || 0), 0, 'New bill must ignore forged editCount');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 99, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' }],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
   })).status, 201);
@@ -411,18 +426,27 @@ async function main() {
     method: 'POST', token: adminToken,
     body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
   })).status, 409, 'Approving stale v1 after concurrent v2 edit must return 409 Conflict');
-  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+  const approveV2First = await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 2, editApprovedAt: '1999-01-01T00:00:00Z' }
+  });
+  assert.equal(approveV2First.status, 200, 'Approving v2 edit must succeed');
+  assert.equal(approveV2First.json.editApprovedBy, 'QAADMIN', 'Approving actor must be derived from authenticated server identity');
+  assert.notEqual(approveV2First.json.editApprovedAt, '1999-01-01T00:00:00Z', 'Approval timestamp must be server-generated');
+  const approveV2Dup = await api('/api/delta.php?action=approve_bill_edit', {
     method: 'POST', token: adminToken,
     body: { billId: 'bill-edit-rev', approvedEditCount: 2 }
-  })).status, 200, 'Approving v2 edit must succeed');
-  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
-    method: 'POST', token: adminToken,
-    body: { billId: 'bill-edit-rev', approvedEditCount: 2 }
-  })).status, 200, 'Duplicate approval of v2 must be safe/idempotent');
+  });
+  assert.equal(approveV2Dup.status, 200, 'Duplicate approval of v2 must be safe/idempotent');
+  assert.equal(approveV2Dup.json.idempotent, true);
+  assert.equal(approveV2Dup.json.editApprovedAt, approveV2First.json.editApprovedAt, 'Duplicate approval must preserve original timestamp');
+  assert.equal(approveV2Dup.json.editApprovedBy, approveV2First.json.editApprovedBy, 'Duplicate approval must preserve original actor');
   const storeAfterV2Approve = (await api('/api/store.php', { token: adminToken })).json.store;
   const approvedV2Bill = storeAfterV2Approve.bills.find(b => b.id === 'bill-edit-rev');
   assert.equal(Number(approvedV2Bill.approvedEditCount), 2, 'v2 approval must persist after independent retrieval');
+  assert.equal(approvedV2Bill.editApprovedBy, 'QAADMIN');
   assert.ok(approvedV2Bill.editApprovedAt, 'editApprovedAt must persist');
+  assert.ok(Array.isArray(approvedV2Bill.approvalHistory) && approvedV2Bill.approvalHistory.length >= 2, 'approvalHistory must retain previous revisions');
   assert.equal(approvedV2Bill.editHistory.length, 2, 'Historical edit information must be retained');
 
   // 14. Phase 0 Closure Gate: UOM Persistence (baseUnitId, semanticType, canonicalCode, isDefaultCount),

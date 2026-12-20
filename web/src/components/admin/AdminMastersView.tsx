@@ -260,7 +260,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPLowThresh('10');
     setPBarcode(`890100000${nextNum}`);
     setPHsnCode('');
-    setPTaxSlabId(taxSlabs[0]?.id || '');
+    setPTaxSlabId('');
     setPVariants([]);
     setSizeDrafts({});
     setRateDrafts({});
@@ -468,6 +468,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           rateVal
         );
         floorAdjustedCount += adjusted;
+        const matchedBaseUnit = (store.baseUnits || []).find(
+          u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
+        );
         updatedProd = {
           ...p,
           code: trimmedCode,
@@ -475,6 +478,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           tamilName: derivedTamil,
           category: pCategory,
           unit: saveUnit,
+          baseUnitId: matchedBaseUnit?.id || p.baseUnitId,
           boxSize: boxSizeVal,
           purchasePrice: savePurchaseVal,
           mrp: compatRates.mrp,
@@ -512,6 +516,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         message: `${cleanName} (#${trimmedCode}) synced (${saveHqQty} ${saveUnit} HQ).${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
       });
     } else {
+      const matchedNewBaseUnit = (store.baseUnits || []).find(
+        u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
+      );
       const newProd: AdminProduct = {
         id: `prod-${Date.now()}`,
         code: pCode.trim(),
@@ -519,6 +526,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         tamilName: derivedTamil,
         category: pCategory,
         unit: saveUnit,
+        baseUnitId: matchedNewBaseUnit?.id,
         boxSize: boxSizeVal,
         purchasePrice: savePurchaseVal,
         mrp: compatRates.mrp,
@@ -1868,6 +1876,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'GST Tax Slab' : 'GST வரி பிரிவு'}</label>
                 <select value={pTaxSlabId} onChange={e => setPTaxSlabId(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  <option value="">{isEnglish ? '— Select GST Slab —' : '— GST வரி பிரிவைத் தேர்ந்தெடுக்கவும் —'}</option>
                   {pTaxSlabId && !taxSlabs.some(t => t.id === pTaxSlabId) && (
                     <option value={pTaxSlabId}>{pTaxSlabId}</option>
                   )}

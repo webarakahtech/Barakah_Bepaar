@@ -934,8 +934,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
     }
 
-    unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy']);
-    if (!$isNewBill && !empty($oldMeta)) {
+    unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory']);
+    if ($isNewBill) {
+        $b['isEdited'] = false;
+        $b['editCount'] = 0;
+        $b['editHistory'] = [];
+    } else {
+        $oldEditCount = max(0, (int) ($oldMeta['editCount'] ?? 0));
         if (isset($oldMeta['approvedEditCount'])) {
             $b['approvedEditCount'] = $oldMeta['approvedEditCount'];
         }
@@ -945,11 +950,28 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         if (isset($oldMeta['editApprovedBy'])) {
             $b['editApprovedBy'] = $oldMeta['editApprovedBy'];
         }
+        if (is_array($oldMeta['approvalHistory'] ?? null)) {
+            $b['approvalHistory'] = $oldMeta['approvalHistory'];
+        }
         if (!empty($b['isEdited'])) {
-            $b['editCount'] = max((int) ($b['editCount'] ?? 1), (int) ($oldMeta['editCount'] ?? 0) + 1);
+            $b['editCount'] = $oldEditCount + 1;
+            $oldHistory = is_array($oldMeta['editHistory'] ?? null) ? $oldMeta['editHistory'] : [];
+            $incomingHistory = is_array($b['editHistory'] ?? null) ? $b['editHistory'] : [];
+            if (count($incomingHistory) > count($oldHistory)) {
+                $b['editHistory'] = array_merge($oldHistory, array_slice($incomingHistory, count($oldHistory)));
+            } elseif (!empty($oldHistory)) {
+                $b['editHistory'] = $oldHistory;
+            }
+        } else {
+            $b['isEdited'] = !empty($oldMeta['isEdited']);
+            $b['editCount'] = $oldEditCount;
+            if (is_array($oldMeta['editHistory'] ?? null)) {
+                $b['editHistory'] = $oldMeta['editHistory'];
+            }
         }
     }
     save_bill_metadata($pdo, $b);
+    bump_store_revision($pdo);
 
     $newPending = $pendingAmount;
     $newNet = $netAmount;

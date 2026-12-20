@@ -2354,11 +2354,14 @@ if ($method === 'POST' && $action === 'approve_bill_edit') {
     $body = read_json_body();
     $billId = trim((string) ($body['billId'] ?? ''));
     $approvedEditCount = max(1, (int) ($body['approvedEditCount'] ?? 1));
-    $approvedAt = trim((string) ($body['editApprovedAt'] ?? gmdate('c')));
     if ($billId === '') {
         json_error('Bill ID is required.', 400);
     }
     ensure_bill_metadata_table($pdo);
+    $idempotent = false;
+    $approvedBy = (string) $auth['username'];
+    $serverApprovedAt = gmdate('c');
+    $rev = 0;
     $pdo->beginTransaction();
     try {
         $selBill = $pdo->prepare('SELECT id FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
@@ -2380,11 +2383,28 @@ if ($method === 'POST' && $action === 'approve_bill_edit') {
             $pdo->rollBack();
             json_error("Order has edit revision v{$currentEditCount} (submitted v{$approvedEditCount}); refresh before approving.", 409);
         }
-        $meta['approvedEditCount'] = $currentEditCount;
-        $meta['editApprovedAt'] = $approvedAt;
-        $pdo->prepare(
-            'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
-        )->execute([$billId, json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+        if ((int) ($meta['approvedEditCount'] ?? 0) === $currentEditCount) {
+            // Duplicate approval preserves original actor and timestamp
+            $idempotent = true;
+            $approvedBy = (string) ($meta['editApprovedBy'] ?? $approvedBy);
+            $serverApprovedAt = (string) ($meta['editApprovedAt'] ?? $serverApprovedAt);
+            $rev = get_store_revision($pdo, false);
+        } else {
+            $meta['approvedEditCount'] = $currentEditCount;
+            $meta['editApprovedAt'] = $serverApprovedAt;
+            $meta['editApprovedBy'] = $approvedBy;
+            $approvalHistory = is_array($meta['approvalHistory'] ?? null) ? $meta['approvalHistory'] : [];
+            $approvalHistory[] = [
+                'revision' => $currentEditCount,
+                'approvedBy' => $approvedBy,
+                'approvedAt' => $serverApprovedAt,
+            ];
+            $meta['approvalHistory'] = $approvalHistory;
+            $pdo->prepare(
+                'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
+            )->execute([$billId, json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+            $rev = bump_store_revision($pdo);
+        }
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -2393,7 +2413,15 @@ if ($method === 'POST' && $action === 'approve_bill_edit') {
         error_log('Barakah approve_bill_edit error: ' . $e->getMessage());
         json_error('Failed to approve bill edit.', 500);
     }
-    json_ok(['action' => 'approve_bill_edit', 'billId' => $billId, 'approvedEditCount' => $approvedEditCount]);
+    json_ok([
+        'action' => 'approve_bill_edit',
+        'billId' => $billId,
+        'approvedEditCount' => $approvedEditCount,
+        'editApprovedBy' => $approvedBy,
+        'editApprovedAt' => $serverApprovedAt,
+        'idempotent' => $idempotent,
+        'storeRevision' => $rev,
+    ]);
 }
 
 if ($method === 'POST' && $action === 'save_erp_state') {

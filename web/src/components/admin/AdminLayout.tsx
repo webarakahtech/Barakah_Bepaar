@@ -415,7 +415,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         storeRevisionRef.current = res.storeRevision;
       }
       if (res.empty) {
-        await saveStoreToApi(store);
+        // Containment: never silently upload browser demo seed data into an empty cloud database.
+        handleNotify({
+          type: 'warning',
+          title: isEnglish ? 'Cloud Store Empty' : 'கிளவுட் தளம் காலியாக உள்ளது',
+          message: isEnglish
+            ? 'No cloud records found. Automatic demo seeding is disabled to protect production data.'
+            : 'கிளவுட் பதிவுகள் இல்லை. தானியங்கி மாதிரி தரவு பதிவேற்றம் முடக்கப்பட்டுள்ளது.'
+        });
       } else if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
         const hydrated = hydrateAdminStoreDefaults(res.store);
         setStore(hydrated);

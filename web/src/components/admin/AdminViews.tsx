@@ -1861,8 +1861,7 @@ export const AdminPurchaseView: React.FC<{
   const [qcMrp, setQcMrp] = useState('120');
   const [qcRate, setQcRate] = useState('110');
   const [qcWholesaleRate, setQcWholesaleRate] = useState('102');
-  const defaultQuickTaxId = store.taxSlabs?.[0]?.id || '';
-  const [qcTaxSlabId, setQcTaxSlabId] = useState(defaultQuickTaxId);
+  const [qcTaxSlabId, setQcTaxSlabId] = useState('');
 
   const openQuickCreate = () => {
     setQcName('');
@@ -1877,7 +1876,7 @@ export const AdminPurchaseView: React.FC<{
     setQcMrp('120');
     setQcRate('110');
     setQcWholesaleRate('102');
-    setQcTaxSlabId(store.taxSlabs?.[0]?.id || '');
+    setQcTaxSlabId('');
     setQuickCreateOpen(true);
   };
 
@@ -2978,6 +2977,8 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       let sgst = 0;
       let cess = 0;
       let missingSlab = false;
+      let hasNonZeroSlab = false;
+      let hasZeroRatedSlab = false;
       const items = b.items || [];
       if (b.isGstBill === false) {
         taxable = b.netAmount;
@@ -2996,6 +2997,11 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           const sPct = slab.sgst ?? 0;
           const cePct = slab.cess ?? 0;
           const pct = cPct + sPct + cePct;
+          if (pct > 0) {
+            hasNonZeroSlab = true;
+          } else {
+            hasZeroRatedSlab = true;
+          }
           const tVal = pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal;
           const lCgst = tVal * (cPct / 100);
           const lSgst = tVal * (sPct / 100);
@@ -3029,7 +3035,13 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         cgst = storedTax / 2;
         sgst = storedTax / 2;
       }
-      const taxStatus = b.isGstBill === false ? 'EXEMPT_NON_GST' : (missingSlab ? 'MISSING_SLAB' : 'VALID');
+      const taxStatus = b.isGstBill === false
+        ? 'EXEMPT_NON_GST'
+        : missingSlab
+          ? 'MISSING_SLAB'
+          : (!hasNonZeroSlab && hasZeroRatedSlab)
+            ? 'ZERO_RATED'
+            : 'VALID';
       return {
         supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
         billNo: b.billNo,
