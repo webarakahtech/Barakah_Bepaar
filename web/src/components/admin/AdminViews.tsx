@@ -1057,12 +1057,12 @@ export const AdminOrdersView: React.FC<{
       )
     };
     if (onDeltaUpdate) {
-      const outcome = await onDeltaUpdate(nextStore, 'approve_bill_edit', {
+      const outcome: unknown = await onDeltaUpdate(nextStore, 'approve_bill_edit', {
         billId,
         approvedEditCount,
         editApprovedAt
       });
-      if (outcome && !outcome.ok) return;
+      if (outcome && typeof outcome === 'object' && 'ok' in outcome && (outcome as { ok?: boolean }).ok === false) return;
     } else {
       onUpdateStore(nextStore);
     }
