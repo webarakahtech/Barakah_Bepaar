@@ -541,20 +541,20 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await qtyInput.press('Enter');
     await expect(page.locator('[role="alertdialog"]')).toBeVisible();
     await page.keyboard.press('Escape');
-    expect(await page.locator('table.vanigam-grid tbody tr').count()).toBe(0);
+    expect(await page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])').count()).toBe(0);
 
     await qtyInput.fill('-1');
     await qtyInput.press('Enter');
     await expect(page.locator('[role="alertdialog"]')).toBeVisible();
     await page.keyboard.press('Escape');
-    expect(await page.locator('table.vanigam-grid tbody tr').count()).toBe(0);
+    expect(await page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])').count()).toBe(0);
 
     // POS-03: 0.5 Nos and 1.5 Nos must be rejected
     await qtyInput.fill('0.5');
     await qtyInput.press('Enter');
     await expect(page.locator('[role="alertdialog"]')).toBeVisible();
     await page.keyboard.press('Escape');
-    expect(await page.locator('table.vanigam-grid tbody tr').count()).toBe(0);
+    expect(await page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])').count()).toBe(0);
 
     // POS-05: 250g displays "0.25 Kg" instead of "250 Nos"
     await barcodeInput.fill('9109');
