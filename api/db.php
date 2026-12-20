@@ -473,7 +473,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+        foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
             if (isset($it[$k]) && $it[$k] !== '') {
                 $extra[$k] = $it[$k];
             }
@@ -482,7 +482,7 @@ function extract_bill_meta_payload(array $b): array
     }
 
     $meta = ['itemsExtra' => $itemsExtra];
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($b[$field]) && $b[$field] !== null) {
             $meta[$field] = $b[$field];
         }
@@ -505,7 +505,7 @@ function save_bill_metadata(PDO $pdo, array $b): void
 
 function merge_bill_metadata(array $bill, array $meta): array
 {
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($meta[$field])) {
             $bill[$field] = $meta[$field];
         }
@@ -514,7 +514,7 @@ function merge_bill_metadata(array $bill, array $meta): array
         foreach ($bill['items'] as $idx => &$item) {
             $extra = $meta['itemsExtra'][$idx] ?? null;
             if (is_array($extra)) {
-                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxPercent', 'cgstAmount', 'sgstAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+                foreach (['variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
                     if (isset($extra[$k])) {
                         $item[$k] = $extra[$k];
                     }
