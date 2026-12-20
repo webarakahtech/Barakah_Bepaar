@@ -760,20 +760,27 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $subId = (string) ($it['variantId'] ?? '__base__');
         $prodBaseUnit = trim((string) ($pRow['unit'] ?? 'Nos')) ?: 'Nos';
         $prodBoxSize = (float) ($pRow['box_size'] ?? ($pMeta['boxSize'] ?? 1));
-        $sellingUnit = trim((string) ($it['unit'] ?? $prodBaseUnit)) ?: $prodBaseUnit;
+        $subVariant = null;
+        if ($subId !== '' && $subId !== '__base__') {
+            foreach ($pMeta['variants'] ?? [] as $v) {
+                if (is_array($v) && (string) ($v['id'] ?? '') === $subId) {
+                    $subVariant = $v;
+                    break;
+                }
+            }
+        }
+        $defaultUnitForLine = $subVariant !== null
+            ? (trim((string) ($subVariant['unit'] ?? $prodBaseUnit)) ?: $prodBaseUnit)
+            : $prodBaseUnit;
+        $sellingUnit = trim((string) ($it['unit'] ?? $defaultUnitForLine)) ?: $defaultUnitForLine;
         $soldQty = (float) ($it['qty'] ?? 0);
         validate_selling_quantity_for_unit($soldQty, $sellingUnit, 'Cart item quantity');
 
         $subFactorOverride = null;
-        if ($subId !== '' && $subId !== '__base__') {
-            foreach ($pMeta['variants'] ?? [] as $v) {
-                if (is_array($v) && (string) ($v['id'] ?? '') === $subId) {
-                    $vUnit = trim((string) ($v['unit'] ?? $prodBaseUnit));
-                    if (strtolower($sellingUnit) === strtolower($vUnit) && !empty($v['factorToBase'])) {
-                        $subFactorOverride = (float) $v['factorToBase'];
-                    }
-                    break;
-                }
+        if ($subVariant !== null) {
+            $vUnit = trim((string) ($subVariant['unit'] ?? $prodBaseUnit)) ?: $prodBaseUnit;
+            if (strtolower($sellingUnit) === strtolower($vUnit) && !empty($subVariant['factorToBase'])) {
+                $subFactorOverride = (float) $subVariant['factorToBase'];
             }
         }
         $clientBaseRaw = $it['baseQtyDeducted'] ?? ($it['baseQty'] ?? null);
