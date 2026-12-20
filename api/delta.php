@@ -86,6 +86,7 @@ if ($method === 'GET' && $action === 'poll_live') {
             'variants' => $meta['variants'],
             'shopRates' => json_object_or_empty($meta['shopRates'] ?? null),
             'hsnCode' => $meta['hsnCode'] ?? '',
+            ...(!empty($meta['baseUnitId']) ? ['baseUnitId' => $meta['baseUnitId']] : []),
             'currentStock' => (float) $r['current_stock'],
             'lowStockThreshold' => (float) $r['low_stock_threshold'],
             'centralStock' => (float) $r['central_stock'],

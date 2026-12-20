@@ -59,6 +59,9 @@ if ($method === 'GET' && $action === 'catalog') {
         if (!empty($r['tax_slab_id'])) {
             $p['taxSlabId'] = $r['tax_slab_id'];
         }
+        if (!empty($meta['baseUnitId'])) {
+            $p['baseUnitId'] = $meta['baseUnitId'];
+        }
         return $p;
     }, $pdo->query('SELECT * FROM products')->fetchAll());
 
