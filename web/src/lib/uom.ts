@@ -76,15 +76,102 @@ export function generateSubMasterBarcode(
   }
 }
 
-export function getUomFamily(unit: string): 'weight' | 'volume' | 'count' {
-  const u = (unit || '').trim().toLowerCase();
-  if (u === 'kg' || u === 'g' || u === 'gram' || u === 'grams') return 'weight';
-  if (u === 'l' || u === 'ltr' || u === 'ml' || u === 'litre' || u === 'liter') return 'volume';
+export type UomSemanticType = 'count' | 'weight' | 'volume' | 'pack';
+
+export interface UomDefinitionLike {
+  id?: string;
+  code?: string;
+  name: string;
+  semanticType?: UomSemanticType;
+  canonicalCode?: string;
+  isDefaultCount?: boolean;
+}
+
+export function inferUomMetadata(
+  unitName: string,
+  code?: string
+): { semanticType: UomSemanticType; canonicalCode?: string; isDefaultCount?: boolean } {
+  const u = (unitName || '').trim().toLowerCase();
+  const c = (code || '').trim().toUpperCase();
+  if (c === 'U-01' || u === 'kg' || u === 'kgs' || u === 'kilo' || u === 'kilogram' || u === 'kilograms') {
+    return { semanticType: 'weight', canonicalCode: 'KG' };
+  }
+  if (c === 'U-02' || u === 'g' || u === 'gm' || u === 'gms' || u === 'gram' || u === 'grams') {
+    return { semanticType: 'weight', canonicalCode: 'G' };
+  }
+  if (c === 'U-03' || u === 'l' || u === 'lt' || u === 'ltr' || u === 'ltrs' || u === 'litre' || u === 'liter' || u === 'litres' || u === 'liters') {
+    return { semanticType: 'volume', canonicalCode: 'L' };
+  }
+  if (c === 'U-04' || u === 'ml' || u === 'millilitre' || u === 'milliliter') {
+    return { semanticType: 'volume', canonicalCode: 'ML' };
+  }
+  if (c === 'U-05' || u === 'nos' || u === 'pcs' || u === 'pc' || u === 'piece' || u === 'pieces') {
+    return { semanticType: 'count', canonicalCode: 'NOS', isDefaultCount: true };
+  }
+  if (c === 'U-06' || u === 'box' || u === 'boxes') {
+    return { semanticType: 'pack', canonicalCode: 'BOX' };
+  }
+  if (c === 'U-07' || u === 'bag' || u === 'bags') {
+    return { semanticType: 'pack', canonicalCode: 'BAG' };
+  }
+  if (c === 'U-08' || u === 'pack' || u === 'packs' || u === 'pkt') {
+    return { semanticType: 'pack', canonicalCode: 'PACK' };
+  }
+  if (c === 'U-09' || u === 'dozen' || u === 'doz') {
+    return { semanticType: 'pack', canonicalCode: 'DOZEN' };
+  }
+  return { semanticType: 'count' };
+}
+
+export function resolveUomDefinition(
+  unit: string,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string
+): { semanticType: UomSemanticType; canonicalCode?: string; name: string; isDefaultCount?: boolean } {
+  if (baseUnits && baseUnits.length > 0) {
+    const byId = baseUnitId ? baseUnits.find(b => b.id && b.id === baseUnitId) : undefined;
+    const norm = (unit || '').trim().toLowerCase();
+    const byName = !byId && norm ? baseUnits.find(b => b.name.trim().toLowerCase() === norm) : undefined;
+    const found = byId || byName;
+    if (found) {
+      const inferred = inferUomMetadata(found.name, found.code);
+      return {
+        semanticType: found.semanticType || inferred.semanticType,
+        canonicalCode: found.canonicalCode || inferred.canonicalCode,
+        name: found.name,
+        isDefaultCount: found.isDefaultCount ?? inferred.isDefaultCount
+      };
+    }
+  }
+  const inferred = inferUomMetadata(unit);
+  return { ...inferred, name: (unit || '').trim() || 'Nos' };
+}
+
+export function getCanonicalUnitToken(unit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): string {
+  const def = resolveUomDefinition(unit, baseUnits, baseUnitId);
+  if (def.canonicalCode) return def.canonicalCode.toLowerCase();
+  return (unit || '').trim().toLowerCase();
+}
+
+export function getDefaultCountUnit(baseUnits?: UomDefinitionLike[]): string {
+  if (baseUnits && baseUnits.length > 0) {
+    const explicit = baseUnits.find(u => u.isDefaultCount);
+    if (explicit?.name?.trim()) return explicit.name.trim();
+    const bySemantic = baseUnits.find(u => (u.semanticType || inferUomMetadata(u.name, u.code).semanticType) === 'count');
+    if (bySemantic?.name?.trim()) return bySemantic.name.trim();
+  }
+  return 'Nos';
+}
+
+export function getUomFamily(unit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): 'weight' | 'volume' | 'count' {
+  const def = resolveUomDefinition(unit, baseUnits, baseUnitId);
+  if (def.semanticType === 'weight') return 'weight';
+  if (def.semanticType === 'volume') return 'volume';
   return 'count';
 }
 
-export function isDiscreteSellingUnit(unit: string): boolean {
-  return getUomFamily(unit) === 'count';
+export function isDiscreteSellingUnit(unit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): boolean {
+  return getUomFamily(unit, baseUnits, baseUnitId) === 'count';
 }
 
 export interface PosQtySummaryLine {
@@ -226,9 +313,15 @@ export interface UnitFactorRatio {
  * into the product's Base Master unit so intermediate unit-price scaling
  * never loses sub-paise or repeating-decimal precision.
  */
-export function getUnitFactorRatio(selectedUnit: string, baseUnit: string, boxSize = 1): UnitFactorRatio {
-  const sel = (selectedUnit || '').trim().toLowerCase();
-  const base = (baseUnit || '').trim().toLowerCase();
+export function getUnitFactorRatio(
+  selectedUnit: string,
+  baseUnit: string,
+  boxSize = 1,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string
+): UnitFactorRatio {
+  const sel = getCanonicalUnitToken(selectedUnit, baseUnits);
+  const base = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId);
   const pack = Math.max(1, Number(boxSize) || 1);
 
   if (sel === base) return { num: 1, den: 1, factor: 1 };
@@ -294,36 +387,45 @@ export interface GeneratedVariantPreset {
   rateMultiplier: number;
 }
 
-export function getPresetVariantsForBaseUnit(baseUnit: string, boxSize = 25): GeneratedVariantPreset[] {
-  const fam = getUomFamily(baseUnit);
+export function getPresetVariantsForBaseUnit(
+  baseUnit: string,
+  boxSize = 25,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string
+): GeneratedVariantPreset[] {
+  const fam = getUomFamily(baseUnit, baseUnits, baseUnitId);
+  const canon = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId);
   const pack = Math.max(1, Number(boxSize) || 25);
+  const countLbl = getDefaultCountUnit(baseUnits);
+  const kgLbl = baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'kg')?.name || 'Kg';
+  const lLbl = baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'l')?.name || 'L';
 
   if (fam === 'weight') {
     return [
       { label: '250g', tamilLabel: '250கிராம்', unit: 'g', factorToBase: 0.25, rateMultiplier: 0.25 },
       { label: '500g', tamilLabel: '500கிராம்', unit: 'g', factorToBase: 0.5, rateMultiplier: 0.5 },
-      { label: '1 Kg', tamilLabel: '1 கிலோ', unit: 'Kg', factorToBase: 1, rateMultiplier: 1 },
-      { label: '2 Kg', tamilLabel: '2 கிலோ', unit: 'Kg', factorToBase: 2, rateMultiplier: 2 },
-      { label: '5 Kg', tamilLabel: '5 கிலோ', unit: 'Kg', factorToBase: 5, rateMultiplier: 5 }
+      { label: `1 ${kgLbl}`, tamilLabel: '1 கிலோ', unit: kgLbl, factorToBase: 1, rateMultiplier: 1 },
+      { label: `2 ${kgLbl}`, tamilLabel: '2 கிலோ', unit: kgLbl, factorToBase: 2, rateMultiplier: 2 },
+      { label: `5 ${kgLbl}`, tamilLabel: '5 கிலோ', unit: kgLbl, factorToBase: 5, rateMultiplier: 5 }
     ];
   }
   if (fam === 'volume') {
     return [
       { label: '250ml', tamilLabel: '250மி.லி', unit: 'ml', factorToBase: 0.25, rateMultiplier: 0.25 },
       { label: '500ml', tamilLabel: '500மி.லி', unit: 'ml', factorToBase: 0.5, rateMultiplier: 0.5 },
-      { label: '1 Ltr', tamilLabel: '1 லிட்டர்', unit: 'L', factorToBase: 1, rateMultiplier: 1 },
-      { label: '5 Ltr', tamilLabel: '5 லிட்டர்', unit: 'L', factorToBase: 5, rateMultiplier: 5 }
+      { label: '1 Ltr', tamilLabel: '1 லிட்டர்', unit: lLbl, factorToBase: 1, rateMultiplier: 1 },
+      { label: '5 Ltr', tamilLabel: '5 லிட்டர்', unit: lLbl, factorToBase: 5, rateMultiplier: 5 }
     ];
   }
-  if (['box', 'bag', 'pack'].includes((baseUnit || '').trim().toLowerCase())) {
+  if (['box', 'bag', 'pack'].includes(canon)) {
     return [
       { label: `1 ${baseUnit}`, tamilLabel: `1 ${baseUnit}`, unit: baseUnit, factorToBase: 1, rateMultiplier: 1 },
-      { label: `1 Piece`, tamilLabel: '1 துண்டு', unit: 'Nos', factorToBase: Number((1 / pack).toFixed(6)), rateMultiplier: Number((1 / pack).toFixed(6)) }
+      { label: `1 ${countLbl}`, tamilLabel: '1 துண்டு', unit: countLbl, factorToBase: Number((1 / pack).toFixed(6)), rateMultiplier: Number((1 / pack).toFixed(6)) }
     ];
   }
   return [
-    { label: '₹10 Pack', tamilLabel: '₹10 பாக்கெட்', unit: 'Nos', factorToBase: 1, rateMultiplier: 1 },
-    { label: '₹20 Pack', tamilLabel: '₹20 பாக்கெட்', unit: 'Nos', factorToBase: 1, rateMultiplier: 2 },
+    { label: '₹10 Pack', tamilLabel: '₹10 பாக்கெட்', unit: countLbl, factorToBase: 1, rateMultiplier: 1 },
+    { label: '₹20 Pack', tamilLabel: '₹20 பாக்கெட்', unit: countLbl, factorToBase: 1, rateMultiplier: 2 },
     { label: `1 Box (${pack})`, tamilLabel: `1 பெட்டி (${pack})`, unit: 'Box', factorToBase: pack, rateMultiplier: pack }
   ];
 }

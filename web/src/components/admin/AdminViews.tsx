@@ -33,6 +33,8 @@ import {
   getConfiguredUpiAccounts,
   UpiAccountConfig,
   dispatchShopTransferTicket,
+  getAvailableBaseUnits,
+  getDefaultCountUnitName,
   receiveShopTransferTicket,
   settleShopTransferCredit,
   getBillPaymentTotals,
@@ -710,12 +712,10 @@ export const AdminInventoryView: React.FC<{
 
   const healthyCount = store.products.filter(p => p.currentStock > p.lowStockThreshold).length;
   const accuracyPct = Math.round((healthyCount / Math.max(store.products.length, 1)) * 100);
-  const hqStockUnits = store.products.reduce((s, p) => s + Math.max(0, Number(p.centralStock || 0)), 0);
-  const shopStockUnits = store.products.reduce((s, p) => s + Math.max(0, sumShopStocks(p.shopStocks)), 0);
-  const totalCombinedUnits = hqStockUnits + shopStockUnits;
-  const hqSharePct = totalCombinedUnits > 0 ? Math.min(100, Math.max(0, Math.round((hqStockUnits / totalCombinedUnits) * 100))) : 0;
   const hqStockValue = store.products.reduce((s, p) => s + Math.max(0, Number(p.rate || 0)) * Math.max(0, Number(p.centralStock || 0)), 0);
   const shopStockValue = store.products.reduce((s, p) => s + Math.max(0, Number(p.rate || 0)) * Math.max(0, sumShopStocks(p.shopStocks)), 0);
+  const totalCombinedValue = hqStockValue + shopStockValue;
+  const hqSharePct = totalCombinedValue > 0 ? Math.min(100, Math.max(0, Math.round((hqStockValue / totalCombinedValue) * 100))) : 0;
 
   const monthNamesShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const turnoverData = Array.from({ length: 6 }, (_, idx) => {
@@ -992,7 +992,7 @@ export const AdminOrdersView: React.FC<{
   searchQuery: string;
   initialBillLookup?: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<void | { ok?: boolean }>;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -1057,11 +1057,12 @@ export const AdminOrdersView: React.FC<{
       )
     };
     if (onDeltaUpdate) {
-      await onDeltaUpdate(nextStore, 'approve_bill_edit', {
+      const outcome = await onDeltaUpdate(nextStore, 'approve_bill_edit', {
         billId,
         approvedEditCount,
         editApprovedAt
       });
+      if (outcome && typeof outcome === 'object' && outcome.ok === false) return;
     } else {
       onUpdateStore(nextStore);
     }
@@ -1796,7 +1797,7 @@ export const AdminPurchaseView: React.FC<{
   store: AdminStoreData;
   initialProductId?: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<void | { ok?: boolean }>;
   onNotify?: AdminNotifyFn;
   isEnglish?: boolean;
 }> = ({ store, initialProductId, onUpdateStore, onDeltaUpdate, onNotify, isEnglish = true }) => {
@@ -1854,7 +1855,7 @@ export const AdminPurchaseView: React.FC<{
   const [qcCategory, setQcCategory] = useState(store.categories?.[0]?.name || 'Spices & Masala');
   const [qcNewCatName, setQcNewCatName] = useState('');
   const [qcNewCatTamil, setQcNewCatTamil] = useState('');
-  const [qcUnit, setQcUnit] = useState<'Kg' | 'Nos' | 'Box'>('Kg');
+  const [qcUnit, setQcUnit] = useState<string>(() => getAvailableBaseUnits(store)[0] || getDefaultCountUnitName(store));
   const [qcBoxSize, setQcBoxSize] = useState('25');
   const [qcPurchasePrice, setQcPurchasePrice] = useState('80');
   const [qcMrp, setQcMrp] = useState('120');
@@ -1870,7 +1871,7 @@ export const AdminPurchaseView: React.FC<{
     setQcCategory(store.categories?.[0]?.name || 'Spices & Masala');
     setQcNewCatName('');
     setQcNewCatTamil('');
-    setQcUnit('Kg');
+    setQcUnit(getAvailableBaseUnits(store)[0] || getDefaultCountUnitName(store));
     setQcBoxSize('25');
     setQcPurchasePrice('80');
     setQcMrp('120');
@@ -2475,12 +2476,12 @@ export const AdminPurchaseView: React.FC<{
                   <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                     <select
                       value={qcUnit}
-                      onChange={e => setQcUnit(e.target.value as 'Kg' | 'Nos' | 'Box')}
+                      onChange={e => setQcUnit(e.target.value)}
                       style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
                     >
-                      <option value="Kg">Kg</option>
-                      <option value="Nos">Nos</option>
-                      <option value="Box">Box</option>
+                      {getAvailableBaseUnits(store).map(u => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
                     </select>
                     <input
                       type="number"
@@ -2980,8 +2981,8 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         items.forEach(it => {
           const prod = prodMap.get(it.productId);
           const slab = slabMap.get(prod?.taxSlabId || '');
-          const cPct = slab?.cgst ?? 2.5;
-          const sPct = slab?.sgst ?? 2.5;
+          const cPct = slab?.cgst ?? 0;
+          const sPct = slab?.sgst ?? 0;
           const cePct = slab?.cess ?? 0;
           const pct = cPct + sPct + cePct;
           const lineTotal = Number(it.total) || 0;

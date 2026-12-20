@@ -8,6 +8,8 @@ import {
   fromMilliUnits,
   generateSubMasterBarcode,
   generateUniqueSubMasterCode,
+  inferUomMetadata,
+  resolveUomDefinition,
   roundStock3,
   subStock3,
   sumShopStocks,
@@ -75,6 +77,7 @@ export interface AdminProduct {
   centralStock: number; // Strictly HQ Warehouse Stock
   shopStocks: Record<string, number>; // shopId -> qty (3 decimal precision)
   barcode: string;
+  baseUnitId?: string;
   taxSlabId?: string;
   hsnCode?: string;
   isDecimal?: boolean;
@@ -339,6 +342,9 @@ export interface AdminBaseUnit {
   code: string;
   name: string;
   description: string;
+  semanticType?: 'count' | 'weight' | 'volume' | 'pack';
+  canonicalCode?: string;
+  isDefaultCount?: boolean;
 }
 
 export function getAvailableBaseUnits(store?: Pick<AdminStoreData, 'baseUnits'>): string[] {
@@ -347,6 +353,15 @@ export function getAvailableBaseUnits(store?: Pick<AdminStoreData, 'baseUnits'>)
     return Array.from(new Set(list));
   }
   return [...ALL_BASE_UNITS];
+}
+
+export function getDefaultCountUnitName(store?: Pick<AdminStoreData, 'baseUnits'>): string {
+  const units = store?.baseUnits || [];
+  const explicit = units.find(u => u.isDefaultCount);
+  if (explicit?.name?.trim()) return explicit.name.trim();
+  const bySemantic = units.find(u => (u.semanticType || inferUomMetadata(u.name, u.code).semanticType) === 'count');
+  if (bySemantic?.name?.trim()) return bySemantic.name.trim();
+  return 'Nos';
 }
 
 export interface AdminTaxSlab {
@@ -1497,8 +1512,15 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
       id: `unit-seed-${idx + 1}`,
       code: `U-${String(idx + 1).padStart(2, '0')}`,
       name: unitName,
-      description: 'Standard UOM'
+      description: 'Standard UOM',
+      ...inferUomMetadata(unitName, `U-${String(idx + 1).padStart(2, '0')}`)
     }));
+  } else {
+    parsed.baseUnits = parsed.baseUnits.map(u => {
+      if (u.semanticType) return u;
+      const meta = inferUomMetadata(u.name, u.code);
+      return { ...u, ...meta };
+    });
   }
   if (!Array.isArray(parsed.taxSlabs)) parsed.taxSlabs = fresh.taxSlabs;
   if (!parsed.company) parsed.company = fresh.company;
@@ -2334,6 +2356,8 @@ export function recordPosInvoiceToAdminStore(
     editMetadata = {
       isEdited: true,
       editCount: (existingBill.editCount || 0) + 1,
+      approvedEditCount: existingBill.approvedEditCount,
+      editApprovedAt: existingBill.editApprovedAt,
       lastEditedAt: nowIso,
       lastEditedBy: cashierUsername,
       editHistory: [entry, ...(existingBill.editHistory || [])]
@@ -2792,9 +2816,9 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         branchRate: p.branchRate,
         unit: p.unit,
         boxSize: p.boxSize || 1,
-        isDecimal: p.isDecimal ?? (seed ? seed.isDecimal : p.unit.toLowerCase() === 'kg' || p.unit.toLowerCase() === 'l'),
+        isDecimal: p.isDecimal ?? (seed ? seed.isDecimal : ['weight', 'volume'].includes(resolveUomDefinition(p.unit, store.baseUnits, p.baseUnitId).semanticType)),
         isRateAlter: Boolean(p.isRateAlter),
-        isWeighingMachine: p.isWeighingMachine ?? (seed ? seed.isWeighingMachine : p.unit.toLowerCase() === 'kg'),
+        isWeighingMachine: p.isWeighingMachine ?? (seed ? seed.isWeighingMachine : resolveUomDefinition(p.unit, store.baseUnits, p.baseUnitId).semanticType === 'weight'),
         supplier: p.supplier,
         extraBarcodes: p.extraBarcodes,
         taxSlabId: p.taxSlabId || (seed ? seed.taxSlabId : 'TAX-5'),

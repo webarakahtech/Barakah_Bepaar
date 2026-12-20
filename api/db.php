@@ -695,9 +695,10 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
     }
 
     $oldRestoreItems = [];
+    $oldMeta = [];
     if (!$isNewBill) {
         $oldShopId = (string) ($existingRow['shop_id'] ?: $shopId);
-        $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
+        $selOldMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1 FOR UPDATE');
         $selOldMeta->execute([$billId]);
         $oldMetaRaw = $selOldMeta->fetchColumn();
         $oldMeta = is_string($oldMetaRaw) ? (json_decode($oldMetaRaw, true) ?: []) : [];
@@ -746,6 +747,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
     // Server-side POS price floor & strict shop-stock enforcement
     $erpState = load_app_setting_json($pdo, 'erp_state');
     $activeSchemes = is_array($erpState['schemes'] ?? null) ? $erpState['schemes'] : [];
+    $erpBaseUnits = is_array($erpState['baseUnits'] ?? null) ? $erpState['baseUnits'] : [];
     $requestedMilliByMaster = [];
     foreach ($cleanItems as $it) {
         $masterProdId = resolve_bill_item_master_id($it);
@@ -774,7 +776,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             : $prodBaseUnit;
         $sellingUnit = trim((string) ($it['unit'] ?? $defaultUnitForLine)) ?: $defaultUnitForLine;
         $soldQty = (float) ($it['qty'] ?? 0);
-        validate_selling_quantity_for_unit($soldQty, $sellingUnit, 'Cart item quantity');
+        $prodBaseUnitId = (string) ($pMeta['baseUnitId'] ?? '');
+        validate_selling_quantity_for_unit($soldQty, $sellingUnit, 'Cart item quantity', $erpBaseUnits, $prodBaseUnitId);
 
         $subFactorOverride = null;
         if ($subVariant !== null) {
@@ -784,7 +787,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             }
         }
         $clientBaseRaw = $it['baseQtyDeducted'] ?? ($it['baseQty'] ?? null);
-        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride);
+        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride, $erpBaseUnits, $prodBaseUnitId);
         $lineBaseQty = from_milli($lineReqMilli);
 
         $subFloor = get_submaster_pos_floor_rate($pRow, $pMeta, $subId);
@@ -934,6 +937,17 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
     }
 
+    if (!$isNewBill && !empty($oldMeta)) {
+        if (!isset($b['approvedEditCount']) && isset($oldMeta['approvedEditCount'])) {
+            $b['approvedEditCount'] = $oldMeta['approvedEditCount'];
+        }
+        if (!isset($b['editApprovedAt']) && isset($oldMeta['editApprovedAt'])) {
+            $b['editApprovedAt'] = $oldMeta['editApprovedAt'];
+        }
+        if (!empty($b['isEdited'])) {
+            $b['editCount'] = max((int) ($b['editCount'] ?? 1), (int) ($oldMeta['editCount'] ?? 0) + 1);
+        }
+    }
     save_bill_metadata($pdo, $b);
 
     $newPending = $pendingAmount;

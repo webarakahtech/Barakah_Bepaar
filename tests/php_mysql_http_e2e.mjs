@@ -366,9 +366,47 @@ async function main() {
   ]);
   assert.deepEqual([ud1.status, ud2.status].sort(), [200, 422], 'CON-01: Concurrent overlapping collect_udhar must serialize and reject over-collection');
 
+  // Phase 0: Order Edit Approval Revision Safety (403 non-admin, 409 stale revision, 200 exact revision, monotonic preserve on re-edit)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 1, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' }],
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: shop1Token,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
+  })).status, 403, 'Non-admin cannot approve bill edits');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 99 }
+  })).status, 409, 'Stale/mismatched edit revision must be rejected with 409');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
+  })).status, 200, 'Exact edit revision v1 approval must succeed');
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 2, editHistory: [{ editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }],
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
+  })).status, 409, 'Approving stale v1 after concurrent v2 edit must return 409 Conflict');
+
   dbSnap = runSeeder('inspect');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');
-  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 13.875, '15 - 0.125 - 1 = 13.875 Kg');
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 12.875, '15 - 0.125 - 1 - 1 = 12.875 Kg');
 
   const adminStoreReload = (await api('/api/store.php', { token: adminToken })).json.store;
   const reloadedWtBill = adminStoreReload.bills.find(b => b.id === 'bill-wt-250g');

@@ -323,7 +323,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   const getTaxPercentFromSlab = (taxSlabId?: string): number => {
-    switch ((taxSlabId || '').toUpperCase()) {
+    const cleanId = (taxSlabId || '').trim();
+    if (cleanId) {
+      const configuredSlabs = loadAdminStore().taxSlabs || [];
+      const matched = configuredSlabs.find(t => t.id.toUpperCase() === cleanId.toUpperCase());
+      if (matched) {
+        return Number(((matched.cgst || 0) + (matched.sgst || 0) + (matched.cess || 0)).toFixed(2));
+      }
+    }
+    switch (cleanId.toUpperCase()) {
       case 'T4':
       case 'TAX-18':
         return 18;

@@ -30,6 +30,7 @@ import {
   RetailSchemeRule,
   formatINR,
   getAvailableBaseUnits,
+  getDefaultCountUnitName,
   getHqBaseRateForSubMaster,
   resolveShopSubMasterRate,
   validateShopRateOverride
@@ -42,6 +43,7 @@ import {
   getCompatibleUnits,
   getPresetVariantsForBaseUnit,
   getUnitFactorToBase,
+  inferUomMetadata,
   roundStock3,
   sumShopStocks
 } from '../../lib/uom';
@@ -250,19 +252,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPCode(String(nextNum));
     setPName('');
     setTamilKbOpen(false);
-    setPCategory(categories[0]?.name || 'Groceries');
-    const defaultCountUnit =
-      availableBaseUnits.find(u => ['nos', 'pcs', 'piece', 'pieces'].includes(u.toLowerCase())) ||
-      availableBaseUnits[0] ||
-      'Nos';
-    setPUnit(defaultCountUnit);
+    setPCategory(categories[0]?.name || '');
+    setPUnit(getDefaultCountUnitName(store));
     setPBoxSize('1');
     setPPurchasePrice('');
     setPCentralStock('');
     setPLowThresh('10');
     setPBarcode(`890100000${nextNum}`);
     setPHsnCode('');
-    setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || 'TAX-5');
+    setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || '');
     setPVariants([]);
     setSizeDrafts({});
     setRateDrafts({});
@@ -635,6 +633,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       const nextProducts = renamed
         ? store.products.map(p => ({
           ...p,
+          baseUnitId: p.unit === oldName ? (targetUnit?.id || p.baseUnitId) : p.baseUnitId,
           unit: p.unit === oldName ? clean : p.unit,
           variants: (p.variants || []).map(v => (v.unit === oldName ? { ...v, unit: clean } : v))
         }))
@@ -651,11 +650,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({ type: 'success', title: 'Base Unit Updated', message: `"${clean}" updated.` });
       setEditingUnitId(null);
     } else {
+      const nextCode = `U-${String(baseUnits.length + 1).padStart(2, '0')}`;
+      const inferred = inferUomMetadata(clean, nextCode);
       const created: AdminBaseUnit = {
         id: `unit-${Date.now()}`,
-        code: `U-${String(baseUnits.length + 1).padStart(2, '0')}`,
+        code: nextCode,
         name: clean,
-        description: unitDesc.trim() || 'Custom product unit'
+        description: unitDesc.trim() || 'Custom product unit',
+        ...inferred
       };
       const nextUnits = [...baseUnits, created];
       const nextStore = { ...store, baseUnits: nextUnits };
@@ -1905,10 +1907,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           unit: 'Box',
                           factorToBase: boxFactor
                         });
-                        const defaultPieceUnit =
-                          availableBaseUnits.find(u => ['nos', 'pcs', 'piece', 'pieces'].includes(u.toLowerCase())) ||
-                          availableBaseUnits[0] ||
-                          'Nos';
+                        const defaultPieceUnit = getDefaultCountUnitName(store);
                         const pieceSub = createEmptySubMaster(usedCodes, usedBarcodes, {
                           label: `${shortName} Piece`,
                           unit: defaultPieceUnit,
@@ -2331,7 +2330,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     >
                       <div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 9, fontWeight: 700, letterSpacing: 0.4, color: '#334155' }}>
-                          <span>BARAKAH BEPAAR</span>
+                          <span>{(store.company?.name || 'STORE').toUpperCase()}</span>
                           <span>#{barcodeProd.code}</span>
                         </div>
                         <div style={{ fontSize: 11, fontWeight: 700, lineHeight: 1.15, marginTop: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

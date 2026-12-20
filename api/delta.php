@@ -2293,15 +2293,40 @@ if ($method === 'POST' && $action === 'approve_bill_edit') {
         json_error('Bill ID is required.', 400);
     }
     ensure_bill_metadata_table($pdo);
-    $selMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1');
-    $selMeta->execute([$billId]);
-    $rawMeta = $selMeta->fetchColumn();
-    $meta = is_string($rawMeta) ? (json_decode($rawMeta, true) ?: []) : [];
-    $meta['approvedEditCount'] = $approvedEditCount;
-    $meta['editApprovedAt'] = $approvedAt;
-    $pdo->prepare(
-        'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
-    )->execute([$billId, json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+    $pdo->beginTransaction();
+    try {
+        $selBill = $pdo->prepare('SELECT id FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selBill->execute([$billId]);
+        if (!$selBill->fetchColumn()) {
+            $pdo->rollBack();
+            json_error('Bill not found.', 404);
+        }
+        $selMeta = $pdo->prepare('SELECT meta_json FROM bill_metadata WHERE bill_id = ? LIMIT 1 FOR UPDATE');
+        $selMeta->execute([$billId]);
+        $rawMeta = $selMeta->fetchColumn();
+        $meta = is_string($rawMeta) ? (json_decode($rawMeta, true) ?: []) : [];
+        if (empty($meta['isEdited'])) {
+            $pdo->rollBack();
+            json_error('Bill has no recorded edits to approve.', 422);
+        }
+        $currentEditCount = max(1, (int) ($meta['editCount'] ?? 1));
+        if ($approvedEditCount !== $currentEditCount) {
+            $pdo->rollBack();
+            json_error("Order has edit revision v{$currentEditCount} (submitted v{$approvedEditCount}); refresh before approving.", 409);
+        }
+        $meta['approvedEditCount'] = $currentEditCount;
+        $meta['editApprovedAt'] = $approvedAt;
+        $pdo->prepare(
+            'INSERT INTO bill_metadata (bill_id, meta_json) VALUES (?, ?) ON DUPLICATE KEY UPDATE meta_json = VALUES(meta_json)'
+        )->execute([$billId, json_encode($meta, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        error_log('Barakah approve_bill_edit error: ' . $e->getMessage());
+        json_error('Failed to approve bill edit.', 500);
+    }
     json_ok(['action' => 'approve_bill_edit', 'billId' => $billId, 'approvedEditCount' => $approvedEditCount]);
 }
 

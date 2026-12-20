@@ -34,6 +34,7 @@ export function convertMasterPackUnitToNos(params: {
   purchasePrice: number;
   lowStockThreshold: number;
   variants: ProductVariant[];
+  targetCountUnit?: string;
 }): {
   unit: string;
   centralStock: number;
@@ -47,7 +48,7 @@ export function convertMasterPackUnitToNos(params: {
   }
   const factorScale = params.unit.trim().toLowerCase() === 'dozen' && pack === 1 ? 12 : pack;
   return {
-    unit: 'Nos',
+    unit: (params.targetCountUnit || 'Nos').trim() || 'Nos',
     centralStock: roundStock3((Number(params.centralStock) || 0) * factorScale),
     purchasePrice:
       params.purchasePrice > 0

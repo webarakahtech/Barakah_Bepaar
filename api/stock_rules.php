@@ -18,30 +18,79 @@ function json_object_or_empty(mixed $val): mixed
     return new stdClass();
 }
 
-function get_uom_family(string $unit): string
+function resolve_uom_semantic_php(string $unit, array $baseUnits = [], ?string $baseUnitId = null): array
 {
-    $u = strtolower(trim($unit));
-    if ($u === 'kg' || $u === 'g' || $u === 'gram' || $u === 'grams') {
+    $norm = strtolower(trim($unit));
+    if (!empty($baseUnits)) {
+        $found = null;
+        if ($baseUnitId !== null && $baseUnitId !== '') {
+            foreach ($baseUnits as $bu) {
+                if (is_array($bu) && (string) ($bu['id'] ?? '') === $baseUnitId) {
+                    $found = $bu;
+                    break;
+                }
+            }
+        }
+        if ($found === null && $norm !== '') {
+            foreach ($baseUnits as $bu) {
+                if (is_array($bu) && strtolower(trim((string) ($bu['name'] ?? ''))) === $norm) {
+                    $found = $bu;
+                    break;
+                }
+            }
+        }
+        if ($found !== null) {
+            $sem = (string) ($found['semanticType'] ?? '');
+            $canon = strtolower(trim((string) ($found['canonicalCode'] ?? '')));
+            if ($sem !== '' || $canon !== '') {
+                return ['semanticType' => $sem !== '' ? $sem : 'count', 'canonicalToken' => $canon !== '' ? $canon : $norm];
+            }
+        }
+    }
+    if ($norm === 'kg' || $norm === 'kgs' || $norm === 'kilo' || $norm === 'kilogram' || $norm === 'kilograms') {
+        return ['semanticType' => 'weight', 'canonicalToken' => 'kg'];
+    }
+    if ($norm === 'g' || $norm === 'gm' || $norm === 'gms' || $norm === 'gram' || $norm === 'grams') {
+        return ['semanticType' => 'weight', 'canonicalToken' => 'g'];
+    }
+    if ($norm === 'l' || $norm === 'lt' || $norm === 'ltr' || $norm === 'ltrs' || $norm === 'litre' || $norm === 'liter' || $norm === 'litres' || $norm === 'liters') {
+        return ['semanticType' => 'volume', 'canonicalToken' => 'l'];
+    }
+    if ($norm === 'ml' || $norm === 'millilitre' || $norm === 'milliliter') {
+        return ['semanticType' => 'volume', 'canonicalToken' => 'ml'];
+    }
+    return ['semanticType' => 'count', 'canonicalToken' => $norm];
+}
+
+function get_uom_family(string $unit, array $baseUnits = [], ?string $baseUnitId = null): string
+{
+    $sem = resolve_uom_semantic_php($unit, $baseUnits, $baseUnitId)['semanticType'];
+    if ($sem === 'weight') {
         return 'weight';
     }
-    if ($u === 'l' || $u === 'ltr' || $u === 'ml' || $u === 'litre' || $u === 'liter') {
+    if ($sem === 'volume') {
         return 'volume';
     }
     return 'count';
 }
 
-function is_discrete_selling_unit(string $unit): bool
+function is_discrete_selling_unit(string $unit, array $baseUnits = [], ?string $baseUnitId = null): bool
 {
-    return get_uom_family($unit) === 'count';
+    return get_uom_family($unit, $baseUnits, $baseUnitId) === 'count';
 }
 
-function validate_selling_quantity_for_unit(float $soldQty, string $unit, string $label = 'Cart item quantity'): void
-{
+function validate_selling_quantity_for_unit(
+    float $soldQty,
+    string $unit,
+    string $label = 'Cart item quantity',
+    array $baseUnits = [],
+    ?string $baseUnitId = null
+): void {
     if (!is_finite($soldQty) || $soldQty <= 0.0) {
         throw new InvalidArgumentException("{$label} must be greater than zero.");
     }
     $cleanUnit = trim($unit) !== '' ? trim($unit) : 'Nos';
-    if (is_discrete_selling_unit($cleanUnit) && abs($soldQty - round($soldQty)) > 1e-6) {
+    if (is_discrete_selling_unit($cleanUnit, $baseUnits, $baseUnitId) && abs($soldQty - round($soldQty)) > 1e-6) {
         throw new InvalidArgumentException("{$label} for discrete unit '{$cleanUnit}' must be a whole number.");
     }
 }
@@ -50,10 +99,15 @@ function validate_selling_quantity_for_unit(float $soldQty, string $unit, string
  * Mirrors frontend getUnitFactorRatio() so server-side stock deduction cannot be spoofed
  * via manipulated client baseQty / factorToBase values.
  */
-function get_unit_factor_ratio_php(string $selectedUnit, string $baseUnit, float $boxSize = 1.0): array
-{
-    $sel = strtolower(trim($selectedUnit));
-    $base = strtolower(trim($baseUnit));
+function get_unit_factor_ratio_php(
+    string $selectedUnit,
+    string $baseUnit,
+    float $boxSize = 1.0,
+    array $baseUnits = [],
+    ?string $baseUnitId = null
+): array {
+    $sel = resolve_uom_semantic_php($selectedUnit, $baseUnits)['canonicalToken'];
+    $base = resolve_uom_semantic_php($baseUnit, $baseUnits, $baseUnitId)['canonicalToken'];
     $pack = max(1.0, $boxSize);
 
     if ($sel === $base || $sel === '') {
@@ -105,9 +159,11 @@ function resolve_trusted_bill_base_milli(
     string $baseUnit,
     float $boxSize,
     mixed $clientBaseQtyRaw = null,
-    ?float $subMasterFactorToBase = null
+    ?float $subMasterFactorToBase = null,
+    array $baseUnits = [],
+    ?string $baseUnitId = null
 ): int {
-    $ratio = get_unit_factor_ratio_php($sellingUnit, $baseUnit, $boxSize);
+    $ratio = get_unit_factor_ratio_php($sellingUnit, $baseUnit, $boxSize, $baseUnits, $baseUnitId);
     $expectedBase = ($subMasterFactorToBase !== null && $subMasterFactorToBase > 0.0)
         ? ($soldQty * $subMasterFactorToBase)
         : (($soldQty * $ratio['num']) / $ratio['den']);
@@ -261,6 +317,7 @@ function encode_product_meta_payload(array $p): string
     $variants = is_array($p['variants'] ?? null) ? $p['variants'] : [];
     $shopRates = is_array($p['shopRates'] ?? null) ? $p['shopRates'] : [];
     $hsnCode = trim((string) ($p['hsnCode'] ?? ''));
+    $baseUnitId = trim((string) ($p['baseUnitId'] ?? ''));
 
     $cleanShopRates = [];
     foreach ($shopRates as $sid => $subMap) {
@@ -270,10 +327,13 @@ function encode_product_meta_payload(array $p): string
         $cleanShopRates[(string) $sid] = $subMap;
     }
 
-    if (!empty($variants) || $hsnCode !== '' || !empty($cleanShopRates)) {
+    if (!empty($variants) || $hsnCode !== '' || $baseUnitId !== '' || !empty($cleanShopRates)) {
         $payload = ['extraRates' => $extraRates, 'variants' => $variants];
         if ($hsnCode !== '') {
             $payload['hsnCode'] = $hsnCode;
+        }
+        if ($baseUnitId !== '') {
+            $payload['baseUnitId'] = $baseUnitId;
         }
         if (!empty($cleanShopRates)) {
             $payload['shopRates'] = $cleanShopRates;
@@ -285,7 +345,7 @@ function encode_product_meta_payload(array $p): string
 
 function decode_product_meta_payload(?string $raw): array
 {
-    $empty = ['extraRates' => [], 'variants' => [], 'hsnCode' => '', 'shopRates' => []];
+    $empty = ['extraRates' => [], 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => []];
     if (!is_string($raw) || $raw === '') {
         return $empty;
     }
@@ -297,16 +357,18 @@ function decode_product_meta_payload(?string $raw): array
         array_key_exists('extraRates', $decoded)
         || array_key_exists('variants', $decoded)
         || array_key_exists('hsnCode', $decoded)
+        || array_key_exists('baseUnitId', $decoded)
         || array_key_exists('shopRates', $decoded)
     ) {
         return [
             'extraRates' => is_array($decoded['extraRates'] ?? null) ? $decoded['extraRates'] : [],
             'variants' => is_array($decoded['variants'] ?? null) ? $decoded['variants'] : [],
             'hsnCode' => (string) ($decoded['hsnCode'] ?? ''),
+            'baseUnitId' => (string) ($decoded['baseUnitId'] ?? ''),
             'shopRates' => is_array($decoded['shopRates'] ?? null) ? $decoded['shopRates'] : [],
         ];
     }
-    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => '', 'shopRates' => []];
+    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => []];
 }
 
 function get_submaster_hq_rate(array $prod, array $meta, string $subMasterId = '__base__'): float
