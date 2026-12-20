@@ -2986,16 +2986,51 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         let missingItemsTotal = 0;
         items.forEach(it => {
           const prod = prodMap.get(it.productId);
-          const slab = slabMap.get(prod?.taxSlabId || '');
           const lineTotal = Number(it.total) || 0;
-          if (!slab) {
+          const recordedItem = it as unknown as {
+            taxSlabId?: string;
+            taxPercent?: number;
+            cgstAmount?: number;
+            sgstAmount?: number;
+            cessAmount?: number;
+            hsnCode?: string;
+          };
+          // Prefer transaction-time tax snapshot recorded on the invoice item over current product tax settings
+          if (
+            typeof recordedItem.cgstAmount === 'number' ||
+            typeof recordedItem.sgstAmount === 'number' ||
+            typeof recordedItem.cessAmount === 'number'
+          ) {
+            const lCgst = Number(recordedItem.cgstAmount || 0);
+            const lSgst = Number(recordedItem.sgstAmount || 0);
+            const lCess = Number(recordedItem.cessAmount || 0);
+            const tVal = Math.max(0, lineTotal - (lCgst + lSgst + lCess));
+            if (lCgst + lSgst + lCess > 0) hasNonZeroSlab = true;
+            else hasZeroRatedSlab = true;
+            taxable += tVal;
+            cgst += lCgst;
+            sgst += lSgst;
+            cess += lCess;
+            const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+            const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
+            hCur.qty += Number(it.qty) || 0;
+            hCur.taxable += tVal;
+            hCur.cgst += lCgst;
+            hCur.sgst += lSgst;
+            hCur.cess += lCess;
+            hCur.total += lineTotal;
+            hsnMap.set(hsnKey, hCur);
+            return;
+          }
+          const slab = slabMap.get(recordedItem.taxSlabId || prod?.taxSlabId || '');
+          if (!slab && typeof recordedItem.taxPercent !== 'number') {
             missingSlab = true;
             missingItemsTotal += lineTotal;
             return;
           }
-          const cPct = slab.cgst ?? 0;
-          const sPct = slab.sgst ?? 0;
-          const cePct = slab.cess ?? 0;
+          const cPct = slab ? (slab.cgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
+          const sPct = slab ? (slab.sgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
+          const cePct = slab ? (slab.cess ?? 0) : 0;
           const pct = cPct + sPct + cePct;
           if (pct > 0) {
             hasNonZeroSlab = true;

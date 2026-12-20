@@ -497,7 +497,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       activeUnitLabel,
       baseUnit,
       boxSize,
-      isPackVariant ? (prod.factorToBase || 1) : undefined
+      isPackVariant ? (prod.factorToBase || 1) : undefined,
+      loadAdminStore().baseUnits,
+      masterProd?.baseUnitId
     );
     if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
       void posAlert(
@@ -787,7 +789,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             item.unit || baseUnit,
             baseUnit,
             boxSize,
-            isPackVariant ? (item.product.factorToBase || 1) : undefined
+            isPackVariant ? (item.product.factorToBase || 1) : undefined,
+            loadAdminStore().baseUnits,
+            masterProd?.baseUnitId
           );
           if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
             void posAlert(
@@ -1285,7 +1289,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         item.unit || baseUnit,
         baseUnit,
         boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined
+        isPackVariant ? (item.product.factorToBase || 1) : undefined,
+        loadAdminStore().baseUnits,
+        masterProd?.baseUnitId
       );
       if (!qCheck.ok) {
         void posAlert(
@@ -1623,7 +1629,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         item.unit || baseUnit,
         baseUnit,
         boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined
+        isPackVariant ? (item.product.factorToBase || 1) : undefined,
+        loadAdminStore().baseUnits,
+        masterProd?.baseUnitId
       );
       if (!qCheck.ok) {
         void posAlert(
@@ -3832,7 +3840,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         item.unit || baseUnit,
         baseUnit,
         boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined
+        isPackVariant ? (item.product.factorToBase || 1) : undefined,
+        loadAdminStore().baseUnits,
+        masterProd?.baseUnitId
       );
       if (!qCheck.ok) {
         void posAlert(

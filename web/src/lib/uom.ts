@@ -256,19 +256,25 @@ export function validatePosSellingAndBaseQty(
   sellingUnit: string,
   baseUnit: string,
   boxSize = 1,
-  customFactorToBase?: number
+  customFactorToBase?: number,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string
 ): PosQtyValidationResult {
   if (!Number.isFinite(qty) || qty <= 0) {
     return { ok: false, error: 'Quantity must be greater than zero.' };
   }
   const unitLabel = (sellingUnit || baseUnit || 'Nos').trim() || 'Nos';
-  if (isDiscreteSellingUnit(unitLabel) && Math.abs(qty - Math.round(qty)) >= 1e-6) {
+  const matchedSellingDef = baseUnits && baseUnits.length > 0
+    ? baseUnits.find(u => (u.name || '').trim().toLowerCase() === unitLabel.toLowerCase())
+    : undefined;
+  const effectiveUnitId = matchedSellingDef?.id || (unitLabel.toLowerCase() === (baseUnit || '').trim().toLowerCase() ? baseUnitId : undefined);
+  if (isDiscreteSellingUnit(unitLabel, baseUnits, effectiveUnitId) && Math.abs(qty - Math.round(qty)) >= 1e-6) {
     return {
       ok: false,
       error: `${unitLabel} items must be sold in whole numbers (fractional quantity ${qty} is not allowed).`,
     };
   }
-  const ratio = getUnitFactorRatio(unitLabel, baseUnit, boxSize);
+  const ratio = getUnitFactorRatio(unitLabel, baseUnit, boxSize, baseUnits, baseUnitId);
   const rawBaseQty =
     customFactorToBase && Number.isFinite(customFactorToBase) && customFactorToBase > 0
       ? qty * customFactorToBase
@@ -284,10 +290,10 @@ export function validatePosSellingAndBaseQty(
   return { ok: true, baseQty: normalizedBase };
 }
 
-export function getCompatibleUnits(baseUnit: string): string[] {
-  const b = (baseUnit || '').trim().toLowerCase();
-  if (b === 'bag') return ['Bag', 'Kg', 'g', 'Nos', 'Pack'];
-  const fam = getUomFamily(baseUnit);
+export function getCompatibleUnits(baseUnit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): string[] {
+  const canon = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId);
+  if (canon === 'bag') return ['Bag', 'Kg', 'g', 'Nos', 'Pack'];
+  const fam = getUomFamily(baseUnit, baseUnits, baseUnitId);
   if (fam === 'weight') return ['Kg', 'g', 'Bag', 'Box'];
   if (fam === 'volume') return ['L', 'ml', 'Box'];
   return ['Nos', 'Pack', 'Dozen', 'Box', 'Bag'];

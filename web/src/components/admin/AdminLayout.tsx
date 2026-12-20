@@ -172,7 +172,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      const queued = enqueueAdminStoreSync();
+      const queued = enqueueAdminStoreSync(storeRevisionRef.current);
       if (!queued) {
         handleNotify({
           type: 'error',
@@ -193,7 +193,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
-          enqueueAdminStoreSync();
+          enqueueAdminStoreSync(storeRevisionRef.current);
           handleNotify({
             type: 'error',
             title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
@@ -209,7 +209,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           });
           return;
         }
-        enqueueAdminStoreSync();
+        enqueueAdminStoreSync(storeRevisionRef.current);
         handleNotify({
           type: 'warning',
           title: isEnglish ? 'Sync Pending (Saved Locally)' : 'ஒத்திசைவு நிலுவை (உள்ளூர் சேமிப்பு)',
@@ -320,7 +320,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         }
         if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
           rejected = true;
-          acknowledgeQueuedDeltaOp(operationId);
+          // Retain immediate rejection consistently in queue instead of discarding
+          updateQueuedDeltaOpStatus(operationId, 'rejected', {
+            lastError: message,
+            lastHttpStatus: status,
+            attempts: 1
+          });
           if (inFlightSaveCountRef.current <= 1) {
             setStore(prevStore);
             saveAdminStore(prevStore);

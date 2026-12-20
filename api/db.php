@@ -954,13 +954,26 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             $b['approvalHistory'] = $oldMeta['approvalHistory'];
         }
         if (!empty($b['isEdited'])) {
-            $b['editCount'] = $oldEditCount + 1;
             $oldHistory = is_array($oldMeta['editHistory'] ?? null) ? $oldMeta['editHistory'] : [];
             $incomingHistory = is_array($b['editHistory'] ?? null) ? $b['editHistory'] : [];
-            if (count($incomingHistory) > count($oldHistory)) {
-                $b['editHistory'] = array_merge($oldHistory, array_slice($incomingHistory, count($oldHistory)));
-            } elseif (!empty($oldHistory)) {
+            $sameFinancials = abs((float) ($existingRow['net_amount'] ?? 0) - $netAmount) < 0.005
+                && abs((float) ($existingRow['paid_amount'] ?? 0) - $paidAmount) < 0.005
+                && (string) ($existingRow['payment_mode'] ?? '') === (string) ($b['paymentMode'] ?? 'CASH')
+                && (string) ($existingRow['status'] ?? '') === (string) ($b['status'] ?? 'Completed');
+            $isDuplicateHistory = !empty($oldHistory)
+                && count($incomingHistory) === count($oldHistory)
+                && json_encode($incomingHistory) === json_encode($oldHistory);
+            if ($sameFinancials && $isDuplicateHistory) {
+                // Unchanged invoice retry must NOT increment edit revision
+                $b['editCount'] = $oldEditCount;
                 $b['editHistory'] = $oldHistory;
+            } else {
+                $b['editCount'] = $oldEditCount + 1;
+                if (count($incomingHistory) > count($oldHistory)) {
+                    $b['editHistory'] = array_merge($oldHistory, array_slice($incomingHistory, count($oldHistory)));
+                } elseif (!empty($oldHistory)) {
+                    $b['editHistory'] = $oldHistory;
+                }
             }
         } else {
             $b['isEdited'] = !empty($oldMeta['isEdited']);

@@ -56,6 +56,10 @@ export interface OfflineOutbox {
   bills: AdminBill[];
   rejectedBills?: RejectedOutboxBill[];
   pendingAdminStore?: boolean;
+  pendingAdminStoreRevision?: number | null;
+  pendingAdminStoreOwner?: string;
+  pendingAdminStoreQuarantined?: boolean;
+  pendingAdminStoreError?: string;
   deltaOps?: QueuedDeltaOp[];
 }
 
@@ -103,13 +107,40 @@ export function readOutboxSafe(): OutboxReadResult {
     }
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && Array.isArray(parsed.bills)) {
+      const hasMalformedBill = parsed.bills.some(
+        (b: unknown) => !b || typeof b !== 'object' || typeof (b as { id?: unknown }).id !== 'string' || !(b as { id: string }).id.trim()
+      );
+      const rawOps = parsed.deltaOps === undefined ? [] : parsed.deltaOps;
+      const hasMalformedOpsArray = !Array.isArray(rawOps);
+      const hasMalformedOp = !hasMalformedOpsArray && rawOps.some(
+        (op: unknown) =>
+          !op ||
+          typeof op !== 'object' ||
+          typeof (op as { action?: unknown }).action !== 'string' ||
+          !(op as { action: string }).action.trim() ||
+          typeof (op as { data?: unknown }).data !== 'object' ||
+          (op as { data?: unknown }).data === null ||
+          Array.isArray((op as { data?: unknown }).data)
+      );
+      if (hasMalformedBill || hasMalformedOpsArray || hasMalformedOp) {
+        outboxStorageError = 'Outbox contains malformed nested queue entries and is quarantined for safety.';
+        return {
+          outbox: { bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
+          unreadable: true,
+          error: outboxStorageError
+        };
+      }
       outboxStorageError = null;
       return {
         outbox: {
           bills: parsed.bills,
           rejectedBills: Array.isArray(parsed.rejectedBills) ? parsed.rejectedBills : [],
           pendingAdminStore: Boolean(parsed.pendingAdminStore),
-          deltaOps: Array.isArray(parsed.deltaOps) ? parsed.deltaOps.map(normalizeDeltaOp) : []
+          pendingAdminStoreRevision: typeof parsed.pendingAdminStoreRevision === 'number' ? parsed.pendingAdminStoreRevision : null,
+          pendingAdminStoreOwner: typeof parsed.pendingAdminStoreOwner === 'string' ? parsed.pendingAdminStoreOwner : undefined,
+          pendingAdminStoreQuarantined: Boolean(parsed.pendingAdminStoreQuarantined),
+          pendingAdminStoreError: typeof parsed.pendingAdminStoreError === 'string' ? parsed.pendingAdminStoreError : undefined,
+          deltaOps: rawOps.map(normalizeDeltaOp)
         },
         unreadable: false
       };
@@ -335,10 +366,21 @@ export function enqueuePendingBill(bill: AdminBill): boolean {
 
 export const enqueueBillForSync = enqueuePendingBill;
 
-export function enqueueAdminStoreSync(): boolean {
+export function enqueueAdminStoreSync(expectedRevision?: number | null): boolean {
   const read = readOutboxSafe();
   if (read.unreadable) return false;
-  const ok = writeOutbox({ ...read.outbox, pendingAdminStore: true });
+  const identity = getApiSessionIdentity();
+  const preservedRevision = read.outbox.pendingAdminStore && typeof read.outbox.pendingAdminStoreRevision === 'number'
+    ? read.outbox.pendingAdminStoreRevision
+    : (typeof expectedRevision === 'number' ? expectedRevision : null);
+  const ok = writeOutbox({
+    ...read.outbox,
+    pendingAdminStore: true,
+    pendingAdminStoreRevision: preservedRevision,
+    pendingAdminStoreOwner: read.outbox.pendingAdminStoreOwner || identity?.username,
+    pendingAdminStoreQuarantined: false,
+    pendingAdminStoreError: undefined
+  });
   try {
     const win = window as unknown as { barakahFs?: { saveSnapshot?: (s: unknown) => Promise<void> } };
     if (win.barakahFs?.saveSnapshot) {
@@ -353,13 +395,24 @@ export function clearPendingAdminSync(): boolean {
   if (read.unreadable) return false;
   // Never clear individual deltaOps when a full-store snapshot finishes;
   // each delta op must be cleared only against its verified server receipt.
-  return writeOutbox({ ...read.outbox, pendingAdminStore: false });
+  return writeOutbox({
+    ...read.outbox,
+    pendingAdminStore: false,
+    pendingAdminStoreRevision: null,
+    pendingAdminStoreOwner: undefined,
+    pendingAdminStoreQuarantined: false,
+    pendingAdminStoreError: undefined
+  });
 }
 
 function isOwnedByCurrentSession(op: QueuedDeltaOp): boolean {
   const identity = getApiSessionIdentity();
   if (!identity) return false;
-  if (op.ownerUsername && op.ownerUsername.toUpperCase() !== identity.username.toUpperCase()) {
+  // Quarantine unowned legacy operations rather than replaying under an unrelated identity
+  if (!op.ownerUsername || op.ownerUsername.trim() === '') {
+    return false;
+  }
+  if (op.ownerUsername.toUpperCase() !== identity.username.toUpperCase()) {
     return false;
   }
   if (op.ownerLevel && op.ownerLevel !== identity.role) {
@@ -369,6 +422,14 @@ function isOwnedByCurrentSession(op: QueuedDeltaOp): boolean {
     return false;
   }
   return true;
+}
+
+async function withOutboxLock<T>(fn: () => Promise<T>): Promise<T> {
+  const nav = typeof navigator !== 'undefined' ? (navigator as unknown as { locks?: { request: <R>(name: string, cb: () => Promise<R>) => Promise<R> } }) : null;
+  if (nav?.locks && typeof nav.locks.request === 'function') {
+    return nav.locks.request('barakah_outbox_sync_lock', fn);
+  }
+  return fn();
 }
 
 function computeBackoffMs(attempts: number): number {
@@ -394,7 +455,7 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
     return { synced: 0, remaining: getPendingOutboxCount() };
   }
 
-  activeSyncPromise = (async () => {
+  activeSyncPromise = withOutboxLock(async () => {
     isSyncInProgress = true;
     authRequiredState = false;
     emitSyncState();
@@ -477,18 +538,40 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
         }
       }
 
-      // 2. Push pendingAdminStore only if NO unresolved deltaOps remain (prevent stale full-store replacement)
+      // 2. Push pendingAdminStore only if NO unresolved deltaOps remain, has original expectedRevision, and owned by current session
       const afterDelta = readOutbox();
       if (afterDelta.pendingAdminStore && (afterDelta.deltaOps || []).length === 0 && !authRequiredState) {
-        try {
-          const localStore = loadAdminStore();
-          await saveStoreToApi(localStore);
-          clearPendingAdminSync();
-          syncedCount += 1;
-        } catch (err) {
+        const curId = getApiSessionIdentity();
+        const ownerMismatch = Boolean(
+          afterDelta.pendingAdminStoreOwner &&
+          (!curId || afterDelta.pendingAdminStoreOwner.toUpperCase() !== curId.username.toUpperCase())
+        );
+        if (afterDelta.pendingAdminStoreQuarantined || ownerMismatch || typeof afterDelta.pendingAdminStoreRevision !== 'number') {
           hadFailure = true;
-          if (err instanceof ApiError && err.status === 401) {
-            authRequiredState = true;
+          writeOutbox({
+            ...afterDelta,
+            pendingAdminStoreQuarantined: true,
+            pendingAdminStoreError: ownerMismatch
+              ? 'Snapshot belongs to a different user session.'
+              : 'Snapshot lacks a verified base revision and is quarantined to prevent overwriting newer server data.'
+          });
+        } else {
+          try {
+            const localStore = loadAdminStore();
+            await saveStoreToApi(localStore, afterDelta.pendingAdminStoreRevision);
+            clearPendingAdminSync();
+            syncedCount += 1;
+          } catch (err) {
+            hadFailure = true;
+            if (err instanceof ApiError && err.status === 401) {
+              authRequiredState = true;
+            } else if (err instanceof ApiError && err.status === 409) {
+              writeOutbox({
+                ...readOutbox(),
+                pendingAdminStoreQuarantined: true,
+                pendingAdminStoreError: err.message || 'Stale full-store snapshot rejected (409).'
+              });
+            }
           }
         }
       }
@@ -626,7 +709,7 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
     }
 
     return { synced: syncedCount, remaining: getPendingOutboxCount() };
-  })();
+  });
 
   return activeSyncPromise;
 }

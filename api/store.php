@@ -399,10 +399,12 @@ if ($method === 'POST') {
     $pdo->beginTransaction();
     try {
         $currentRevision = get_store_revision($pdo, true);
-        if ($existingShops > 0 && $expectedRevision !== null && $expectedRevision !== $currentRevision) {
+        if ($existingShops > 0 && ($expectedRevision === null || $expectedRevision !== $currentRevision)) {
             $pdo->rollBack();
-            json_error("Stale full-store snapshot rejected (expected rev {$expectedRevision}, server rev {$currentRevision}). Refresh before retrying.", 409);
+            $expLabel = $expectedRevision === null ? 'missing' : (string) $expectedRevision;
+            json_error("Stale full-store snapshot rejected (expected rev {$expLabel}, server rev {$currentRevision}). Refresh before retrying.", 409);
         }
+        $existingBillMetaMap = load_all_bill_metadata($pdo);
         $tablesToReset = [
             'shop_stock_balances',
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
@@ -544,6 +546,20 @@ if ($method === 'POST') {
                     $b['id'], $it['productId'] ?? '', $it['code'] ?? '', $it['name'] ?? '',
                     $it['qty'] ?? 0, $it['rate'] ?? 0, $it['cost'] ?? 0, $it['total'] ?? 0,
                 ]);
+            }
+            $billIdKey = (string) ($b['id'] ?? '');
+            unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory']);
+            if ($billIdKey !== '' && isset($existingBillMetaMap[$billIdKey]) && is_array($existingBillMetaMap[$billIdKey])) {
+                $prevBm = $existingBillMetaMap[$billIdKey];
+                foreach (['isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'editHistory'] as $protectedField) {
+                    if (array_key_exists($protectedField, $prevBm)) {
+                        $b[$protectedField] = $prevBm[$protectedField];
+                    }
+                }
+            } else {
+                $b['isEdited'] = false;
+                $b['editCount'] = 0;
+                $b['editHistory'] = [];
             }
             save_bill_metadata($pdo, $b);
         }

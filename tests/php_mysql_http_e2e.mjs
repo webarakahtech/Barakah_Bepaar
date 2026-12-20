@@ -643,14 +643,90 @@ async function main() {
   assert.equal(p1AllocReplay.status, 200);
   assert.equal(p1AllocReplay.json.idempotent, true, 'Repeated allocation opId must replay receipt');
 
-  // Stale full-store snapshot protection (expectedRevision: 1 is stale)
+  // Stale full-store snapshot protection: missing expectedRevision AND stale expectedRevision: 1 must both return 409
   const currentStoreRes = await api('/api/store.php', { token: adminToken });
   assert.ok(currentStoreRes.json.storeRevision > 1, 'storeRevision must have incremented');
+  const missingRevRes = await api('/api/store.php', {
+    method: 'POST', token: adminToken,
+    body: { store: currentStoreRes.json.store }
+  });
+  assert.equal(missingRevRes.status, 409, 'Full-store snapshot missing expectedRevision must be rejected with 409');
   const staleStoreRes = await api('/api/store.php', {
     method: 'POST', token: adminToken,
     body: { expectedRevision: 1, store: currentStoreRes.json.store }
   });
   assert.equal(staleStoreRes.status, 409, 'Stale full-store snapshot must be rejected with 409');
+
+  // Unchanged invoice retry must NOT increment editCount
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      isEdited: true, editCount: 99,
+      editHistory: [
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' },
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }
+      ],
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  const storeAfterUnchangedRetry = (await api('/api/store.php', { token: adminToken })).json;
+  const unchangedBill = storeAfterUnchangedRetry.store.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(unchangedBill.editCount), 2, 'Unchanged invoice retry must NOT increment editCount');
+
+  // Full-store replacement with valid expectedRevision must preserve server bill_metadata approval integrity
+  const forgedStoreCopy = structuredClone(storeAfterUnchangedRetry.store);
+  const targetBillInCopy = forgedStoreCopy.bills.find(b => b.id === 'bill-edit-rev');
+  targetBillInCopy.editCount = 0;
+  targetBillInCopy.approvedEditCount = 99;
+  targetBillInCopy.editApprovedBy = 'SPOOFED';
+  assert.equal((await api('/api/store.php', {
+    method: 'POST', token: adminToken,
+    body: { expectedRevision: storeAfterUnchangedRetry.storeRevision, store: forgedStoreCopy }
+  })).status, 200);
+  const storeAfterValidSnapshot = (await api('/api/store.php', { token: adminToken })).json.store;
+  const protectedBill = storeAfterValidSnapshot.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(protectedBill.editCount), 2, 'Full-store write must preserve server editCount');
+  assert.equal(Number(protectedBill.approvedEditCount), 2, 'Full-store write must preserve server approvedEditCount');
+  assert.equal(protectedBill.editApprovedBy, 'QAADMIN', 'Full-store write must preserve server editApprovedBy');
+
+  // Partial GRN + concurrent duplicate operation_id check
+  assert.equal((await api('/api/delta.php?action=create_purchase_order', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p1-op-po-partial',
+      purchaseOrder: {
+        id: 'p1-po-partial', poNumber: 'PO-P1-PART', vendorId: 'p1-life-vend', productId: 'p1-life-prod',
+        orderedQty: 20, unitCost: 30, taxRatePct: 0, targetLocation: 'Central', date: '2026-12-20'
+      }
+    }
+  })).status, 200);
+  const partialGrnPayload = {
+    operationId: 'p1-op-grn-part-1',
+    poId: 'p1-po-partial', grnId: 'p1-grn-part-1', grnNo: 'GRN-P1-P1',
+    receivedQty: 8, paidNow: 0, batchNo: 'P1-PART-LOT1', binCode: 'A1-SPICE', date: '2026-12-20'
+  };
+  const [dupA, dupB] = await Promise.all([
+    api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: partialGrnPayload }),
+    api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: partialGrnPayload })
+  ]);
+  const dupStatuses = [dupA.status, dupB.status].sort();
+  assert.equal(dupStatuses[0], 200, 'At least one concurrent duplicate GRN must succeed cleanly');
+  assert.ok([200, 409, 500].includes(dupStatuses[1]), 'Concurrent duplicate GRN must never double-credit');
+  const snapAfterPart1 = runSeeder('inspect');
+  assert.equal(snapAfterPart1.products['p1-life-prod'].central_stock, 68, 'Partial GRN (8) must yield HQ 60 + 8 = 68');
+  const part2Res = await api('/api/delta.php?action=confirm_grn', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p1-op-grn-part-2',
+      poId: 'p1-po-partial', grnId: 'p1-grn-part-2', grnNo: 'GRN-P1-P2',
+      receivedQty: 12, paidNow: 0, batchNo: 'P1-PART-LOT2', binCode: 'A1-SPICE', date: '2026-12-20'
+    }
+  });
+  assert.equal(part2Res.status, 200);
+  assert.equal(part2Res.json.purchaseOrder.status, 'GRN Completed', 'Remaining 12 closes partial PO');
 
   // Terminate session & reauthenticate independently
   await api('/api/auth.php?action=logout', { method: 'POST', token: adminToken });
@@ -661,9 +737,9 @@ async function main() {
   const freshProd = freshStore.products.find(p => p.id === 'p1-life-prod');
   const freshVend = freshStore.vendors.find(v => v.id === 'p1-life-vend');
   const freshPo = (freshStore.purchaseOrders || []).find(o => o.id === 'p1-life-po');
-  assert.equal(freshProd.centralStock, 60, 'Independent reload: HQ must be 60 Nos');
+  assert.equal(freshProd.centralStock, 80, 'Independent reload: HQ must be 60 + 20 (partial GRN) = 80 Nos');
   assert.equal(freshProd.shopStocks['shop-1'], 60, 'Independent reload: SH1 must be 60 Nos');
-  assert.equal(freshVend.balanceDue, 600, 'Independent reload: supplier liability must be ₹600');
+  assert.equal(freshVend.balanceDue, 1200, 'Independent reload: supplier liability must be ₹600 + ₹600 (partial GRN) = ₹1,200');
   assert.equal(freshPo.status, 'GRN Completed', 'Independent reload: PO status must be GRN Completed');
 
   dbSnap = runSeeder('inspect');
