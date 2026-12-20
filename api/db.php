@@ -937,12 +937,16 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
     }
 
+    unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy']);
     if (!$isNewBill && !empty($oldMeta)) {
-        if (!isset($b['approvedEditCount']) && isset($oldMeta['approvedEditCount'])) {
+        if (isset($oldMeta['approvedEditCount'])) {
             $b['approvedEditCount'] = $oldMeta['approvedEditCount'];
         }
-        if (!isset($b['editApprovedAt']) && isset($oldMeta['editApprovedAt'])) {
+        if (isset($oldMeta['editApprovedAt'])) {
             $b['editApprovedAt'] = $oldMeta['editApprovedAt'];
+        }
+        if (isset($oldMeta['editApprovedBy'])) {
+            $b['editApprovedBy'] = $oldMeta['editApprovedBy'];
         }
         if (!empty($b['isEdited'])) {
             $b['editCount'] = max((int) ($b['editCount'] ?? 1), (int) ($oldMeta['editCount'] ?? 0) + 1);

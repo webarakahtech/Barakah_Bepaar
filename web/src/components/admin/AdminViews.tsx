@@ -514,11 +514,11 @@ export const AdminShopsView: React.FC<{
                 const subRows: { subId: string; code: string; label: string; hqRate: number }[] =
                   activeSubs.length > 0
                     ? activeSubs.map(v => ({
-                        subId: v.id,
-                        code: v.code || p.code,
-                        label: `${p.name} → ${v.label}`,
-                        hqRate: v.rate
-                      }))
+                      subId: v.id,
+                      code: v.code || p.code,
+                      label: `${p.name} → ${v.label}`,
+                      hqRate: v.rate
+                    }))
                     : [{ subId: '__base__', code: p.code, label: `${p.name} (Legacy Direct ${p.unit})`, hqRate: p.rate }];
                 return subRows.map((sr, srIdx) => {
                   const key = `${inspectShopId}::${p.id}::${sr.subId}::${sr.hqRate}`;
@@ -781,7 +781,7 @@ export const AdminInventoryView: React.FC<{
             <h3 style={{ margin: '0 0 10px 0', fontSize: 15.5, fontWeight: 700 }}>{isEnglish ? 'Headquarters' : 'தலைமையகம் (HQ)'}</h3>
             <div style={{ textAlign: 'center', fontSize: 24, fontWeight: 700 }}>{hqSharePct}%</div>
             <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--bb-text-muted)', marginBottom: 10 }}>
-              {isEnglish ? 'Unassigned in HQ' : 'கடைக்கு ஒதுக்கப்படாத HQ இருப்பு'}
+              {isEnglish ? '% of Inventory Value in HQ' : 'மொத்த சரக்கு மதிப்பில் HQ பங்கு'}
             </div>
             <div style={{ height: 7, background: 'var(--bb-surface-track)', borderRadius: 99, overflow: 'hidden' }}>
               <div className="bb-bar-grow" style={{ width: `${hqSharePct}%`, height: '100%', background: 'var(--bb-accent-link)' }} />
@@ -865,92 +865,92 @@ export const AdminInventoryView: React.FC<{
             {filteredProducts.map((p, idx) => {
               const displayQty = shopFilter === 'all' ? sumShopStocks(p.shopStocks) : roundStock3(p.shopStocks?.[shopFilter] ?? 0);
               return (
-              <tr
-                key={p.id}
-                tabIndex={0}
-                role="button"
-                aria-label={isEnglish ? `Open ${p.name} stock details` : `${p.name} விவரங்கள்`}
-                style={{ cursor: 'pointer' }}
-                onClick={e => {
-                  lastTriggerRef.current = e.currentTarget;
-                  setDetailProductId(p.id);
-                }}
-                onKeyDown={e => {
-                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                    e.preventDefault();
+                <tr
+                  key={p.id}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={isEnglish ? `Open ${p.name} stock details` : `${p.name} விவரங்கள்`}
+                  style={{ cursor: 'pointer' }}
+                  onClick={e => {
                     lastTriggerRef.current = e.currentTarget;
                     setDetailProductId(p.id);
-                  }
-                }}
-              >
-                <td>{idx + 1}</td>
-                <td>
-                  <div style={{ fontWeight: 600, color: 'var(--bb-accent-link)' }}>{p.name}</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.tamilName} · #{p.code}</div>
-                </td>
-                <td>{p.category}</td>
-                <td>
-                  {p.boxSize > 1
-                    ? ['box', 'bag', 'pack', 'dozen'].includes(p.unit.trim().toLowerCase())
-                      ? (isEnglish ? `1 ${p.unit} = ${p.boxSize} Nos` : `1 ${p.unit} = ${p.boxSize} எண்`)
-                      : (isEnglish
-                        ? `1 ${isDecimalUnit(p.unit) ? 'Bag' : 'Box'} = ${p.boxSize} ${p.unit}`
-                        : `1 ${isDecimalUnit(p.unit) ? 'பை' : 'பெட்டி'} = ${p.boxSize} ${p.unit}`)
-                    : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}
-                </td>
-                <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
-                  {(() => {
-                    const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
-                    return (
-                      <>
-                        <div>{fmt.primary}</div>
-                        {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
-                      </>
-                    );
-                  })()}
-                </td>
-                <td style={{ fontWeight: 700, color: displayQty <= p.lowStockThreshold ? 'var(--bb-status-red)' : 'var(--bb-text-primary)' }}>
-                  {(() => {
-                    const fmt = formatPackAndPiecesBreakdown(displayQty, p.unit, p.boxSize);
-                    return (
-                      <>
-                        <div>
-                          {fmt.primary}
-                          {displayQty <= p.lowStockThreshold && (
-                            <span className="bb-badge bb-badge-red" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
-                              {displayQty <= 0 ? (isEnglish ? 'OUT' : 'இல்லை') : (isEnglish ? 'LOW' : 'குறைவு')}
-                            </span>
-                          )}
-                        </div>
-                        {fmt.breakdown && (
-                          <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>
-                            {fmt.breakdown}
+                  }}
+                  onKeyDown={e => {
+                    if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      lastTriggerRef.current = e.currentTarget;
+                      setDetailProductId(p.id);
+                    }
+                  }}
+                >
+                  <td>{idx + 1}</td>
+                  <td>
+                    <div style={{ fontWeight: 600, color: 'var(--bb-accent-link)' }}>{p.name}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>{p.tamilName} · #{p.code}</div>
+                  </td>
+                  <td>{p.category}</td>
+                  <td>
+                    {p.boxSize > 1
+                      ? ['box', 'bag', 'pack', 'dozen'].includes(p.unit.trim().toLowerCase())
+                        ? (isEnglish ? `1 ${p.unit} = ${p.boxSize} Nos` : `1 ${p.unit} = ${p.boxSize} எண்`)
+                        : (isEnglish
+                          ? `1 ${isDecimalUnit(p.unit) ? 'Bag' : 'Box'} = ${p.boxSize} ${p.unit}`
+                          : `1 ${isDecimalUnit(p.unit) ? 'பை' : 'பெட்டி'} = ${p.boxSize} ${p.unit}`)
+                      : (isEnglish ? `Loose (${p.unit})` : `சில்லறை (${p.unit})`)}
+                  </td>
+                  <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
+                    {(() => {
+                      const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
+                      return (
+                        <>
+                          <div>{fmt.primary}</div>
+                          {fmt.breakdown && <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>{fmt.breakdown}</div>}
+                        </>
+                      );
+                    })()}
+                  </td>
+                  <td style={{ fontWeight: 700, color: displayQty <= p.lowStockThreshold ? 'var(--bb-status-red)' : 'var(--bb-text-primary)' }}>
+                    {(() => {
+                      const fmt = formatPackAndPiecesBreakdown(displayQty, p.unit, p.boxSize);
+                      return (
+                        <>
+                          <div>
+                            {fmt.primary}
+                            {displayQty <= p.lowStockThreshold && (
+                              <span className="bb-badge bb-badge-red" style={{ marginLeft: 6, fontSize: 10.5, padding: '1px 6px' }}>
+                                {displayQty <= 0 ? (isEnglish ? 'OUT' : 'இல்லை') : (isEnglish ? 'LOW' : 'குறைவு')}
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                  <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400, marginTop: 2 }}>
-                    {store.shops.map(sh => `${sh.code}: ${roundStock3(p.shopStocks?.[sh.id] ?? 0)}`).join(' · ')}
-                  </div>
-                </td>
-                <td style={{ fontWeight: 600 }}>{formatINR((displayQty + (shopFilter === 'all' ? p.centralStock : 0)) * p.rate)}</td>
-                <td>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button
-                      className="bb-btn-primary"
-                      style={{ padding: '5px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
-                      onClick={e => {
-                        e.stopPropagation();
-                        lastTriggerRef.current = e.currentTarget;
-                        setDetailProductId(p.id);
-                      }}
-                    >
-                      <ArrowRightLeft size={12} /> {isEnglish ? 'Send to Shop' : 'கடைக்கு அனுப்பு'}
-                    </button>
-                  </div>
-                </td>
-              </tr>
+                          {fmt.breakdown && (
+                            <div style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--bb-text-muted)' }}>
+                              {fmt.breakdown}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 400, marginTop: 2 }}>
+                      {store.shops.map(sh => `${sh.code}: ${roundStock3(p.shopStocks?.[sh.id] ?? 0)}`).join(' · ')}
+                    </div>
+                  </td>
+                  <td style={{ fontWeight: 600 }}>{formatINR((displayQty + (shopFilter === 'all' ? p.centralStock : 0)) * p.rate)}</td>
+                  <td>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        className="bb-btn-primary"
+                        style={{ padding: '5px 11px', fontSize: 12, whiteSpace: 'nowrap' }}
+                        onClick={e => {
+                          e.stopPropagation();
+                          lastTriggerRef.current = e.currentTarget;
+                          setDetailProductId(p.id);
+                        }}
+                      >
+                        <ArrowRightLeft size={12} /> {isEnglish ? 'Send to Shop' : 'கடைக்கு அனுப்பு'}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
               );
             })}
           </tbody>
@@ -992,7 +992,7 @@ export const AdminOrdersView: React.FC<{
   searchQuery: string;
   initialBillLookup?: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<void | { ok?: boolean }>;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -1062,7 +1062,7 @@ export const AdminOrdersView: React.FC<{
         approvedEditCount,
         editApprovedAt
       });
-      if (outcome && typeof outcome === 'object' && outcome.ok === false) return;
+      if (outcome && !outcome.ok) return;
     } else {
       onUpdateStore(nextStore);
     }
@@ -1154,25 +1154,25 @@ export const AdminOrdersView: React.FC<{
       const nextProducts =
         bill.items && bill.items.length > 0
           ? store.products.map(p => {
-              const returnedQty = roundStock3(
-                bill.items!
-                  .filter(it => it.productId === p.id || it.code === p.code)
-                  .reduce((s, it) => s + Number(it.baseQtyDeducted ?? it.qty), 0)
-              );
-              if (returnedQty <= 0) return p;
-              const prevShopQty = p.shopStocks[bill.shopId] ?? 0;
-              const nextShops = {
-                ...p.shopStocks,
-                [bill.shopId]: addStock3(prevShopQty, returnedQty)
-              };
-              const nextCur = sumShopStocks(nextShops);
-              changedProducts.push({ id: p.id, currentStock: nextCur, shopStocks: nextShops });
-              return {
-                ...p,
-                currentStock: nextCur,
-                shopStocks: nextShops
-              };
-            })
+            const returnedQty = roundStock3(
+              bill.items!
+                .filter(it => it.productId === p.id || it.code === p.code)
+                .reduce((s, it) => s + Number(it.baseQtyDeducted ?? it.qty), 0)
+            );
+            if (returnedQty <= 0) return p;
+            const prevShopQty = p.shopStocks[bill.shopId] ?? 0;
+            const nextShops = {
+              ...p.shopStocks,
+              [bill.shopId]: addStock3(prevShopQty, returnedQty)
+            };
+            const nextCur = sumShopStocks(nextShops);
+            changedProducts.push({ id: p.id, currentStock: nextCur, shopStocks: nextShops });
+            return {
+              ...p,
+              currentStock: nextCur,
+              shopStocks: nextShops
+            };
+          })
           : store.products;
 
       // Also adjust customer pending balance if bill had unpaid Udhaar
@@ -1180,10 +1180,10 @@ export const AdminOrdersView: React.FC<{
       const nextCustomers =
         bill.pendingAmount > 0 && bill.customerCode && bill.customerCode !== 'F1'
           ? store.customers.map(c => {
-              if (c.code !== bill.customerCode) return c;
-              updatedCustBal = Number(Math.max(0, c.balance - bill.pendingAmount).toFixed(2));
-              return { ...c, balance: updatedCustBal };
-            })
+            if (c.code !== bill.customerCode) return c;
+            updatedCustBal = Number(Math.max(0, c.balance - bill.pendingAmount).toFixed(2));
+            return { ...c, balance: updatedCustBal };
+          })
           : store.customers;
 
       const nextStore: AdminStoreData = {
@@ -1395,8 +1395,8 @@ export const AdminOrdersView: React.FC<{
                   key: 'edited',
                   label: isEnglish
                     ? (store.bills.filter(isBillEditPendingReview).length > 0
-                        ? `Edited (${store.bills.filter(isBillEditPendingReview).length})`
-                        : `Edited (${store.bills.filter(b => b.isEdited).length})`)
+                      ? `Edited (${store.bills.filter(isBillEditPendingReview).length})`
+                      : `Edited (${store.bills.filter(b => b.isEdited).length})`)
                     : `திருத்தப்பட்டவை (${store.bills.filter(isBillEditPendingReview).length || store.bills.filter(b => b.isEdited).length})`
                 },
                 {
@@ -1589,15 +1589,15 @@ export const AdminOrdersView: React.FC<{
                           b.status === 'Completed'
                             ? 'var(--bb-status-green)'
                             : b.status === 'Credit Pending'
-                            ? 'var(--bb-status-amber)'
-                            : 'var(--bb-status-red)'
+                              ? 'var(--bb-status-amber)'
+                              : 'var(--bb-status-red)'
                       }}
                     >
                       {b.status === 'Completed'
                         ? (isEnglish ? 'Delivered / Paid' : 'செலுத்தப்பட்டது')
                         : b.status === 'Credit Pending'
-                        ? (isEnglish ? 'Credit Pending' : 'கடன் நிலுவை')
-                        : (isEnglish ? 'Cancelled' : 'ரத்து')}
+                          ? (isEnglish ? 'Credit Pending' : 'கடன் நிலுவை')
+                          : (isEnglish ? 'Cancelled' : 'ரத்து')}
                     </span>
                   </td>
                 </tr>
@@ -1608,42 +1608,42 @@ export const AdminOrdersView: React.FC<{
 
         {/* Pagination Bar matching Screenshots 3 & 4 */}
         {activeTab !== 'sales_orders' && activeTab !== 'summary' && (
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 10, marginTop: 18 }}>
-          <button
-            className="bb-btn-outline"
-            style={{ borderRadius: '50%', width: 28, height: 28, padding: 0, justifyContent: 'center' }}
-            disabled={page <= 1}
-            onClick={() => setPage(p => Math.max(1, p - 1))}
-          >
-            ‹
-          </button>
-          {Array.from({ length: totalPages }, (_, i) => i + 1).map(num => (
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 10, marginTop: 18 }}>
             <button
-              key={num}
-              onClick={() => setPage(num)}
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: '50%',
-                border: 'none',
-                background: page === num ? '#1F4E63' : 'transparent',
-                color: page === num ? '#FFFFFF' : 'var(--bb-text-secondary)',
-                fontWeight: 700,
-                cursor: 'pointer'
-              }}
+              className="bb-btn-outline"
+              style={{ borderRadius: '50%', width: 28, height: 28, padding: 0, justifyContent: 'center' }}
+              disabled={page <= 1}
+              onClick={() => setPage(p => Math.max(1, p - 1))}
             >
-              {num}
+              ‹
             </button>
-          ))}
-          <button
-            className="bb-btn-outline"
-            style={{ borderRadius: '50%', width: 28, height: 28, padding: 0, justifyContent: 'center' }}
-            disabled={page >= totalPages}
-            onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-          >
-            ›
-          </button>
-        </div>
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map(num => (
+              <button
+                key={num}
+                onClick={() => setPage(num)}
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: '50%',
+                  border: 'none',
+                  background: page === num ? '#1F4E63' : 'transparent',
+                  color: page === num ? '#FFFFFF' : 'var(--bb-text-secondary)',
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                {num}
+              </button>
+            ))}
+            <button
+              className="bb-btn-outline"
+              style={{ borderRadius: '50%', width: 28, height: 28, padding: 0, justifyContent: 'center' }}
+              disabled={page >= totalPages}
+              onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+            >
+              ›
+            </button>
+          </div>
         )}
       </div>
 
@@ -1754,10 +1754,10 @@ export const AdminOrdersView: React.FC<{
                     typeof printBill.taxAmount === 'number'
                       ? printBill.taxAmount
                       : Number(
-                          (printBill.items || [])
-                            .reduce((s, it) => s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0), 0)
-                            .toFixed(2)
-                        );
+                        (printBill.items || [])
+                          .reduce((s, it) => s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0), 0)
+                          .toFixed(2)
+                      );
                   if (computedTax <= 0) return null;
                   const halfTax = (computedTax / 2).toFixed(2);
                   return (
@@ -1797,7 +1797,7 @@ export const AdminPurchaseView: React.FC<{
   store: AdminStoreData;
   initialProductId?: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<void | { ok?: boolean }>;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
   onNotify?: AdminNotifyFn;
   isEnglish?: boolean;
 }> = ({ store, initialProductId, onUpdateStore, onDeltaUpdate, onNotify, isEnglish = true }) => {
@@ -1861,7 +1861,7 @@ export const AdminPurchaseView: React.FC<{
   const [qcMrp, setQcMrp] = useState('120');
   const [qcRate, setQcRate] = useState('110');
   const [qcWholesaleRate, setQcWholesaleRate] = useState('102');
-  const defaultQuickTaxId = store.taxSlabs?.find(t => t.id.toUpperCase() === 'TAX-5')?.id || store.taxSlabs?.[1]?.id || store.taxSlabs?.[0]?.id || 'TAX-5';
+  const defaultQuickTaxId = store.taxSlabs?.[0]?.id || '';
   const [qcTaxSlabId, setQcTaxSlabId] = useState(defaultQuickTaxId);
 
   const openQuickCreate = () => {
@@ -1877,7 +1877,7 @@ export const AdminPurchaseView: React.FC<{
     setQcMrp('120');
     setQcRate('110');
     setQcWholesaleRate('102');
-    setQcTaxSlabId(store.taxSlabs?.find(t => t.id.toUpperCase() === 'TAX-5')?.id || store.taxSlabs?.[1]?.id || store.taxSlabs?.[0]?.id || 'TAX-5');
+    setQcTaxSlabId(store.taxSlabs?.[0]?.id || '');
     setQuickCreateOpen(true);
   };
 
@@ -2689,25 +2689,25 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   const todayIso = localTodayStr(0);
   const periodBounds = useMemo(() => {
     const now = new Date();
-    if (periodMode === 'daily')   return { from: todayIso, to: todayIso };
-    if (periodMode === 'weekly')  {
+    if (periodMode === 'daily') return { from: todayIso, to: todayIso };
+    if (periodMode === 'weekly') {
       const offsetToMon = now.getDay() === 0 ? -6 : 1 - now.getDay();
       return { from: localTodayStr(offsetToMon), to: todayIso };
     }
     if (periodMode === 'monthly') return { from: `${todayIso.slice(0, 7)}-01`, to: todayIso };
-    if (periodMode === 'yearly')  return { from: `${todayIso.slice(0, 4)}-01-01`, to: todayIso };
+    if (periodMode === 'yearly') return { from: `${todayIso.slice(0, 4)}-01-01`, to: todayIso };
     return { from: customFrom || todayIso, to: customTo || todayIso };
   }, [periodMode, customFrom, customTo, todayIso]);
 
   const periodLabel = useMemo(() => {
-    const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    if (periodMode === 'daily')   return `Today · ${todayIso}`;
-    if (periodMode === 'weekly')  return `This Week · ${periodBounds.from} – ${periodBounds.to}`;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (periodMode === 'daily') return `Today · ${todayIso}`;
+    if (periodMode === 'weekly') return `This Week · ${periodBounds.from} – ${periodBounds.to}`;
     if (periodMode === 'monthly') {
       const [yr, mo] = todayIso.split('-');
       return `${months[Number(mo) - 1]} ${yr} · ${periodBounds.from} – ${periodBounds.to}`;
     }
-    if (periodMode === 'yearly')  return `Year ${todayIso.slice(0, 4)} · Jan – ${todayIso}`;
+    if (periodMode === 'yearly') return `Year ${todayIso.slice(0, 4)} · Jan – ${todayIso}`;
     return `${periodBounds.from} – ${periodBounds.to}`;
   }, [periodMode, periodBounds, todayIso]);
 
@@ -2725,16 +2725,16 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   );
 
   // ── KPI numbers ────────────────────────────────────────────────────────────
-  const grossSales   = periodBills.reduce((s, b) => s + b.grossAmount,    0);
-  const discounts    = periodBills.reduce((s, b) => s + b.discountAmount,  0);
-  const netSales     = periodBills.reduce((s, b) => s + b.netAmount,       0);
-  const cogs         = periodBills.reduce((s, b) => s + b.costTotal,       0);
-  const grossProfit  = netSales - cogs;
+  const grossSales = periodBills.reduce((s, b) => s + b.grossAmount, 0);
+  const discounts = periodBills.reduce((s, b) => s + b.discountAmount, 0);
+  const netSales = periodBills.reduce((s, b) => s + b.netAmount, 0);
+  const cogs = periodBills.reduce((s, b) => s + b.costTotal, 0);
+  const grossProfit = netSales - cogs;
   const totalExpenses = store.expenses
     .filter(e => e.date >= periodBounds.from && e.date <= periodBounds.to && (selectedShopId === 'all' || e.shopId === selectedShopId))
     .reduce((s, e) => s + e.amount, 0);
-  const netProfit   = grossProfit - totalExpenses;
-  const marginPct   = netSales > 0 ? ((netProfit / netSales) * 100).toFixed(1) : '0.0';
+  const netProfit = grossProfit - totalExpenses;
+  const marginPct = netSales > 0 ? ((netProfit / netSales) * 100).toFixed(1) : '0.0';
   const totalOrders = periodBills.length;
   const avgOrderVal = totalOrders > 0 ? Math.round(netSales / totalOrders) : 0;
   const totalCustomers = new Set(
@@ -2811,7 +2811,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     }
     if (periodMode === 'yearly') {
       const yr = todayIso.slice(0, 4);
-      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
       return months.map((mLabel, mIdx) => {
         const prefix = `${yr}-${String(mIdx + 1).padStart(2, '0')}`;
         const val = periodBills
@@ -2854,12 +2854,12 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   // ── Shop matrix ────────────────────────────────────────────────────────────
   const shopSummaryRows = store.shops.map(shop => {
     const sBills = periodBills.filter(b => b.shopId === shop.id);
-    const sales  = sBills.reduce((s, b) => s + b.netAmount, 0);
-    const cost   = sBills.reduce((s, b) => s + b.costTotal, 0);
-    const exp    = store.expenses.filter(e => e.shopId === shop.id && e.date >= periodBounds.from && e.date <= periodBounds.to).reduce((s, e) => s + e.amount, 0);
+    const sales = sBills.reduce((s, b) => s + b.netAmount, 0);
+    const cost = sBills.reduce((s, b) => s + b.costTotal, 0);
+    const exp = store.expenses.filter(e => e.shopId === shop.id && e.date >= periodBounds.from && e.date <= periodBounds.to).reduce((s, e) => s + e.amount, 0);
     const profit = sales - cost - exp;
-    const cash   = sBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-    const upi    = sBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+    const cash = sBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+    const upi = sBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
     const credit = sBills.reduce((s, b) => s + b.pendingAmount, 0);
     return { shop, billsCount: sBills.length, sales, profit, cash, upi, credit };
   });
@@ -2976,16 +2976,25 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       let cgst = 0;
       let sgst = 0;
       let cess = 0;
+      let missingSlab = false;
       const items = b.items || [];
-      if (items.length > 0) {
+      if (b.isGstBill === false) {
+        taxable = b.netAmount;
+      } else if (items.length > 0) {
+        let missingItemsTotal = 0;
         items.forEach(it => {
           const prod = prodMap.get(it.productId);
           const slab = slabMap.get(prod?.taxSlabId || '');
-          const cPct = slab?.cgst ?? 0;
-          const sPct = slab?.sgst ?? 0;
-          const cePct = slab?.cess ?? 0;
-          const pct = cPct + sPct + cePct;
           const lineTotal = Number(it.total) || 0;
+          if (!slab) {
+            missingSlab = true;
+            missingItemsTotal += lineTotal;
+            return;
+          }
+          const cPct = slab.cgst ?? 0;
+          const sPct = slab.sgst ?? 0;
+          const cePct = slab.cess ?? 0;
+          const pct = cPct + sPct + cePct;
           const tVal = pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal;
           const lCgst = tVal * (cPct / 100);
           const lSgst = tVal * (sPct / 100);
@@ -3005,22 +3014,28 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           hCur.total += lineTotal;
           hsnMap.set(hsnKey, hCur);
         });
-      } else if (b.isGstBill === false) {
-        taxable = b.netAmount;
-        cgst = 0;
-        sgst = 0;
+        if (missingSlab) {
+          const recordedTax = typeof b.taxAmount === 'number' ? Math.max(0, b.taxAmount) : 0;
+          const unattributedTax = Math.max(0, recordedTax - (cgst + sgst + cess));
+          taxable += Math.max(0, missingItemsTotal - unattributedTax);
+          cgst += unattributedTax / 2;
+          sgst += unattributedTax / 2;
+        }
       } else {
-        const storedTax = typeof b.taxAmount === 'number' ? b.taxAmount : (b.netAmount - b.netAmount / 1.05);
+        const storedTax = typeof b.taxAmount === 'number' ? b.taxAmount : 0;
+        if (typeof b.taxAmount !== 'number') missingSlab = true;
         taxable = b.netAmount - storedTax;
         cgst = storedTax / 2;
         sgst = storedTax / 2;
       }
+      const taxStatus = b.isGstBill === false ? 'EXEMPT_NON_GST' : (missingSlab ? 'MISSING_SLAB' : 'VALID');
       return {
         supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
         billNo: b.billNo,
         date: b.date,
         shopGstin: store.shops.find(s => s.id === b.shopId)?.gstin || store.company?.gstin || '',
         customerName: b.customerName,
+        taxStatus,
         taxableValue: Number(taxable.toFixed(2)),
         cgst: Number(cgst.toFixed(2)),
         sgst: Number(sgst.toFixed(2)),
@@ -3036,11 +3051,11 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     const { billRows, hsnRows } = buildGstr1Rows();
     exportRowsToCSV(
       `Barakah_GSTR1_${periodBounds.from}_to_${periodBounds.to}.csv`,
-      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
+      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
       [
-        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxableValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
-        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'CGST', 'SGST', 'Total'],
-        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.total.toFixed(2))])
+        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus, r.taxableValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
+        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total'],
+        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.cess.toFixed(2)), Number(h.total.toFixed(2))])
       ]
     );
   };
@@ -3075,9 +3090,9 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
 
   // ── Shared pill style ───────────────────────────────────────────────────────
   const pillActive = { background: '#1F4E63', color: '#FFFFFF', border: 'none', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700 };
-  const pillIdle   = { background: 'transparent', color: 'var(--bb-text-secondary)', border: '1px solid var(--bb-border-soft)', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
-  const tabActive  = { background: 'var(--bb-surface)', color: 'var(--bb-accent-link)', border: '1px solid var(--bb-border)', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, boxShadow: '0 1px 4px rgba(0,0,0,0.08)' };
-  const tabIdle    = { background: 'transparent', color: 'var(--bb-text-muted)', border: '1px solid transparent', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
+  const pillIdle = { background: 'transparent', color: 'var(--bb-text-secondary)', border: '1px solid var(--bb-border-soft)', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
+  const tabActive = { background: 'var(--bb-surface)', color: 'var(--bb-accent-link)', border: '1px solid var(--bb-border)', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 700, boxShadow: '0 1px 4px rgba(0,0,0,0.08)' };
+  const tabIdle = { background: 'transparent', color: 'var(--bb-text-muted)', border: '1px solid transparent', borderRadius: 8, padding: '6px 16px', cursor: 'pointer', fontSize: 12.5, fontWeight: 500 };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -3119,7 +3134,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
 
         {/* Period pills */}
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-          {(['daily','weekly','monthly','yearly'] as PeriodMode[]).map(m => {
+          {(['daily', 'weekly', 'monthly', 'yearly'] as PeriodMode[]).map(m => {
             const labels: Record<string, string> = isEnglish
               ? { daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly', yearly: 'Yearly' }
               : { daily: 'தினசரி', weekly: 'வாராந்திர', monthly: 'மாதாந்திர', yearly: 'ஆண்டு' };
@@ -3178,7 +3193,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         <div style={{ overflowX: 'auto' }}>
           <svg viewBox={`0 0 ${sparkW} ${sparkH}`} style={{ width: '100%', minWidth: 320, height: sparkH, display: 'block' }}>
             {/* Grid lines */}
-            {[0,1,2,3].map(i => (
+            {[0, 1, 2, 3].map(i => (
               <line key={i} x1={16} x2={sparkW - 16}
                 y1={sparkH - 24 - (i / 3) * (sparkH - 36)}
                 y2={sparkH - 24 - (i / 3) * (sparkH - 36)}
@@ -3202,7 +3217,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       {/* ── REPORT TABS ── */}
       <div className="bb-card" style={{ padding: '14px 20px' }}>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 18 }}>
-          {(['overview','products','customers','payments'] as ReportTab[]).map(t => {
+          {(['overview', 'products', 'customers', 'payments'] as ReportTab[]).map(t => {
             const tLabel: Record<string, string> = isEnglish
               ? { overview: 'Overview', products: 'Products', customers: 'Customers', payments: 'Payments' }
               : { overview: 'மேலோட்டம்', products: 'பொருட்கள்', customers: 'வாடிக்கையாளர்கள்', payments: 'கட்டணங்கள்' };
@@ -3272,9 +3287,11 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                   [isEnglish ? '(-) Expenses' : '(-) செலவுகள்', `-${formatINR(totalExpenses)}`, 'var(--bb-status-red)'],
                   [isEnglish ? 'Net Profit' : 'நிகர லாபம்', formatINR(netProfit), netProfit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)']
                 ].map(([lbl, val, col], idx) => (
-                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0',
+                  <div key={idx} style={{
+                    display: 'flex', justifyContent: 'space-between', padding: '6px 0',
                     borderTop: idx === 6 ? '2px solid var(--bb-border-soft)' : '1px dashed var(--bb-border-soft)',
-                    fontWeight: idx === 6 || idx === 4 ? 700 : 500, fontSize: 13 }}>
+                    fontWeight: idx === 6 || idx === 4 ? 700 : 500, fontSize: 13
+                  }}>
                     <span>{lbl}</span>
                     <span style={{ color: col }}>{val}</span>
                   </div>
@@ -3413,7 +3430,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                     <tbody>
                       {deadAndSlowStock.map(item => {
                         const isDead = item.product.lastSoldDaysAgo >= 30;
-                        const isLow  = item.product.currentStock <= item.product.lowStockThreshold;
+                        const isLow = item.product.currentStock <= item.product.lowStockThreshold;
                         return (
                           <tr key={item.product.id}>
                             <td style={{ fontWeight: 600 }}>{item.product.name}</td>
@@ -3970,58 +3987,58 @@ export const AdminSettingsView: React.FC<{
               <tr>
                 <th>{isEnglish ? 'Code' : 'எண்'}</th>
                 <th>{isEnglish ? 'Shop Name' : 'கடை பெயர்'}</th>
-              <th>{isEnglish ? 'Location' : 'இடம்'}</th>
-              <th>{isEnglish ? 'POS Login' : 'POS உள்நுழைவு'}</th>
-              <th>{isEnglish ? 'Bills' : 'பில்கள்'}</th>
-              <th>{isEnglish ? 'Sales Volume' : 'விற்பனை'}</th>
-              <th>{isEnglish ? 'Action' : 'செயல்'}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {store.shops.map(shop => {
-              const shopBills = store.bills.filter(b => b.shopId === shop.id && b.status !== 'Cancelled');
-              const salesVol = shopBills.reduce((s, b) => s + b.netAmount, 0);
-              return (
-                <tr key={shop.id}>
-                  <td style={{ fontWeight: 700 }}>{shop.code}</td>
-                  <td>
-                    {editingShopId === shop.id ? (
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <input
-                          value={editShopNameVal}
-                          onChange={e => setEditShopNameVal(e.target.value)}
-                          style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--bb-accent-link)', fontSize: 12.5 }}
-                        />
-                        <button className="bb-btn-primary" style={{ padding: '4px 10px' }} onClick={() => handleRenameShopInSettings(shop.id)}>
-                          {isEnglish ? 'Save' : 'சேமி'}
-                        </button>
-                      </div>
-                    ) : (
-                      <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <Store size={14} color="var(--bb-accent-link)" />
-                        {shop.name}
-                      </div>
-                    )}
-                  </td>
-                  <td>{shop.location}</td>
-                  <td><code style={{ background: 'var(--bb-surface-soft)', padding: '2px 7px', borderRadius: 4, fontSize: 12 }}>{shop.cashierUsername}</code></td>
-                  <td>{shopBills.length}</td>
-                  <td style={{ fontWeight: 700 }}>{formatINR(salesVol)}</td>
-                  <td>
-                    <button
-                      className="bb-btn-outline"
-                      style={{ padding: '4px 9px', fontSize: 12 }}
-                      onClick={() => {
-                        setEditingShopId(shop.id);
-                        setEditShopNameVal(shop.name);
-                      }}
-                    >
-                      <Edit3 size={12} /> {isEnglish ? 'Rename' : 'மறுபெயர்'}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
+                <th>{isEnglish ? 'Location' : 'இடம்'}</th>
+                <th>{isEnglish ? 'POS Login' : 'POS உள்நுழைவு'}</th>
+                <th>{isEnglish ? 'Bills' : 'பில்கள்'}</th>
+                <th>{isEnglish ? 'Sales Volume' : 'விற்பனை'}</th>
+                <th>{isEnglish ? 'Action' : 'செயல்'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {store.shops.map(shop => {
+                const shopBills = store.bills.filter(b => b.shopId === shop.id && b.status !== 'Cancelled');
+                const salesVol = shopBills.reduce((s, b) => s + b.netAmount, 0);
+                return (
+                  <tr key={shop.id}>
+                    <td style={{ fontWeight: 700 }}>{shop.code}</td>
+                    <td>
+                      {editingShopId === shop.id ? (
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <input
+                            value={editShopNameVal}
+                            onChange={e => setEditShopNameVal(e.target.value)}
+                            style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--bb-accent-link)', fontSize: 12.5 }}
+                          />
+                          <button className="bb-btn-primary" style={{ padding: '4px 10px' }} onClick={() => handleRenameShopInSettings(shop.id)}>
+                            {isEnglish ? 'Save' : 'சேமி'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Store size={14} color="var(--bb-accent-link)" />
+                          {shop.name}
+                        </div>
+                      )}
+                    </td>
+                    <td>{shop.location}</td>
+                    <td><code style={{ background: 'var(--bb-surface-soft)', padding: '2px 7px', borderRadius: 4, fontSize: 12 }}>{shop.cashierUsername}</code></td>
+                    <td>{shopBills.length}</td>
+                    <td style={{ fontWeight: 700 }}>{formatINR(salesVol)}</td>
+                    <td>
+                      <button
+                        className="bb-btn-outline"
+                        style={{ padding: '4px 9px', fontSize: 12 }}
+                        onClick={() => {
+                          setEditingShopId(shop.id);
+                          setEditShopNameVal(shop.name);
+                        }}
+                      >
+                        <Edit3 size={12} /> {isEnglish ? 'Rename' : 'மறுபெயர்'}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -4051,8 +4068,8 @@ export const AdminSettingsView: React.FC<{
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>
-            {isEnglish ? 'Phone' : 'தொலைபேசி'}
-          </label>
+              {isEnglish ? 'Phone' : 'தொலைபேசி'}
+            </label>
             <input value={companyPhone} onChange={e => setCompanyPhone(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
         </div>
@@ -4384,14 +4401,14 @@ export const AdminSettingsView: React.FC<{
                         u.level === 'Administrator'
                           ? undefined
                           : {
-                              background: 'var(--bb-surface-soft)',
-                              color: 'var(--bb-text-secondary)',
-                              border: '1px solid var(--bb-border-soft)',
-                              fontSize: 11.5,
-                              fontWeight: 600,
-                              padding: '3px 10px',
-                              borderRadius: 999
-                            }
+                            background: 'var(--bb-surface-soft)',
+                            color: 'var(--bb-text-secondary)',
+                            border: '1px solid var(--bb-border-soft)',
+                            fontSize: 11.5,
+                            fontWeight: 600,
+                            padding: '3px 10px',
+                            borderRadius: 999
+                          }
                       }
                     >
                       {u.level === 'Administrator'

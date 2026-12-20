@@ -395,14 +395,138 @@ async function main() {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
-      isEdited: true, editCount: 2, editHistory: [{ editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }],
+      isEdited: true, editCount: 2, approvedEditCount: 2, editApprovedAt: '2026-12-20T10:09:30Z',
+      editHistory: [
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' },
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }
+      ],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
   })).status, 201);
+  const storeAfterForgedEdit = (await api('/api/store.php', { token: adminToken })).json.store;
+  const forgedBillCheck = storeAfterForgedEdit.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(forgedBillCheck.editCount), 2, 'Server editCount must be 2');
+  assert.equal(Number(forgedBillCheck.approvedEditCount), 1, 'Client-supplied approvedEditCount in pos_bill.php must NOT forge approval');
   assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
     method: 'POST', token: adminToken,
     body: { billId: 'bill-edit-rev', approvedEditCount: 1 }
   })).status, 409, 'Approving stale v1 after concurrent v2 edit must return 409 Conflict');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 2 }
+  })).status, 200, 'Approving v2 edit must succeed');
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken,
+    body: { billId: 'bill-edit-rev', approvedEditCount: 2 }
+  })).status, 200, 'Duplicate approval of v2 must be safe/idempotent');
+  const storeAfterV2Approve = (await api('/api/store.php', { token: adminToken })).json.store;
+  const approvedV2Bill = storeAfterV2Approve.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(approvedV2Bill.approvedEditCount), 2, 'v2 approval must persist after independent retrieval');
+  assert.ok(approvedV2Bill.editApprovedAt, 'editApprovedAt must persist');
+  assert.equal(approvedV2Bill.editHistory.length, 2, 'Historical edit information must be retained');
+
+  // 14. Phase 0 Closure Gate: UOM Persistence (baseUnitId, semanticType, canonicalCode, isDefaultCount),
+  //     Nos -> Pcs & Kg -> Kilogram rename, 3 Box (20) + 2 Pcs = 62 Pcs sale & return, weighted Bag
+  const renamedBaseUnits = [
+    { id: 'unit-seed-1', code: 'U-01', name: 'Kilogram', description: 'Standard UOM', semanticType: 'weight', canonicalCode: 'KG' },
+    { id: 'unit-seed-2', code: 'U-02', name: 'g', description: 'Standard UOM', semanticType: 'weight', canonicalCode: 'G' },
+    { id: 'unit-seed-3', code: 'U-03', name: 'L', description: 'Standard UOM', semanticType: 'volume', canonicalCode: 'L' },
+    { id: 'unit-seed-4', code: 'U-04', name: 'ml', description: 'Standard UOM', semanticType: 'volume', canonicalCode: 'ML' },
+    { id: 'unit-seed-5', code: 'U-05', name: 'Pcs', description: 'Standard UOM', semanticType: 'count', canonicalCode: 'NOS', isDefaultCount: true },
+    { id: 'unit-seed-6', code: 'U-06', name: 'Box', description: 'Standard UOM', semanticType: 'pack', canonicalCode: 'BOX' },
+    { id: 'unit-seed-7', code: 'U-07', name: 'Bag', description: 'Weighted Sack', semanticType: 'weight', canonicalCode: 'KG' }
+  ];
+  assert.equal((await api('/api/delta.php?action=save_erp_state', {
+    method: 'POST', token: adminToken,
+    body: { erpState: { baseUnits: renamedBaseUnits } }
+  })).status, 200, 'Saving renamed Base Units with semantic metadata must succeed');
+
+  const syncAfterUom = (await api('/api/sync.php', { token: shop1Token })).json;
+  const syncedPcsUnit = (syncAfterUom.baseUnits || []).find(u => u.id === 'unit-seed-5');
+  assert.equal(syncedPcsUnit?.name, 'Pcs');
+  assert.equal(syncedPcsUnit?.semanticType, 'count');
+  assert.equal(syncedPcsUnit?.canonicalCode, 'NOS');
+  assert.equal(syncedPcsUnit?.isDefaultCount, true);
+
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      product: {
+        id: 'qa-uom-pcs', code: '9201', name: 'QA-UOM-PCS', category: 'Spices',
+        unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 20, purchasePrice: 10, mrp: 20, rate: 15,
+        wholesaleRate: 14, branchRate: 15, centralStock: 100, shopStocks: { 'shop-1': 100 }, lowStockThreshold: 5,
+        variants: [
+          { id: 'qa-uom-pcs-box', code: '9201-BOX', label: 'QA-UOM-PCS Box', unit: 'Box', factorToBase: 20, stockMode: 'master', mrp: 400, rate: 300, wholesaleRate: 280, branchRate: 300 },
+          { id: 'qa-uom-pcs-one', code: '9201-PCS', label: 'QA-UOM-PCS Pcs', unit: 'Pcs', factorToBase: 1, stockMode: 'master', mrp: 20, rate: 15, wholesaleRate: 14, branchRate: 15 }
+        ]
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      product: {
+        id: 'qa-uom-bag', code: '9202', name: 'QA-UOM-BAG', category: 'Spices',
+        unit: 'Bag', baseUnitId: 'unit-seed-7', boxSize: 1, purchasePrice: 40, mrp: 60, rate: 50,
+        wholesaleRate: 48, branchRate: 50, centralStock: 10, shopStocks: { 'shop-1': 10 }, lowStockThreshold: 2
+      }
+    }
+  })).status, 200);
+
+  const storeAfterUomProd = (await api('/api/store.php', { token: adminToken })).json.store;
+  const reloadedUomProd = storeAfterUomProd.products.find(p => p.id === 'qa-uom-pcs');
+  assert.equal(reloadedUomProd?.baseUnitId, 'unit-seed-5', 'Product baseUnitId must survive server write/read round trip');
+
+  // Spoofed semanticType / baseQtyDeducted on fractional Pcs must still be rejected by PHP
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-uom-frac-fail', billNo: 'SH1-UOM-FAIL', shopId: 'shop-1', date: '2026-12-20', time: '10:15 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1.5, grossAmount: 22.5, discountAmount: 0, costTotal: 15, netAmount: 22.5, paidAmount: 22.5, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-uom-pcs__qa-uom-pcs-one', variantId: 'qa-uom-pcs-one', code: '9201-PCS', name: 'QA-UOM-PCS Pcs', unit: 'Pcs', semanticType: 'weight', factorToBase: 1, baseQtyDeducted: 1.5, qty: 1.5, rate: 15, cost: 10, total: 22.5 }]
+    }
+  })).status, 422, 'Fractional Pcs must be rejected even with spoofed semanticType');
+
+  // 3 Box (20) + 2 Pcs = 62 Pcs sale
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-uom-62', billNo: 'SH1-UOM-62', shopId: 'shop-1', date: '2026-12-20', time: '10:16 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 2, totalQty: 5, grossAmount: 930, discountAmount: 0, costTotal: 620, netAmount: 930, paidAmount: 930, pendingAmount: 0, paymentMode: 'CASH',
+      items: [
+        { productId: 'qa-uom-pcs__qa-uom-pcs-box', variantId: 'qa-uom-pcs-box', code: '9201-BOX', name: 'QA-UOM-PCS Box', unit: 'Box', factorToBase: 20, baseQtyDeducted: 60, qty: 3, rate: 300, cost: 200, total: 900 },
+        { productId: 'qa-uom-pcs__qa-uom-pcs-one', variantId: 'qa-uom-pcs-one', code: '9201-PCS', name: 'QA-UOM-PCS Pcs', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 15, cost: 10, total: 30 }
+      ]
+    }
+  })).status, 201, '3 Box (20) + 2 Pcs sale must succeed');
+  let uomSnap = runSeeder('inspect');
+  assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-pcs'], 38, '100 - 62 = 38 Pcs remaining after 3 Box + 2 Pcs sale');
+
+  // Return 62 Pcs via sales_return
+  assert.equal((await api('/api/delta.php?action=sales_return', {
+    method: 'POST', token: shop1Token,
+    body: {
+      salesReturn: { id: 'ret-uom-62', returnNo: 'SR-UOM-62', billNo: 'SH1-UOM-62', date: '2026-12-20', shopId: 'shop-1', customerCode: 'F1', customerName: 'Cash', refundAmount: 930, refundMode: 'CASH', reason: 'Closure gate UOM return', items: [{ productId: 'qa-uom-pcs__qa-uom-pcs-box', variantId: 'qa-uom-pcs-box', qty: 3, baseQtyRestored: 60 }, { productId: 'qa-uom-pcs__qa-uom-pcs-one', variantId: 'qa-uom-pcs-one', qty: 2, baseQtyRestored: 2 }] },
+      billUpdate: { id: 'bill-uom-62', status: 'Cancelled' }
+    }
+  })).status, 200);
+  uomSnap = runSeeder('inspect');
+  assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-pcs'], 100, 'Sales return must restore exact 62 Pcs (38 + 62 = 100)');
+
+  // Weighted Bag retains weight-based semantics
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-uom-bag', billNo: 'SH1-UOM-BAG', shopId: 'shop-1', date: '2026-12-20', time: '10:18 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 0.25, grossAmount: 12.5, discountAmount: 0, costTotal: 10, netAmount: 12.5, paidAmount: 12.5, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-uom-bag', code: '9202', name: 'QA-UOM-BAG', unit: 'Bag', factorToBase: 1, baseQtyDeducted: 0.25, qty: 0.25, rate: 50, cost: 40, total: 12.5 }]
+    }
+  })).status, 201, 'Weighted Bag must accept 0.250 quantity');
+  uomSnap = runSeeder('inspect');
+  assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-bag'], 9.75, '10 - 0.25 = 9.75 Bag');
 
   dbSnap = runSeeder('inspect');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');

@@ -260,7 +260,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPLowThresh('10');
     setPBarcode(`890100000${nextNum}`);
     setPHsnCode('');
-    setPTaxSlabId(taxSlabs[1]?.id || taxSlabs[0]?.id || '');
+    setPTaxSlabId(taxSlabs[0]?.id || '');
     setPVariants([]);
     setSizeDrafts({});
     setRateDrafts({});
@@ -282,7 +282,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPLowThresh(String(p.lowStockThreshold ?? 10));
     setPBarcode(p.barcode);
     setPHsnCode(p.hsnCode || '');
-    setPTaxSlabId(p.taxSlabId || 'TAX-5');
+    setPTaxSlabId(p.taxSlabId || '');
     setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
     setSizeDrafts({});
     setRateDrafts({});
