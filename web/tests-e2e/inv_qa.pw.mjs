@@ -522,16 +522,17 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
   test('POS-03, POS-04 & POS-05: rejects 0, -1, 0.5 Nos, 1.5 Nos and renders unit-aware cart quantity summaries', async ({ page }) => {
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
-    await page.addInitScript(() => localStorage.setItem('barakah_language', 'english'));
-    await page.goto('/?mode=pos');
     const creds = getQaCreds();
-    await page.getByPlaceholder('admin').fill('QASHOP1');
+    await page.addInitScript(() => localStorage.setItem('barakah_language', 'english'));
+    await page.goto(QA_HOST, { waitUntil: 'networkidle' });
+    await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
+    await page.getByPlaceholder('SHOP1').fill('QASHOP1');
     await page.getByPlaceholder('••••••••').fill(creds.shop1);
     await page.locator('button[type="submit"]').click();
-    const barcodeInput = page.locator('input[data-nav-order="10"]');
+    const barcodeInput = page.locator('input[data-nav-order="90"]');
     await expect(barcodeInput).toBeVisible({ timeout: 15000 });
-    const qtyInput = page.locator('input[data-nav-order="40"]');
-    const unitSelect = page.locator('select[data-nav-order="50"]');
+    const qtyInput = page.locator('input[data-nav-order="140"]');
+    const unitSelect = page.locator('select[data-nav-order="145"]');
 
     // POS-04: 0 and -1 on SKU 9105 (Nos) must be rejected without adding a line
     await barcodeInput.fill('9105');
