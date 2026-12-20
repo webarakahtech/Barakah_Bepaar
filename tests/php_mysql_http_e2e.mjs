@@ -442,7 +442,7 @@ async function main() {
   })).status, 200, 'Saving renamed Base Units with semantic metadata must succeed');
 
   const syncAfterUom = (await api('/api/sync.php', { token: shop1Token })).json;
-  const syncedPcsUnit = (syncAfterUom.baseUnits || []).find(u => u.id === 'unit-seed-5');
+  const syncedPcsUnit = (syncAfterUom.catalog?.baseUnits || []).find(u => u.id === 'unit-seed-5');
   assert.equal(syncedPcsUnit?.name, 'Pcs');
   assert.equal(syncedPcsUnit?.semanticType, 'count');
   assert.equal(syncedPcsUnit?.canonicalCode, 'NOS');
