@@ -363,8 +363,11 @@ if ($method === 'POST' && $action === 'record_pos_event') {
                     foreach ($restockItems as $ri) {
                         if (!is_array($ri) || empty($ri['productId'])) continue;
                         $pid = (string) $ri['productId'];
-                        $addBase = max(0.0, (float) ($ri['baseQty'] ?? 0));
-                        if ($addBase <= 0.0) continue;
+                        if (empty($ri['isHistoricalReversal']) && isset($ri['qty'])) {
+                            validate_selling_quantity_for_unit((float) $ri['qty'], (string) ($ri['unit'] ?? ''), 'Return item quantity');
+                        }
+                        $addMilli = parse_supported_stock_milli($ri['baseQty'] ?? 0, 'Return base quantity', false);
+                        $addBase = from_milli($addMilli);
                         $selP->execute([$pid]);
                         $pr = $selP->fetch();
                         if (!$pr) continue;
@@ -480,6 +483,9 @@ if ($method === 'POST' && $action === 'record_pos_event') {
         }
 
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah POS event error: ' . $e->getMessage());
@@ -1084,6 +1090,9 @@ if ($method === 'POST' && $action === 'purchase_inward') {
             'Purchase Inward #' . (string) ($pur['invoiceNo'] ?? '')
         );
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah purchase inward error: ' . $e->getMessage());
@@ -1097,50 +1106,108 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         json_error('Administrator permission required', 403);
     }
     $body = read_json_body();
-    $custCode = (string) ($body['customerCode'] ?? '');
-    $balance = (float) ($body['balance'] ?? 0);
-    $billUpdates = $body['billUpdates'] ?? [];
+    $custCode = strtoupper(trim((string) ($body['customerCode'] ?? '')));
+    $billUpdates = is_array($body['billUpdates'] ?? null) ? $body['billUpdates'] : [];
     $payment = $body['payment'] ?? null;
     if ($custCode === '' || !is_array($payment)) {
         json_error('Invalid Udhar collection payload.', 400);
     }
+    $payId = trim((string) ($payment['id'] ?? ''));
+    if ($payId === '') {
+        json_error('Payment ID is required for idempotent Udhar collection.', 422);
+    }
 
     $pdo->beginTransaction();
     try {
-        $payId = (string) ($payment['id'] ?? '');
-        if ($payId !== '') {
-            $selExistingUdhar = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
-            $selExistingUdhar->execute([$payId]);
-            if ($selExistingUdhar->fetchColumn()) {
-                $pdo->commit();
-                json_ok(['action' => 'collect_udhar', 'duplicate' => true]);
+        $amt = parse_supported_decimal($payment['amount'] ?? 0, 'Payment amount', 2, 9999999999.99, false);
+
+        $selExistingUdhar = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selExistingUdhar->execute([$payId]);
+        if ($selExistingUdhar->fetchColumn()) {
+            $pdo->commit();
+            json_ok(['action' => 'collect_udhar', 'duplicate' => true]);
+        }
+
+        $selCust = $pdo->prepare('SELECT code, balance, name, phone1 FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
+        $selCust->execute([$custCode]);
+        $custRow = $selCust->fetch();
+        if (!$custRow) {
+            throw new InvalidArgumentException("Customer '{$custCode}' not found.");
+        }
+        $currentBalance = round((float) ($custRow['balance'] ?? 0), 2);
+        if ($amt > $currentBalance + 0.01) {
+            throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', $amt, $currentBalance));
+        }
+        $newBalance = max(0.0, round($currentBalance - $amt, 2));
+
+        $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$newBalance, (string) $custRow['code']]);
+
+        // Server-authoritative FIFO settlement across locked customer bills (honoring targeted bill order when supplied)
+        $selCustBills = $pdo->prepare('SELECT id, paid_amount, pending_amount, net_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 ORDER BY date ASC, id ASC FOR UPDATE');
+        $selCustBills->execute([$custCode]);
+        $openBills = $selCustBills->fetchAll();
+        $openMap = [];
+        foreach ($openBills as $ob) {
+            $openMap[(string) $ob['id']] = $ob;
+        }
+        $orderedIds = [];
+        foreach ($billUpdates as $bu) {
+            if (is_array($bu) && !empty($bu['id'])) {
+                $bid = (string) $bu['id'];
+                if (isset($openMap[$bid]) && !in_array($bid, $orderedIds, true)) {
+                    $orderedIds[] = $bid;
+                }
             }
         }
-        $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$balance, $custCode]);
-
-        $updBill = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
-        foreach ($billUpdates as $bu) {
-            if (!is_array($bu) || empty($bu['id'])) continue;
-            $updBill->execute([
-                (float) ($bu['paidAmount'] ?? 0),
-                (float) ($bu['pendingAmount'] ?? 0),
-                (string) ($bu['status'] ?? 'Completed'),
-                (string) $bu['id'],
-            ]);
+        foreach ($openMap as $bid => $_) {
+            if (!in_array($bid, $orderedIds, true)) {
+                $orderedIds[] = $bid;
+            }
         }
 
+        $remainingToAllocate = $amt;
+        $updBill = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
+        foreach ($orderedIds as $bid) {
+            if ($remainingToAllocate <= 0.0001) {
+                break;
+            }
+            $row = $openMap[$bid];
+            $pend = round((float) $row['pending_amount'], 2);
+            if ($pend <= 0.0) {
+                continue;
+            }
+            $apply = min($pend, $remainingToAllocate);
+            $nextPaid = round((float) $row['paid_amount'] + $apply, 2);
+            $nextPend = max(0.0, round($pend - $apply, 2));
+            $nextStatus = $nextPend <= 0.009 ? 'Completed' : 'Credit Pending';
+            $updBill->execute([$nextPaid, $nextPend, $nextStatus, $bid]);
+            $remainingToAllocate = round($remainingToAllocate - $apply, 2);
+        }
+
+        $methodClean = strtoupper(trim((string) ($payment['method'] ?? 'CASH')));
+        if (!in_array($methodClean, ['CASH', 'UPI', 'CARD'], true)) {
+            $methodClean = 'CASH';
+        }
         $pdo->prepare(
             'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
-            (string) $payment['id'], (string) $payment['date'], (string) $payment['time'],
-            (string) $payment['customerCode'], (string) $payment['customerName'],
-            (string) ($payment['customerPhone'] ?? ''), (string) ($payment['billNo'] ?? ''),
-            (float) ($payment['amount'] ?? 0), (string) ($payment['method'] ?? 'CASH'),
-            (float) ($payment['balanceAfter'] ?? 0), (string) ($payment['note'] ?? ''),
+            $payId,
+            (string) ($payment['date'] ?? date('Y-m-d')),
+            (string) ($payment['time'] ?? ''),
+            (string) $custRow['code'],
+            (string) ($payment['customerName'] ?? ($custRow['name'] ?? $custCode)),
+            (string) ($payment['customerPhone'] ?? ($custRow['phone1'] ?? '')),
+            (string) ($payment['billNo'] ?? ''),
+            $amt,
+            $methodClean,
+            $newBalance,
+            (string) ($payment['note'] ?? ''),
         ]);
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah collect Udhar error: ' . $e->getMessage());
@@ -1636,6 +1703,9 @@ if ($method === 'POST' && $action === 'staff_advance') {
             ]);
         }
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah staff advance error: ' . $e->getMessage());
@@ -1885,6 +1955,9 @@ if ($method === 'POST' && $action === 'vendor_payment') {
             (string) ($vp['method'] ?? 'CASH'), (float) ($vp['balanceAfter'] ?? 0), (string) ($vp['note'] ?? ''),
         ]);
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
@@ -2090,6 +2163,9 @@ if ($method === 'POST' && $action === 'purchase_return') {
             (string) ($ret['reason'] ?? 'Purchase Return'),
         ]);
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah purchase return error: ' . $e->getMessage());
@@ -2107,12 +2183,13 @@ if ($method === 'POST' && $action === 'convert_stock') {
     }
     $fromPid = (string) $conv['fromProductId'];
     $toPid = (string) $conv['toProductId'];
-    $fromQty = max(0.0, (float) ($conv['fromQty'] ?? 0));
-    $toQty = max(0.0, (float) ($conv['toQty'] ?? 0));
-    $shopId = trim((string) ($body['shopId'] ?? ($auth['shopId'] ?? '')));
-    if ($fromQty <= 0 || $toQty <= 0) {
-        json_error('Conversion quantities must be positive.', 400);
+    try {
+        $fromQty = from_milli(parse_supported_stock_milli($conv['fromQty'] ?? 0, 'Source conversion quantity', false));
+        $toQty = from_milli(parse_supported_stock_milli($conv['toQty'] ?? 0, 'Target conversion quantity', false));
+    } catch (InvalidArgumentException $e) {
+        json_error($e->getMessage(), 422);
     }
+    $shopId = trim((string) ($body['shopId'] ?? ($auth['shopId'] ?? '')));
 
     ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
@@ -2193,6 +2270,9 @@ if ($method === 'POST' && $action === 'convert_stock') {
         $erpState['stockConversions'] = array_slice($list, 0, 200);
         save_app_setting_json($pdo, 'erp_state', $erpState);
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah convert stock error: ' . $e->getMessage());
@@ -2221,6 +2301,9 @@ if ($method === 'POST' && $action === 'save_erp_state') {
         }
         save_app_setting_json($pdo, 'erp_state', array_merge($existingErpState, $erpState));
         $pdo->commit();
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah save_erp_state error: ' . $e->getMessage());

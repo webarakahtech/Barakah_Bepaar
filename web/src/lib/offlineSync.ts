@@ -29,8 +29,16 @@ export interface QueuedDeltaOp {
   attempts?: number;
 }
 
+export interface RejectedOutboxBill {
+  bill: AdminBill;
+  error: string;
+  status: number;
+  rejectedAt: string;
+}
+
 export interface OfflineOutbox {
   bills: AdminBill[];
+  rejectedBills?: RejectedOutboxBill[];
   pendingAdminStore?: boolean;
   deltaOps?: QueuedDeltaOp[];
 }
@@ -43,13 +51,14 @@ function readOutbox(): OfflineOutbox {
       if (parsed && Array.isArray(parsed.bills)) {
         return {
           bills: parsed.bills,
+          rejectedBills: Array.isArray(parsed.rejectedBills) ? parsed.rejectedBills : [],
           pendingAdminStore: Boolean(parsed.pendingAdminStore),
           deltaOps: Array.isArray(parsed.deltaOps) ? parsed.deltaOps : []
         };
       }
     }
   } catch {}
-  return { bills: [], pendingAdminStore: false, deltaOps: [] };
+  return { bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] };
 }
 
 function writeOutbox(outbox: OfflineOutbox): void {
@@ -83,6 +92,34 @@ export function getLastSyncTime(): string | null {
   }
 }
 
+export function getRejectedBills(): RejectedOutboxBill[] {
+  return readOutbox().rejectedBills || [];
+}
+
+export function retryRejectedBill(billId: string): void {
+  const ob = readOutbox();
+  const target = (ob.rejectedBills || []).find(r => r.bill.id === billId);
+  if (!target) return;
+  const nextRejected = (ob.rejectedBills || []).filter(r => r.bill.id !== billId);
+  const nextBills = [...ob.bills.filter(b => b.id !== billId), target.bill];
+  writeOutbox({ ...ob, bills: nextBills, rejectedBills: nextRejected });
+  const store = loadAdminStore();
+  saveAdminStore({
+    ...store,
+    bills: store.bills.map(b =>
+      b.id === billId ? { ...b, syncStatus: 'pending' as const, syncError: undefined } : b
+    )
+  });
+}
+
+export function dismissRejectedBill(billId: string): void {
+  const ob = readOutbox();
+  writeOutbox({
+    ...ob,
+    rejectedBills: (ob.rejectedBills || []).filter(r => r.bill.id !== billId)
+  });
+}
+
 function emitSyncState(): void {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(
@@ -91,6 +128,7 @@ function emitSyncState(): void {
         isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
         isSyncing: isSyncInProgress,
         pendingCount: getPendingOutboxCount(),
+        rejectedCount: getRejectedBills().length,
         lastSyncAt: getLastSyncTime()
       }
     })
@@ -203,12 +241,12 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       }
     }
 
-    // 2. Push any pending Shop POS bills (preserve newly queued bills & isolate poison-pill 4xx failures)
+    // 2. Push any pending Shop POS bills (preserve newly queued bills & quarantine 4xx failures instead of silent deletion)
     outbox = readOutbox();
     if (outbox.bills.length > 0) {
       const snapshotBills = [...outbox.bills];
       const syncedSet = new Set<string>();
-      const permanentFailedIds = new Set<string>();
+      const rejectedMap = new Map<string, RejectedOutboxBill>();
 
       try {
         const res = await syncBatchToApi({ bills: snapshotBills });
@@ -227,7 +265,12 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
               throw singleErr;
             }
             if (singleErr instanceof ApiError && singleErr.status >= 400 && singleErr.status < 500) {
-              permanentFailedIds.add(bill.id);
+              rejectedMap.set(bill.id, {
+                bill,
+                error: singleErr.message || `Rejected by server (HTTP ${singleErr.status})`,
+                status: singleErr.status,
+                rejectedAt: new Date().toISOString()
+              });
             }
           }
         }
@@ -236,16 +279,25 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       syncedCount += syncedSet.size;
       const latestAfterBills = readOutbox();
       const remainingBills = latestAfterBills.bills.filter(
-        b => !syncedSet.has(b.id) && !permanentFailedIds.has(b.id)
+        b => !syncedSet.has(b.id) && !rejectedMap.has(b.id)
       );
-      writeOutbox({ ...latestAfterBills, bills: remainingBills });
+      const existingRejected = (latestAfterBills.rejectedBills || []).filter(
+        r => !syncedSet.has(r.bill.id) && !rejectedMap.has(r.bill.id)
+      );
+      const nextRejected = [...existingRejected, ...Array.from(rejectedMap.values())];
+      writeOutbox({ ...latestAfterBills, bills: remainingBills, rejectedBills: nextRejected });
 
       const store = loadAdminStore();
       let changed = false;
       const nextBills = store.bills.map(b => {
-        if (syncedSet.has(b.id) && b.syncStatus !== 'synced') {
+        if (syncedSet.has(b.id) && (b.syncStatus !== 'synced' || b.syncError)) {
           changed = true;
-          return { ...b, syncStatus: 'synced' as const };
+          return { ...b, syncStatus: 'synced' as const, syncError: undefined };
+        }
+        const rej = rejectedMap.get(b.id);
+        if (rej && (b.syncStatus !== 'rejected' || b.syncError !== rej.error)) {
+          changed = true;
+          return { ...b, syncStatus: 'rejected' as const, syncError: rej.error };
         }
         return b;
       });
@@ -331,6 +383,7 @@ export function useNetworkStatus(): {
   isOnline: boolean;
   isSyncing: boolean;
   pendingCount: number;
+  rejectedCount: number;
   lastSyncAt: string | null;
   syncNow: () => Promise<void>;
 } {
@@ -338,6 +391,7 @@ export function useNetworkStatus(): {
     isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     isSyncing: isSyncInProgress,
     pendingCount: getPendingOutboxCount(),
+    rejectedCount: getRejectedBills().length,
     lastSyncAt: getLastSyncTime()
   }));
 
@@ -347,6 +401,7 @@ export function useNetworkStatus(): {
         isOnline: navigator.onLine,
         isSyncing: isSyncInProgress,
         pendingCount: getPendingOutboxCount(),
+        rejectedCount: getRejectedBills().length,
         lastSyncAt: getLastSyncTime()
       });
     };

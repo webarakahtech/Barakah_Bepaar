@@ -19,8 +19,14 @@ function decode_json_col(?string $raw, array $fallback = []): array
 }
 
 if ($method === 'GET') {
+    ensure_bill_metadata_table($pdo);
+    ensure_shop_transfer_meta_table($pdo);
+    $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    try {
     $shopCount = (int) $pdo->query('SELECT COUNT(*) FROM shops')->fetchColumn();
     if ($shopCount === 0) {
+        $pdo->exec('COMMIT');
         json_ok(['empty' => true, 'store' => null]);
     }
 
@@ -344,6 +350,14 @@ if ($method === 'GET') {
     }
     if (isset($erpState['loyaltyEarnPer100'])) {
         $storePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
+    }
+
+    $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->exec('ROLLBACK');
+        }
+        throw $e;
     }
 
     json_ok([

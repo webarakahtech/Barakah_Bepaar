@@ -18,6 +18,123 @@ function json_object_or_empty(mixed $val): mixed
     return new stdClass();
 }
 
+function get_uom_family(string $unit): string
+{
+    $u = strtolower(trim($unit));
+    if ($u === 'kg' || $u === 'g' || $u === 'gram' || $u === 'grams') {
+        return 'weight';
+    }
+    if ($u === 'l' || $u === 'ltr' || $u === 'ml' || $u === 'litre' || $u === 'liter') {
+        return 'volume';
+    }
+    return 'count';
+}
+
+function is_discrete_selling_unit(string $unit): bool
+{
+    return get_uom_family($unit) === 'count';
+}
+
+function validate_selling_quantity_for_unit(float $soldQty, string $unit, string $label = 'Cart item quantity'): void
+{
+    if (!is_finite($soldQty) || $soldQty <= 0.0) {
+        throw new InvalidArgumentException("{$label} must be greater than zero.");
+    }
+    $cleanUnit = trim($unit) !== '' ? trim($unit) : 'Nos';
+    if (is_discrete_selling_unit($cleanUnit) && abs($soldQty - round($soldQty)) > 1e-6) {
+        throw new InvalidArgumentException("{$label} for discrete unit '{$cleanUnit}' must be a whole number.");
+    }
+}
+
+/**
+ * Mirrors frontend getUnitFactorRatio() so server-side stock deduction cannot be spoofed
+ * via manipulated client baseQty / factorToBase values.
+ */
+function get_unit_factor_ratio_php(string $selectedUnit, string $baseUnit, float $boxSize = 1.0): array
+{
+    $sel = strtolower(trim($selectedUnit));
+    $base = strtolower(trim($baseUnit));
+    $pack = max(1.0, $boxSize);
+
+    if ($sel === $base || $sel === '') {
+        return ['num' => 1.0, 'den' => 1.0];
+    }
+    if ($sel === 'bag' || $sel === 'box') {
+        $num = ($base === 'bag' || $base === 'box') ? 1.0 : $pack;
+        return ['num' => $num, 'den' => 1.0];
+    }
+    if ($sel === 'pack') {
+        if ($base === 'box' || $base === 'bag') {
+            return ['num' => 1.0, 'den' => $pack];
+        }
+        return ['num' => 1.0, 'den' => 1.0];
+    }
+    if ($sel === 'dozen') {
+        if ($base === 'bag' || $base === 'box') {
+            return ['num' => 12.0, 'den' => $pack];
+        }
+        return ['num' => 12.0, 'den' => 1.0];
+    }
+    if ($base === 'kg' && ($sel === 'g' || $sel === 'gram' || $sel === 'grams')) {
+        return ['num' => 1.0, 'den' => 1000.0];
+    }
+    if (($base === 'g' || $base === 'gram' || $base === 'grams') && $sel === 'kg') {
+        return ['num' => 1000.0, 'den' => 1.0];
+    }
+    if (($base === 'l' || $base === 'ltr' || $base === 'litre' || $base === 'liter') && $sel === 'ml') {
+        return ['num' => 1.0, 'den' => 1000.0];
+    }
+    if ($base === 'ml' && ($sel === 'l' || $sel === 'ltr' || $sel === 'litre' || $sel === 'liter')) {
+        return ['num' => 1000.0, 'den' => 1.0];
+    }
+    if ($base === 'dozen' && ($sel === 'nos' || $sel === 'pack')) {
+        return ['num' => 1.0, 'den' => 12.0];
+    }
+    if (($base === 'bag' || $base === 'box') && ($sel === 'kg' || $sel === 'nos' || $sel === 'l')) {
+        return ['num' => 1.0, 'den' => $pack];
+    }
+    if (($base === 'bag' || $base === 'box') && ($sel === 'g' || $sel === 'ml')) {
+        return ['num' => 1.0, 'den' => $pack * 1000.0];
+    }
+    return ['num' => 1.0, 'den' => 1.0];
+}
+
+function resolve_trusted_bill_base_milli(
+    float $soldQty,
+    string $sellingUnit,
+    string $baseUnit,
+    float $boxSize,
+    mixed $clientBaseQtyRaw = null,
+    ?float $subMasterFactorToBase = null
+): int {
+    $ratio = get_unit_factor_ratio_php($sellingUnit, $baseUnit, $boxSize);
+    $expectedBase = ($subMasterFactorToBase !== null && $subMasterFactorToBase > 0.0)
+        ? ($soldQty * $subMasterFactorToBase)
+        : (($soldQty * $ratio['num']) / $ratio['den']);
+
+    if (!is_finite($expectedBase) || $expectedBase < 0.001 - 1e-9) {
+        throw new InvalidArgumentException("Normalized base stock quantity must be at least 0.001 {$baseUnit}.");
+    }
+    $scaled = $expectedBase * 1000.0;
+    $rounded = round($scaled);
+    if (abs($scaled - $rounded) > 0.001) {
+        throw new InvalidArgumentException("Quantity {$soldQty} {$sellingUnit} cannot be represented exactly in 3-decimal {$baseUnit} inventory precision.");
+    }
+    $expectedMilli = (int) $rounded;
+    if ($expectedMilli > MAX_SCHEMA_STOCK_MILLI) {
+        throw new InvalidArgumentException('Normalized base stock quantity exceeds supported limit.');
+    }
+
+    if ($clientBaseQtyRaw !== null && $clientBaseQtyRaw !== '') {
+        $clientMilli = parse_supported_stock_milli($clientBaseQtyRaw, 'Cart item base quantity', false);
+        if (abs($clientMilli - $expectedMilli) > 1) {
+            throw new InvalidArgumentException('Cart item base quantity does not match product unit conversion.');
+        }
+    }
+
+    return $expectedMilli;
+}
+
 function to_milli(float|int|string $qty): int
 {
     $f = (float) $qty;

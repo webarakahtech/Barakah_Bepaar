@@ -83,6 +83,55 @@ export function getUomFamily(unit: string): 'weight' | 'volume' | 'count' {
   return 'count';
 }
 
+export function isDiscreteSellingUnit(unit: string): boolean {
+  return getUomFamily(unit) === 'count';
+}
+
+export function isExactThreeDecimalStockQty(qty: number): boolean {
+  if (!Number.isFinite(qty) || qty < 0.001 - 1e-9) return false;
+  const scaled = qty * 1000;
+  return Math.abs(scaled - Math.round(scaled)) < 1e-6;
+}
+
+export interface PosQtyValidationResult {
+  ok: boolean;
+  error?: string;
+  baseQty?: number;
+}
+
+export function validatePosSellingAndBaseQty(
+  qty: number,
+  sellingUnit: string,
+  baseUnit: string,
+  boxSize = 1,
+  customFactorToBase?: number
+): PosQtyValidationResult {
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return { ok: false, error: 'Quantity must be greater than zero.' };
+  }
+  const unitLabel = (sellingUnit || baseUnit || 'Nos').trim() || 'Nos';
+  if (isDiscreteSellingUnit(unitLabel) && Math.abs(qty - Math.round(qty)) >= 1e-6) {
+    return {
+      ok: false,
+      error: `${unitLabel} items must be sold in whole numbers (fractional quantity ${qty} is not allowed).`,
+    };
+  }
+  const ratio = getUnitFactorRatio(unitLabel, baseUnit, boxSize);
+  const rawBaseQty =
+    customFactorToBase && Number.isFinite(customFactorToBase) && customFactorToBase > 0
+      ? qty * customFactorToBase
+      : (qty * ratio.num) / ratio.den;
+
+  if (!isExactThreeDecimalStockQty(rawBaseQty)) {
+    return {
+      ok: false,
+      error: `Quantity ${qty} ${unitLabel} resolves to ${Number(rawBaseQty.toFixed(6))} ${baseUnit}, which cannot be represented in 3-decimal inventory precision.`,
+    };
+  }
+  const normalizedBase = Number((Math.round(rawBaseQty * 1000) / 1000).toFixed(3));
+  return { ok: true, baseQty: normalizedBase };
+}
+
 export function getCompatibleUnits(baseUnit: string): string[] {
   const b = (baseUnit || '').trim().toLowerCase();
   if (b === 'bag') return ['Bag', 'Kg', 'g', 'Nos', 'Pack'];

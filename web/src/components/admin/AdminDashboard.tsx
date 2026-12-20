@@ -17,7 +17,7 @@ import {
   MAX_STANDARD_SHOPS,
   formatINR,
   buildDailyClosingWhatsAppMessage,
-  getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   localTodayStr
 } from '../../lib/shopStore';
 import { DonutChart, ExpenseProfitAreaChart } from './AdminCharts';
@@ -59,13 +59,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const totalPendingUdhaar = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
   const vendorDuesTotal = store.vendors.reduce((s, v) => s + v.balanceDue, 0);
 
-  // Payment breakdown across recent bills (including Split Cash + UPI + Card)
-  const cashTotal = activeBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-  const upiTotal = activeBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-  const cardCreditTotal = activeBills.reduce(
-    (s, b) => s + getBillPaymentTotals(b).card + (b.paymentMode === 'CREDIT' ? b.paidAmount : 0),
-    0
+  // Original payment attribution across active bills (REP-01)
+  const paymentMix = activeBills.reduce(
+    (acc, b) => {
+      const attr = getBillOriginalPaymentAttribution(b);
+      acc.cash += attr.cash;
+      acc.upi += attr.upi;
+      acc.card += attr.card;
+      acc.credit += attr.creditOriginated;
+      return acc;
+    },
+    { cash: 0, upi: 0, card: 0, credit: 0 }
   );
+  const cashTotal = paymentMix.cash;
+  const upiTotal = paymentMix.upi;
+  const cardTotal = paymentMix.card;
+  const creditTotal = paymentMix.credit;
 
   // Top Selling Products (computed strictly from actual bills line items)
   const productRevenueMap = new Map<string, number>();
@@ -245,24 +254,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* ====================================================================
           SECTION 2 & 3: MIDDLE + BOTTOM GRID (Exact Screenshot 1 Proportions)
           ==================================================================== */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(0, 2.2fr) minmax(290px, 1.05fr)',
-          gap: 18,
-          alignItems: 'stretch'
-        }}
-      >
+      <div className="bb-dash-main-grid">
         {/* Left Column: Top 2 sub-cards + Bottom Expense vs Profit chart */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
           {/* Row: No of Customers/Udhaar + Inventory/Payment Donut */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'minmax(180px, 0.85fr) minmax(260px, 1.55fr)',
-              gap: 18
-            }}
-          >
+          <div className="bb-dash-sub-grid">
             {/* Card: No of Customers & Pending Udhaar */}
             <div className="bb-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -310,10 +306,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     amountText: formatINR(upiTotal)
                   },
                   {
-                    label: isEnglish ? 'Cash + Card' : 'பணம் + கார்டு',
-                    value: Math.max(cashTotal + cardCreditTotal, 0),
+                    label: isEnglish ? 'Cash' : 'பணம்',
+                    value: Math.max(cashTotal, 0),
                     color: '#5B7B8B',
-                    amountText: formatINR(cashTotal + cardCreditTotal)
+                    amountText: formatINR(cashTotal)
+                  },
+                  {
+                    label: isEnglish ? 'Card' : 'கார்டு',
+                    value: Math.max(cardTotal, 0),
+                    color: '#0D9488',
+                    amountText: formatINR(cardTotal)
+                  },
+                  {
+                    label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)',
+                    value: Math.max(creditTotal, 0),
+                    color: '#D97706',
+                    amountText: formatINR(creditTotal)
                   }
                 ]}
               />

@@ -13,6 +13,7 @@ import {
   deleteVendorInStore,
   getAvailableBaseUnits,
   getBillPaymentTotals,
+  computeDayEndCashReconciliation,
   getSharedCustomersForPos,
   getSharedProductsForPos,
   loadAdminStore,
@@ -2269,16 +2270,17 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
   const todayBills = store.bills.filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
   const creditBills = todayBills.filter(b => b.paymentMode === 'CREDIT' || b.pendingAmount > 0);
   const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillPaymentTotals(b).card > 0);
-  const cashSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-  const upiSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-  const cardSales = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
-  const creditSales = todayBills.reduce((s, b) => s + b.pendingAmount, 0);
-  const totalSales = todayBills.reduce((s, b) => s + b.netAmount, 0);
-  const cashReturns = (store.salesReturns || []).filter(r => r.date === today && inShop(r.shopId)).reduce((s, r) => s + r.amount, 0);
-  const todayExpenses = store.expenses.filter(e => e.date === today && inShop(e.shopId)).reduce((s, e) => s + e.amount, 0);
-  const latestTally = (store.denominationLogs || []).find(d => d.date === today) || (store.denominationLogs || [])[0];
+  const dayEnd = computeDayEndCashReconciliation(store, today, shopId || 'all');
+  const cashSales = dayEnd.todayCashSales;
+  const upiSales = dayEnd.todayUpiSales;
+  const cardSales = dayEnd.todayCardSales;
+  const creditSales = dayEnd.todayCreditOriginated;
+  const totalSales = dayEnd.todayTotalSales;
+  const cashReturns = dayEnd.todayCashRefunds;
+  const todayExpenses = dayEnd.todayExpenses;
+  const latestTally = dayEnd.todayTally;
   const cashOnHand = latestTally?.closingNet ?? 0;
-  const expectedNetCash = cashSales - cashReturns - todayExpenses + (latestTally ? latestTally.paidIn - latestTally.paidOut : 0);
+  const expectedNetCash = dayEnd.expectedNetCash;
   const variance = cashOnHand - expectedNetCash;
 
   return (

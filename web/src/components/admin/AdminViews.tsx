@@ -36,6 +36,9 @@ import {
   receiveShopTransferTicket,
   settleShopTransferCredit,
   getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
+  summarizeUdharCollections,
+  computeDayEndCashReconciliation,
   localTodayStr,
   applyShopToHqReturn,
   computeSoldPriceAnalytics,
@@ -2735,11 +2738,35 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       })
   ).size;
 
-  // Cash in period (including Split breakdown)
-  const cashCollected = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-  const upiCollected  = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-  const cardCollected = periodBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
-  const creditPending = periodBills.reduce((s, b) => s + b.pendingAmount, 0);
+  // Original POS Sales Revenue Attribution (REP-01): Cash + UPI + Card + Credit Originated = netSales
+  const paymentAttribution = periodBills.reduce(
+    (acc, b) => {
+      const attr = getBillOriginalPaymentAttribution(b);
+      acc.cash += attr.cash;
+      acc.upi += attr.upi;
+      acc.card += attr.card;
+      acc.creditOriginated += attr.creditOriginated;
+      acc.unattributedPaid += attr.unattributedPaid;
+      return acc;
+    },
+    { cash: 0, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: 0 }
+  );
+  const cashCollected = Number(paymentAttribution.cash.toFixed(2));
+  const upiCollected = Number(paymentAttribution.upi.toFixed(2));
+  const cardCollected = Number(paymentAttribution.card.toFixed(2));
+  const creditOriginated = Number(paymentAttribution.creditOriginated.toFixed(2));
+  const unattributedPaid = Number(paymentAttribution.unattributedPaid.toFixed(2));
+  const outstandingReceivables = Number(
+    periodBills.reduce((s, b) => s + Number(b.pendingAmount || 0), 0).toFixed(2)
+  );
+  const creditPending = outstandingReceivables;
+  const udharCollections = summarizeUdharCollections(
+    store.customerPayments || [],
+    store.bills || [],
+    periodBounds.from,
+    periodBounds.to,
+    selectedShopId
+  );
 
   const parseHour24 = (timeStr: string): number => {
     const upper = (timeStr || '').toUpperCase();
@@ -2890,18 +2917,17 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   });
   const maxHourlyBills = Math.max(...hourlyBuckets.map(h => h.bills), 1);
 
-  // ── Z-Report numbers ────────────────────────────────────────────────────────
-  const todayBills         = activeBills.filter(b => b.date === todayIso);
-  const todayTotalSales    = todayBills.reduce((s, b) => s + b.netAmount,    0);
-  const todayCashIn        = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-  const todayUpiIn         = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-  const todayCardIn        = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
-  const todayCreditPending = todayBills.reduce((s, b) => s + b.pendingAmount, 0);
-  const todayExpensesTotal = store.expenses
-    .filter(e => e.date === todayIso && (selectedShopId === 'all' || e.shopId === selectedShopId))
-    .reduce((s, e) => s + e.amount, 0);
-  const latestTally   = (store.denominationLogs || [])[0];
-  const expectedNetCash = todayCashIn - todayExpensesTotal + (latestTally ? latestTally.paidIn - latestTally.paidOut : 0);
+  // ── Z-Report numbers (REP-02) ───────────────────────────────────────────────
+  const dayEndRec = computeDayEndCashReconciliation(store, todayIso, selectedShopId);
+  const todayBillsCount = dayEndRec.todayBillCount;
+  const todayTotalSales = dayEndRec.todayTotalSales;
+  const todayCashIn = dayEndRec.todayCashSales;
+  const todayUpiIn = dayEndRec.todayUpiSales;
+  const todayCardIn = dayEndRec.todayCardSales;
+  const todayCreditOriginated = dayEndRec.todayCreditOriginated;
+  const todayExpensesTotal = dayEndRec.todayExpenses;
+  const expectedNetCash = dayEndRec.expectedNetCash;
+  const latestTally = dayEndRec.todayTally;
 
   // ── Staff billing performance ───────────────────────────────────────────────
   const staffMap: Record<string, { bills: number; total: number }> = {};
@@ -3502,26 +3528,52 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         {/* ── PAYMENTS TAB ── */}
         {reportTab === 'payments' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {/* Payment mode breakdown */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
-              {[
-                { label: isEnglish ? 'Cash' : 'பணம்',   value: cashCollected, color: 'var(--bb-status-green)', pct: netSales > 0 ? ((cashCollected / netSales) * 100).toFixed(0) : 0 },
-                { label: 'UPI',    value: upiCollected,  color: 'var(--bb-status-purple)', pct: netSales > 0 ? ((upiCollected / netSales) * 100).toFixed(0) : 0 },
-                { label: isEnglish ? 'Card' : 'கார்டு',   value: cardCollected, color: 'var(--bb-status-teal)', pct: netSales > 0 ? ((cardCollected / netSales) * 100).toFixed(0) : 0 },
-                { label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)', value: creditPending, color: 'var(--bb-status-amber)', pct: netSales > 0 ? ((creditPending / netSales) * 100).toFixed(0) : 0 }
-              ].map((pm, i) => (
-                <div key={i} className="bb-kpi-tile" style={{ borderLeft: `4px solid ${pm.color}` }}>
-                  <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 600, textTransform: 'uppercase', marginBottom: 4 }}>{pm.label}</div>
-                  <div style={{ fontSize: 20, fontWeight: 800, color: pm.color }}>{formatINR(pm.value)}</div>
-                  <div style={{ marginTop: 6, height: 6, background: 'var(--bb-surface-soft)', borderRadius: 99, overflow: 'hidden' }}>
-                    <div style={{ width: `${pm.pct}%`, height: '100%', background: pm.color, borderRadius: 99 }} />
+            {/* Original Sales Revenue Attribution (REP-01) */}
+            <div>
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--bb-text-muted)', textTransform: 'uppercase', marginBottom: 8 }}>
+                {isEnglish ? 'Original Sales Revenue Attribution' : 'அசல் விற்பனை வருவாய் பிரிவு'} · {formatINR(netSales)}
+              </div>
+              <div className="bb-payments-mode-grid">
+                {[
+                  { label: isEnglish ? 'Cash' : 'பணம்', value: cashCollected, color: 'var(--bb-status-green)', pct: netSales > 0 ? Math.round((cashCollected / netSales) * 100) : 0 },
+                  { label: 'UPI', value: upiCollected, color: 'var(--bb-status-purple)', pct: netSales > 0 ? Math.round((upiCollected / netSales) * 100) : 0 },
+                  { label: isEnglish ? 'Card' : 'கார்டு', value: cardCollected, color: 'var(--bb-status-teal)', pct: netSales > 0 ? Math.round((cardCollected / netSales) * 100) : 0 },
+                  { label: isEnglish ? 'Credit Originated' : 'கடன் விற்பனை', value: creditOriginated, color: 'var(--bb-status-amber)', pct: netSales > 0 ? Math.round((creditOriginated / netSales) * 100) : 0 },
+                  ...(unattributedPaid > 0
+                    ? [{ label: isEnglish ? 'Unattributed Legacy' : 'பழைய பதிவு', value: unattributedPaid, color: 'var(--bb-text-muted)', pct: netSales > 0 ? Math.round((unattributedPaid / netSales) * 100) : 0 }]
+                    : [])
+                ].map((pm, i) => (
+                  <div key={i} className="bb-kpi-tile bb-kpi-tile--stack" style={{ borderLeft: `4px solid ${pm.color}` }}>
+                    <div className="bb-kpi-tile-label">{pm.label}</div>
+                    <div className="bb-kpi-tile-value" style={{ color: pm.color }}>{formatINR(pm.value)}</div>
+                    <div className="bb-progress-track">
+                      <div className="bb-progress-fill" style={{ width: `${Math.min(100, Math.max(0, pm.pct))}%`, background: pm.color }} />
+                    </div>
+                    <div className="bb-kpi-tile-sub">{pm.pct}% {isEnglish ? 'of revenue' : 'வருவாயில்'}</div>
                   </div>
-                  <div style={{ fontSize: 10.5, color: 'var(--bb-text-muted)', marginTop: 3 }}>{pm.pct}% {isEnglish ? 'of revenue' : 'வருவாயில்'}</div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
 
-            {/* Z-Report Day-End */}
+            {/* Subsequent Udhaar Collections & Outstanding Receivables (kept separate from Sales Revenue) */}
+            <div style={{ padding: '12px 14px', borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--bb-text-primary)' }}>
+                  {isEnglish ? 'Subsequent Udhaar Collections (Not Double-Counted as Revenue)' : 'பின்னர் வசூலிக்கப்பட்ட கடன் தொகை'}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
+                  Cash: <strong>{formatINR(udharCollections.cash)}</strong> · UPI: <strong>{formatINR(udharCollections.upi)}</strong> · Card: <strong>{formatINR(udharCollections.card)}</strong> · {isEnglish ? 'Total Collected' : 'மொத்த வசூல்'}: <strong>{formatINR(udharCollections.total)}</strong> ({udharCollections.count})
+                </div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--bb-text-muted)', textTransform: 'uppercase' }}>
+                  {isEnglish ? 'Outstanding Customer Receivables' : 'நிலுவை வாடிக்கையாளர் கடன்'}
+                </div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--bb-status-amber)' }}>{formatINR(outstandingReceivables)}</div>
+              </div>
+            </div>
+
+            {/* Z-Report Day-End (REP-02) */}
             <div style={{ padding: '14px 16px', borderRadius: 10, border: '1px solid var(--bb-border-soft)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                 <div>
@@ -3538,27 +3590,42 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                   </button>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 10 }}>
                 {[
-                  { label: isEnglish ? `Today Sales (${todayBills.length} bills)` : `இன்றைய விற்பனை (${todayBills.length})`, value: formatINR(todayTotalSales), color: 'var(--bb-accent-link)' },
-                  { label: isEnglish ? 'Cash In' : 'உள்வந்த பணம்',         value: formatINR(todayCashIn),                color: 'var(--bb-status-green)' },
-                  { label: isEnglish ? 'UPI + Card' : 'UPI + கார்டு',      value: formatINR(todayUpiIn + todayCardIn),  color: 'var(--bb-status-teal)' },
-                  { label: isEnglish ? 'New Credit' : 'புதிய கடன்',      value: formatINR(todayCreditPending),         color: 'var(--bb-status-amber)' },
-                  { label: isEnglish ? 'Cash Outflow' : 'செலவு',    value: formatINR(todayExpensesTotal),         color: 'var(--bb-status-red)' },
-                  { label: isEnglish ? 'Net Expected Cash' : 'இருப்பு பணம்', value: formatINR(expectedNetCash),          color: expectedNetCash < 0 ? 'var(--bb-status-red)' : 'var(--bb-status-green)' }
+                  {
+                    label: dayEndRec.openingBalanceStatus === 'confirmed'
+                      ? (isEnglish ? `Opening Balance (${dayEndRec.openingBalanceDate})` : `தொடக்க இருப்பு`)
+                      : (isEnglish ? 'Opening Balance (Missing)' : 'தொடக்க இருப்பு (இல்லை)'),
+                    value: formatINR(dayEndRec.openingBalance),
+                    color: dayEndRec.openingBalanceStatus === 'confirmed' ? 'var(--bb-accent-link)' : 'var(--bb-text-muted)'
+                  },
+                  { label: isEnglish ? `Today Sales (${todayBillsCount} bills)` : `இன்றைய விற்பனை (${todayBillsCount})`, value: formatINR(todayTotalSales), color: 'var(--bb-accent-link)' },
+                  { label: isEnglish ? 'Cash Sales In' : 'உள்வந்த ரொக்க விற்பனை', value: formatINR(todayCashIn), color: 'var(--bb-status-green)' },
+                  { label: isEnglish ? 'Cash Udhaar Collected' : 'ரொக்க கடன் வசூல்', value: formatINR(dayEndRec.todayCashUdhaarCollections), color: 'var(--bb-status-green)' },
+                  { label: isEnglish ? 'UPI + Card' : 'UPI + கார்டு', value: formatINR(todayUpiIn + todayCardIn), color: 'var(--bb-status-teal)' },
+                  { label: isEnglish ? 'Credit Originated' : 'புதிய கடன்', value: formatINR(todayCreditOriginated), color: 'var(--bb-status-amber)' },
+                  { label: isEnglish ? 'Cash Refunds' : 'திரும்பல் பணம்', value: formatINR(dayEndRec.todayCashRefunds), color: 'var(--bb-status-red)' },
+                  { label: isEnglish ? 'Expenses Outflow' : 'செலவு', value: formatINR(todayExpensesTotal), color: 'var(--bb-status-red)' },
+                  { label: isEnglish ? 'Net Expected Cash' : 'இருப்பு பணம்', value: formatINR(expectedNetCash), color: expectedNetCash < 0 ? 'var(--bb-status-red)' : 'var(--bb-status-green)' }
                 ].map((s, i) => (
-                  <div key={i} className="bb-kpi-tile">
-                    <div style={{ fontSize: 11, color: 'var(--bb-text-muted)', fontWeight: 600, marginBottom: 4 }}>{s.label}</div>
-                    <div style={{ fontSize: 16, fontWeight: 800, color: s.color, whiteSpace: 'nowrap' }}>{s.value}</div>
+                  <div key={i} className="bb-kpi-tile bb-kpi-tile--stack">
+                    <div className="bb-kpi-tile-label" style={{ marginBottom: 4 }}>{s.label}</div>
+                    <div style={{ fontSize: 16, fontWeight: 800, color: s.color }}>{s.value}</div>
                   </div>
                 ))}
               </div>
-              {latestTally && (
-                <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 8, background: 'var(--bb-surface-soft)', fontSize: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                  <span><strong>Last Drawer Tally ({latestTally.date}):</strong> Notes: {formatINR(latestTally.notesTotal)} · In +{formatINR(latestTally.paidIn)} · Out -{formatINR(latestTally.paidOut)}</span>
-                  <span style={{ fontWeight: 800, color: 'var(--bb-accent-link)' }}>Closing Cash: {formatINR(latestTally.closingNet)}</span>
-                </div>
-              )}
+              <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 8, background: 'var(--bb-surface-soft)', fontSize: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span>
+                  <strong>{isEnglish ? 'Formula:' : 'சூத்திரம்:'}</strong>{' '}
+                  Opening ({formatINR(dayEndRec.openingBalance)}) + Cash Sales ({formatINR(todayCashIn)}) + Cash Udhaar ({formatINR(dayEndRec.todayCashUdhaarCollections)}) - Refunds ({formatINR(dayEndRec.todayCashRefunds)}) - Expenses ({formatINR(todayExpensesTotal)}) + Today Paid-In ({formatINR(dayEndRec.todayPaidIn)}) - Today Paid-Out ({formatINR(dayEndRec.todayPaidOut)}) = <strong>{formatINR(expectedNetCash)}</strong>
+                  {dayEndRec.unscopedLegacyCount > 0 ? ` · ${dayEndRec.unscopedLegacyCount} unscoped legacy tally excluded for branch view` : ''}
+                </span>
+                {latestTally && (
+                  <span style={{ fontWeight: 800, color: 'var(--bb-accent-link)' }}>
+                    {isEnglish ? `Today Counted (${latestTally.date}):` : 'இன்றைய எண்ணிக்கை:'} {formatINR(latestTally.closingNet)}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         )}

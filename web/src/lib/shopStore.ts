@@ -130,6 +130,7 @@ export interface AdminBill {
   pointsRedeemed?: number;
   isGstBill?: boolean;
   costTotal: number;
+  roundOff?: number;
   netAmount: number;
   paidAmount: number;
   pendingAmount: number;
@@ -139,7 +140,8 @@ export interface AdminBill {
   paymentBreakdown?: PaymentSplitBreakdown;
   status: 'Completed' | 'Credit Pending' | 'Cancelled';
   saleType: 'Retail' | 'Wholesale';
-  syncStatus?: 'pending' | 'synced';
+  syncStatus?: 'pending' | 'synced' | 'rejected';
+  syncError?: string;
   items?: AdminBillLineItem[];
   isEdited?: boolean;
   editCount?: number;
@@ -402,6 +404,7 @@ export interface VendorPaymentRecord {
 export interface CashDenominationLog {
   id: string;
   date: string;
+  shopId?: string;
   cashier: string;
   notesTotal: number;
   paidIn: number;
@@ -1908,6 +1911,187 @@ export function getBillPaymentTotals(b: AdminBill): {
   return { cash: 0, upi: 0, card: 0, credit: b.pendingAmount };
 }
 
+/**
+ * Original Point-of-Sale Revenue Attribution (REP-01).
+ * Reconciles Cash + UPI + Card + Credit Originated + Unattributed Paid === netAmount
+ * regardless of subsequent Udhaar settlements.
+ */
+export function getBillOriginalPaymentAttribution(b: AdminBill): {
+  cash: number;
+  upi: number;
+  card: number;
+  creditOriginated: number;
+  unattributedPaid: number;
+} {
+  const net = Number(b.netAmount || 0);
+  if (b.paymentMode === 'CREDIT') {
+    return { cash: 0, upi: 0, card: 0, creditOriginated: net, unattributedPaid: 0 };
+  }
+  if (b.paymentMode === 'SPLIT') {
+    if (b.paymentBreakdown) {
+      const cash = Number(b.paymentBreakdown.cashAmount || 0);
+      const upi = Number(b.paymentBreakdown.upiAmount || 0);
+      const card = Number(b.paymentBreakdown.cardAmount || 0);
+      const creditOriginated = Number(Math.max(0, net - cash - upi - card).toFixed(2));
+      return { cash, upi, card, creditOriginated, unattributedPaid: 0 };
+    }
+    const creditOriginated = Math.min(net, Math.max(0, Number(b.pendingAmount || 0)));
+    const unattributedPaid = Number(Math.max(0, net - creditOriginated).toFixed(2));
+    return { cash: 0, upi: 0, card: 0, creditOriginated, unattributedPaid };
+  }
+  if (b.paymentMode === 'CASH') {
+    return { cash: net, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: 0 };
+  }
+  if (b.paymentMode === 'UPI') {
+    return { cash: 0, upi: net, card: 0, creditOriginated: 0, unattributedPaid: 0 };
+  }
+  if (b.paymentMode === 'CARD') {
+    return { cash: 0, upi: 0, card: net, creditOriginated: 0, unattributedPaid: 0 };
+  }
+  return { cash: 0, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: net };
+}
+
+export function summarizeUdharCollections(
+  customerPayments: CustomerPaymentRecord[],
+  bills: AdminBill[],
+  dateFrom: string,
+  dateTo: string,
+  shopId: string = 'all'
+): { cash: number; upi: number; card: number; total: number; count: number } {
+  const billShopByNo = new Map<string, string>();
+  bills.forEach(b => {
+    if (b.billNo) billShopByNo.set(b.billNo.trim().toUpperCase(), b.shopId);
+  });
+  let cash = 0;
+  let upi = 0;
+  let card = 0;
+  let count = 0;
+  for (const p of customerPayments || []) {
+    if (p.date < dateFrom || p.date > dateTo) continue;
+    if (shopId !== 'all') {
+      const matchedShop = p.billNo ? billShopByNo.get(p.billNo.trim().toUpperCase()) : undefined;
+      if (!matchedShop || matchedShop !== shopId) continue;
+    }
+    const amt = Number(p.amount || 0);
+    if (amt <= 0) continue;
+    count += 1;
+    if (p.method === 'CASH') cash += amt;
+    else if (p.method === 'UPI') upi += amt;
+    else if (p.method === 'CARD') card += amt;
+  }
+  return {
+    cash: Number(cash.toFixed(2)),
+    upi: Number(upi.toFixed(2)),
+    card: Number(card.toFixed(2)),
+    total: Number((cash + upi + card).toFixed(2)),
+    count
+  };
+}
+
+export interface DayEndCashReconciliation {
+  dateIso: string;
+  shopId: string;
+  openingBalance: number;
+  openingBalanceStatus: 'confirmed' | 'missing';
+  openingBalanceDate?: string;
+  unscopedLegacyCount: number;
+  todayTotalSales: number;
+  todayBillCount: number;
+  todayCashSales: number;
+  todayUpiSales: number;
+  todayCardSales: number;
+  todayCreditOriginated: number;
+  todayCashUdhaarCollections: number;
+  todayCashRefunds: number;
+  todayExpenses: number;
+  todayPaidIn: number;
+  todayPaidOut: number;
+  expectedNetCash: number;
+  todayTally?: CashDenominationLog;
+}
+
+export function computeDayEndCashReconciliation(
+  store: AdminStoreData,
+  dateIso: string,
+  shopId: string = 'all'
+): DayEndCashReconciliation {
+  const activeBills = (store.bills || []).filter(
+    b => b.status !== 'Cancelled' && b.date === dateIso && (shopId === 'all' || b.shopId === shopId)
+  );
+  const todayTotalSales = Number(activeBills.reduce((s, b) => s + Number(b.netAmount || 0), 0).toFixed(2));
+  let todayCashSales = 0;
+  let todayUpiSales = 0;
+  let todayCardSales = 0;
+  let todayCreditOriginated = 0;
+  for (const b of activeBills) {
+    const attr = getBillOriginalPaymentAttribution(b);
+    todayCashSales += attr.cash;
+    todayUpiSales += attr.upi;
+    todayCardSales += attr.card;
+    todayCreditOriginated += attr.creditOriginated;
+  }
+  const collections = summarizeUdharCollections(store.customerPayments || [], store.bills || [], dateIso, dateIso, shopId);
+  const todayCashUdhaarCollections = collections.cash;
+  const todayCashRefunds = Number(
+    (store.salesReturns || [])
+      .filter(r => r.date === dateIso && (shopId === 'all' || !r.shopId || r.shopId === shopId))
+      .reduce((s, r) => s + Number(r.amount || 0), 0)
+      .toFixed(2)
+  );
+  const todayExpenses = Number(
+    (store.expenses || [])
+      .filter(e => e.date === dateIso && (shopId === 'all' || e.shopId === shopId))
+      .reduce((s, e) => s + Number(e.amount || 0), 0)
+      .toFixed(2)
+  );
+
+  const logs = store.denominationLogs || [];
+  const inScope = (d: CashDenominationLog) => (shopId === 'all' ? true : d.shopId === shopId);
+  const todayTally = logs.find(d => d.date === dateIso && inScope(d));
+  const priorLogs = logs
+    .filter(d => d.date < dateIso && inScope(d))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const priorTally = priorLogs[0];
+  const unscopedLegacyCount = shopId === 'all' ? 0 : logs.filter(d => !d.shopId).length;
+
+  const openingBalance = priorTally ? Number(priorTally.closingNet || 0) : 0;
+  const todayPaidIn = todayTally ? Number(todayTally.paidIn || 0) : 0;
+  const todayPaidOut = todayTally ? Number(todayTally.paidOut || 0) : 0;
+  const expectedNetCash = Number(
+    (
+      openingBalance +
+      todayCashSales +
+      todayCashUdhaarCollections -
+      todayCashRefunds -
+      todayExpenses +
+      todayPaidIn -
+      todayPaidOut
+    ).toFixed(2)
+  );
+
+  return {
+    dateIso,
+    shopId,
+    openingBalance,
+    openingBalanceStatus: priorTally ? 'confirmed' : 'missing',
+    openingBalanceDate: priorTally?.date,
+    unscopedLegacyCount,
+    todayTotalSales,
+    todayBillCount: activeBills.length,
+    todayCashSales: Number(todayCashSales.toFixed(2)),
+    todayUpiSales: Number(todayUpiSales.toFixed(2)),
+    todayCardSales: Number(todayCardSales.toFixed(2)),
+    todayCreditOriginated: Number(todayCreditOriginated.toFixed(2)),
+    todayCashUdhaarCollections,
+    todayCashRefunds,
+    todayExpenses,
+    todayPaidIn,
+    todayPaidOut,
+    expectedNetCash,
+    todayTally
+  };
+}
+
 export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string {
   const today = todayStr(0);
   const activeBills = store.bills.filter(b => b.status !== 'Cancelled');
@@ -2169,6 +2353,7 @@ export function recordPosInvoiceToAdminStore(
     pointsRedeemed: inv.pointsRedeemed,
     isGstBill: inv.isGstBill,
     costTotal,
+    roundOff: inv.roundOff ?? 0,
     netAmount: inv.netAmount,
     paidAmount,
     pendingAmount,
@@ -2896,7 +3081,7 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
         deliveryCharge: b.deliveryCharge || 0,
         miscAmount: b.miscAmount || 0,
         isGstBill: b.isGstBill !== false,
-        roundOff: 0,
+        roundOff: b.roundOff ?? 0,
         netAmount: b.netAmount,
         payment: {
           mode:
@@ -2935,7 +3120,16 @@ export function recordPosSalesReturnToStore(params: {
   amount: number;
   reason?: string;
   shopId?: string;
-  items?: { code: string; name: string; qty: number; factorToBase?: number; productId?: string }[];
+  items?: {
+    code: string;
+    name: string;
+    qty: number;
+    unit?: string;
+    factorToBase?: number;
+    productId?: string;
+    baseQtyOverride?: number;
+    isHistoricalReversal?: boolean;
+  }[];
 }): void {
   const store = loadAdminStore();
   if ((store.salesReturns || []).some(sr => sr.returnNo.toUpperCase() === params.returnNo.trim().toUpperCase())) {
@@ -2946,7 +3140,14 @@ export function recordPosSalesReturnToStore(params: {
 
   // Restock returned items cleanly back to the active shop (supporting both Master, Sub-Master, and Way-B UOM factors)
   let nextProducts = store.products;
-  const resolvedItemsPayload: { productId: string; code: string; baseQty: number }[] = [];
+  const resolvedItemsPayload: {
+    productId: string;
+    code: string;
+    qty?: number;
+    unit?: string;
+    baseQty: number;
+    isHistoricalReversal?: boolean;
+  }[] = [];
   for (const it of params.items || []) {
     const cleanCode = it.code.trim().toUpperCase();
     let matchedProd: AdminProduct | undefined = it.productId
@@ -2967,9 +3168,19 @@ export function recordPosSalesReturnToStore(params: {
         }
       }
     }
-    const baseAdd = roundStock3((Number(it.qty) || 0) * factor);
+    const baseAdd =
+      it.baseQtyOverride && it.baseQtyOverride > 0
+        ? roundStock3(it.baseQtyOverride)
+        : roundStock3((Number(it.qty) || 0) * factor);
     if (!matchedProd || baseAdd <= 0) continue;
-    resolvedItemsPayload.push({ productId: matchedProd.id, code: it.code, baseQty: baseAdd });
+    resolvedItemsPayload.push({
+      productId: matchedProd.id,
+      code: it.code,
+      qty: it.qty,
+      unit: it.unit || matchedProd.unit,
+      baseQty: baseAdd,
+      isHistoricalReversal: it.isHistoricalReversal
+    });
     nextProducts = nextProducts.map(p => {
       if (p.id !== matchedProd!.id) return p;
       const nextShops = {
@@ -3051,6 +3262,7 @@ export function recordPosExpenseToStore(params: {
 
 export function recordPosDenominationToStore(params: {
   cashier: string;
+  shopId?: string;
   notesTotal: number;
   paidIn: number;
   paidOut: number;
@@ -3061,6 +3273,7 @@ export function recordPosDenominationToStore(params: {
   const rec: CashDenominationLog = {
     id: `denom-${Date.now()}`,
     date: todayStr(0),
+    shopId: params.shopId,
     cashier: params.cashier || 'SHOP1',
     notesTotal: Number(params.notesTotal || 0),
     paidIn: Number(params.paidIn || 0),

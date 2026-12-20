@@ -60,6 +60,36 @@ export const App: React.FC = () => {
   });
   const [activeModule, setActiveModule] = useState<string>('sales_billing');
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [swUpdateReg, setSwUpdateReg] = useState<ServiceWorkerRegistration | null>(null);
+  const [swUpdateNotice, setSwUpdateNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onSwUpdate = (e: Event) => {
+      const reg = (e as CustomEvent<{ registration?: ServiceWorkerRegistration }>).detail?.registration;
+      if (reg) setSwUpdateReg(reg);
+    };
+    window.addEventListener('barakah:sw-update-available', onSwUpdate);
+    return () => window.removeEventListener('barakah:sw-update-available', onSwUpdate);
+  }, []);
+
+  const handleApplySwUpdate = () => {
+    if (getPendingOutboxCount() > 0 || hasPendingAdminSync()) {
+      setSwUpdateNotice('Unsynced offline bills/changes detected. Please sync before refreshing.');
+      return;
+    }
+    if (swUpdateReg?.waiting) {
+      let reloaded = false;
+      navigator.serviceWorker?.addEventListener('controllerchange', () => {
+        if (!reloaded) {
+          reloaded = true;
+          window.location.reload();
+        }
+      });
+      swUpdateReg.waiting.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location.reload();
+    }
+  };
   const [appSettings, setAppSettings] = useState<AppSettings>(() => {
     try {
       const savedFull = localStorage.getItem('barakah_pos_terminal_settings_v1');
@@ -446,6 +476,46 @@ export const App: React.FC = () => {
           onSaveSettings={handleSaveSettings}
         />
       </MdiShell>
+      {swUpdateReg && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            bottom: 14,
+            right: 14,
+            zIndex: 9999,
+            background: '#0F172A',
+            color: '#F8FAFC',
+            border: '1px solid #38BDF8',
+            borderRadius: 10,
+            padding: '10px 14px',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            fontSize: 12,
+            maxWidth: 420
+          }}
+        >
+          <span style={{ flex: 1 }}>
+            {swUpdateNotice || 'New application update ready. Finish current bill before refreshing.'}
+          </span>
+          <button
+            type="button"
+            onClick={handleApplySwUpdate}
+            style={{ background: '#0AB898', color: '#FFFFFF', border: 'none', borderRadius: 6, padding: '5px 10px', fontWeight: 700, cursor: 'pointer' }}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => { setSwUpdateReg(null); setSwUpdateNotice(null); }}
+            style={{ background: 'transparent', color: '#94A3B8', border: '1px solid #334155', borderRadius: 6, padding: '5px 8px', cursor: 'pointer' }}
+          >
+            Later
+          </button>
+        </div>
+      )}
       <PosDialogHost />
     </>
   );

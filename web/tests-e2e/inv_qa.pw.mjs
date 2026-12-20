@@ -448,4 +448,29 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
 
     expect(errors).toEqual([]);
   });
+
+  test('UI-01: Reporting -> Payments cards & Z-Report have zero horizontal overflow at 980px in Light and Dark Mode', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    await page.setViewportSize({ width: 980, height: 800 });
+    await loginAdminUi(page);
+
+    await page.getByRole('button', { name: 'Reporting', exact: true }).click();
+    await page.getByRole('button', { name: /Payments/i }).click();
+    await expect(page.getByText(/Original Sales Revenue Attribution/i)).toBeVisible();
+
+    const checkNoOverflow = async () => {
+      const overflow = await page.evaluate(() => {
+        const tiles = Array.from(document.querySelectorAll('.bb-payments-mode-grid .bb-kpi-tile'));
+        return tiles.some(t => t.scrollWidth > t.clientWidth + 2) || document.documentElement.scrollWidth > document.documentElement.clientWidth + 2;
+      });
+      expect(overflow).toBe(false);
+    };
+
+    await checkNoOverflow();
+    await page.getByTitle('Toggle Light / Dark theme').click();
+    await expect(page.locator('.bb-admin-root.dark-mode')).toBeVisible();
+    await checkNoOverflow();
+    expect(errors).toEqual([]);
+  });
 });

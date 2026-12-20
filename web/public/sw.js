@@ -1,12 +1,11 @@
-const CACHE_NAME = 'barakah-bepaar-shell-v2';
+const CACHE_NAME = 'barakah-bepaar-shell-v3';
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
       await cache.addAll(['/', '/index.html', '/site.webmanifest']).catch(() => {});
       try {
-        const res = await fetch('/index.html', { cache: 'no-cache' });
+        const res = await fetch('/index.html', { cache: 'no-store' });
         const html = await res.text();
         const matches = html.match(/\/assets\/[a-zA-Z0-9._-]+\.(js|css|webp|png|jpg)/g) || [];
         const unique = Array.from(new Set(matches));
@@ -18,6 +17,12 @@ self.addEventListener('install', (event) => {
       }
     })
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

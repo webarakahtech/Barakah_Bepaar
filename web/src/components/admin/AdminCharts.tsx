@@ -58,7 +58,7 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
 
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' }}>
-      <svg ref={svgRef} width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      <svg ref={svgRef} width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ flexShrink: 0 }}>
         {rawTotal === 0 && (
           <circle
             cx={cx}
@@ -95,7 +95,7 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
                 transform={`rotate(-90 ${cx} ${cy})`}
                 style={{ transition: `stroke-dasharray 1.8s cubic-bezier(0.22, 1, 0.36, 1) ${idx * 180}ms` }}
               />
-              {pct >= 0.1 && (
+              {pct >= 0.14 && (
                 <text
                   x={lx}
                   y={ly}
@@ -115,7 +115,7 @@ export const DonutChart: React.FC<{ slices: DonutSlice[]; size?: number }> = ({
         <circle cx={cx} cy={cy} r={r - strokeWidth / 2} fill="transparent" />
       </svg>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
         {slices.map((s, idx) => (
           <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span

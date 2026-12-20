@@ -19,6 +19,7 @@ import {
   upsertPosVoucherToStore
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { validatePosSellingAndBaseQty } from '../lib/uom';
 import { posAlert, posConfirm, posPrompt } from '../lib/posDialog';
 import '../styles/classicTheme.css';
 
@@ -51,6 +52,9 @@ const ToolbarButton: React.FC<{
 interface SalesReturnRow {
   productId?: string;
   factorToBase?: number;
+  unit?: string;
+  originalQty?: number;
+  originalBaseQtyDeducted?: number;
   code: string;
   name: string;
   rate: number;
@@ -144,6 +148,26 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       void posAlert(isEnglish ? `${cleanRetNo} is already saved. Click New to record another return.` : `${cleanRetNo} ஏற்கனவே சேமிக்கப்பட்டது.`, { title: isEnglish ? 'Duplicate Return' : 'நகல் திரும்பல்', tone: 'info' });
       return;
     }
+    const adminProds = loadAdminStore().products;
+    for (const r of rows) {
+      const isHistorical =
+        r.originalBaseQtyDeducted !== undefined &&
+        r.originalQty !== undefined &&
+        Math.abs(r.qty - r.originalQty) < 1e-6;
+      if (isHistorical) continue;
+      const prod = adminProds.find(p => p.id === r.productId || p.code.toUpperCase() === r.code.trim().toUpperCase());
+      const baseUnit = prod?.unit || r.unit || 'Nos';
+      const sellUnit = r.unit || baseUnit;
+      const boxSize = prod?.boxSize || 1;
+      const qCheck = validatePosSellingAndBaseQty(r.qty, sellUnit, baseUnit, boxSize, r.factorToBase);
+      if (!qCheck.ok) {
+        void posAlert(
+          qCheck.error || (isEnglish ? `Invalid return quantity for ${r.name}.` : `${r.name} திரும்பல் அளவு தவறானது.`),
+          { title: isEnglish ? 'Invalid Return Quantity' : 'தவறான திரும்பல் அளவு', tone: 'warning' }
+        );
+        return;
+      }
+    }
     const rec: SavedSalesReturnRecord = { returnNo: cleanRetNo, returnDate, custCode, custName, balance, rows: [...rows], net };
     setSavedReturns(prev => {
       const idx = prev.findIndex(x => x.returnNo.toUpperCase() === cleanRetNo);
@@ -158,7 +182,22 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       amount: net,
       reason: originalBillNo ? `Return against ${originalBillNo}` : 'POS Sales Return',
       shopId,
-      items: rows.map(r => ({ code: r.code, name: r.name, qty: r.qty, factorToBase: r.factorToBase, productId: r.productId }))
+      items: rows.map(r => {
+        const isHistorical =
+          r.originalBaseQtyDeducted !== undefined &&
+          r.originalQty !== undefined &&
+          Math.abs(r.qty - r.originalQty) < 1e-6;
+        return {
+          code: r.code,
+          name: r.name,
+          qty: r.qty,
+          unit: r.unit,
+          factorToBase: r.factorToBase,
+          productId: r.productId,
+          baseQtyOverride: isHistorical ? r.originalBaseQtyDeducted : undefined,
+          isHistoricalReversal: isHistorical
+        };
+      })
     });
     window.barakahFs?.appendTransaction({ type: 'SALES_RETURN', returnNo: cleanRetNo, custCode, net });
     void posAlert(isEnglish ? `Sales Return ${cleanRetNo} saved & restocked!` : `விற்பனை திரும்பல் ${cleanRetNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
@@ -226,6 +265,7 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
     setRows(prev => [...prev, {
       productId: prod.baseProductId || prod.id,
       factorToBase: prod.factorToBase || 1,
+      unit: prod.unit,
       code: prod.code, name: prod.name, rate: prod.rate, qty: 1,
       mrp: prod.mrp, tamil: prod.tamilName, tax: 0, taxP: 5, val: prod.rate
     }]);
@@ -307,91 +347,157 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
             </table>
           </div>
         ) : (
-        <>
-        <div style={{ display: 'grid', gridTemplateColumns: '210px 150px 1fr', gap: 10, padding: '6px 4px', borderBottom: '1px solid #808080', alignItems: 'center' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '85px 1fr', gap: 3, fontSize: 11, alignItems: 'center' }}>
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Invoice No' : 'பில் எண்'}</b>
-            <input className="win-input-classic" value={returnNo} onChange={e => setReturnNo(e.target.value)} />
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Invoice Date' : 'தேதி'}</b>
-            <input className="win-input-classic" value={returnDate} onChange={e => setReturnDate(e.target.value)} />
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Customer Code' : 'எண்'}</b>
-            <input className="win-input-classic" value={custCode} onChange={e => setCustCode(e.target.value)} />
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <div className="nav-btn-group">
-              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
-                if (savedReturns.length > 0) {
-                  const idx = savedReturns.length - 1;
-                  const r = savedReturns[idx];
-                  setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
-                }
-              }}>|&lt;</button></div>
-              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
-                if (savedReturns.length > 0) {
-                  const idx = returnHistIdx === null ? 0 : Math.min(savedReturns.length - 1, returnHistIdx + 1);
-                  const r = savedReturns[idx];
-                  setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
-                }
-              }}>&lt;&lt;</button><span className="nav-btn-subtext">F8</span></div>
-              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
-                if (returnHistIdx !== null && returnHistIdx > 0) {
-                  const idx = returnHistIdx - 1;
-                  const r = savedReturns[idx];
-                  setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
-                } else {
-                  void handleNewReturn();
-                  setReturnHistIdx(null);
-                }
-              }}>&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
-              <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
-                if (savedReturns.length > 0) {
-                  const r = savedReturns[0];
-                  setReturnHistIdx(0); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
-                }
-              }}>&gt;|</button></div>
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '210px 150px 1fr', gap: 10, padding: '6px 4px', borderBottom: '1px solid #808080', alignItems: 'center' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '85px 1fr', gap: 3, fontSize: 11, alignItems: 'center' }}>
+                <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Invoice No' : 'பில் எண்'}</b>
+                <input className="win-input-classic" value={returnNo} onChange={e => setReturnNo(e.target.value)} />
+                <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Invoice Date' : 'தேதி'}</b>
+                <input className="win-input-classic" value={returnDate} onChange={e => setReturnDate(e.target.value)} />
+                <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Customer Code' : 'எண்'}</b>
+                <input className="win-input-classic" value={custCode} onChange={e => setCustCode(e.target.value)} />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                <div className="nav-btn-group">
+                  <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                    if (savedReturns.length > 0) {
+                      const idx = savedReturns.length - 1;
+                      const r = savedReturns[idx];
+                      setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                    }
+                  }}>|&lt;</button></div>
+                  <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                    if (savedReturns.length > 0) {
+                      const idx = returnHistIdx === null ? 0 : Math.min(savedReturns.length - 1, returnHistIdx + 1);
+                      const r = savedReturns[idx];
+                      setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                    }
+                  }}>&lt;&lt;</button><span className="nav-btn-subtext">F8</span></div>
+                  <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                    if (returnHistIdx !== null && returnHistIdx > 0) {
+                      const idx = returnHistIdx - 1;
+                      const r = savedReturns[idx];
+                      setReturnHistIdx(idx); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                    } else {
+                      void handleNewReturn();
+                      setReturnHistIdx(null);
+                    }
+                  }}>&gt;&gt;</button><span className="nav-btn-subtext">F7</span></div>
+                  <div className="nav-btn-col"><button type="button" className="nav-btn" onClick={() => {
+                    if (savedReturns.length > 0) {
+                      const r = savedReturns[0];
+                      setReturnHistIdx(0); setReturnNo(r.returnNo); setReturnDate(r.returnDate); setCustCode(r.custCode); setCustName(r.custName); if (r.rows.length > 0) setRows(r.rows);
+                    }
+                  }}>&gt;|</button></div>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: 3, fontSize: 11, alignItems: 'center' }}>
+                <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Customer Name' : 'வாடிக்கையாளர்'}</b>
+                <input className="win-input-classic" value={custName} onChange={e => setCustName(e.target.value)} />
+                <b style={{ color: '#800000', textAlign: 'right' }}>{isEnglish ? 'Balance' : 'பாக்கி'}</b>
+                <input className="win-input-classic" style={{ width: 120, color: '#000080' }} value={balance} onChange={e => setBalance(e.target.value)} />
+              </div>
             </div>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '100px 1fr', gap: 3, fontSize: 11, alignItems: 'center' }}>
-            <b style={{ color: '#000080', textAlign: 'right' }}>{isEnglish ? 'Customer Name' : 'வாடிக்கையாளர்'}</b>
-            <input className="win-input-classic" value={custName} onChange={e => setCustName(e.target.value)} />
-            <b style={{ color: '#800000', textAlign: 'right' }}>{isEnglish ? 'Balance' : 'பாக்கி'}</b>
-            <input className="win-input-classic" style={{ width: 120, color: '#000080' }} value={balance} onChange={e => setBalance(e.target.value)} />
-          </div>
-        </div>
 
-        <div style={{ padding: '4px', display: 'flex', alignItems: 'center', gap: 8 }}>
-          <b style={{ color: '#800000' }}>{isEnglish ? 'Barcode :' : 'பார்கோடு :'}</b>
-          <input
-            className="win-input-barcode-yellow"
-            style={{ width: 200 }}
-            value={barcode}
-            onChange={e => setBarcode(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') addSample(); }}
-            placeholder={isEnglish ? 'Scan or Enter...' : 'ஸ்கேன் செய்யவும்...'}
-          />
-          <button className="win-btn-classic" onClick={addSample}>{isEnglish ? '+ Add Return Item' : '+ சேர்'}</button>
-          <button className="win-btn-classic" style={{ fontWeight: 'bold', color: '#000080' }} onClick={() => setShowBillLookup(b => !b)}>
-            {isEnglish ? 'F6 — Load Old Bill' : 'F6 — பழைய பில்'}
-          </button>
-          {originalBillNo && <span style={{ fontSize: 11, fontWeight: 'bold', color: '#059669' }}>Ref: {originalBillNo}</span>}
-        </div>
-        {showBillLookup && (
-          <div className="bevel-raised" style={{ padding: 8, background: '#EFF6FF', marginBottom: 4, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 165 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <strong style={{ color: '#000080', fontSize: 11 }}>{isEnglish ? 'Select Original Sales Bill (F6)' : 'பழைய விற்பனை பில்லைத் தேர்ந்தெடுக்கவும்'}</strong>
+            <div style={{ padding: '4px', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <b style={{ color: '#800000' }}>{isEnglish ? 'Barcode :' : 'பார்கோடு :'}</b>
               <input
-                className="win-input-classic"
-                placeholder="Search Bill No / Customer..."
-                value={billSearch}
-                onChange={e => setBillSearch(e.target.value)}
+                className="win-input-barcode-yellow"
                 style={{ width: 200 }}
+                value={barcode}
+                onChange={e => setBarcode(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') addSample(); }}
+                placeholder={isEnglish ? 'Scan or Enter...' : 'ஸ்கேன் செய்யவும்...'}
               />
-              <button className="win-btn-classic" onClick={() => setShowBillLookup(false)}>✕</button>
+              <button className="win-btn-classic" onClick={addSample}>{isEnglish ? '+ Add Return Item' : '+ சேர்'}</button>
+              <button className="win-btn-classic" style={{ fontWeight: 'bold', color: '#000080' }} onClick={() => setShowBillLookup(b => !b)}>
+                {isEnglish ? 'F6 — Load Old Bill' : 'F6 — பழைய பில்'}
+              </button>
+              {originalBillNo && <span style={{ fontSize: 11, fontWeight: 'bold', color: '#059669' }}>Ref: {originalBillNo}</span>}
             </div>
-            <div className="bevel-sunken" style={{ flex: 1, overflowY: 'auto', background: '#FFF' }}>
-              <table className="vanigam-grid vanigam-grid-white">
+            {showBillLookup && (
+              <div className="bevel-raised" style={{ padding: 8, background: '#EFF6FF', marginBottom: 4, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 165 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong style={{ color: '#000080', fontSize: 11 }}>{isEnglish ? 'Select Original Sales Bill (F6)' : 'பழைய விற்பனை பில்லைத் தேர்ந்தெடுக்கவும்'}</strong>
+                  <input
+                    className="win-input-classic"
+                    placeholder="Search Bill No / Customer..."
+                    value={billSearch}
+                    onChange={e => setBillSearch(e.target.value)}
+                    style={{ width: 200 }}
+                  />
+                  <button className="win-btn-classic" onClick={() => setShowBillLookup(false)}>✕</button>
+                </div>
+                <div className="bevel-sunken" style={{ flex: 1, overflowY: 'auto', background: '#FFF' }}>
+                  <table className="vanigam-grid vanigam-grid-white">
+                    <thead>
+                      <tr><th>Bill No</th><th>Date</th><th>Customer</th><th style={{ textAlign: 'right' }}>Items</th><th style={{ textAlign: 'right' }}>Net Amt</th></tr>
+                    </thead>
+                    <tbody>
+                      {(loadAdminStore().bills || [])
+                        .filter(b => b.status !== 'Cancelled' && (!shopId || b.shopId === shopId) && (!billSearch.trim() || b.billNo.toLowerCase().includes(billSearch.toLowerCase()) || b.customerName.toLowerCase().includes(billSearch.toLowerCase())))
+                        .slice(0, 25)
+                        .map(b => (
+                          <tr
+                            key={b.id}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              setOriginalBillNo(b.billNo);
+                              setCustCode(b.customerCode || 'F1');
+                              setCustName(b.customerName || 'CASH');
+                              setBalance(b.pendingAmount.toFixed(2));
+                              const prods = loadAdminStore().products;
+                              const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
+                                const prod = prods.find(p => p.id === it.productId || p.code === it.code);
+                                const variant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
+                                const taxP = Number(it.taxPercent ?? 5);
+                                const val = it.rate * it.qty;
+                                const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
+                                return {
+                                  productId: prod?.id || it.productId,
+                                  factorToBase: it.factorToBase ?? variant?.factorToBase ?? 1,
+                                  code: it.code,
+                                  name: it.name,
+                                  rate: it.rate,
+                                  qty: it.qty,
+                                  mrp: variant?.mrp ?? prod?.mrp ?? it.rate,
+                                  tamil: prod?.tamilName || '',
+                                  tax,
+                                  taxP,
+                                  val
+                                };
+                              });
+                              setRows(loadedRows);
+                              setShowBillLookup(false);
+                            }}
+                          >
+                            <td><b>{b.billNo}</b></td>
+                            <td>{b.date}</td>
+                            <td>{b.customerName}</td>
+                            <td style={{ textAlign: 'right' }}>{b.itemsCount}</td>
+                            <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{b.netAmount.toFixed(2)}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            <div style={{ flex: 1, overflowY: 'auto', background: '#808080', border: '1px inset #808080' }}>
+              <table className="vanigam-grid">
                 <thead>
-                  <tr><th>Bill No</th><th>Date</th><th>Customer</th><th style={{ textAlign: 'right' }}>Items</th><th style={{ textAlign: 'right' }}>Net Amt</th></tr>
+                  <tr>
+                    <th style={{ width: 65 }}>{isEnglish ? 'Code' : 'எண்'}</th>
+                    <th>{isEnglish ? 'Product Name' : 'பொருள் பெயர்'}</th>
+                    <th style={{ width: 80, textAlign: 'right' }}>{isEnglish ? 'Rate' : 'விலை'}</th>
+                    <th style={{ width: 55, textAlign: 'right' }}>{isEnglish ? 'Qty' : 'அளவு'}</th>
+                    <th style={{ width: 70, textAlign: 'right' }}>Mrp</th>
+                    <th>{isEnglish ? 'Tamil Name' : 'பொருட்பெயர்'}</th>
+                    <th style={{ width: 65, textAlign: 'right' }}>{isEnglish ? 'Tax' : 'வரி'}</th>
+                    <th style={{ width: 55, textAlign: 'right' }}>Tax%</th>
+                    <th style={{ width: 85, textAlign: 'right' }}>{isEnglish ? 'Value' : 'தொகை'}</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {(loadAdminStore().bills || [])
@@ -418,6 +524,9 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                               factorToBase: (it.baseQtyDeducted && it.qty > 0)
                                 ? Number((it.baseQtyDeducted / it.qty).toFixed(6))
                                 : (variant?.factorToBase ?? 1),
+                              unit: it.unit || variant?.unit || prod?.unit || 'Nos',
+                              originalQty: it.qty,
+                              originalBaseQtyDeducted: it.baseQtyDeducted,
                               code: it.code,
                               name: it.name,
                               rate: it.rate,
@@ -443,50 +552,15 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                 </tbody>
               </table>
             </div>
-          </div>
-        )}
 
-        <div style={{ flex: 1, overflowY: 'auto', background: '#808080', border: '1px inset #808080' }}>
-          <table className="vanigam-grid">
-            <thead>
-              <tr>
-                <th style={{ width: 65 }}>{isEnglish ? 'Code' : 'எண்'}</th>
-                <th>{isEnglish ? 'Product Name' : 'பொருள் பெயர்'}</th>
-                <th style={{ width: 80, textAlign: 'right' }}>{isEnglish ? 'Rate' : 'விலை'}</th>
-                <th style={{ width: 55, textAlign: 'right' }}>{isEnglish ? 'Qty' : 'அளவு'}</th>
-                <th style={{ width: 70, textAlign: 'right' }}>Mrp</th>
-                <th>{isEnglish ? 'Tamil Name' : 'பொருட்பெயர்'}</th>
-                <th style={{ width: 65, textAlign: 'right' }}>{isEnglish ? 'Tax' : 'வரி'}</th>
-                <th style={{ width: 55, textAlign: 'right' }}>Tax%</th>
-                <th style={{ width: 85, textAlign: 'right' }}>{isEnglish ? 'Value' : 'தொகை'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={i}>
-                  <td style={{ padding: 0 }}><input type="text" data-grid-cell="true" data-row={i} data-col={0} className="vanigam-grid-cell-input" value={r.code} onChange={e => updateReturnCell(i, 'code', e.target.value)} /></td>
-                  <td style={{ padding: 0 }}><input type="text" data-grid-cell="true" data-row={i} data-col={1} className="vanigam-grid-cell-input" value={r.name} onChange={e => updateReturnCell(i, 'name', e.target.value)} /></td>
-                  <td style={{ padding: 0 }}><GridNumericInput value={r.rate} decimals={2} dataRow={i} dataCol={2} onCommit={v => updateReturnCell(i, 'rate', v)} /></td>
-                  <td style={{ padding: 0 }}><GridNumericInput value={r.qty} dataRow={i} dataCol={3} onCommit={v => updateReturnCell(i, 'qty', v)} /></td>
-                  <td style={{ padding: 0 }}><GridNumericInput value={r.mrp} decimals={2} dataRow={i} dataCol={4} onCommit={v => updateReturnCell(i, 'mrp', v)} /></td>
-                  <td style={{ padding: 0 }}><input type="text" data-grid-cell="true" data-row={i} data-col={5} className="vanigam-grid-cell-input" style={{ fontFamily: "'Noto Sans Tamil', sans-serif" }} value={r.tamil} onChange={e => updateReturnCell(i, 'tamil', e.target.value)} /></td>
-                  <td style={{ textAlign: 'right' }}>{r.tax.toFixed(2)}</td>
-                  <td style={{ padding: 0 }}><GridNumericInput value={r.taxP} decimals={2} dataRow={i} dataCol={7} onCommit={v => updateReturnCell(i, 'taxP', v)} /></td>
-                  <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#CC0000' }}>{r.val.toFixed(2)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div style={{ display: 'flex', gap: 6, padding: '4px 0', alignItems: 'flex-end' }}>
-          <div className="pos-summary-cell" style={{ width: 50 }}><span className="pos-summary-label">{isEnglish ? 'Items' : 'எண்'}</span><div className="pos-summary-value">{rows.length}</div></div>
-          <div className="pos-summary-cell" style={{ width: 80 }}><span className="pos-summary-label">{isEnglish ? 'Gross Amt' : 'மொ.தொகை'}</span><div className="pos-summary-value">{gross.toFixed(2)}</div></div>
-          <div className="pos-summary-cell" style={{ width: 60 }}><span className="pos-summary-label">{isEnglish ? 'ROff' : 'ரவுண்ட்'}</span><div className="pos-summary-value">{rOff.toFixed(2)}</div></div>
-          <div className="pos-summary-cell" style={{ width: 85 }}><span className="pos-summary-label">{isEnglish ? 'Nett Amt' : 'நிகர தொகை'}</span><div className="pos-summary-value">{net.toFixed(2)}</div></div>
-          <div className="pos-summary-cell" style={{ width: 85 }}><span className="pos-summary-label" style={{ color: '#CC0000' }}>{isEnglish ? 'Paid Amt' : 'செலுத்தியது'}</span><div className="pos-summary-value" style={{ color: '#CC0000' }}>{net.toFixed(2)}</div></div>
-        </div>
-        </>
+            <div style={{ display: 'flex', gap: 6, padding: '4px 0', alignItems: 'flex-end' }}>
+              <div className="pos-summary-cell" style={{ width: 50 }}><span className="pos-summary-label">{isEnglish ? 'Items' : 'எண்'}</span><div className="pos-summary-value">{rows.length}</div></div>
+              <div className="pos-summary-cell" style={{ width: 80 }}><span className="pos-summary-label">{isEnglish ? 'Gross Amt' : 'மொ.தொகை'}</span><div className="pos-summary-value">{gross.toFixed(2)}</div></div>
+              <div className="pos-summary-cell" style={{ width: 60 }}><span className="pos-summary-label">{isEnglish ? 'ROff' : 'ரவுண்ட்'}</span><div className="pos-summary-value">{rOff.toFixed(2)}</div></div>
+              <div className="pos-summary-cell" style={{ width: 85 }}><span className="pos-summary-label">{isEnglish ? 'Nett Amt' : 'நிகர தொகை'}</span><div className="pos-summary-value">{net.toFixed(2)}</div></div>
+              <div className="pos-summary-cell" style={{ width: 85 }}><span className="pos-summary-label" style={{ color: '#CC0000' }}>{isEnglish ? 'Paid Amt' : 'செலுத்தியது'}</span><div className="pos-summary-value" style={{ color: '#CC0000' }}>{net.toFixed(2)}</div></div>
+            </div>
+          </>
         )}
         <div style={{ fontSize: 10.5, fontWeight: 'bold', color: '#CC0000' }}>
           {isEnglish ? 'CTRL+N - New ; CTRL+S - Save ; CTRL+X - Delete ; ESC - Exit ; F6-Old Bill' : 'CTRL+N - சேர்ப்பு ; CTRL+S - பதிவு ; CTRL+X - ரத்து ; ESC - முற்றும் ; F6-பழைய பில்'}
@@ -656,9 +730,9 @@ export const PurchaseInvoiceScreen: React.FC<ScreenProps & { isReturn?: boolean 
   const livePurchaseProducts = getSharedProductsForPos();
   const matchingProducts = entryName.trim()
     ? livePurchaseProducts.filter(p =>
-        p.name.toLowerCase().includes(entryName.trim().toLowerCase()) ||
-        p.code.toLowerCase().includes(entryName.trim().toLowerCase())
-      )
+      p.name.toLowerCase().includes(entryName.trim().toLowerCase()) ||
+      p.code.toLowerCase().includes(entryName.trim().toLowerCase())
+    )
     : [];
 
   const selectProductIntoEntry = (p: typeof livePurchaseProducts[0]) => {

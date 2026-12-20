@@ -482,7 +482,7 @@ function extract_bill_meta_payload(array $b): array
     }
 
     $meta = ['itemsExtra' => $itemsExtra];
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($b[$field]) && $b[$field] !== null) {
             $meta[$field] = $b[$field];
         }
@@ -505,7 +505,7 @@ function save_bill_metadata(PDO $pdo, array $b): void
 
 function merge_bill_metadata(array $bill, array $meta): array
 {
-    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
+    foreach (['upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'isEdited', 'editCount', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $field) {
         if (isset($meta[$field])) {
             $bill[$field] = $meta[$field];
         }
@@ -635,7 +635,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         ? mb_substr((string) ($b['categorySummary'] ?? ''), 0, 200, 'UTF-8')
         : substr((string) ($b['categorySummary'] ?? ''), 0, 200);
 
-    // Pre-validate every cart item before acquiring DB locks (rejects negative/zero qty, non-numeric/overflow rates)
+    // Pre-validate every cart item before acquiring DB locks (rejects negative/zero qty, fractional discrete units, non-3-dec baseQty, non-numeric/overflow rates)
     $cleanItems = [];
     $lockMasterSet = [];
     $itemsSumTotal = 0.0;
@@ -644,6 +644,9 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             continue;
         }
         $soldQty = parse_supported_decimal($it['qty'] ?? 0, 'Cart item quantity', 4, MAX_SCHEMA_STOCK_QTY, false);
+        if (!empty($it['unit'])) {
+            validate_selling_quantity_for_unit($soldQty, (string) $it['unit'], 'Cart item quantity');
+        }
         $baseQtyRaw = isset($it['baseQtyDeducted'])
             ? $it['baseQtyDeducted']
             : (isset($it['baseQty'])
@@ -651,7 +654,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 : (isset($it['milliUnits'])
                     ? (((float) $it['milliUnits']) / 1000.0)
                     : ($soldQty * (isset($it['factorToBase']) ? parse_supported_decimal($it['factorToBase'], 'Unit factor', 8, 1000000.0, false) : 1.0))));
-        parse_supported_decimal($baseQtyRaw, 'Cart item base quantity', 6, MAX_SCHEMA_STOCK_QTY, false);
+        parse_supported_stock_milli($baseQtyRaw, 'Cart item base quantity', false);
         $soldRate = parse_supported_decimal($it['rate'] ?? 0, 'Line rate', 6, 9999999999.99, true);
         parse_supported_decimal($it['cost'] ?? 0, 'Line cost', 6, 9999999999.99, true);
         $soldTotal = isset($it['total'])
@@ -719,7 +722,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
     // Acquire product & shop_stock_balances row locks in canonical sorted master-ID order to prevent multi-line AB-BA deadlocks
     $sortedMasterIds = array_keys($lockMasterSet);
     sort($sortedMasterIds, SORT_STRING);
-    $selProdFloor = $pdo->prepare('SELECT id, code, name, category, rate, branch_rate, wholesale_rate, central_stock, unit, shop_stocks_json, extra_rates_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE');
+    $selProdFloor = $pdo->prepare('SELECT id, code, name, category, rate, branch_rate, wholesale_rate, central_stock, unit, box_size, shop_stocks_json, extra_rates_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE');
     $selBalStrict = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
     $prodRowByMaster = [];
     foreach ($sortedMasterIds as $mId) {
@@ -755,10 +758,31 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         }
         $pMeta = decode_product_meta($pRow['extra_rates_json'] ?? null);
         $subId = (string) ($it['variantId'] ?? '__base__');
+        $prodBaseUnit = trim((string) ($pRow['unit'] ?? 'Nos')) ?: 'Nos';
+        $prodBoxSize = (float) ($pRow['box_size'] ?? ($pMeta['boxSize'] ?? 1));
+        $sellingUnit = trim((string) ($it['unit'] ?? $prodBaseUnit)) ?: $prodBaseUnit;
+        $soldQty = (float) ($it['qty'] ?? 0);
+        validate_selling_quantity_for_unit($soldQty, $sellingUnit, 'Cart item quantity');
+
+        $subFactorOverride = null;
+        if ($subId !== '' && $subId !== '__base__') {
+            foreach ($pMeta['variants'] ?? [] as $v) {
+                if (is_array($v) && (string) ($v['id'] ?? '') === $subId) {
+                    $vUnit = trim((string) ($v['unit'] ?? $prodBaseUnit));
+                    if (strtolower($sellingUnit) === strtolower($vUnit) && !empty($v['factorToBase'])) {
+                        $subFactorOverride = (float) $v['factorToBase'];
+                    }
+                    break;
+                }
+            }
+        }
+        $clientBaseRaw = $it['baseQtyDeducted'] ?? ($it['baseQty'] ?? null);
+        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride);
+        $lineBaseQty = from_milli($lineReqMilli);
+
         $subFloor = get_submaster_pos_floor_rate($pRow, $pMeta, $subId);
         $unitScaledFloor = compute_pos_line_unit_scaled_floor($pRow, $pMeta, $it, $subFloor);
         $offerInfo = compute_offer_adjusted_floor($activeSchemes, $pRow, $it, $unitScaledFloor);
-        $soldQty = (float) ($it['qty'] ?? 0);
         $soldRate = (float) ($it['rate'] ?? 0);
         // Check unit rate (up to 6-decimal precision) directly against offer-adjusted unit floor so legitimate
         // low-value items whose rounded line total is ₹0.00 (e.g. 1g @ ₹0.001/g) pass when unit rate >= floor.
@@ -779,7 +803,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
             }
         }
         // Anti-spoof baseQty ratio verification: qty/baseQty manipulation cannot collapse floor below base-unit minimum
-        $lineBaseQty = resolve_bill_item_base_qty($it);
         $perBaseMin = get_submaster_pos_floor_rate($pRow, $pMeta, '__base__');
         if ($subId !== '' && $subId !== '__base__') {
             $subFactor = 1.0;
@@ -801,7 +824,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
                 throw new InvalidArgumentException(sprintf('Line total ₹%.2f cannot be lower than HQ base minimum ₹%.2f.', $actualLineTotal, $minLineTotal));
             }
         }
-        $lineReqMilli = max(1, to_milli(parse_supported_decimal($lineBaseQty, 'Cart item base quantity', 6, MAX_SCHEMA_STOCK_QTY, false)));
         $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
     }
 

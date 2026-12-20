@@ -16,7 +16,7 @@ import {
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
-import { getCompatibleUnits, getUnitFactorToBase } from '../lib/uom';
+import { getCompatibleUnits, getUnitFactorToBase, validatePosSellingAndBaseQty } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
   checkCumulativeCartMasterStock,
@@ -480,7 +480,25 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       getTaxPercentFromSlab
     });
     const activeFactor = quote.factor;
-    const baseQtyDeducted = Number((q * activeFactor).toFixed(3));
+    const adminAllProducts = loadAdminStore().products;
+    const masterProd = adminAllProducts.find(p => p.id === (prod.baseProductId || prod.id));
+    const baseUnit = masterProd?.unit || prod.unit;
+    const boxSize = masterProd?.boxSize || prod.boxSize || 1;
+    const qtyValidation = validatePosSellingAndBaseQty(
+      q,
+      activeUnitLabel,
+      baseUnit,
+      boxSize,
+      isPackVariant ? (prod.factorToBase || 1) : undefined
+    );
+    if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
+      void posAlert(
+        qtyValidation.error || (isEnglishOnly ? 'Invalid selling quantity.' : 'தவறான விற்பனை அளவு.'),
+        { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
+      );
+      return;
+    }
+    const baseQtyDeducted = qtyValidation.baseQty;
     const hqFloor = quote.floor;
 
     if (isRateBelowFloor(r, hqFloor)) {
@@ -495,7 +513,6 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
-    const adminAllProducts = loadAdminStore().products;
     const stockCheck = checkCumulativeCartMasterStock({
       products,
       cartItems,
@@ -668,7 +685,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     const parsedQ = parseFloat(entryQty);
-    const q = Number.isFinite(parsedQ) && parsedQ > 0 ? parsedQ : 1;
+    if (!Number.isFinite(parsedQ) || parsedQ <= 0) {
+      void posAlert(
+        isEnglishOnly ? 'Quantity must be greater than zero.' : 'அளவு பூஜ்ஜியத்தை விட அதிகமாக இருக்க வேண்டும்.',
+        { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
+      );
+      return;
+    }
+    const q = parsedQ;
     const parsedR = parseFloat(entryRate);
     const r = Number.isFinite(parsedR) ? parsedR : selectedProduct.rate;
     const parsedGst = parseFloat(entryGst);
@@ -743,9 +767,28 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           return item;
         }
         const nextQty = field === 'quantity' ? num : item.quantity;
-        const nextBaseQty = Number((nextQty * nextFactor).toFixed(3));
+        const adminAllProducts = loadAdminStore().products;
+        const masterProd = adminAllProducts.find(p => p.id === (item.product.baseProductId || item.product.id));
+        const baseUnit = masterProd?.unit || item.product.unit;
+        const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
+        let nextBaseQty = Number((nextQty * nextFactor).toFixed(3));
         if (field === 'quantity') {
-          const adminAllProducts = loadAdminStore().products;
+          const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
+          const qtyValidation = validatePosSellingAndBaseQty(
+            nextQty,
+            item.unit || baseUnit,
+            baseUnit,
+            boxSize,
+            isPackVariant ? (item.product.factorToBase || 1) : undefined
+          );
+          if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
+            void posAlert(
+              qtyValidation.error || (isEnglishOnly ? 'Invalid selling quantity.' : 'தவறான விற்பனை அளவு.'),
+              { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
+            );
+            return item;
+          }
+          nextBaseQty = qtyValidation.baseQty;
           const stockCheck = checkCumulativeCartMasterStock({
             products,
             cartItems: prev,
@@ -1223,6 +1266,28 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
+    const adminAllForSave = loadAdminStore().products;
+    for (const item of cartItems) {
+      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
+      const baseUnit = masterProd?.unit || item.product.unit;
+      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
+      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
+      const qCheck = validatePosSellingAndBaseQty(
+        item.quantity,
+        item.unit || baseUnit,
+        baseUnit,
+        boxSize,
+        isPackVariant ? (item.product.factorToBase || 1) : undefined
+      );
+      if (!qCheck.ok) {
+        void posAlert(
+          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
+          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
+        );
+        return;
+      }
+    }
+
     setIsSaveConfirmOpen(false);
     const isEdit = Boolean(editingBillId);
     const combinedMisc = Number((miscNum + otherNum + surchargeAdd).toFixed(2));
@@ -1528,7 +1593,29 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           setIsHoldListOpen(false);
         } else if (isSaveConfirmOpen) {
           e.preventDefault();
-          setIsSaveConfirmOpen(false);
+          const adminAllForSave = loadAdminStore().products;
+    for (const item of cartItems) {
+      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
+      const baseUnit = masterProd?.unit || item.product.unit;
+      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
+      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
+      const qCheck = validatePosSellingAndBaseQty(
+        item.quantity,
+        item.unit || baseUnit,
+        baseUnit,
+        boxSize,
+        isPackVariant ? (item.product.factorToBase || 1) : undefined
+      );
+      if (!qCheck.ok) {
+        void posAlert(
+          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
+          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
+        );
+        return;
+      }
+    }
+
+    setIsSaveConfirmOpen(false);
         } else if (!isHoldConfirmOpen && !isPaymentModalOpen && !isReceiptModalOpen) {
           e.preventDefault();
           handleClosePos();
@@ -3717,7 +3804,29 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       fontWeight: 'bold'
                     }}
                     onClick={() => {
-                      setIsSaveConfirmOpen(false);
+                      const adminAllForSave = loadAdminStore().products;
+    for (const item of cartItems) {
+      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
+      const baseUnit = masterProd?.unit || item.product.unit;
+      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
+      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
+      const qCheck = validatePosSellingAndBaseQty(
+        item.quantity,
+        item.unit || baseUnit,
+        baseUnit,
+        boxSize,
+        isPackVariant ? (item.product.factorToBase || 1) : undefined
+      );
+      if (!qCheck.ok) {
+        void posAlert(
+          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
+          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
+        );
+        return;
+      }
+    }
+
+    setIsSaveConfirmOpen(false);
                       barcodeRef.current?.focus();
                     }}
                   >

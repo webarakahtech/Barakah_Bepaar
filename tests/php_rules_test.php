@@ -285,4 +285,30 @@ assert_true(
     '3000g (3.0 Kg) MUST satisfy Buy 2 Kg Get 1 Kg free'
 );
 
-echo "All PHP stock_rules tests passed (55 assertions).\n";
+// 13. POS-03 & STK-01 Discrete unit and 3-decimal base-unit validation
+assert_true(is_discrete_selling_unit('Nos') === true, 'Nos must be discrete');
+assert_true(is_discrete_selling_unit('Box') === true, 'Box must be discrete');
+assert_true(is_discrete_selling_unit('Kg') === false, 'Kg must be continuous');
+assert_true(is_discrete_selling_unit('ml') === false, 'ml must be continuous');
+
+foreach ([['Nos', 1.5], ['Nos', 0.5], ['Box', 0.25]] as [$u, $q]) {
+    $threw = false;
+    try {
+        validate_selling_quantity_for_unit($q, $u, 'Cart item quantity');
+    } catch (InvalidArgumentException $e) {
+        $threw = true;
+    }
+    assert_true($threw, "Fractional {$q} {$u} must be rejected");
+}
+
+assert_true(resolve_trusted_bill_base_milli(1.0, 'Nos', 'Box', 20.0, 0.05, null) === 50, '1 Nos from Box(20) must resolve to 50 milli');
+assert_true(resolve_trusted_bill_base_milli(125.0, 'g', 'Kg', 1.0, 0.125, null) === 125, '125g must resolve to 125 milli');
+$stkThrew = false;
+try {
+    resolve_trusted_bill_base_milli(0.1255, 'Kg', 'Kg', 1.0, 0.1255, null);
+} catch (InvalidArgumentException $e) {
+    $stkThrew = true;
+}
+assert_true($stkThrew, '0.1255 Kg must be rejected under 3-decimal stock precision');
+
+echo "All PHP stock_rules tests passed (64 assertions).\n";

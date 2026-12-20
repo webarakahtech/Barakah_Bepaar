@@ -305,19 +305,63 @@ async function main() {
     }
   })).status, 201, 'Legitimate 1g @ ₹0.001/g whose rounded monetary total is ₹0.00 must be accepted');
 
+  // POS-03 & STK-01: Fractional discrete unit (1.5 Nos) and 4-decimal non-3-dec (0.1255 Kg) must be rejected with 422
   assert.equal((await api('/api/pos_bill.php', {
     method: 'POST', token: shop1Token,
     body: {
-      id: 'bill-wt-4dec', billNo: 'SH1-WT-01255', shopId: 'shop-1', date: '2026-12-20', time: '10:04 AM',
+      id: 'bill-pos03-frac', billNo: 'SH1-FRAC-1', shopId: 'shop-1', date: '2026-12-20', time: '10:03 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1.5, grossAmount: 66, discountAmount: 0, costTotal: 45, netAmount: 66, paidAmount: 66, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-count-20', code: '9105', name: 'QA-COUNT-20', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1.5, qty: 1.5, rate: 44, cost: 30, total: 66 }]
+    }
+  })).status, 422, 'POS-03: 1.5 Nos must be rejected by PHP with 422');
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-4dec-rej', billNo: 'SH1-WT-01255', shopId: 'shop-1', date: '2026-12-20', time: '10:04 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 0.1255, grossAmount: 23.22, discountAmount: 0, costTotal: 17.57, netAmount: 23, paidAmount: 23, pendingAmount: 0, paymentMode: 'CASH',
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 0.126, qty: 0.1255, rate: 185, cost: 140, total: 23.22 }]
     }
-  })).status, 201, '4-decimal 0.1255 Kg weighted line must persist and consume 0.126 Kg');
+  })).status, 422, 'STK-01: 0.1255 Kg must be rejected by PHP with 422');
+
+  // Accepted 3-decimal weighted sale (0.125 Kg) -> zero drift
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-wt-3dec-ok', billNo: 'SH1-WT-0125', shopId: 'shop-1', date: '2026-12-20', time: '10:05 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 0.125, grossAmount: 23.13, discountAmount: 0, costTotal: 17.5, netAmount: 23, roundOff: -0.13, paidAmount: 23, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 0.125, qty: 0.125, rate: 185, cost: 140, total: 23.13 }]
+    }
+  })).status, 201, 'STK-01: 0.125 Kg weighted line must persist cleanly');
+
+  // CON-01: Concurrent / duplicate collect_udhar must reject over-collection & prevent double-recording
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-udhar-con', billNo: 'SH1-UDHAR-1', shopId: 'shop-1', date: '2026-12-20', time: '10:06 AM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 0, pendingAmount: 185, paymentMode: 'CREDIT',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  })).status, 201);
+  const [ud1, ud2] = await Promise.all([
+    api('/api/delta.php?action=collect_udhar', {
+      method: 'POST', token: adminToken,
+      body: { customerCode: 'C900', payment: { id: 'cpay-con-1', date: '2026-12-20', time: '10:07 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-UDHAR-1', amount: 185, method: 'CASH' } }
+    }),
+    api('/api/delta.php?action=collect_udhar', {
+      method: 'POST', token: adminToken,
+      body: { customerCode: 'C900', payment: { id: 'cpay-con-2', date: '2026-12-20', time: '10:07 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-UDHAR-1', amount: 185, method: 'CASH' } }
+    })
+  ]);
+  assert.deepEqual([ud1.status, ud2.status].sort(), [200, 422], 'CON-01: Concurrent overlapping collect_udhar must serialize and reject over-collection');
 
   dbSnap = runSeeder('inspect');
   assert.equal(dbSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], 17.749, '18 - 0.25 - 0.001 = 17.749 Kg');
-  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 14.874, '15 - 0.126 = 14.874 Kg');
+  assert.equal(dbSnap.shop_stock_balances['shop-1:qa-price-floor'], 13.875, '15 - 0.125 - 1 = 13.875 Kg');
 
   const adminStoreReload = (await api('/api/store.php', { token: adminToken })).json.store;
   const reloadedWtBill = adminStoreReload.bills.find(b => b.id === 'bill-wt-250g');
