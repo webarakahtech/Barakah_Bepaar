@@ -674,7 +674,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): void
         $pdo->prepare('SELECT code FROM customers WHERE code = ? LIMIT 1 FOR UPDATE')->execute([$custCode]);
     }
 
-    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, paid_amount, pending_amount, status FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
+    $selExisting = $pdo->prepare('SELECT id, shop_id, customer_code, net_amount, paid_amount, pending_amount, payment_mode, status FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
     $selExisting->execute([$billId]);
     $existingRow = $selExisting->fetch();
     $isNewBill = !$existingRow;
