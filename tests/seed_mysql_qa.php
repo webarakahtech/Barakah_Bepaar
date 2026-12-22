@@ -209,7 +209,7 @@ $products = [
         'id' => 'qa-price-floor', 'code' => '9107', 'name' => 'QA-PRICE-FLOOR', 'unit' => 'Kg', 'boxSize' => 25,
         'purchasePrice' => 140, 'mrp' => 200, 'rate' => 180, 'wholesaleRate' => 180, 'branchRate' => 180,
         'centralStock' => 50, 'shopStocks' => ['shop-1' => 15], 'shopRates' => ['shop-1' => ['__base__' => 185]],
-        'lowStockThreshold' => 5, 'barcode' => '890910700001',
+        'lowStockThreshold' => 5, 'barcode' => '890910700001', 'taxSlabId' => 'TAX-5',
         'variants' => [],
     ],
     [
@@ -240,7 +240,7 @@ foreach ($products as $p) {
         $p['purchasePrice'], $p['mrp'], $p['rate'], $p['wholesaleRate'], $p['branchRate'],
         encode_product_meta($p), $allShop, $p['lowStockThreshold'], $p['centralStock'],
         json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-        $p['barcode'], 'tax-0',
+        $p['barcode'], (string) ($p['taxSlabId'] ?? 'tax-0'),
     ]);
     foreach ($shopStocks as $sid => $sq) {
         sync_relational_shop_balance($pdo, (string) $sid, $p['id'], (float) $sq);
