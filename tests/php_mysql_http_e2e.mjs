@@ -387,8 +387,8 @@ async function main() {
     body: {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
-      isEdited: true, editCount: 99, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' }],
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'UPI',
+      isEdited: true, editCount: 99, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'UPI', summary: 'Payment CASH -> UPI' }],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
   })).status, 201);
@@ -409,11 +409,11 @@ async function main() {
     body: {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CARD',
       isEdited: true, editCount: 2, approvedEditCount: 2, editApprovedAt: '2026-12-20T10:09:30Z',
       editHistory: [
-        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' },
-        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'UPI', newPayment: 'CARD', summary: 'Payment UPI -> CARD' },
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'UPI', summary: 'Payment CASH -> UPI' }
       ],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
