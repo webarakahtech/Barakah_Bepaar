@@ -499,7 +499,9 @@ export function parseProductImportWorkbook(
       const shopStocks = shopExtra ? { ...shopExtra.stocks } : { 'shop-1': 0 };
       const normalizedVariants = variants.map(v => ({
         ...v,
-        factorToBase: roundFactorPrecision(v.factorToBase || getUnitFactorToBase(v.unit, d.baseUnit, d.boxSize))
+        factorToBase: roundFactorPrecision(
+          v.factorToBase || getUnitFactorToBase(v.unit, d.baseUnit, d.boxSize, existingStore.baseUnits)
+        )
       }));
       const firstActiveSub = normalizedVariants.find(v => !v.archived);
       const shopRates: Record<string, Record<string, number>> = {};
@@ -585,7 +587,7 @@ export function parseProductImportWorkbook(
                       : rawUnitTok === 'pack'
                         ? 'Pack'
                         : 'Nos';
-          factor = roundStock3(parsedAmt * getUnitFactorToBase(normUnit, base.baseUnit, base.boxSize));
+          factor = roundStock3(parsedAmt * getUnitFactorToBase(normUnit, base.baseUnit, base.boxSize, existingStore.baseUnits));
         } else if (baseRate > 0 && Math.abs(chRate - baseRate) > 0.01) {
           factor = Math.max(0.001, roundStock3(chRate / baseRate));
         }

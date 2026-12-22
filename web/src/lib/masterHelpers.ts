@@ -1,5 +1,5 @@
-import type { AdminProduct, ProductVariant } from './shopStore';
-import { getUnitFactorToBase, roundStock3 } from './uom';
+import type { AdminBaseUnit, AdminProduct, ProductVariant } from './shopStore';
+import { getDefaultCountUnit, getUnitFactorToBase, roundStock3 } from './uom';
 
 const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
 const COUNT_SUB_UNITS = new Set(['nos', 'pcs', 'piece', 'pieces']);
@@ -270,15 +270,21 @@ export function generateDeterministicBarcodeFromCode(code: string): string {
   return `8901${String(hash).padStart(6, '0')}${digitsOnly.padStart(3, '0').slice(-3)}`;
 }
 
-export function buildBoxAndPiecePairFactors(masterUnit: string, packSize: number): {
+export function buildBoxAndPiecePairFactors(
+  masterUnit: string,
+  packSize: number,
+  baseUnits?: AdminBaseUnit[],
+  baseUnitId?: string
+): {
   boxFactor: number;
   pieceFactor: number;
 } {
   const pack = Math.max(1, Number(packSize) || 12);
   const isPackUnit = ['box', 'bag', 'pack'].includes(masterUnit.trim().toLowerCase());
+  const countUnit = getDefaultCountUnit(baseUnits);
   return {
     boxFactor: isPackUnit ? 1 : pack,
-    pieceFactor: isPackUnit ? getUnitFactorToBase('Nos', masterUnit, pack) : 1
+    pieceFactor: isPackUnit ? getUnitFactorToBase(countUnit, masterUnit, pack, baseUnits, baseUnitId) : 1
   };
 }
 

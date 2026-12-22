@@ -387,8 +387,8 @@ async function main() {
     body: {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
-      isEdited: true, editCount: 99, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' }],
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'UPI',
+      isEdited: true, editCount: 99, editHistory: [{ editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'UPI', summary: 'Payment CASH -> UPI' }],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
   })).status, 201);
@@ -409,11 +409,11 @@ async function main() {
     body: {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CARD',
       isEdited: true, editCount: 2, approvedEditCount: 2, editApprovedAt: '2026-12-20T10:09:30Z',
       editHistory: [
-        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' },
-        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'UPI', newPayment: 'CARD', summary: 'Payment UPI -> CARD' },
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'UPI', summary: 'Payment CASH -> UPI' }
       ],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
@@ -643,14 +643,244 @@ async function main() {
   assert.equal(p1AllocReplay.status, 200);
   assert.equal(p1AllocReplay.json.idempotent, true, 'Repeated allocation opId must replay receipt');
 
-  // Stale full-store snapshot protection (expectedRevision: 1 is stale)
+  // Stale full-store snapshot protection: missing expectedRevision AND stale expectedRevision: 1 must both return 409
   const currentStoreRes = await api('/api/store.php', { token: adminToken });
   assert.ok(currentStoreRes.json.storeRevision > 1, 'storeRevision must have incremented');
+  const missingRevRes = await api('/api/store.php', {
+    method: 'POST', token: adminToken,
+    body: { store: currentStoreRes.json.store }
+  });
+  assert.equal(missingRevRes.status, 409, 'Full-store snapshot missing expectedRevision must be rejected with 409');
   const staleStoreRes = await api('/api/store.php', {
     method: 'POST', token: adminToken,
     body: { expectedRevision: 1, store: currentStoreRes.json.store }
   });
   assert.equal(staleStoreRes.status, 409, 'Stale full-store snapshot must be rejected with 409');
+
+  // Unchanged invoice retry must NOT increment editCount
+  const unchangedRetryRes = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CARD',
+      isEdited: true, editCount: 99,
+      editHistory: [
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'UPI', newPayment: 'CARD', summary: 'Payment UPI -> CARD' },
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'UPI', summary: 'Payment CASH -> UPI' }
+      ],
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  });
+  assert.equal(unchangedRetryRes.status, 201);
+  assert.equal(unchangedRetryRes.json.unchangedRetry, true, 'Unchanged retry must report unchangedRetry=true');
+  const storeAfterUnchangedRetry = (await api('/api/store.php', { token: adminToken })).json;
+  const unchangedBill = storeAfterUnchangedRetry.store.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(unchangedBill.editCount), 2, 'Unchanged invoice retry must NOT increment editCount');
+
+  // Full-store replacement with valid expectedRevision must preserve server bill_metadata approval integrity
+  const forgedStoreCopy = structuredClone(storeAfterUnchangedRetry.store);
+  const targetBillInCopy = forgedStoreCopy.bills.find(b => b.id === 'bill-edit-rev');
+  targetBillInCopy.editCount = 0;
+  targetBillInCopy.approvedEditCount = 99;
+  targetBillInCopy.editApprovedBy = 'SPOOFED';
+  assert.equal((await api('/api/store.php', {
+    method: 'POST', token: adminToken,
+    body: { expectedRevision: storeAfterUnchangedRetry.storeRevision, store: forgedStoreCopy }
+  })).status, 200);
+  const storeAfterValidSnapshot = (await api('/api/store.php', { token: adminToken })).json.store;
+  const protectedBill = storeAfterValidSnapshot.bills.find(b => b.id === 'bill-edit-rev');
+  assert.equal(Number(protectedBill.editCount), 2, 'Full-store write must preserve server editCount');
+  assert.equal(Number(protectedBill.approvedEditCount), 2, 'Full-store write must preserve server approvedEditCount');
+  assert.equal(protectedBill.editApprovedBy, 'QAADMIN', 'Full-store write must preserve server editApprovedBy');
+
+  // Partial GRN + concurrent duplicate operation_id check
+  assert.equal((await api('/api/delta.php?action=create_purchase_order', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p1-op-po-partial',
+      purchaseOrder: {
+        id: 'p1-po-partial', poNumber: 'PO-P1-PART', vendorId: 'p1-life-vend', productId: 'p1-life-prod',
+        orderedQty: 20, unitCost: 30, taxRatePct: 0, targetLocation: 'Central', date: '2026-12-20'
+      }
+    }
+  })).status, 200);
+  const partialGrnPayload = {
+    operationId: 'p1-op-grn-part-1',
+    poId: 'p1-po-partial', grnId: 'p1-grn-part-1', grnNo: 'GRN-P1-P1',
+    receivedQty: 8, paidNow: 0, batchNo: 'P1-PART-LOT1', binCode: 'A1-SPICE', date: '2026-12-20'
+  };
+  const [dupA, dupB] = await Promise.all([
+    api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: partialGrnPayload }),
+    api('/api/delta.php?action=confirm_grn', { method: 'POST', token: adminToken, body: partialGrnPayload })
+  ]);
+  const dupStatuses = [dupA.status, dupB.status].sort();
+  assert.deepEqual(dupStatuses, [200, 200], `Both concurrent duplicate GRNs must return HTTP 200 cleanly (got ${dupA.status}/${dupB.status})`);
+  const snapAfterPart1 = runSeeder('inspect');
+  assert.equal(snapAfterPart1.products['p1-life-prod'].central_stock, 68, 'Partial GRN (8) must yield HQ 60 + 8 = 68');
+  const part2Res = await api('/api/delta.php?action=confirm_grn', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p1-op-grn-part-2',
+      poId: 'p1-po-partial', grnId: 'p1-grn-part-2', grnNo: 'GRN-P1-P2',
+      receivedQty: 12, paidNow: 0, batchNo: 'P1-PART-LOT2', binCode: 'A1-SPICE', date: '2026-12-20'
+    }
+  });
+  assert.equal(part2Res.status, 200);
+  assert.equal(part2Res.json.purchaseOrder.status, 'GRN Completed', 'Remaining 12 closes partial PO');
+
+  // 16. Root-Cause Closure Gate E2E:
+  //     (a) SYNC-01G: return_to_hq, save_erp_state, shop_transfer, pos_bill.php, poll_live all bump/return storeRevision
+  const revBeforeMutations = (await api('/api/store.php', { token: adminToken })).json.storeRevision;
+  const erpSaveRes = await api('/api/delta.php?action=save_erp_state', {
+    method: 'POST', token: adminToken,
+    body: { erpState: { loyaltyEarnPer100: 2 } }
+  });
+  assert.equal(erpSaveRes.status, 200);
+  assert.ok(erpSaveRes.json.storeRevision > revBeforeMutations, 'save_erp_state must bump and return storeRevision');
+
+  const retHqRes = await api('/api/delta.php?action=return_to_hq', {
+    method: 'POST', token: adminToken,
+    body: {
+      productId: 'p1-life-prod', shopId: 'shop-1', qty: 5,
+      allocation: { id: 'p1-ret-hq-5', date: '2026-12-20', fromLocation: 'shop-1', toShopId: 'HQ', toShopName: 'HQ Warehouse', productName: 'P1-LIFE-COUNT', qty: 5, unitLabel: 'Pcs', note: 'Return 5 to HQ' }
+    }
+  });
+  assert.equal(retHqRes.status, 200);
+  assert.ok(retHqRes.json.storeRevision > erpSaveRes.json.storeRevision, 'return_to_hq must bump and return storeRevision');
+  // Re-allocate those 5 back to shop-1 so downstream balance stays HQ 80 / SH1 60
+  const realloc5 = await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p1-op-realloc-5', productId: 'p1-life-prod',
+      allocations: [{ id: 'p1-alloc-back-5', date: '2026-12-20', toShopId: 'shop-1', toShopName: 'QA Store 1', productName: 'P1-LIFE-COUNT', qty: 5, unitLabel: 'Pcs', note: 'Restore 5' }]
+    }
+  });
+  assert.equal(realloc5.status, 200);
+
+  const pollLiveRes = await api('/api/delta.php?action=poll_live', { token: adminToken });
+  assert.equal(pollLiveRes.status, 200);
+  assert.equal(pollLiveRes.json.storeRevision, realloc5.json.storeRevision, 'poll_live must include current storeRevision');
+
+  //     (b) P0-UOM-01 PHP: 0.5 Box on a Kilogram Master must be rejected with 422; upsert_shop_rates must preserve baseUnitId
+  assert.equal((await api('/api/delta.php?action=upsert_shop_rates', {
+    method: 'POST', token: adminToken,
+    body: { productId: 'qa-uom-pcs', shopRates: { 'shop-1': { 'qa-uom-pcs-one': 16 } } }
+  })).status, 200);
+  const storeAfterShopRate = (await api('/api/store.php', { token: adminToken })).json.store;
+  assert.equal(storeAfterShopRate.products.find(p => p.id === 'qa-uom-pcs')?.baseUnitId, 'unit-seed-5', 'upsert_shop_rates must preserve baseUnitId');
+
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'rc-op-kg-box-prod',
+      product: {
+        id: 'rc-kg-master', code: '9401', name: 'RC-KG-MASTER', category: 'Spices',
+        unit: 'Kilogram', baseUnitId: 'unit-seed-1', boxSize: 10, purchasePrice: 80, mrp: 120, rate: 100,
+        wholesaleRate: 95, branchRate: 98, centralStock: 50, shopStocks: { 'shop-1': 50 }, lowStockThreshold: 5,
+        taxSlabId: 'TAX-5'
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-rc-half-box-fail', billNo: 'SH1-RC-HALFBOX', shopId: 'shop-1', date: '2026-12-20', time: '11:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 0.5, grossAmount: 500, discountAmount: 0, costTotal: 400, netAmount: 500, paidAmount: 500, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'rc-kg-master', code: '9401', name: 'RC-KG-MASTER', unit: 'Box', factorToBase: 10, baseQtyDeducted: 5, qty: 0.5, rate: 1000, cost: 800, total: 500 }]
+    }
+  })).status, 422, '0.5 discrete Box on a Kilogram Master must be rejected with 422');
+
+  //     (c) P0-TAX-01 PHP: unknown taxSlabId rejected on GST bill (422), isGstBill:false preserved across DB round-trip
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'rc-op-bad-tax-prod',
+      product: {
+        id: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', category: 'Spices',
+        unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 1, purchasePrice: 10, mrp: 20, rate: 15,
+        wholesaleRate: 14, branchRate: 15, centralStock: 20, shopStocks: { 'shop-1': 20 }, lowStockThreshold: 2,
+        taxSlabId: 'DELETED-SLAB-999'
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-rc-bad-tax', billNo: 'SH1-RC-BADTAX', shopId: 'shop-1', date: '2026-12-20', time: '11:05 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isGstBill: true,
+      itemsCount: 1, totalQty: 1, grossAmount: 15, discountAmount: 0, costTotal: 10, netAmount: 15, paidAmount: 15, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 15, cost: 10, total: 15 }]
+    }
+  })).status, 422, 'GST bill with unknown/deleted product taxSlabId must be rejected with 422');
+
+  const nonGstBillRes = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-rc-nongst', billNo: 'SH1-RC-NONGST', shopId: 'shop-1', date: '2026-12-20', time: '11:06 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isGstBill: false, taxAmount: 0, cessAmount: 0,
+      itemsCount: 1, totalQty: 1, grossAmount: 15, discountAmount: 0, costTotal: 10, netAmount: 15, paidAmount: 15, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 15, cost: 10, total: 15 }]
+    }
+  });
+  assert.equal(nonGstBillRes.status, 201, 'Non-GST bill (isGstBill:false) must succeed');
+  assert.ok(nonGstBillRes.json.storeRevision > realloc5.json.storeRevision, 'pos_bill.php must return storeRevision');
+  const reloadedNonGst = (await api('/api/store.php', { token: adminToken })).json.store.bills.find(b => b.id === 'bill-rc-nongst');
+  assert.equal(reloadedNonGst.isGstBill, false, 'isGstBill:false must survive DB round-trip');
+
+  //     (d) P0-APP-01 PHP: Frontend-shaped PREPENDED editHistory ([v2, v1]) + equal-total item swap + unchanged retry
+  // Edit 1 on bill-rc-nongst: qty 1 -> 2 (net 30)
+  const prepEditV1 = { editedAt: '2026-12-20T11:10:00Z', editedBy: 'QASHOP1', previousNet: 15, newNet: 30, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Prepended v1' };
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-rc-nongst', billNo: 'SH1-RC-NONGST', shopId: 'shop-1', date: '2026-12-20', time: '11:06 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isGstBill: false,
+      isEdited: true, editCount: 1, editHistory: [prepEditV1],
+      itemsCount: 1, totalQty: 2, grossAmount: 30, discountAmount: 0, costTotal: 20, netAmount: 30, paidAmount: 30, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 15, cost: 10, total: 30 }]
+    }
+  })).status, 201);
+
+  // Edit 2 (frontend PREPENDS [prepEditV2, prepEditV1]): qty 2 -> 1 (net 15)
+  const prepEditV2 = { editedAt: '2026-12-20T11:12:00Z', editedBy: 'QASHOP1', previousNet: 30, newNet: 15, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Prepended v2' };
+  const prepV2Payload = {
+    id: 'bill-rc-nongst', billNo: 'SH1-RC-NONGST', shopId: 'shop-1', date: '2026-12-20', time: '11:06 AM',
+    customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isGstBill: false,
+    isEdited: true, editCount: 2, editHistory: [prepEditV2, prepEditV1],
+    itemsCount: 1, totalQty: 1, grossAmount: 15, discountAmount: 0, costTotal: 10, netAmount: 15, paidAmount: 15, pendingAmount: 0, paymentMode: 'CASH',
+    items: [{ productId: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 15, cost: 10, total: 15 }]
+  };
+  assert.equal((await api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: prepV2Payload })).status, 201);
+  let billPrepCheck = (await api('/api/store.php', { token: adminToken })).json.store.bills.find(b => b.id === 'bill-rc-nongst');
+  assert.equal(Number(billPrepCheck.editCount), 2);
+  assert.equal(billPrepCheck.editHistory[0].summary, 'Prepended v2', 'Newest prepended edit must stay at index 0 (never duplicated v1)');
+  assert.equal(billPrepCheck.editHistory[1].summary, 'Prepended v1');
+
+  // Unchanged network retry of prepended Edit 2 must NOT increment editCount
+  assert.equal((await api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: prepV2Payload })).status, 201);
+  billPrepCheck = (await api('/api/store.php', { token: adminToken })).json.store.bills.find(b => b.id === 'bill-rc-nongst');
+  assert.equal(Number(billPrepCheck.editCount), 2, 'Retry of prepended v2 payload must NOT increment editCount');
+
+  // Approve v2, then perform EQUAL-TOTAL item swap (1 x ₹16 qa-uom-pcs vs 1 x ₹16 rc-bad-tax-prod -> net ₹16? No, 1 x ₹16 vs 0.16 x ₹100 rc-kg-master, both ₹16!) WITHOUT new client history entry
+  assert.equal((await api('/api/delta.php?action=approve_bill_edit', {
+    method: 'POST', token: adminToken, body: { billId: 'bill-rc-nongst', approvedEditCount: 2 }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      ...prepV2Payload,
+      // Keep exact same netAmount: 15, paidAmount: 15, paymentMode: 'CASH', status: 'Completed', and stale editHistory!
+      // Swap item from 1 Pcs rc-bad-tax-prod @ ₹15 to 0.150 Kilogram rc-kg-master @ ₹100 = ₹15!
+      totalQty: 0.15,
+      items: [{ productId: 'rc-kg-master', code: '9401', name: 'RC-KG-MASTER', unit: 'Kilogram', factorToBase: 1, baseQtyDeducted: 0.15, qty: 0.15, rate: 100, cost: 80, total: 15 }]
+    }
+  })).status, 201);
+  billPrepCheck = (await api('/api/store.php', { token: adminToken })).json.store.bills.find(b => b.id === 'bill-rc-nongst');
+  assert.equal(Number(billPrepCheck.editCount), 3, 'Equal-total item swap must increment editCount to 3');
+  assert.equal(Number(billPrepCheck.approvedEditCount), 2, 'Equal-total item swap after v2 approval must restore pending review');
+  assert.ok(billPrepCheck.editHistory[0].summary.includes('RC-KG-MASTER'), 'Server-synthesized summary must describe the equal-total item swap');
 
   // Terminate session & reauthenticate independently
   await api('/api/auth.php?action=logout', { method: 'POST', token: adminToken });
@@ -661,9 +891,9 @@ async function main() {
   const freshProd = freshStore.products.find(p => p.id === 'p1-life-prod');
   const freshVend = freshStore.vendors.find(v => v.id === 'p1-life-vend');
   const freshPo = (freshStore.purchaseOrders || []).find(o => o.id === 'p1-life-po');
-  assert.equal(freshProd.centralStock, 60, 'Independent reload: HQ must be 60 Nos');
+  assert.equal(freshProd.centralStock, 80, 'Independent reload: HQ must be 60 + 20 (partial GRN) = 80 Nos');
   assert.equal(freshProd.shopStocks['shop-1'], 60, 'Independent reload: SH1 must be 60 Nos');
-  assert.equal(freshVend.balanceDue, 600, 'Independent reload: supplier liability must be ₹600');
+  assert.equal(freshVend.balanceDue, 1200, 'Independent reload: supplier liability must be ₹600 + ₹600 (partial GRN) = ₹1,200');
   assert.equal(freshPo.status, 'GRN Completed', 'Independent reload: PO status must be GRN Completed');
 
   dbSnap = runSeeder('inspect');

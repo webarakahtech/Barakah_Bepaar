@@ -321,4 +321,76 @@ assert_true(is_discrete_selling_unit('Kilogram', $renamedUnits, 'u-kg') === fals
 assert_true(is_discrete_selling_unit('Tin', $renamedUnits, 'u-pcs') === true, 'Renamed count unit Tin must stay discrete');
 assert_true(resolve_trusted_bill_base_milli(250.0, 'g', 'Kilogram', 1.0, 0.25, null, $renamedUnits, 'u-kg') === 250, '250g -> Kilogram must resolve to 250 milli');
 
-echo "All PHP stock_rules tests passed (68 assertions).\n";
+// 15. v1.20.5 Root-Cause Closure: Sub-Master UOM on weighted Master, strict tax slabs, and prepended edit history
+assert_true(
+    is_discrete_selling_unit('Box', $renamedUnits, 'u-kg', 'Kilogram') === true,
+    'Box Sub-Master on a Kilogram Master must remain discrete and never inherit weight'
+);
+$weightedBagUnits = [
+    ['id' => 'u-bag-wt', 'code' => 'U-07', 'name' => 'Bag', 'semanticType' => 'weight', 'canonicalCode' => 'KG'],
+];
+assert_true(
+    is_discrete_selling_unit('Bag', $weightedBagUnits, 'u-bag-wt', 'Bag') === false,
+    'Weighted Bag Master sold in Bag must accept fractional weights'
+);
+$customWeightUnits = [
+    ['id' => 'u-custom-wt', 'code' => 'U-99', 'name' => 'OilTin', 'semanticType' => 'weight'],
+    ['id' => 'u-custom-cnt', 'code' => 'U-98', 'name' => 'Bottle', 'semanticType' => 'count'],
+];
+$wtRatio = get_unit_factor_ratio_php('g', 'OilTin', 1.0, $customWeightUnits, 'u-custom-wt');
+assert_true($wtRatio['num'] === 1.0 && $wtRatio['den'] === 1000.0, 'Custom weight unit without canonicalCode converts g at 1/1000');
+$cntRatio = get_unit_factor_ratio_php('Bottle', 'Box', 12.0, $customWeightUnits);
+assert_true($cntRatio['num'] === 1.0 && $cntRatio['den'] === 12.0, 'Custom count unit splitting from Box converts at 1/pack');
+
+$taxSlabsMap = [
+    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0],
+];
+$unknownTaxRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, true);
+assert_true($unknownTaxRes['valid'] === false, 'Unknown/deleted GST tax slab must be rejected on GST bills');
+$nonGstRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, false);
+assert_true($nonGstRes['valid'] === true && $nonGstRes['totalPct'] === 0.0, 'Non-GST bill skips GST tax calculation cleanly');
+$cessSlabRes = resolve_pos_tax_slab_php('TAX-CESS-40', $taxSlabsMap, true);
+$cessCalc = compute_inclusive_line_tax_php(140.0, $cessSlabRes);
+assert_true($cessCalc['cgstAmount'] === 14.0 && $cessCalc['sgstAmount'] === 14.0 && $cessCalc['cessAmount'] === 12.0, 'Inclusive CGST+SGST+Cess breakdown must be exact');
+
+$canonBase = canonicalize_pos_bill_snapshot(
+    ['customerCode' => 'F1', 'customerName' => 'CASH', 'netAmount' => 15, 'paidAmount' => 15, 'pendingAmount' => 0, 'paymentMode' => 'CASH', 'grossAmount' => 15, 'discountAmount' => 0],
+    [['productId' => 'p1', 'code' => '101', 'name' => 'Item A', 'unit' => 'Pcs', 'qty' => 1, 'rate' => 15, 'total' => 15]],
+    ['isGstBill' => true]
+);
+$canonRetry = canonicalize_pos_bill_snapshot(
+    ['customerCode' => 'F1', 'customerName' => 'CASH', 'netAmount' => 15, 'paidAmount' => 15, 'pendingAmount' => 0, 'paymentMode' => 'CASH', 'grossAmount' => 15, 'discountAmount' => 0],
+    [['productId' => 'p1', 'code' => '101', 'name' => 'Item A', 'unit' => 'Pcs', 'qty' => 1.000, 'rate' => 15.0, 'total' => 15.00]],
+    ['isGstBill' => true]
+);
+$retryRev = reconcile_pos_bill_edit_revision(['isEdited' => false, 'editCount' => 0, 'editHistory' => []], $canonBase, $canonRetry, ['isEdited' => true, 'editHistory' => [['editedAt' => '2026-12-21T10:00:00Z', 'summary' => 'Bogus retry']]], 'ADMIN', '2026-12-21T10:00:01Z');
+assert_true($retryRev['isUnchangedRetry'] === true && $retryRev['editCount'] === 0, 'Unchanged retry must never increment editCount');
+
+$canonEdit1 = canonicalize_pos_bill_snapshot(
+    ['customerCode' => 'F1', 'customerName' => 'CASH', 'netAmount' => 30, 'paidAmount' => 30, 'pendingAmount' => 0, 'paymentMode' => 'CASH', 'grossAmount' => 30, 'discountAmount' => 0],
+    [['productId' => 'p1', 'code' => '101', 'name' => 'Item A', 'unit' => 'Pcs', 'qty' => 2, 'rate' => 15, 'total' => 30]],
+    ['isGstBill' => true]
+);
+$e1 = ['editedAt' => '2026-12-21T10:01:00Z', 'editedBy' => 'SHOP1', 'previousNet' => 15, 'newNet' => 30, 'previousPayment' => 'CASH', 'newPayment' => 'CASH', 'summary' => 'Item A qty 1 -> 2'];
+$rev1 = reconcile_pos_bill_edit_revision(['isEdited' => false, 'editCount' => 0, 'editHistory' => []], $canonBase, $canonEdit1, ['isEdited' => true, 'editHistory' => [$e1]], 'ADMIN', '2026-12-21T10:01:00Z');
+assert_true($rev1['editCount'] === 1 && count($rev1['editHistory']) === 1 && $rev1['editHistory'][0]['revision'] === 1, 'First edit must record revision 1');
+
+// Frontend prepends v2 in front of v1: [e2, e1], AND swaps item keeping identical ₹30 total!
+$canonEdit2SameTotal = canonicalize_pos_bill_snapshot(
+    ['customerCode' => 'F1', 'customerName' => 'CASH', 'netAmount' => 30, 'paidAmount' => 30, 'pendingAmount' => 0, 'paymentMode' => 'CASH', 'grossAmount' => 30, 'discountAmount' => 0],
+    [['productId' => 'p2', 'code' => '102', 'name' => 'Item B', 'unit' => 'Kilogram', 'qty' => 0.300, 'rate' => 100, 'total' => 30]],
+    ['isGstBill' => true]
+);
+$e2 = ['editedAt' => '2026-12-21T10:02:00Z', 'editedBy' => 'SHOP1', 'previousNet' => 30, 'newNet' => 30, 'previousPayment' => 'CASH', 'newPayment' => 'CASH', 'summary' => 'Swapped Item A -> Item B'];
+$rev2 = reconcile_pos_bill_edit_revision($rev1, $canonEdit1, $canonEdit2SameTotal, ['isEdited' => true, 'editHistory' => [$e2, $e1]], 'ADMIN', '2026-12-21T10:02:00Z');
+assert_true(
+    $rev2['editCount'] === 2
+    && count($rev2['editHistory']) === 2
+    && $rev2['editHistory'][0]['revision'] === 2
+    && $rev2['editHistory'][0]['summary'] === 'Swapped Item A -> Item B'
+    && $rev2['editHistory'][1]['revision'] === 1
+    && $rev2['editHistory'][1]['summary'] === 'Item A qty 1 -> 2',
+    'Prepended [v2, v1] equal-total edit must preserve newest-first [rev 2, rev 1] without duplicating v1'
+);
+
+echo "All PHP stock_rules tests passed (76 assertions).\n";

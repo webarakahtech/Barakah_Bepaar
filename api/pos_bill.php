@@ -19,9 +19,10 @@ if (empty($b['id']) || empty($b['billNo'])) {
 }
 
 ensure_relational_stock_tables($pdo);
+$billWriteRes = ['storeRevision' => get_store_revision($pdo), 'unchangedRetry' => false, 'editCount' => 0];
 $pdo->beginTransaction();
 try {
-    upsert_pos_bill_record($pdo, $b, $auth);
+    $billWriteRes = upsert_pos_bill_record($pdo, $b, $auth);
     $pdo->commit();
 } catch (InvalidArgumentException $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
@@ -32,4 +33,9 @@ try {
     json_error('Failed to commit POS bill.', 500);
 }
 
-json_ok(['billNo' => $b['billNo']], 201);
+json_ok([
+    'billNo' => $b['billNo'],
+    'storeRevision' => (int) ($billWriteRes['storeRevision'] ?? 1),
+    'unchangedRetry' => !empty($billWriteRes['unchangedRetry']),
+    'editCount' => (int) ($billWriteRes['editCount'] ?? 0),
+], 201);

@@ -148,7 +148,8 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       void posAlert(isEnglish ? `${cleanRetNo} is already saved. Click New to record another return.` : `${cleanRetNo} ஏற்கனவே சேமிக்கப்பட்டது.`, { title: isEnglish ? 'Duplicate Return' : 'நகல் திரும்பல்', tone: 'info' });
       return;
     }
-    const adminProds = loadAdminStore().products;
+    const adminStore = loadAdminStore();
+    const adminProds = adminStore.products;
     for (const r of rows) {
       const isHistorical =
         r.originalBaseQtyDeducted !== undefined &&
@@ -159,7 +160,15 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       const baseUnit = prod?.unit || r.unit || 'Nos';
       const sellUnit = r.unit || baseUnit;
       const boxSize = prod?.boxSize || 1;
-      const qCheck = validatePosSellingAndBaseQty(r.qty, sellUnit, baseUnit, boxSize, r.factorToBase);
+      const qCheck = validatePosSellingAndBaseQty(
+        r.qty,
+        sellUnit,
+        baseUnit,
+        boxSize,
+        r.factorToBase,
+        adminStore.baseUnits,
+        prod?.baseUnitId
+      );
       if (!qCheck.ok) {
         void posAlert(
           qCheck.error || (isEnglish ? `Invalid return quantity for ${r.name}.` : `${r.name} திரும்பல் அளவு தவறானது.`),

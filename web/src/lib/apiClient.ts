@@ -183,8 +183,13 @@ export async function saveStoreToApi(
   });
 }
 
-export async function commitPosBillToApi(bill: AdminBill): Promise<void> {
-  await apiRequest('/api/pos_bill.php', {
+export async function commitPosBillToApi(bill: AdminBill): Promise<{
+  billNo?: string;
+  storeRevision?: number;
+  unchangedRetry?: boolean;
+  editCount?: number;
+}> {
+  return apiRequest('/api/pos_bill.php', {
     method: 'POST',
     body: JSON.stringify(bill)
   });
@@ -192,7 +197,7 @@ export async function commitPosBillToApi(bill: AdminBill): Promise<void> {
 
 export async function syncBatchToApi(payload: {
   bills: AdminBill[];
-}): Promise<{ syncedBillIds: string[]; serverTime: string }> {
+}): Promise<{ syncedBillIds: string[]; storeRevision?: number; serverTime: string }> {
   return apiRequest('/api/sync.php', {
     method: 'POST',
     body: JSON.stringify(payload)
@@ -201,6 +206,7 @@ export async function syncBatchToApi(payload: {
 
 export async function fetchCatalogFromApi(): Promise<{
   serverTime: string;
+  storeRevision?: number;
   catalog: {
     shops: AdminStoreData['shops'];
     categories: NonNullable<AdminStoreData['categories']>;
@@ -330,6 +336,7 @@ export async function deleteUserInApi(username: string): Promise<void> {
 }
 
 export async function pollLiveAdminUpdatesFromApi(): Promise<{
+  storeRevision?: number;
   live: {
     shops?: AdminStoreData['shops'];
     bills: AdminStoreData['bills'];
@@ -395,6 +402,8 @@ export type AdminDeltaAction =
   | 'update_shop_biometric'
   | 'stock_adjust'
   | 'save_erp_state'
+  | 'save_company_profile'
+  | 'upsert_shop'
   | 'verify_staff_pin'
   | 'upsert_shop_rates'
   | 'return_to_hq'
@@ -464,8 +473,8 @@ export async function sendAdminDeltaToApi(
 export async function recordPosEventToApi(
   type: 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
   data: Record<string, unknown>
-): Promise<void> {
-  await apiRequest('/api/delta.php?action=record_pos_event', {
+): Promise<AdminDeltaApiResponse> {
+  return apiRequest<AdminDeltaApiResponse>('/api/delta.php?action=record_pos_event', {
     method: 'POST',
     body: JSON.stringify({ type, data })
   });

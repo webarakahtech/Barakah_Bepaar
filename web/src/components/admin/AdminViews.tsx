@@ -25,6 +25,7 @@ import {
   AdminStoreData,
   AdminProduct,
   AdminBill,
+  CompanyProfile,
   ShopProfile,
   MAX_STANDARD_SHOPS,
   formatINR,
@@ -961,6 +962,7 @@ export const AdminInventoryView: React.FC<{
       <EwmWarehousePanel
         store={store}
         onUpdateStore={onUpdateStore}
+        onDeltaUpdate={onDeltaUpdate}
         onNotify={onNotify}
         isEnglish={isEnglish}
       />
@@ -1476,6 +1478,7 @@ export const AdminOrdersView: React.FC<{
           <SdSalesOrdersPanel
             store={store}
             onUpdateStore={onUpdateStore}
+            onDeltaUpdate={onDeltaUpdate}
             onNotify={onNotify}
             isEnglish={isEnglish}
           />
@@ -1755,7 +1758,11 @@ export const AdminOrdersView: React.FC<{
                       ? printBill.taxAmount
                       : Number(
                         (printBill.items || [])
-                          .reduce((s, it) => s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0), 0)
+                          .reduce(
+                            (s, it) =>
+                              s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0),
+                            0
+                          )
                           .toFixed(2)
                       );
                   if (computedTax <= 0) return null;
@@ -1948,11 +1955,19 @@ export const AdminPurchaseView: React.FC<{
       lastSoldDaysAgo: 0
     };
 
-    onUpdateStore({
+    const nextStore: AdminStoreData = {
       ...store,
       categories: nextCategories,
       products: [newProduct, ...store.products]
-    });
+    };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'bulk_upsert_products', {
+        products: [newProduct],
+        categories: nextCategories
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
 
     setProductId(newProdId);
     setUnitsPerPack(String(boxSizeNum));
@@ -2056,25 +2071,28 @@ export const AdminPurchaseView: React.FC<{
     if (!vendor || amt <= 0) return;
 
     const newDue = Math.max(0, vendor.balanceDue - amt);
-    onUpdateStore({
+    const paymentRecord = {
+      id: `vpay-${Date.now()}`,
+      date: localTodayStr(0),
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      amount: amt,
+      method: payVendorMethod,
+      balanceAfter: newDue,
+      note: `Vendor payment voucher (${payVendorMethod})`
+    };
+    const nextStore: AdminStoreData = {
       ...store,
       vendors: store.vendors.map(v =>
         v.id === vendor.id ? { ...v, totalPaid: v.totalPaid + amt, balanceDue: newDue } : v
       ),
-      vendorPayments: [
-        {
-          id: `vpay-${Date.now()}`,
-          date: localTodayStr(0),
-          vendorId: vendor.id,
-          vendorName: vendor.name,
-          amount: amt,
-          method: payVendorMethod,
-          balanceAfter: newDue,
-          note: `Vendor payment voucher (${payVendorMethod})`
-        },
-        ...(store.vendorPayments || [])
-      ]
-    });
+      vendorPayments: [paymentRecord, ...(store.vendorPayments || [])]
+    };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'vendor_payment', { payment: paymentRecord });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setPayVendorId(null);
     onNotify?.({
       type: 'success',
@@ -2111,7 +2129,7 @@ export const AdminPurchaseView: React.FC<{
       amount: returnAmt,
       reason: pretReason.trim() || 'Supplier return'
     };
-    onUpdateStore({
+    const nextStore: AdminStoreData = {
       ...store,
       products: store.products.map(p =>
         p.id === prod.id ? { ...p, centralStock: Math.max(0, p.centralStock - qty) } : p
@@ -2120,7 +2138,16 @@ export const AdminPurchaseView: React.FC<{
         v.id === vendor.id ? { ...v, balanceDue: Math.max(0, v.balanceDue - returnAmt) } : v
       ),
       purchaseReturns: [prRecord, ...(store.purchaseReturns || [])]
-    });
+    };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'purchase_return', {
+        purchaseReturn: prRecord,
+        shopId: 'Central',
+        items: [{ productId: prod.id, qty }]
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'warning',
       title: `Purchase Return ${prRecord.returnNo} Saved`,
@@ -2132,20 +2159,23 @@ export const AdminPurchaseView: React.FC<{
     e.preventDefault();
     const amt = Number(expAmount);
     if (!expTitle.trim() || !amt || amt <= 0) return;
-    onUpdateStore({
+    const newExp = {
+      id: `exp-${Date.now()}`,
+      date: localTodayStr(0),
+      title: expTitle.trim(),
+      category: expCategory,
+      shopId: expShopId,
+      amount: amt
+    };
+    const nextStore: AdminStoreData = {
       ...store,
-      expenses: [
-        {
-          id: `exp-${Date.now()}`,
-          date: localTodayStr(0),
-          title: expTitle.trim(),
-          category: expCategory,
-          shopId: expShopId,
-          amount: amt
-        },
-        ...store.expenses
-      ]
-    });
+      expenses: [newExp, ...store.expenses]
+    };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'record_pos_event', { type: 'expense', data: newExp });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setExpTitle('');
     setExpAmount('');
   };
@@ -2986,16 +3016,51 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
         let missingItemsTotal = 0;
         items.forEach(it => {
           const prod = prodMap.get(it.productId);
-          const slab = slabMap.get(prod?.taxSlabId || '');
           const lineTotal = Number(it.total) || 0;
-          if (!slab) {
+          const recordedItem = it as unknown as {
+            taxSlabId?: string;
+            taxPercent?: number;
+            cgstAmount?: number;
+            sgstAmount?: number;
+            cessAmount?: number;
+            hsnCode?: string;
+          };
+          // Prefer transaction-time tax snapshot recorded on the invoice item over current product tax settings
+          if (
+            typeof recordedItem.cgstAmount === 'number' ||
+            typeof recordedItem.sgstAmount === 'number' ||
+            typeof recordedItem.cessAmount === 'number'
+          ) {
+            const lCgst = Number(recordedItem.cgstAmount || 0);
+            const lSgst = Number(recordedItem.sgstAmount || 0);
+            const lCess = Number(recordedItem.cessAmount || 0);
+            const tVal = Math.max(0, lineTotal - (lCgst + lSgst + lCess));
+            if (lCgst + lSgst + lCess > 0) hasNonZeroSlab = true;
+            else hasZeroRatedSlab = true;
+            taxable += tVal;
+            cgst += lCgst;
+            sgst += lSgst;
+            cess += lCess;
+            const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+            const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
+            hCur.qty += Number(it.qty) || 0;
+            hCur.taxable += tVal;
+            hCur.cgst += lCgst;
+            hCur.sgst += lSgst;
+            hCur.cess += lCess;
+            hCur.total += lineTotal;
+            hsnMap.set(hsnKey, hCur);
+            return;
+          }
+          const slab = recordedItem.taxSlabId ? slabMap.get(recordedItem.taxSlabId) : undefined;
+          if (!slab && typeof recordedItem.taxPercent !== 'number') {
             missingSlab = true;
             missingItemsTotal += lineTotal;
             return;
           }
-          const cPct = slab.cgst ?? 0;
-          const sPct = slab.sgst ?? 0;
-          const cePct = slab.cess ?? 0;
+          const cPct = slab ? (slab.cgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
+          const sPct = slab ? (slab.sgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
+          const cePct = slab ? (slab.cess ?? 0) : 0;
           const pct = cPct + sPct + cePct;
           if (pct > 0) {
             hasNonZeroSlab = true;
@@ -3011,7 +3076,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           sgst += lSgst;
           cess += lCess;
 
-          const hsnKey = (prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+          const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
           const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
           hCur.qty += Number(it.qty) || 0;
           hCur.taxable += tVal;
@@ -3678,13 +3743,14 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
 export const AdminSettingsView: React.FC<{
   store: AdminStoreData;
   onUpdateStore: (next: AdminStoreData) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult>;
   onResetDemoData: () => void;
   onPreviewClassicPos: () => void;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
   onToggleLanguage?: (isEnglish: boolean) => void;
-}> = ({ store, onUpdateStore, onResetDemoData, onPreviewClassicPos, onNotify, onConfirm, isEnglish = true, onToggleLanguage }) => {
+}> = ({ store, onUpdateStore, onDeltaUpdate, onResetDemoData, onPreviewClassicPos, onNotify, onConfirm, isEnglish = true, onToggleLanguage }) => {
   const [users, setUsers] = useState<UserAccount[]>(() => loadUsers());
   const [newUser, setNewUser] = useState('');
   const [newPass, setNewPass] = useState('');
@@ -3759,12 +3825,20 @@ export const AdminSettingsView: React.FC<{
         description: `${shop.name} Shop Floor Shelf`
       }
     ];
-    onUpdateStore({
+    const nextStore: AdminStoreData = {
       ...store,
       shops: [...store.shops, shop],
       costCenters: nextCostCenters,
       ewmBins: nextEwmBins
-    });
+    };
+    if (onDeltaUpdate) {
+      await onDeltaUpdate(nextStore, 'upsert_shop', { shop });
+      await onDeltaUpdate(nextStore, 'save_erp_state', {
+        erpState: { costCenters: nextCostCenters, ewmBins: nextEwmBins }
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
 
     // Provision Shop Cashier account locally & in DB if authenticated
     const defaultPerms = createAllPermissions(true);
@@ -3798,10 +3872,18 @@ export const AdminSettingsView: React.FC<{
 
   const handleRenameShopInSettings = (id: string) => {
     if (!editShopNameVal.trim()) return;
-    onUpdateStore({
+    const targetShop = store.shops.find(s => s.id === id);
+    if (!targetShop) return;
+    const updatedShop = { ...targetShop, name: editShopNameVal.trim() };
+    const nextStore = {
       ...store,
-      shops: store.shops.map(s => (s.id === id ? { ...s, name: editShopNameVal.trim() } : s))
-    });
+      shops: store.shops.map(s => (s.id === id ? updatedShop : s))
+    };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'upsert_shop', { shop: updatedShop });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setEditingShopId(null);
   };
 
@@ -4128,17 +4210,20 @@ export const AdminSettingsView: React.FC<{
           className="bb-btn-primary"
           style={{ justifyContent: 'center', marginTop: 4 }}
           onClick={() => {
-            onUpdateStore({
-              ...store,
-              company: {
-                name: companyName,
-                address: companyAddr,
-                gstin: companyGstin,
-                phone: companyPhone,
-                receiptFooter: receiptFooter.trim() || 'Thank you! Visit Again.',
-                upiAccounts
-              }
-            });
+            const updatedCompany: CompanyProfile = {
+              name: companyName,
+              address: companyAddr,
+              gstin: companyGstin,
+              phone: companyPhone,
+              receiptFooter: receiptFooter.trim() || 'Thank you! Visit Again.',
+              upiAccounts
+            };
+            const nextStore = { ...store, company: updatedCompany };
+            if (onDeltaUpdate) {
+              void onDeltaUpdate(nextStore, 'save_company_profile', { company: updatedCompany });
+            } else {
+              onUpdateStore(nextStore);
+            }
             onNotify?.({
               type: 'success',
               title: isEnglish ? 'Company & UPI Settings Saved' : 'நிறுவன & UPI விவரம் சேமிக்கப்பட்டது',
@@ -4209,7 +4294,12 @@ export const AdminSettingsView: React.FC<{
             <button
               className="bb-btn-primary"
               onClick={() => {
-                onUpdateStore({ ...store, ownerWhatsapp: whatsappNo });
+                const nextStore = { ...store, ownerWhatsapp: whatsappNo };
+                if (onDeltaUpdate) {
+                  void onDeltaUpdate(nextStore, 'save_company_profile', { ownerWhatsapp: whatsappNo });
+                } else {
+                  onUpdateStore(nextStore);
+                }
                 onNotify?.({
                   type: 'success',
                   title: isEnglish ? 'Owner WhatsApp Saved' : 'உரிமையாளர் வாட்ஸ்அப் சேமிக்கப்பட்டது',

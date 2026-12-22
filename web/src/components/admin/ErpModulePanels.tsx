@@ -21,13 +21,14 @@ import {
   localTodayStr
 } from '../../lib/shopStore';
 import { addStock3, subStock3, sumShopStocks } from '../../lib/uom';
-import { AdminDeltaAction } from '../../lib/apiClient';
+import { AdminDeltaAction, commitPosBillToApi } from '../../lib/apiClient';
+import { enqueueBillForSync, setPersistedStoreRevision } from '../../lib/offlineSync';
 import { AdminDeltaResult, AdminNotifyFn } from './AdminNotifications';
 
 interface PanelProps {
   store: AdminStoreData;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult>;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult> | void;
   onNotify?: AdminNotifyFn;
   isEnglish?: boolean;
 }
@@ -281,7 +282,12 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
         ? { ...o, status: 'Invoiced' as const, invoiceRef: `BILL-${po.poNumber.replace('PO-', '')}` }
         : o
     );
-    onUpdateStore({ ...store, purchaseOrders: nextOrders });
+    const nextStore = { ...store, purchaseOrders: nextOrders };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { purchaseOrders: nextOrders } });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'success',
       title: `Supplier Bill Verified (${po.poNumber})`,
@@ -341,7 +347,13 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
       };
     });
 
-    onUpdateStore({ ...store, purchaseOrders: [...createdPos, ...orders] });
+    const nextOrders = [...createdPos, ...orders];
+    const nextStore = { ...store, purchaseOrders: nextOrders };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { purchaseOrders: nextOrders } });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'success',
       title: isEnglish
@@ -543,6 +555,7 @@ export const MmProcurementPanel: React.FC<PanelProps> = ({
 export const EwmWarehousePanel: React.FC<PanelProps> = ({
   store,
   onUpdateStore,
+  onDeltaUpdate,
   onNotify,
   isEnglish = true
 }) => {
@@ -593,7 +606,18 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       }
     }
 
-    onUpdateStore({ ...store, warehouseTasks: nextTasks, products: nextProducts });
+    const nextStore = { ...store, warehouseTasks: nextTasks, products: nextProducts };
+    if (onDeltaUpdate) {
+      if (target.type === 'Replenishment') {
+        const movedProd = nextProducts.find(p => p.id === target.productId);
+        if (movedProd) {
+          void onDeltaUpdate(nextStore, 'upsert_product', { product: movedProd });
+        }
+      }
+      void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { warehouseTasks: nextTasks } });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'success',
       title: `Warehouse Task ${target.taskNo} Done`,
@@ -646,12 +670,32 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       note: `Expiry/Damage write-off (${batch.batchNo})`
     };
 
-    onUpdateStore({
+    const nextTasks = [woTask, ...tasks];
+    const nextStore = {
       ...store,
       products: nextProducts,
       stockBatches: nextBatches,
-      warehouseTasks: [woTask, ...tasks]
-    });
+      warehouseTasks: nextTasks
+    };
+    const affectedProd = nextProducts.find(p => p.id === batch.productId);
+    if (onDeltaUpdate) {
+      if (affectedProd) {
+        if (isCentral) {
+          void onDeltaUpdate(nextStore, 'upsert_product', { product: affectedProd, preserveShopStocks: true });
+        } else {
+          void onDeltaUpdate(nextStore, 'stock_adjust', {
+            productId: affectedProd.id,
+            shopStocks: { [batch.locationId]: affectedProd.shopStocks[batch.locationId] ?? 0 },
+            reason: woTask.note
+          });
+        }
+      }
+      void onDeltaUpdate(nextStore, 'save_erp_state', {
+        erpState: { stockBatches: nextBatches, warehouseTasks: nextTasks }
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'warning',
       title: `Batch ${batch.batchNo} Written Off`,
@@ -671,7 +715,13 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       capacityUnits: 1000,
       description: `${newBinZone} at ${newBinLoc === 'Central' ? 'HQ Central Warehouse' : newBinLoc}`
     };
-    onUpdateStore({ ...store, ewmBins: [...bins, newBin] });
+    const nextBins = [...bins, newBin];
+    const nextStore = { ...store, ewmBins: nextBins };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { ewmBins: nextBins } });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setNewBinCode('');
   };
 
@@ -721,11 +771,29 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
       note: `Physical stock count: System ${bookStockForCycle} → Counted ${counted}`
     };
 
-    onUpdateStore({
+    const nextTasks = [ccTask, ...tasks];
+    const nextStore = {
       ...store,
       products: nextProducts,
-      warehouseTasks: [ccTask, ...tasks]
-    });
+      warehouseTasks: nextTasks
+    };
+    const countedProd = nextProducts.find(p => p.id === selectedCycleProd.id);
+    if (onDeltaUpdate) {
+      if (countedProd) {
+        if (isCentral) {
+          void onDeltaUpdate(nextStore, 'upsert_product', { product: countedProd, preserveShopStocks: true });
+        } else {
+          void onDeltaUpdate(nextStore, 'stock_adjust', {
+            productId: countedProd.id,
+            shopStocks: { [cycleLoc]: countedProd.shopStocks[cycleLoc] ?? 0 },
+            reason: ccTask.note
+          });
+        }
+      }
+      void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { warehouseTasks: nextTasks } });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setCountedQty('');
     onNotify?.({
       type: diff < 0 ? 'warning' : 'success',
@@ -927,6 +995,7 @@ export const EwmWarehousePanel: React.FC<PanelProps> = ({
 export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
   store,
   onUpdateStore,
+  onDeltaUpdate,
   onNotify,
   isEnglish = true
 }) => {
@@ -975,7 +1044,13 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       note: 'Wholesale / Delivery Order'
     };
 
-    onUpdateStore({ ...store, salesOrders: [newSo, ...salesOrders] });
+    const nextSalesOrders = [newSo, ...salesOrders];
+    const nextStore = { ...store, salesOrders: nextSalesOrders };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { salesOrders: nextSalesOrders } });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'success',
       title: `Delivery Order ${soNo} Added`,
@@ -1003,11 +1078,20 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       note: `Pack order for ${so.customerName}`
     };
 
-    onUpdateStore({
+    const nextSalesOrders = salesOrders.map(s => s.id === so.id ? { ...s, status: 'Picked (EWM)' as const } : s);
+    const nextWarehouseTasks = [pickTask, ...(store.warehouseTasks || [])];
+    const nextStore = {
       ...store,
-      salesOrders: salesOrders.map(s => s.id === so.id ? { ...s, status: 'Picked (EWM)' } : s),
-      warehouseTasks: [pickTask, ...(store.warehouseTasks || [])]
-    });
+      salesOrders: nextSalesOrders,
+      warehouseTasks: nextWarehouseTasks
+    };
+    if (onDeltaUpdate) {
+      void onDeltaUpdate(nextStore, 'save_erp_state', {
+        erpState: { salesOrders: nextSalesOrders, warehouseTasks: nextWarehouseTasks }
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     onNotify?.({
       type: 'info',
       title: `Packing Task ${pickTask.taskNo} Created`,
@@ -1083,16 +1167,31 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       t.referenceDoc === so.orderNo ? { ...t, status: 'Completed' as const, completedAt: new Date().toISOString() } : t
     );
 
-    onUpdateStore({
+    const nextSalesOrders = salesOrders.map(s =>
+      s.id === so.id ? { ...s, status: 'Invoiced (PGI)' as const, invoiceNo: billNo } : s
+    );
+    const nextStore = {
       ...store,
       products: nextProducts,
       customers: nextCustomers,
       bills: [newBill, ...store.bills],
       warehouseTasks: nextTasks,
-      salesOrders: salesOrders.map(s =>
-        s.id === so.id ? { ...s, status: 'Invoiced (PGI)', invoiceNo: billNo } : s
-      )
-    });
+      salesOrders: nextSalesOrders
+    };
+    if (onDeltaUpdate) {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        void commitPosBillToApi(newBill)
+          .then(res => setPersistedStoreRevision(res?.storeRevision))
+          .catch(() => enqueueBillForSync(newBill));
+      } else {
+        enqueueBillForSync(newBill);
+      }
+      void onDeltaUpdate(nextStore, 'save_erp_state', {
+        erpState: { warehouseTasks: nextTasks, salesOrders: nextSalesOrders }
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
 
     onNotify?.({
       type: 'success',

@@ -4,6 +4,7 @@ import {
   clearPendingAdminSync,
   deriveSyncStatusKind,
   enqueueAdminDeltaOp,
+  enqueueAdminStoreSync,
   getOutcomeUnknownCount,
   getPendingOutboxCount,
   getRejectedOutboxCount,
@@ -11,6 +12,7 @@ import {
   readOutboxSafe,
   updateQueuedDeltaOpStatus
 } from '../offlineSync';
+import { validatePosSellingAndBaseQty } from '../uom';
 import {
   getApiSessionIdentity,
   getApiToken,
@@ -133,5 +135,33 @@ describe('Phase 01 (v1.20.5) Persistence, Outbox & Session Integrity', () => {
       rejectedCount: 0,
       outcomeUnknownCount: 0
     })).toBe('auth_required');
+  });
+
+  it('detects malformed nested queue entries and preserves snapshot expectedRevision', () => {
+    localStorage.setItem('barakah_sync_outbox_v1', JSON.stringify({
+      bills: [],
+      deltaOps: [{ operationId: 'op-bad', action: '', data: 'not-an-object' }]
+    }));
+    expect(readOutboxSafe().unreadable).toBe(true);
+    expect(hasPendingAdminSync()).toBe(true);
+
+    localStorage.removeItem('barakah_sync_outbox_v1');
+    setApiToken('tok-admin');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
+    expect(enqueueAdminStoreSync(7)).toBe(true);
+    // Subsequent call must preserve original base revision 7
+    expect(enqueueAdminStoreSync(99)).toBe(true);
+    expect(readOutboxSafe().outbox.pendingAdminStoreRevision).toBe(7);
+  });
+
+  it('accepts weighted Bag 0.250 and rejects fractional discrete Pcs/Box via trusted baseUnits', () => {
+    const baseUnits = [
+      { id: 'unit-seed-5', code: 'U-05', name: 'Pcs', semanticType: 'count' as const, canonicalCode: 'NOS', isDefaultCount: true },
+      { id: 'unit-seed-6', code: 'U-06', name: 'Box', semanticType: 'pack' as const, canonicalCode: 'BOX' },
+      { id: 'unit-seed-7', code: 'U-07', name: 'Bag', semanticType: 'weight' as const, canonicalCode: 'KG' }
+    ];
+    expect(validatePosSellingAndBaseQty(0.25, 'Bag', 'Bag', 1, undefined, baseUnits, 'unit-seed-7')).toEqual({ ok: true, baseQty: 0.25 });
+    expect(validatePosSellingAndBaseQty(1.5, 'Pcs', 'Pcs', 1, undefined, baseUnits, 'unit-seed-5').ok).toBe(false);
+    expect(validatePosSellingAndBaseQty(0.5, 'Box', 'Pcs', 20, 20, baseUnits, 'unit-seed-5').ok).toBe(false);
   });
 });

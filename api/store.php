@@ -352,6 +352,7 @@ if ($method === 'GET') {
     if (isset($erpState['loyaltyEarnPer100'])) {
         $storePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
+    $snapshotRevision = get_store_revision($pdo);
 
     $pdo->exec('COMMIT');
     } catch (Throwable $e) {
@@ -363,7 +364,7 @@ if ($method === 'GET') {
 
     json_ok([
         'empty' => false,
-        'storeRevision' => get_store_revision($pdo),
+        'storeRevision' => $snapshotRevision,
         'store' => $storePayload,
     ]);
 }
@@ -378,31 +379,28 @@ if ($method === 'POST') {
         json_error('Invalid store snapshot payload.', 400);
     }
 
-    // Only Administrator (or initial seed when shops table is empty) can overwrite full store
-    $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops')->fetchColumn();
-    if ($existingShops > 0 && $auth['level'] !== 'Administrator') {
-        json_error('Only Administrator can perform full store sync.', 403);
-    }
-
-    ensure_bill_metadata_table($pdo);
-    ensure_shop_transfer_meta_table($pdo);
-    ensure_relational_stock_tables($pdo);
-    ensure_sync_operation_receipts_table($pdo);
-
-    $existingStaffPins = [];
-    foreach ($pdo->query('SELECT id, pin_fallback FROM staff')->fetchAll() as $pinRow) {
-        if (!empty($pinRow['id']) && !empty($pinRow['pin_fallback'])) {
-            $existingStaffPins[(string) $pinRow['id']] = (string) $pinRow['pin_fallback'];
-        }
-    }
+    ensure_all_runtime_tables($pdo);
 
     $pdo->beginTransaction();
     try {
         $currentRevision = get_store_revision($pdo, true);
-        if ($existingShops > 0 && $expectedRevision !== null && $expectedRevision !== $currentRevision) {
+        $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops FOR UPDATE')->fetchColumn();
+        if ($existingShops > 0 && $auth['level'] !== 'Administrator') {
             $pdo->rollBack();
-            json_error("Stale full-store snapshot rejected (expected rev {$expectedRevision}, server rev {$currentRevision}). Refresh before retrying.", 409);
+            json_error('Only Administrator can perform full store sync.', 403);
         }
+        if ($existingShops > 0 && ($expectedRevision === null || $expectedRevision !== $currentRevision)) {
+            $pdo->rollBack();
+            $expLabel = $expectedRevision === null ? 'missing' : (string) $expectedRevision;
+            json_error("Stale full-store snapshot rejected (expected rev {$expLabel}, server rev {$currentRevision}). Refresh before retrying.", 409);
+        }
+        $existingStaffPins = [];
+        foreach ($pdo->query('SELECT id, pin_fallback FROM staff FOR UPDATE')->fetchAll() as $pinRow) {
+            if (!empty($pinRow['id']) && !empty($pinRow['pin_fallback'])) {
+                $existingStaffPins[(string) $pinRow['id']] = (string) $pinRow['pin_fallback'];
+            }
+        }
+        $existingBillMetaMap = load_all_bill_metadata($pdo);
         $tablesToReset = [
             'shop_stock_balances',
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
@@ -544,6 +542,20 @@ if ($method === 'POST') {
                     $b['id'], $it['productId'] ?? '', $it['code'] ?? '', $it['name'] ?? '',
                     $it['qty'] ?? 0, $it['rate'] ?? 0, $it['cost'] ?? 0, $it['total'] ?? 0,
                 ]);
+            }
+            $billIdKey = (string) ($b['id'] ?? '');
+            unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory'], $b['lastEditedAt'], $b['lastEditedBy']);
+            if ($billIdKey !== '' && isset($existingBillMetaMap[$billIdKey]) && is_array($existingBillMetaMap[$billIdKey])) {
+                $prevBm = $existingBillMetaMap[$billIdKey];
+                foreach (['isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $protectedField) {
+                    if (array_key_exists($protectedField, $prevBm)) {
+                        $b[$protectedField] = $prevBm[$protectedField];
+                    }
+                }
+            } else {
+                $b['isEdited'] = false;
+                $b['editCount'] = 0;
+                $b['editHistory'] = [];
             }
             save_bill_metadata($pdo, $b);
         }

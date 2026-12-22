@@ -4,7 +4,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
-import { getPendingOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
+import { getPendingOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
 import { savePermissionsForUser } from './lib/userStore';
 import './styles/classicTheme.css';
@@ -355,6 +355,9 @@ export const App: React.FC = () => {
           !hasPendingAdminSync() &&
           getPendingOutboxCount() === 0
         ) {
+          if (typeof storeRes.storeRevision === 'number') {
+            setPersistedStoreRevision(storeRes.storeRevision);
+          }
           const hydrated = hydrateAdminStoreDefaults(storeRes.store);
           saveAdminStore(hydrated);
           window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
