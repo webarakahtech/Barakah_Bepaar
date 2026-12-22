@@ -798,32 +798,31 @@ function detect_product_audit_changes(array $oldRow, array $newProd): array
 }
 
 /**
- * P0-TAX-01: Resolves configured tax slab strictly from $taxSlabsById (with legacy standard slab fallback
- * only when standard code is requested and not deleted). Rejects unknown/deleted non-empty taxSlabId.
+/**
+ * P0-TAX-01 / TAX-CLASS-01: Validates and resolves explicit persisted tax classifications
+ * (never infers classification from display names, and forbids implicit predefined tax fallbacks).
  */
-function resolve_tax_classification_php(?string $slabName, float $totalPct, bool $isGstBill, ?string $explicitClass = null): string
+function normalize_explicit_tax_classification_php(?string $explicitClass, float $totalPct): ?string
+{
+    $cleanExplicit = strtoupper(trim((string) $explicitClass));
+    if ($totalPct > 0.0001) {
+        if ($cleanExplicit !== '' && $cleanExplicit !== 'TAXABLE') {
+            return null;
+        }
+        return 'TAXABLE';
+    }
+    if (in_array($cleanExplicit, ['EXEMPT', 'NIL_RATED', 'ZERO_RATED', 'NON_GST'], true)) {
+        return $cleanExplicit;
+    }
+    return null;
+}
+
+function resolve_tax_classification_php(?string $explicitClass, float $totalPct, bool $isGstBill): ?string
 {
     if (!$isGstBill) {
         return 'NON_GST';
     }
-    $cleanExplicit = strtoupper(trim((string) $explicitClass));
-    if (in_array($cleanExplicit, ['TAXABLE', 'EXEMPT', 'NIL_RATED', 'ZERO_RATED', 'NON_GST'], true)) {
-        return $cleanExplicit;
-    }
-    if ($totalPct > 0.0001) {
-        return 'TAXABLE';
-    }
-    $lowerName = strtolower(trim((string) $slabName));
-    if (str_contains($lowerName, 'non-gst') || str_contains($lowerName, 'non gst')) {
-        return 'NON_GST';
-    }
-    if (str_contains($lowerName, 'nil')) {
-        return 'NIL_RATED';
-    }
-    if (str_contains($lowerName, 'zero')) {
-        return 'ZERO_RATED';
-    }
-    return 'EXEMPT';
+    return normalize_explicit_tax_classification_php($explicitClass, $totalPct);
 }
 
 function resolve_pos_tax_slab_php(?string $taxSlabId, array $taxSlabsById, bool $isGstBill): array
@@ -841,66 +840,66 @@ function resolve_pos_tax_slab_php(?string $taxSlabId, array $taxSlabsById, bool 
     }
     $clean = trim((string) $taxSlabId);
     if ($clean === '') {
-        if (!empty($taxSlabsById)) {
-            return [
-                'valid' => false,
-                'error' => 'Missing GST tax slab configuration on invoice item. Assign a valid tax slab in Masters or switch to Non-GST billing.',
-            ];
-        }
         return [
-            'valid' => true,
-            'slabId' => '',
-            'cgst' => 0.0,
-            'sgst' => 0.0,
-            'cess' => 0.0,
-            'totalPct' => 0.0,
-            'taxClassification' => 'EXEMPT',
+            'valid' => false,
+            'error' => 'Missing GST tax slab configuration on invoice item. Assign a valid tax slab in Masters or switch to Non-GST billing.',
+        ];
+    }
+    if (empty($taxSlabsById)) {
+        return [
+            'valid' => false,
+            'error' => "GST tax slab catalog is empty; configured slab '{$clean}' cannot be verified.",
         ];
     }
     $upper = strtoupper($clean);
-    if (isset($taxSlabsById[$upper])) {
-        $s = $taxSlabsById[$upper];
-        $cgst = round(max(0.0, (float) ($s['cgst'] ?? 0)), 4);
-        $sgst = round(max(0.0, (float) ($s['sgst'] ?? 0)), 4);
-        $cess = round(max(0.0, (float) ($s['cess'] ?? 0)), 4);
-        $totalPct = round($cgst + $sgst + $cess, 4);
-        $cls = resolve_tax_classification_php((string) ($s['name'] ?? ''), $totalPct, true, isset($s['taxClassification']) ? (string) $s['taxClassification'] : null);
+    if (!isset($taxSlabsById[$upper])) {
+        return ['valid' => false, 'error' => "Unknown or deleted GST tax slab '{$clean}' cannot be billed on a GST invoice."];
+    }
+    $s = $taxSlabsById[$upper];
+    $cgst = round(max(0.0, (float) ($s['cgst'] ?? 0)), 4);
+    $sgst = round(max(0.0, (float) ($s['sgst'] ?? 0)), 4);
+    $cess = round(max(0.0, (float) ($s['cess'] ?? 0)), 4);
+    $totalPct = round($cgst + $sgst + $cess, 4);
+    $cls = normalize_explicit_tax_classification_php(isset($s['taxClassification']) ? (string) $s['taxClassification'] : null, $totalPct);
+    if ($cls === null) {
         return [
-            'valid' => true,
-            'slabId' => (string) ($s['id'] ?? $clean),
-            'name' => (string) ($s['name'] ?? ''),
-            'cgst' => $cgst,
-            'sgst' => $sgst,
-            'cess' => $cess,
-            'totalPct' => $totalPct,
-            'taxClassification' => $cls,
+            'valid' => false,
+            'error' => "GST tax slab '{$clean}' does not have a valid explicit taxClassification persisted.",
         ];
     }
-    $builtinStandards = [
-        'TAX-0' => ['name' => 'Exempt 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'class' => 'EXEMPT'],
-        'T0' => ['name' => 'Exempt 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'class' => 'EXEMPT'],
-        'TAX-5' => ['name' => 'GST 5%', 'cgst' => 2.5, 'sgst' => 2.5, 'cess' => 0.0, 'class' => 'TAXABLE'],
-        'T1' => ['name' => 'GST 5%', 'cgst' => 2.5, 'sgst' => 2.5, 'cess' => 0.0, 'class' => 'TAXABLE'],
-        'TAX-12' => ['name' => 'GST 12%', 'cgst' => 6.0, 'sgst' => 6.0, 'cess' => 0.0, 'class' => 'TAXABLE'],
-        'T2' => ['name' => 'GST 12%', 'cgst' => 6.0, 'sgst' => 6.0, 'cess' => 0.0, 'class' => 'TAXABLE'],
-        'TAX-18' => ['name' => 'GST 18%', 'cgst' => 9.0, 'sgst' => 9.0, 'cess' => 0.0, 'class' => 'TAXABLE'],
-        'T4' => ['name' => 'GST 18%', 'cgst' => 9.0, 'sgst' => 9.0, 'cess' => 0.0, 'class' => 'TAXABLE'],
-        'TAX-28' => ['name' => 'GST 28%', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 0.0, 'class' => 'TAXABLE'],
+    return [
+        'valid' => true,
+        'slabId' => (string) ($s['id'] ?? $clean),
+        'name' => (string) ($s['name'] ?? ''),
+        'cgst' => $cgst,
+        'sgst' => $sgst,
+        'cess' => $cess,
+        'totalPct' => $totalPct,
+        'taxClassification' => $cls,
     ];
-    if (empty($taxSlabsById) && isset($builtinStandards[$upper])) {
-        $b = $builtinStandards[$upper];
-        return [
-            'valid' => true,
-            'slabId' => $clean,
-            'name' => $b['name'],
-            'cgst' => $b['cgst'],
-            'sgst' => $b['sgst'],
-            'cess' => $b['cess'],
-            'totalPct' => $b['cgst'] + $b['sgst'] + $b['cess'],
-            'taxClassification' => $b['class'],
-        ];
+}
+
+function compute_bill_summary_tax_classification_php(array $items, bool $isGstBill): string
+{
+    if (!$isGstBill) {
+        return 'NON_GST';
     }
-    return ['valid' => false, 'error' => "Unknown or deleted GST tax slab '{$clean}' cannot be billed on a GST invoice."];
+    $seen = [];
+    foreach ($items as $it) {
+        if (!is_array($it)) continue;
+        $cls = strtoupper(trim((string) ($it['taxClassification'] ?? '')));
+        if ($cls !== '') {
+            $seen[$cls] = true;
+        }
+    }
+    $keys = array_keys($seen);
+    if (count($keys) > 1) {
+        return 'MIXED';
+    }
+    if (count($keys) === 1) {
+        return $keys[0];
+    }
+    return 'EXEMPT';
 }
 
 function compute_inclusive_line_tax_php(float $lineTotal, array $slabInfo): array

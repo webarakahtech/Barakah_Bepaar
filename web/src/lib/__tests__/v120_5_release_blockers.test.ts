@@ -199,9 +199,9 @@ describe('v1.20.5 Remaining Release Blockers Reproduction & Regression', () => {
   it('P0-TAX-01: rejects missing taxSlabId on GST invoice, preserves explicit TAX-0/NON_GST, and never hardcodes 5% Input GST on historical purchases', () => {
     const store = hydrateAdminStoreDefaults(loadAdminStore());
     store.taxSlabs = [
-      { id: 'TAX-0', name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0 },
-      { id: 'TAX-5', name: 'GST 5%', cgst: 2.5, sgst: 2.5, cess: 0 },
-      { id: 'TAX-18', name: 'GST 18%', cgst: 9, sgst: 9, cess: 0 }
+      { id: 'TAX-0', name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0, taxClassification: 'EXEMPT' },
+      { id: 'TAX-5', name: 'GST 5%', cgst: 2.5, sgst: 2.5, cess: 0, taxClassification: 'TAXABLE' },
+      { id: 'TAX-18', name: 'GST 18%', cgst: 9, sgst: 9, cess: 0, taxClassification: 'TAXABLE' }
     ];
     store.products = [
       { ...store.products[0], id: 'p-exempt', code: '201', name: 'RICE 0%', taxSlabId: 'TAX-0' },
@@ -217,8 +217,8 @@ describe('v1.20.5 Remaining Release Blockers Reproduction & Regression', () => {
     expect(exemptTax.valid).toBe(true);
     expect(exemptTax.totalTaxAmount).toBe(0);
     expect(exemptTax.taxClassification).toBe('EXEMPT');
-    expect(resolveTaxClassification('Nil Rated 0%', 0, true)).toBe('NIL_RATED');
-    expect(resolveTaxClassification('Zero Rated Export', 0, true)).toBe('ZERO_RATED');
+    expect(resolveTaxClassification(0, true, 'NIL_RATED')).toBe('NIL_RATED');
+    expect(resolveTaxClassification(0, true, 'ZERO_RATED')).toBe('ZERO_RATED');
     expect(computePosTaxBreakdown(100, 'TAX-5', store.taxSlabs, false).taxClassification).toBe('NON_GST');
 
     // Bill-level discount apportionment on ₹105 (5% GST) minus ₹5 discount = ₹4.76 GST (CGST 2.38 + SGST 2.38)

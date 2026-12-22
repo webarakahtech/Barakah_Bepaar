@@ -243,6 +243,7 @@ if ($method === 'GET') {
         'cgst' => (float) $r['cgst'],
         'sgst' => (float) $r['sgst'],
         'cess' => (float) $r['cess'],
+        'taxClassification' => (string) ($r['tax_classification'] ?? (((float) $r['cgst'] + (float) $r['sgst'] + (float) $r['cess']) > 0 ? 'TAXABLE' : '')),
     ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
 
     $purchaseReturns = array_map(static fn(array $r) => [
@@ -468,9 +469,17 @@ if ($method === 'POST') {
         }
 
         // Tax Slabs
-        $stmtTax = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)');
+        $stmtTax = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess, tax_classification) VALUES (?, ?, ?, ?, ?, ?)');
         foreach ($store['taxSlabs'] ?? [] as $t) {
-            $stmtTax->execute([$t['id'], $t['name'], $t['cgst'] ?? 0, $t['sgst'] ?? 0, $t['cess'] ?? 0]);
+            $tCg = round(max(0.0, (float) ($t['cgst'] ?? 0)), 2);
+            $tSg = round(max(0.0, (float) ($t['sgst'] ?? 0)), 2);
+            $tCe = round(max(0.0, (float) ($t['cess'] ?? 0)), 2);
+            $tTotal = $tCg + $tSg + $tCe;
+            $tCls = normalize_explicit_tax_classification_php(isset($t['taxClassification']) ? (string) $t['taxClassification'] : null, $tTotal);
+            if ($tCls === null) {
+                throw new InvalidArgumentException(sprintf("Tax slab '%s' requires an explicit valid taxClassification.", (string) ($t['id'] ?? 'unknown')));
+            }
+            $stmtTax->execute([$t['id'], $t['name'], $tCg, $tSg, $tCe, $tCls]);
         }
 
         // Products

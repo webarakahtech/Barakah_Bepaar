@@ -51,6 +51,7 @@ export interface Product {
 }
 
 export type TaxClassification = 'TAXABLE' | 'EXEMPT' | 'NIL_RATED' | 'ZERO_RATED' | 'NON_GST';
+export type InvoiceTaxClassification = TaxClassification | 'MIXED';
 
 export interface CartItem {
   serialNo: number;
@@ -146,7 +147,7 @@ export interface Invoice {
   deliveryCharge: number;
   miscAmount?: number;
   isGstBill?: boolean;
-  taxClassification?: TaxClassification;
+  taxClassification?: InvoiceTaxClassification;
   roundOff: number;
   netAmount: number;
   payment: PaymentDetails;

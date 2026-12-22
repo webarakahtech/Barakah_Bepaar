@@ -53,6 +53,7 @@ import {
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
+import { buildGstr1ReconciliationRows } from '../../lib/posBillingHelpers';
 import { isDecimalUnit, parseAllocationQtyToSafeMilli } from '../../lib/hqAllocation';
 import { toMilliUnits } from '../../lib/uom';
 import {
@@ -2596,6 +2597,7 @@ export const AdminPurchaseView: React.FC<{
                     onChange={e => setQcTaxSlabId(e.target.value)}
                     style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   >
+                    <option value="">{isEnglish ? '— Select Tax Slab —' : '— வரி பிரிவை தேர்ந்தெடுக்கவும் —'}</option>
                     {(store.taxSlabs || []).map(t => (
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
@@ -3022,145 +3024,17 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     );
   };
 
-  const buildGstr1Rows = () => {
-    const slabMap = new Map((store.taxSlabs || []).map(t => [t.id, t]));
-    const prodMap = new Map(store.products.map(p => [p.id, p]));
-    const hsnMap = new Map<string, { hsn: string; desc: string; qty: number; taxable: number; cgst: number; sgst: number; cess: number; total: number }>();
-
-    const billRows = periodBills.map(b => {
-      let taxable = 0;
-      let cgst = 0;
-      let sgst = 0;
-      let cess = 0;
-      let missingSlab = false;
-      let hasNonZeroSlab = false;
-      let hasZeroRatedSlab = false;
-      const items = b.items || [];
-      if (b.isGstBill === false) {
-        taxable = b.netAmount;
-      } else if (items.length > 0) {
-        let missingItemsTotal = 0;
-        items.forEach(it => {
-          const prod = prodMap.get(it.productId);
-          const lineTotal = Number(it.total) || 0;
-          const recordedItem = it as unknown as {
-            taxSlabId?: string;
-            taxPercent?: number;
-            cgstRate?: number;
-            sgstRate?: number;
-            cessRate?: number;
-            taxClassification?: string;
-            cgstAmount?: number;
-            sgstAmount?: number;
-            cessAmount?: number;
-            hsnCode?: string;
-          };
-          const netItemTotal = b.grossAmount > 0 && (b.discountAmount || b.pointsRedeemed)
-            ? Number((lineTotal * Math.max(0, b.grossAmount - (b.discountAmount || 0) - (b.pointsRedeemed || 0)) / b.grossAmount).toFixed(2))
-            : lineTotal;
-          // Prefer transaction-time tax snapshot recorded on the invoice item; never substitute current product/slab settings.
-          if (
-            typeof recordedItem.cgstAmount === 'number' ||
-            typeof recordedItem.sgstAmount === 'number' ||
-            typeof recordedItem.cessAmount === 'number'
-          ) {
-            const lCgst = Number(recordedItem.cgstAmount || 0);
-            const lSgst = Number(recordedItem.sgstAmount || 0);
-            const lCess = Number(recordedItem.cessAmount || 0);
-            const tVal = Math.max(0, netItemTotal - (lCgst + lSgst + lCess));
-            if (lCgst + lSgst + lCess > 0) hasNonZeroSlab = true;
-            else hasZeroRatedSlab = true;
-            taxable += tVal;
-            cgst += lCgst;
-            sgst += lSgst;
-            cess += lCess;
-            const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
-            const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-            hCur.qty += Number(it.qty) || 0;
-            hCur.taxable += tVal;
-            hCur.cgst += lCgst;
-            hCur.sgst += lSgst;
-            hCur.cess += lCess;
-            hCur.total += netItemTotal;
-            hsnMap.set(hsnKey, hCur);
-            return;
-          }
-          if (typeof recordedItem.cgstRate !== 'number' && typeof recordedItem.sgstRate !== 'number' && typeof recordedItem.taxPercent !== 'number') {
-            missingSlab = true;
-            missingItemsTotal += netItemTotal;
-            return;
-          }
-          const cPct = typeof recordedItem.cgstRate === 'number' ? recordedItem.cgstRate : (Number(recordedItem.taxPercent || 0) / 2);
-          const sPct = typeof recordedItem.sgstRate === 'number' ? recordedItem.sgstRate : (Number(recordedItem.taxPercent || 0) / 2);
-          const cePct = typeof recordedItem.cessRate === 'number' ? recordedItem.cessRate : Number((recordedItem as { cessPercent?: number }).cessPercent || 0);
-          const pct = cPct + sPct + cePct;
-          if (pct > 0) {
-            hasNonZeroSlab = true;
-          } else {
-            hasZeroRatedSlab = true;
-          }
-          const tVal = pct > 0 ? netItemTotal / (1 + pct / 100) : netItemTotal;
-          const lCgst = tVal * (cPct / 100);
-          const lSgst = tVal * (sPct / 100);
-          const lCess = tVal * (cePct / 100);
-          taxable += tVal;
-          cgst += lCgst;
-          sgst += lSgst;
-          cess += lCess;
-
-          const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
-          const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-          hCur.qty += Number(it.qty) || 0;
-          hCur.taxable += tVal;
-          hCur.cgst += lCgst;
-          hCur.sgst += lSgst;
-          hCur.cess += lCess;
-          hCur.total += netItemTotal;
-          hsnMap.set(hsnKey, hCur);
-        });
-        if (missingSlab) {
-          taxable += Math.max(0, missingItemsTotal);
-        }
-      } else {
-        missingSlab = true;
-        taxable = b.netAmount;
-      }
-      const hasExemptItem = (b.items || []).some(i => i.taxClassification === 'EXEMPT');
-      const hasNilItem = (b.items || []).some(i => i.taxClassification === 'NIL_RATED');
-      const taxStatus = b.isGstBill === false
-        ? 'NON_GST'
-        : missingSlab
-          ? 'MISSING_SLAB'
-          : (!hasNonZeroSlab && hasZeroRatedSlab)
-            ? (hasNilItem ? 'NIL_RATED' : hasExemptItem ? 'EXEMPT' : 'ZERO_RATED')
-            : 'VALID';
-      return {
-        supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
-        billNo: b.billNo,
-        date: b.date,
-        shopGstin: store.shops.find(s => s.id === b.shopId)?.gstin || store.company?.gstin || '',
-        customerName: b.customerName,
-        taxStatus,
-        taxableValue: Number(taxable.toFixed(2)),
-        cgst: Number(cgst.toFixed(2)),
-        sgst: Number(sgst.toFixed(2)),
-        cess: Number(cess.toFixed(2)),
-        invoiceValue: Number(b.netAmount.toFixed(2))
-      };
-    });
-
-    return { billRows, hsnRows: Array.from(hsnMap.values()) };
-  };
+  const buildGstr1Rows = () => buildGstr1ReconciliationRows(store, periodBills);
 
   const handleExportGstr1Csv = () => {
     const { billRows, hsnRows } = buildGstr1Rows();
     exportRowsToCSV(
       `Barakah_GSTR1_${periodBounds.from}_to_${periodBounds.to}.csv`,
-      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
+      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status', 'Taxable Value', 'Exempt Value', 'Nil Rated Value', 'Zero Rated Value', 'Non-GST Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
       [
-        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus, r.taxableValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
-        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total'],
-        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.cess.toFixed(2)), Number(h.total.toFixed(2))])
+        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus, r.taxableValue, r.exemptValue, r.nilRatedValue, r.zeroRatedValue, r.nonGstValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
+        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'Exempt', 'Nil', 'Zero', 'Non-GST', 'CGST', 'SGST', 'CESS', 'Total'],
+        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), 0, 0, 0, 0, Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.cess.toFixed(2)), Number(h.total.toFixed(2))])
       ]
     );
   };

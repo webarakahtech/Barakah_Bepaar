@@ -343,8 +343,11 @@ $cntRatio = get_unit_factor_ratio_php('Bottle', 'Box', 12.0, $customWeightUnits)
 assert_true($cntRatio['num'] === 1.0 && $cntRatio['den'] === 12.0, 'Custom count unit splitting from Box converts at 1/pack');
 
 $taxSlabsMap = [
-    'TAX-0' => ['id' => 'TAX-0', 'name' => 'Exempt 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0],
-    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'name' => 'GST 28% + 12% Cess', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0],
+    'TAX-0' => ['id' => 'TAX-0', 'name' => 'Exempt 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'taxClassification' => 'EXEMPT'],
+    'TAX-NIL' => ['id' => 'TAX-NIL', 'name' => 'Unrelated Display Label', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'taxClassification' => 'NIL_RATED'],
+    'TAX-ZERO' => ['id' => 'TAX-ZERO', 'name' => 'Custom 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'taxClassification' => 'ZERO_RATED'],
+    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'name' => 'GST 28% + 12% Cess', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0, 'taxClassification' => 'TAXABLE'],
+    'TAX-NO-CLASS' => ['id' => 'TAX-NO-CLASS', 'name' => 'Nil Rated Without Column', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0],
 ];
 $unknownTaxRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, true);
 assert_true($unknownTaxRes['valid'] === false, 'Unknown/deleted GST tax slab must be rejected on GST bills');
@@ -352,10 +355,17 @@ $deletedStdRes = resolve_pos_tax_slab_php('TAX-5', $taxSlabsMap, true);
 assert_true($deletedStdRes['valid'] === false, 'Deleted standard slab missing from configured tax_slabs must be rejected on GST bills');
 $missingEmptyRes = resolve_pos_tax_slab_php('', $taxSlabsMap, true);
 assert_true($missingEmptyRes['valid'] === false, 'Missing empty taxSlabId must be rejected on GST bills when tax_slabs are configured');
+assert_true(resolve_pos_tax_slab_php('', [], true)['valid'] === false, 'Empty taxSlabId must be rejected even when tax_slabs catalog is empty');
+assert_true(resolve_pos_tax_slab_php('TAX-5', [], true)['valid'] === false, 'Predefined fallback TAX-5 must be rejected when tax_slabs catalog is empty');
+assert_true(resolve_pos_tax_slab_php('TAX-NO-CLASS', $taxSlabsMap, true)['valid'] === false, '0% slab missing explicit taxClassification must be rejected (never inferred from name)');
+assert_true(resolve_tax_classification_php('Nil Label', 0.0, true) === null, 'Invalid display-name string is rejected rather than inferred');
+assert_true(resolve_pos_tax_slab_php('TAX-NIL', $taxSlabsMap, true)['taxClassification'] === 'NIL_RATED', 'Persisted NIL_RATED classification honored regardless of slab name');
+assert_true(resolve_pos_tax_slab_php('TAX-ZERO', $taxSlabsMap, true)['taxClassification'] === 'ZERO_RATED', 'Persisted ZERO_RATED classification honored regardless of slab name');
+assert_true(compute_bill_summary_tax_classification_php([['taxClassification' => 'TAXABLE'], ['taxClassification' => 'EXEMPT']], true) === 'MIXED', 'Mixed-classification bill summary must be MIXED');
 $nonGstRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, false);
 assert_true($nonGstRes['valid'] === true && $nonGstRes['totalPct'] === 0.0 && $nonGstRes['taxClassification'] === 'NON_GST', 'Non-GST bill skips GST tax calculation with NON_GST classification');
-assert_true(resolve_tax_classification_php('Nil Rated 0%', 0.0, true) === 'NIL_RATED', 'Nil-rated classification preserved');
-assert_true(resolve_tax_classification_php('Zero Rated Export', 0.0, true) === 'ZERO_RATED', 'Zero-rated classification preserved');
+assert_true(resolve_tax_classification_php('NIL_RATED', 0.0, true) === 'NIL_RATED', 'Explicit NIL_RATED classification preserved');
+assert_true(resolve_tax_classification_php('ZERO_RATED', 0.0, true) === 'ZERO_RATED', 'Explicit ZERO_RATED classification preserved');
 $cessSlabRes = resolve_pos_tax_slab_php('TAX-CESS-40', $taxSlabsMap, true);
 $cessCalc = compute_inclusive_line_tax_php(140.0, $cessSlabRes);
 assert_true($cessCalc['cgstAmount'] === 14.0 && $cessCalc['sgstAmount'] === 14.0 && $cessCalc['cessAmount'] === 12.0, 'Inclusive CGST+SGST+Cess breakdown must be exact');

@@ -33,6 +33,7 @@ import {
   formatPosUnitRate,
   formatStrictStockBlockMessage,
   isRateBelowFloor,
+  resolveInvoiceBillTaxClassification,
   resolvePosRateAndFloorForTier,
   round2,
   roundRate6,
@@ -332,24 +333,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (matched) {
       return Number(((matched.cgst || 0) + (matched.sgst || 0) + (matched.cess || 0)).toFixed(2));
     }
-    if (configuredSlabs.length > 0) {
-      return 0;
-    }
-    switch (cleanId.toUpperCase()) {
-      case 'T4':
-      case 'TAX-18':
-        return 18;
-      case 'T2':
-      case 'TAX-12':
-        return 12;
-      case 'T1':
-      case 'TAX-5':
-        return 5;
-      case 'TAX-28':
-        return 28;
-      default:
-        return 0;
-    }
+    return 0;
   };
 
   // Select a product from autocomplete
@@ -1348,7 +1332,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
-    const adminAllForSave = loadAdminStore().products;
+    const adminStoreForSave = loadAdminStore();
+    const adminAllForSave = adminStoreForSave.products;
     for (const item of cartItems) {
       const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
       const baseUnit = masterProd?.unit || item.product.unit;
@@ -1360,7 +1345,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         baseUnit,
         boxSize,
         isPackVariant ? (item.product.factorToBase || 1) : undefined,
-        loadAdminStore().baseUnits,
+        adminStoreForSave.baseUnits,
         masterProd?.baseUnitId
       );
       if (!qCheck.ok) {
@@ -1369,6 +1354,23 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
         );
         return;
+      }
+      if (isGstEnabled) {
+        const subMaster = masterProd?.variants?.find(v => v.id === item.product.variantId);
+        const authoritativeSlabId = subMaster?.taxSlabId || masterProd?.taxSlabId || item.taxSlabId;
+        const taxCheck = computePosTaxBreakdown(
+          item.lineValue,
+          authoritativeSlabId,
+          adminStoreForSave.taxSlabs,
+          true
+        );
+        if (!taxCheck.valid) {
+          void posAlert(
+            `${item.product.name}: ${taxCheck.error || 'Missing or invalid GST tax slab configuration.'}`,
+            { title: isEnglishOnly ? 'Invalid GST Tax Configuration' : 'தவறான GST வரி அமைப்பு', tone: 'warning' }
+          );
+          return;
+        }
       }
     }
 
@@ -1394,7 +1396,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       deliveryCharge: deliveryNum,
       miscAmount: combinedMisc,
       isGstBill: isGstEnabled,
-      taxClassification: !isGstEnabled ? 'NON_GST' : (apportionedForSave.taxAmount > 0 ? 'TAXABLE' : (apportionedForSave.items[0]?.taxClassification ?? 'EXEMPT')),
+      taxClassification: resolveInvoiceBillTaxClassification(apportionedForSave.items, isGstEnabled),
       roundOff: finalSettlement.roundOff,
       netAmount: roundedNet,
       payment: finalPayment,
@@ -1725,31 +1727,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           setIsHoldListOpen(false);
         } else if (isSaveConfirmOpen) {
           e.preventDefault();
-          const adminAllForSave = loadAdminStore().products;
-    for (const item of cartItems) {
-      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
-      const baseUnit = masterProd?.unit || item.product.unit;
-      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
-      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
-      const qCheck = validatePosSellingAndBaseQty(
-        item.quantity,
-        item.unit || baseUnit,
-        baseUnit,
-        boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined,
-        loadAdminStore().baseUnits,
-        masterProd?.baseUnitId
-      );
-      if (!qCheck.ok) {
-        void posAlert(
-          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
-          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
-        );
-        return;
-      }
-    }
-
-    setIsSaveConfirmOpen(false);
+          setIsSaveConfirmOpen(false);
         } else if (!isHoldConfirmOpen && !isPaymentModalOpen && !isReceiptModalOpen) {
           e.preventDefault();
           handleClosePos();
@@ -3940,31 +3918,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       fontWeight: 'bold'
                     }}
                     onClick={() => {
-                      const adminAllForSave = loadAdminStore().products;
-    for (const item of cartItems) {
-      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
-      const baseUnit = masterProd?.unit || item.product.unit;
-      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
-      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
-      const qCheck = validatePosSellingAndBaseQty(
-        item.quantity,
-        item.unit || baseUnit,
-        baseUnit,
-        boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined,
-        loadAdminStore().baseUnits,
-        masterProd?.baseUnitId
-      );
-      if (!qCheck.ok) {
-        void posAlert(
-          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
-          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
-        );
-        return;
-      }
-    }
-
-    setIsSaveConfirmOpen(false);
+                      setIsSaveConfirmOpen(false);
                       barcodeRef.current?.focus();
                     }}
                   >

@@ -66,6 +66,7 @@ if ($mode === 'inspect') {
         ];
     }
     $receipts = $pdo->query('SELECT store_id, operation_id, operation_type, entity_id FROM sync_operation_receipts ORDER BY committed_at ASC, operation_id ASC')->fetchAll();
+    $allocations = $pdo->query('SELECT id, to_shop_id, product_id, qty FROM stock_allocations ORDER BY id')->fetchAll();
     $transfers = $pdo->query('SELECT id, status, qty, from_shop_id, to_shop_id FROM shop_transfers')->fetchAll();
     echo json_encode([
         'ok' => true,
@@ -79,6 +80,7 @@ if ($mode === 'inspect') {
         'customers' => $customers,
         'vendors' => $vendors,
         'sync_operation_receipts' => $receipts,
+        'stock_allocations' => $allocations,
         'shop_transfers' => $transfers,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit(0);
@@ -144,12 +146,15 @@ foreach ($userDefs as [$u, $p, $lvl, $sid, $perms]) {
 
 // Seed Categories & Tax Slabs
 $pdo->prepare('INSERT INTO categories (id, code, name, tamil_name, description) VALUES (?, ?, ?, ?, ?)')->execute(['cat-1', 'CAT01', 'Groceries', '', 'General groceries']);
-$insTaxSlab = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)');
-$insTaxSlab->execute(['tax-0', 'Exempt 0%', 0, 0, 0]);
-$insTaxSlab->execute(['TAX-5', 'GST 5%', 2.5, 2.5, 0]);
-$insTaxSlab->execute(['TAX-12', 'GST 12%', 6, 6, 0]);
-$insTaxSlab->execute(['TAX-18', 'GST 18%', 9, 9, 0]);
-$insTaxSlab->execute(['TAX-28', 'GST 28%', 14, 14, 0]);
+$insTaxSlab = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess, tax_classification) VALUES (?, ?, ?, ?, ?, ?)');
+$insTaxSlab->execute(['tax-0', 'Exempt 0%', 0, 0, 0, 'EXEMPT']);
+$insTaxSlab->execute(['TAX-NIL', 'Nil Rated Supply', 0, 0, 0, 'NIL_RATED']);
+$insTaxSlab->execute(['TAX-ZERO', 'Zero Rated Export', 0, 0, 0, 'ZERO_RATED']);
+$insTaxSlab->execute(['TAX-NONGST', 'Non-GST Supply', 0, 0, 0, 'NON_GST']);
+$insTaxSlab->execute(['TAX-5', 'GST 5%', 2.5, 2.5, 0, 'TAXABLE']);
+$insTaxSlab->execute(['TAX-12', 'GST 12%', 6, 6, 0, 'TAXABLE']);
+$insTaxSlab->execute(['TAX-18', 'GST 18%', 9, 9, 0, 'TAXABLE']);
+$insTaxSlab->execute(['TAX-28', 'GST 28%', 14, 14, 0, 'TAXABLE']);
 
 // Seed §8 QA Products
 $products = [

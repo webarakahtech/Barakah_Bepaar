@@ -760,7 +760,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
 
     // Load configured tax slabs for P0-TAX-01 strict validation & inclusive tax snapshot persistence
     $taxSlabsById = [];
-    foreach ($pdo->query('SELECT id, name, cgst, sgst, cess FROM tax_slabs')->fetchAll() as $ts) {
+    foreach ($pdo->query('SELECT id, name, cgst, sgst, cess, tax_classification FROM tax_slabs')->fetchAll() as $ts) {
         $tid = strtoupper(trim((string) ($ts['id'] ?? '')));
         if ($tid !== '') {
             $cgst = (float) ($ts['cgst'] ?? 0);
@@ -773,6 +773,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 'cgst' => $cgst,
                 'sgst' => $sgst,
                 'cess' => $cess,
+                'taxClassification' => (string) ($ts['tax_classification'] ?? ''),
             ];
         }
     }
@@ -785,7 +786,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     $computedBillTaxTotal = 0.0;
     $computedBillCessTotal = 0.0;
 
-    foreach ($cleanItems as &$it) {
+    foreach ($cleanItems as $itemIdx => &$it) {
         $masterProdId = resolve_bill_item_master_id($it);
         if ($masterProdId === '') {
             continue;
@@ -828,14 +829,52 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $it['unit'] = $sellingUnit;
         $it['baseQtyDeducted'] = $lineBaseQty;
 
-        // P0-TAX-01: Validate tax slab & persist transaction-time tax breakdown on the item
-        $preserveHistoricalNoSlab = !$isNewBill
-            && !array_key_exists('taxSlabId', $it)
-            && (isset($it['taxPercent']) || isset($it['cgstAmount']) || isset($it['sgstAmount']));
-        if ($preserveHistoricalNoSlab) {
-            $cgstAmt = round(max(0.0, (float) ($it['cgstAmount'] ?? 0)), 2);
-            $sgstAmt = round(max(0.0, (float) ($it['sgstAmount'] ?? 0)), 2);
-            $cessAmt = round(max(0.0, (float) ($it['cessAmount'] ?? 0)), 2);
+        // P0-TAX-01 / P0-TAX-01-R2 / TAX-CLASS-01: Resolve authoritative product/variant slab server-side,
+        // reject unauthorized client slab overrides, and preserve historical item tax snapshot on bill edits.
+        $matchedOldItem = null;
+        if (!$isNewBill) {
+            $candOld = $oldRestoreItems[$itemIdx] ?? null;
+            if (is_array($candOld) && resolve_bill_item_master_id($candOld) === $masterProdId && (string) ($candOld['variantId'] ?? '__base__') === $subId) {
+                $matchedOldItem = $candOld;
+            } else {
+                foreach ($oldRestoreItems as $cand) {
+                    if (is_array($cand) && resolve_bill_item_master_id($cand) === $masterProdId && (string) ($cand['variantId'] ?? '__base__') === $subId) {
+                        $matchedOldItem = $cand;
+                        break;
+                    }
+                }
+            }
+        }
+
+        $authVariantSlab = ($subVariant !== null) ? trim((string) ($subVariant['taxSlabId'] ?? '')) : '';
+        $authProdSlab = trim((string) ($pRow['tax_slab_id'] ?? ''));
+        $authoritativeSlabId = $authVariantSlab !== '' ? $authVariantSlab : $authProdSlab;
+        $clientSlabId = array_key_exists('taxSlabId', $it) ? trim((string) $it['taxSlabId']) : '';
+        $oldItemSlabId = is_array($matchedOldItem) ? trim((string) ($matchedOldItem['taxSlabId'] ?? '')) : '';
+
+        if ($isGstBill && $clientSlabId !== '') {
+            $matchesAuth = ($authoritativeSlabId !== '' && strtoupper($clientSlabId) === strtoupper($authoritativeSlabId));
+            $matchesHist = (!$isNewBill && $oldItemSlabId !== '' && strtoupper($clientSlabId) === strtoupper($oldItemSlabId));
+            if (!$matchesAuth && !$matchesHist) {
+                throw new InvalidArgumentException(sprintf(
+                    "Unauthorized client tax slab override '%s' does not match configured product/variant tax slab '%s'.",
+                    $clientSlabId,
+                    $authoritativeSlabId !== '' ? $authoritativeSlabId : 'UNASSIGNED'
+                ));
+            }
+        }
+
+        $oldHasTaxRates = is_array($matchedOldItem) && (
+            isset($matchedOldItem['cgstRate']) ||
+            isset($matchedOldItem['sgstRate']) ||
+            isset($matchedOldItem['cessRate']) ||
+            isset($matchedOldItem['taxPercent'])
+        );
+        $oldHasNoTaxMeta = is_array($matchedOldItem) && !$oldHasTaxRates && $oldItemSlabId === '';
+
+        if (!$isNewBill && $matchedOldItem !== null && ($oldHasNoTaxMeta || $oldHasTaxRates)) {
+            $actualTotalForTax = (float) ($it['total'] ?? round(((float) ($it['rate'] ?? 0)) * $soldQty, 2));
+            $it['total'] = $actualTotalForTax;
             if (!$isGstBill) {
                 $it['taxPercent'] = 0.0;
                 $it['cgstRate'] = 0.0;
@@ -847,22 +886,38 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 $it['cessPercent'] = 0.0;
                 $it['cessAmount'] = 0.0;
                 $it['taxClassification'] = 'NON_GST';
+            } elseif ($oldHasNoTaxMeta) {
+                $it['taxClassification'] = (string) ($matchedOldItem['taxClassification'] ?? 'EXEMPT');
             } else {
-                $histPct = round((float) ($it['taxPercent'] ?? 0), 4);
-                $histCessPct = round((float) ($it['cessPercent'] ?? 0), 4);
-                $it['cgstRate'] = round((float) ($it['cgstRate'] ?? ($histPct / 2.0)), 4);
-                $it['sgstRate'] = round((float) ($it['sgstRate'] ?? ($histPct / 2.0)), 4);
-                $it['cessRate'] = round((float) ($it['cessRate'] ?? $histCessPct), 4);
-                $it['taxRate'] = round($it['cgstRate'] + $it['sgstRate'] + $it['cessRate'], 4);
-                $it['taxClassification'] = (string) ($it['taxClassification'] ?? ($it['taxRate'] > 0 ? 'TAXABLE' : 'EXEMPT'));
-                $computedBillTaxTotal += ($cgstAmt + $sgstAmt + $cessAmt);
-                $computedBillCessTotal += $cessAmt;
+                $cRate = round((float) ($matchedOldItem['cgstRate'] ?? (((float) ($matchedOldItem['taxPercent'] ?? 0)) / 2.0)), 4);
+                $sRate = round((float) ($matchedOldItem['sgstRate'] ?? (((float) ($matchedOldItem['taxPercent'] ?? 0)) / 2.0)), 4);
+                $ceRate = round((float) ($matchedOldItem['cessRate'] ?? ($matchedOldItem['cessPercent'] ?? 0)), 4);
+                $tRate = round($cRate + $sRate + $ceRate, 4);
+                if ($oldItemSlabId !== '') {
+                    $it['taxSlabId'] = $oldItemSlabId;
+                }
+                $it['cgstRate'] = $cRate;
+                $it['sgstRate'] = $sRate;
+                $it['cessRate'] = $ceRate;
+                $it['taxRate'] = $tRate;
+                $it['taxPercent'] = round($cRate + $sRate, 4);
+                $it['cessPercent'] = $ceRate;
+                $it['taxClassification'] = (string) ($matchedOldItem['taxClassification'] ?? ($tRate > 0 ? 'TAXABLE' : 'EXEMPT'));
+                $lineTax = compute_inclusive_line_tax_php($actualTotalForTax, [
+                    'cgst' => $cRate,
+                    'sgst' => $sRate,
+                    'cess' => $ceRate,
+                    'totalPct' => $tRate,
+                    'taxClassification' => $it['taxClassification'],
+                ]);
+                $it['cgstAmount'] = $lineTax['cgstAmount'];
+                $it['sgstAmount'] = $lineTax['sgstAmount'];
+                $it['cessAmount'] = $lineTax['cessAmount'];
+                $computedBillTaxTotal += $lineTax['totalTax'];
+                $computedBillCessTotal += $lineTax['cessAmount'];
             }
         } else {
-            $candidateSlabId = array_key_exists('taxSlabId', $it)
-                ? trim((string) $it['taxSlabId'])
-                : trim((string) ($pRow['tax_slab_id'] ?? ''));
-            $slabRes = resolve_pos_tax_slab_php($candidateSlabId, $taxSlabsById, $isGstBill);
+            $slabRes = resolve_pos_tax_slab_php($authoritativeSlabId, $taxSlabsById, $isGstBill);
             if (empty($slabRes['valid'])) {
                 throw new InvalidArgumentException((string) ($slabRes['error'] ?? 'Invalid GST tax slab on invoice item.'));
             }
@@ -939,11 +994,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     $cleanItems = $apportionRes['items'];
     $b['taxAmount'] = $isGstBill ? $apportionRes['taxAmount'] : 0.0;
     $b['cessAmount'] = $isGstBill ? $apportionRes['cessAmount'] : 0.0;
-    if (!$isGstBill) {
-        $b['taxClassification'] = 'NON_GST';
-    } else {
-        $b['taxClassification'] = ($b['taxAmount'] > 0) ? 'TAXABLE' : ($cleanItems[0]['taxClassification'] ?? 'EXEMPT');
-    }
+    $b['taxClassification'] = compute_bill_summary_tax_classification_php($cleanItems, $isGstBill);
 
     // P0-APP-01: Reconcile server-authoritative revision & detect unchanged retries before mutating stock
     $revDecision = null;
@@ -1387,11 +1438,39 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_shop_transfer_meta_table($pdo);
     ensure_bill_metadata_table($pdo);
     ensure_sync_operation_receipts_table($pdo);
+    ensure_tax_slab_classification_column($pdo);
     // Seed initial store_revision row outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
     try {
         $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
     } catch (PDOException) {
         // Initial pre-schema bootstrap (e.g., seed_mysql_qa.php schema) creates app_settings right after connecting.
+    }
+}
+
+function ensure_tax_slab_classification_column(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM tax_slabs LIKE 'tax_classification'")->fetch();
+        if (!$col) {
+            $pdo->exec("ALTER TABLE tax_slabs ADD COLUMN tax_classification VARCHAR(24) NOT NULL DEFAULT 'TAXABLE' AFTER cess");
+            $pdo->exec(
+                "UPDATE tax_slabs
+                 SET tax_classification = CASE
+                   WHEN (cgst + sgst + cess) > 0 THEN 'TAXABLE'
+                   WHEN LOWER(name) LIKE '%non-gst%' OR LOWER(name) LIKE '%non gst%' THEN 'NON_GST'
+                   WHEN LOWER(name) LIKE '%nil%' THEN 'NIL_RATED'
+                   WHEN LOWER(name) LIKE '%zero%' THEN 'ZERO_RATED'
+                   ELSE 'EXEMPT'
+                 END"
+            );
+        }
+        $checked = true;
+    } catch (PDOException) {
+        // Pre-schema bootstrap creates tax_slabs cleanly from database/schema.sql.
     }
 }
 
@@ -1495,7 +1574,7 @@ function canonicalize_for_fingerprint(mixed $value): mixed
     }
     $out = [];
     foreach ($value as $k => $v) {
-        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision'], true)) {
+        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision', 'syncGeneration', 'payloadHash'], true)) {
             continue;
         }
         $out[$k] = canonicalize_for_fingerprint($v);

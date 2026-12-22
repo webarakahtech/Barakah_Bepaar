@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 const BASE = process.env.PHP_QA_BASE_URL || 'http://127.0.0.1:8085';
@@ -18,8 +19,8 @@ function runSeeder(mode = 'seed') {
   return JSON.parse(out.trim().split('\n').pop());
 }
 
-async function api(urlPath, { method = 'GET', token = null, body = null } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+async function api(urlPath, { method = 'GET', token = null, body = null, headers: extraHeaders = {} } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...extraHeaders };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${BASE}${urlPath}`, {
     method,
@@ -1054,6 +1055,262 @@ async function main() {
   assert.equal(postFailSnap.stock_movements.length, mvBeforeFail, 'No partial stock movements may commit on rollback');
   assert.equal(postFailSnap.sync_operation_receipts.length, recCountBeforeFail, 'Failed transactions must write zero operation receipts');
   assert.equal(postFailSnap.store_revision, revBeforeFail, 'Failed transactions must not increment store_revision');
+
+  // 18. Final Release Closure E2E: P0-TAX-01-R2, TAX-CLASS-01, REC-01 (True Interrupted Ack), REC-02 (Deterministic Mid-Tx Allocation Fault Injection)
+  // (a) P0-TAX-01-R2 & TAX-CLASS-01: Authoritative product/variant slab resolution + rejecting client override + persisted taxClassification + mixed invoice + historical preservation
+  const tax18ProdRes = await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'fc-op-tax18-prod',
+      product: {
+        id: 'fc-tax18-prod', code: '9501', name: 'FC-TAX18-PROD', category: 'Groceries',
+        unit: 'Nos', boxSize: 1, purchasePrice: 80, mrp: 130, rate: 118, wholesaleRate: 118, branchRate: 118,
+        centralStock: 20, shopStocks: { 'shop-1': 10 }, lowStockThreshold: 2, taxSlabId: 'TAX-18',
+        variants: [
+          { id: 'fc-var-nil', code: '9501-S1', label: 'Nil Pack', unit: 'Nos', factorToBase: 1, mrp: 50, rate: 45, wholesaleRate: 45, branchRate: 45, taxSlabId: 'TAX-NIL' }
+        ]
+      }
+    }
+  });
+  assert.equal(tax18ProdRes.status, 200);
+
+  // Client tampering: tries to bill FC-TAX18-PROD (TAX-18) with overridden taxSlabId 'tax-0' -> MUST REJECT 422!
+  const overrideReject = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-fc-override-fail', billNo: 'SH1-FC-OVR', shopId: 'shop-1', date: '2026-12-22', time: '10:00 AM',
+      customerCode: 'F1', customerName: 'CASH', cashier: 'QASHOP1', isGstBill: true,
+      itemsCount: 1, totalQty: 1, grossAmount: 118, discountAmount: 0, costTotal: 80, netAmount: 118, paidAmount: 118, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'fc-tax18-prod', code: '9501', name: 'FC-TAX18-PROD', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 118, cost: 80, total: 118, taxSlabId: 'tax-0' }]
+    }
+  });
+  assert.equal(overrideReject.status, 422, 'Client overriding product TAX-18 with tax-0 MUST be rejected 422');
+
+  // Client omits taxSlabId -> server MUST resolve authoritative product slab TAX-18 (18%) and variant slab TAX-NIL (NIL_RATED) on a mixed-classification invoice!
+  const mixedBillRes = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'fc-op-mixed-bill',
+      id: 'bill-fc-mixed-1', billNo: 'SH1-FC-MIX', shopId: 'shop-1', date: '2026-12-22', time: '10:05 AM',
+      customerCode: 'F1', customerName: 'CASH', cashier: 'QASHOP1', isGstBill: true,
+      itemsCount: 2, totalQty: 2, grossAmount: 163, discountAmount: 0, costTotal: 110, netAmount: 163, paidAmount: 163, pendingAmount: 0, paymentMode: 'CASH',
+      items: [
+        { productId: 'fc-tax18-prod', code: '9501', name: 'FC-TAX18-PROD', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 118, cost: 80, total: 118 },
+        { productId: 'fc-tax18-prod__fc-var-nil', baseProductId: 'fc-tax18-prod', variantId: 'fc-var-nil', code: '9501-S1', name: 'Nil Pack', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 45, cost: 30, total: 45 }
+      ]
+    }
+  });
+  assert.equal(mixedBillRes.status, 201, 'Mixed TAX-18 + variant TAX-NIL invoice must commit with server-resolved slabs');
+  const mixedSaved = (await api('/api/store.php', { token: freshAdminToken })).json.store.bills.find(b => b.id === 'bill-fc-mixed-1');
+  assert.equal(mixedSaved.taxClassification, 'MIXED', 'Bill summary taxClassification must persist as MIXED');
+  assert.equal(mixedSaved.items[0].taxSlabId, 'TAX-18');
+  assert.equal(mixedSaved.items[0].cgstRate, 9);
+  assert.equal(mixedSaved.items[0].taxClassification, 'TAXABLE');
+  assert.equal(mixedSaved.items[1].taxSlabId, 'TAX-NIL');
+  assert.equal(mixedSaved.items[1].taxClassification, 'NIL_RATED');
+  assert.equal(mixedSaved.taxAmount, 18, 'Server must compute ₹18 GST on ₹118 TAX-18 line and ₹0 on NIL_RATED line');
+
+  // Verify explicit non-zero classification validation on upsert_tax_slab (cannot mark 0% slab as TAXABLE; custom slab name does NOT override explicit classification)
+  const invalidZeroCls = await api('/api/delta.php?action=upsert_tax_slab', {
+    method: 'POST', token: freshAdminToken,
+    body: { taxSlab: { id: 'TAX-BAD-0', name: 'Nil Rated Label', cgst: 0, sgst: 0, cess: 0 } }
+  });
+  assert.equal(invalidZeroCls.status, 422, '0% slab missing explicit taxClassification must be rejected 422');
+  const customClsSlab = await api('/api/delta.php?action=upsert_tax_slab', {
+    method: 'POST', token: freshAdminToken,
+    body: { taxSlab: { id: 'TAX-ZERO-CUSTOM', name: 'Special Export Bucket', cgst: 0, sgst: 0, cess: 0, taxClassification: 'ZERO_RATED' } }
+  });
+  assert.equal(customClsSlab.status, 200);
+  const catalogCheck = (await api('/api/sync.php?action=catalog', { token: freshAdminToken })).json.catalog;
+  assert.equal(catalogCheck.taxSlabs.find(t => t.id === 'TAX-ZERO-CUSTOM')?.taxClassification, 'ZERO_RATED', 'Persisted taxClassification must survive catalog read');
+
+  // Historical preservation: if product later changes from TAX-18 -> TAX-5, editing mixed bill retains original TAX-18 (9%+9%) on historical line!
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'fc-op-change-prod-tax',
+      product: {
+        id: 'fc-tax18-prod', code: '9501', name: 'FC-TAX18-PROD', category: 'Groceries',
+        unit: 'Nos', boxSize: 1, purchasePrice: 80, mrp: 130, rate: 118, wholesaleRate: 118, branchRate: 118,
+        centralStock: 20, shopStocks: { 'shop-1': 8 }, lowStockThreshold: 2, taxSlabId: 'TAX-5',
+        variants: [
+          { id: 'fc-var-nil', code: '9501-S1', label: 'Nil Pack', unit: 'Nos', factorToBase: 1, mrp: 50, rate: 45, wholesaleRate: 45, branchRate: 45, taxSlabId: 'TAX-NIL' }
+        ]
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-fc-mixed-1', billNo: 'SH1-FC-MIX', shopId: 'shop-1', date: '2026-12-22', time: '10:05 AM',
+      customerCode: 'F1', customerName: 'CASH', cashier: 'QASHOP1', isGstBill: true, isEdited: true,
+      editHistory: [{ editedAt: '2026-12-22T10:20:00Z', editedBy: 'QASHOP1', previousNet: 163, newNet: 281, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Qty 1 -> 2' }],
+      itemsCount: 2, totalQty: 3, grossAmount: 281, discountAmount: 0, costTotal: 190, netAmount: 281, paidAmount: 281, pendingAmount: 0, paymentMode: 'CASH',
+      items: [
+        { productId: 'fc-tax18-prod', code: '9501', name: 'FC-TAX18-PROD', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 118, cost: 80, total: 236, taxSlabId: 'TAX-18' },
+        { productId: 'fc-tax18-prod__fc-var-nil', baseProductId: 'fc-tax18-prod', variantId: 'fc-var-nil', code: '9501-S1', name: 'Nil Pack', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 45, cost: 30, total: 45, taxSlabId: 'TAX-NIL' }
+      ]
+    }
+  })).status, 201);
+  const editedMixedSaved = (await api('/api/store.php', { token: freshAdminToken })).json.store.bills.find(b => b.id === 'bill-fc-mixed-1');
+  assert.equal(editedMixedSaved.items[0].cgstRate, 9, 'Edited historical bill line must preserve original transaction-time 9%+9% (TAX-18) rate even after catalog slab changed to TAX-5');
+  assert.equal(editedMixedSaved.taxAmount, 36, 'Edited ₹236 historical TAX-18 line preserves ₹36 GST');
+
+  // (b) REC-01: True interrupted acknowledgment (proxy lets PHP commit 201, then destroys downstream socket before client gets any ack!)
+  let proxyUpstreamStatus = 0;
+  const dropAckProxy = http.createServer((clientReq, _clientRes) => {
+    const chunks = [];
+    clientReq.on('data', c => chunks.push(c));
+    clientReq.on('end', () => {
+      const targetUrl = new URL(clientReq.url || '/', BASE);
+      const upstreamReq = http.request(
+        {
+          hostname: targetUrl.hostname,
+          port: Number(targetUrl.port || 80),
+          path: targetUrl.pathname + targetUrl.search,
+          method: clientReq.method,
+          headers: clientReq.headers
+        },
+        upstreamRes => {
+          upstreamRes.on('data', () => {});
+          upstreamRes.on('end', () => {
+            proxyUpstreamStatus = upstreamRes.statusCode || 0;
+            clientReq.socket.destroy();
+          });
+        }
+      );
+      upstreamReq.write(Buffer.concat(chunks));
+      upstreamReq.end();
+    });
+  });
+  await new Promise(resolve => dropAckProxy.listen(0, '127.0.0.1', resolve));
+  const proxyPort = dropAckProxy.address().port;
+
+  const rec01Before = runSeeder('inspect');
+  const rec01BalBefore = rec01Before.customers['C900'].balance;
+  const rec01OrdersBefore = rec01Before.customers['C900'].total_orders;
+  const rec01StockBefore = rec01Before.shop_stock_balances['shop-1:qa-price-floor'];
+  const rec01MovBefore = rec01Before.stock_movements.length;
+
+  const rec01BillPayload = {
+    operationId: 'op-rec01-dropped-ack-1',
+    id: 'bill-rec01-dropped-1',
+    billNo: 'SH1-REC01-DROP',
+    shopId: 'shop-1',
+    date: '2026-12-22',
+    time: '10:30 AM',
+    customerCode: 'C900',
+    customerName: 'QA Credit',
+    cashier: 'QASHOP1',
+    isGstBill: true,
+    itemsCount: 1,
+    totalQty: 1,
+    grossAmount: 210,
+    discountAmount: 0,
+    costTotal: 140,
+    netAmount: 210,
+    paidAmount: 0,
+    pendingAmount: 210,
+    paymentMode: 'CREDIT',
+    items: [
+      { productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 210, cost: 140, total: 210, taxSlabId: 'TAX-5' }
+    ]
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        fetch(`http://127.0.0.1:${proxyPort}/api/pos_bill.php`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shop1Token}` },
+          body: JSON.stringify(rec01BillPayload)
+        }),
+      'Client must experience genuine TCP/network failure when acknowledgment is dropped after commit'
+    );
+  } finally {
+    dropAckProxy.close();
+  }
+  assert.equal(proxyUpstreamStatus, 201, 'Upstream PHP server must have committed (201) before proxy dropped client acknowledgment');
+
+  // Client detects interrupted ack -> queries operation_receipt & retries exact original operationId!
+  const receiptLookup = await api('/api/delta.php?action=operation_receipt&operationId=op-rec01-dropped-ack-1', { token: shop1Token });
+  assert.equal(receiptLookup.status, 200);
+  assert.equal(receiptLookup.json.found, true, 'operation_receipt must confirm original commit');
+
+  const retryAfterDrop = await api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: rec01BillPayload });
+  assert.equal(retryAfterDrop.status, 201);
+  assert.equal(retryAfterDrop.json.idempotent, true, 'Retrying original operationId after dropped ack must replay receipt idempotently');
+
+  const rec01After = runSeeder('inspect');
+  assert.equal(Number((rec01StockBefore - rec01After.shop_stock_balances['shop-1:qa-price-floor']).toFixed(3)), 1, 'REC-01: stock deducted exactly once');
+  assert.equal(Number((rec01After.customers['C900'].balance - rec01BalBefore).toFixed(2)), 210, 'REC-01: customer liability added exactly once');
+  assert.equal(rec01After.customers['C900'].total_orders - rec01OrdersBefore, 1, 'REC-01: customer orders incremented exactly once');
+  assert.equal(rec01After.stock_movements.length - rec01MovBefore, 1, 'REC-01: SALE ledger movement written exactly once');
+  assert.equal(rec01After.sync_operation_receipts.filter(r => r.operation_id === 'op-rec01-dropped-ack-1').length, 1, 'REC-01: exact 1 operation receipt row');
+
+  // (c) REC-02: Deterministic CI-only mid-transaction fault injection on allocate_stock AFTER first allocation mutation & BEFORE commit
+  const rec02Before = runSeeder('inspect');
+  const rec02HqBefore = rec02Before.products['qa-count-20'].central_stock;
+  const rec02Sh1Before = rec02Before.shop_stock_balances['shop-1:qa-count-20'] || 0;
+  const rec02Sh2Before = rec02Before.shop_stock_balances['shop-2:qa-count-20'] || 0;
+  const rec02AllocsBefore = rec02Before.stock_allocations.length;
+  const rec02MovBefore = rec02Before.stock_movements.length;
+  const rec02RevBefore = rec02Before.store_revision;
+  const rec02RecBefore = rec02Before.sync_operation_receipts.length;
+
+  const allocFaultPayload = {
+    operationId: 'op-rec02-alloc-fault-1',
+    productId: 'qa-count-20',
+    allocations: [
+      { id: 'alloc-fault-item-1', date: '2026-12-22', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 2, note: 'Fault item 1' },
+      { id: 'alloc-fault-item-2', date: '2026-12-22', toShopId: 'shop-2', toShopName: 'QA Store 2', qty: 3, note: 'Fault item 2' }
+    ]
+  };
+
+  // Fault 1: throw right after first item's sync_relational_shop_balance + stock_allocations INSERT + record_stock_movement
+  const fault1Res = await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    headers: { 'X-QA-Fault-Inject': 'allocate_after_first_mutation' },
+    body: allocFaultPayload
+  });
+  assert.equal(fault1Res.status, 500, 'Injected mid-tx allocation fault after first mutation must abort with 500');
+
+  const afterFault1 = runSeeder('inspect');
+  assert.equal(afterFault1.products['qa-count-20'].central_stock, rec02HqBefore, 'REC-02 Fault 1: HQ stock rolled back');
+  assert.equal(afterFault1.shop_stock_balances['shop-1:qa-count-20'] || 0, rec02Sh1Before, 'REC-02 Fault 1: Item 1 shop-1 balance rolled back');
+  assert.equal(afterFault1.stock_allocations.length, rec02AllocsBefore, 'REC-02 Fault 1: stock_allocations INSERT rolled back');
+  assert.equal(afterFault1.stock_movements.length, rec02MovBefore, 'REC-02 Fault 1: stock_movements INSERT rolled back');
+  assert.equal(afterFault1.store_revision, rec02RevBefore, 'REC-02 Fault 1: store_revision rolled back');
+  assert.equal(afterFault1.sync_operation_receipts.length, rec02RecBefore, 'REC-02 Fault 1: zero operation receipt committed');
+
+  // Fault 2: throw after products UPDATE + bump_store_revision + record_sync_operation_receipt, right BEFORE PDO::commit()
+  const fault2Res = await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    headers: { 'X-QA-Fault-Inject': 'allocate_before_commit' },
+    body: allocFaultPayload
+  });
+  assert.equal(fault2Res.status, 500, 'Injected pre-commit allocation fault must abort with 500');
+
+  const afterFault2 = runSeeder('inspect');
+  assert.equal(afterFault2.products['qa-count-20'].central_stock, rec02HqBefore, 'REC-02 Fault 2: products.central_stock rolled back');
+  assert.equal(afterFault2.shop_stock_balances['shop-1:qa-count-20'] || 0, rec02Sh1Before, 'REC-02 Fault 2: shop-1 balance rolled back');
+  assert.equal(afterFault2.shop_stock_balances['shop-2:qa-count-20'] || 0, rec02Sh2Before, 'REC-02 Fault 2: shop-2 balance rolled back');
+  assert.equal(afterFault2.stock_allocations.length, rec02AllocsBefore, 'REC-02 Fault 2: stock_allocations rolled back');
+  assert.equal(afterFault2.stock_movements.length, rec02MovBefore, 'REC-02 Fault 2: stock_movements rolled back');
+  assert.equal(afterFault2.store_revision, rec02RevBefore, 'REC-02 Fault 2: store_revision bump rolled back');
+  assert.equal(afterFault2.sync_operation_receipts.length, rec02RecBefore, 'REC-02 Fault 2: sync_operation_receipts INSERT rolled back');
+
+  // Subsequent clean allocation with exact same operationId must now succeed completely
+  const cleanAllocRes = await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    body: allocFaultPayload
+  });
+  assert.equal(cleanAllocRes.status, 200);
+  const afterCleanAlloc = runSeeder('inspect');
+  assert.equal(afterCleanAlloc.products['qa-count-20'].central_stock, rec02HqBefore - 5, 'Clean recovery allocation commits 5 total units');
+  assert.equal(afterCleanAlloc.shop_stock_balances['shop-1:qa-count-20'], rec02Sh1Before + 2);
+  assert.equal(afterCleanAlloc.shop_stock_balances['shop-2:qa-count-20'], rec02Sh2Before + 3);
+  assert.equal(afterCleanAlloc.sync_operation_receipts.filter(r => r.operation_id === 'op-rec02-alloc-fault-1').length, 1);
 
   console.log(JSON.stringify({
     ok: true,

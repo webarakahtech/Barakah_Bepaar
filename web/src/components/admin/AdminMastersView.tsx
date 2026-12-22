@@ -19,6 +19,7 @@ import {
   AlertTriangle,
   CheckCircle2
 } from 'lucide-react';
+import type { TaxClassification } from '../../types';
 import {
   AdminStoreData,
   AdminProduct,
@@ -104,7 +105,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pLowThresh, setPLowThresh] = useState('10');
   const [pBarcode, setPBarcode] = useState('');
   const [pHsnCode, setPHsnCode] = useState('');
-  const [pTaxSlabId, setPTaxSlabId] = useState('TAX-5');
+  const [pTaxSlabId, setPTaxSlabId] = useState('');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
   const [sizeDrafts, setSizeDrafts] = useState<Record<string, string>>({});
   const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
@@ -217,6 +218,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [taxCgst, setTaxCgst] = useState('2.5');
   const [taxSgst, setTaxSgst] = useState('2.5');
   const [taxCess, setTaxCess] = useState('0');
+  const [taxClass, setTaxClass] = useState<TaxClassification>('EXEMPT');
 
   const categories = store.categories || [];
   const baseUnits = store.baseUnits || [];
@@ -757,13 +759,21 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const handleAddTaxSlab = (e: React.FormEvent) => {
     e.preventDefault();
     if (!taxName.trim()) return;
+    const cVal = Number(taxCgst) || 0;
+    const sVal = Number(taxSgst) || 0;
+    const ceVal = Number(taxCess) || 0;
+    const totalPct = cVal + sVal + ceVal;
+    const resolvedClassification: TaxClassification = totalPct > 0.0001
+      ? 'TAXABLE'
+      : (taxClass === 'TAXABLE' ? 'EXEMPT' : taxClass);
     if (editingTaxId) {
       const updatedSlab: AdminTaxSlab = {
         id: editingTaxId,
         name: taxName.trim(),
-        cgst: Number(taxCgst) || 0,
-        sgst: Number(taxSgst) || 0,
-        cess: Number(taxCess) || 0
+        cgst: cVal,
+        sgst: sVal,
+        cess: ceVal,
+        taxClassification: resolvedClassification
       };
       const nextStore = {
         ...store,
@@ -780,9 +790,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       const created: AdminTaxSlab = {
         id: `TAX-${Date.now()}`,
         name: taxName.trim(),
-        cgst: Number(taxCgst) || 0,
-        sgst: Number(taxSgst) || 0,
-        cess: Number(taxCess) || 0
+        cgst: cVal,
+        sgst: sVal,
+        cess: ceVal,
+        taxClassification: resolvedClassification
       };
       const nextStore = { ...store, taxSlabs: [...taxSlabs, created] };
       if (onDeltaUpdate) {
@@ -1519,6 +1530,23 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             <input type="number" step="0.5" value={taxCgst} onChange={e => setTaxCgst(e.target.value)} placeholder="CGST %" style={{ width: 90, padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }} />
             <input type="number" step="0.5" value={taxSgst} onChange={e => setTaxSgst(e.target.value)} placeholder="SGST %" style={{ width: 90, padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }} />
             <input type="number" step="0.5" value={taxCess} onChange={e => setTaxCess(e.target.value)} placeholder="Cess %" style={{ width: 90, padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }} />
+            {((Number(taxCgst) || 0) + (Number(taxSgst) || 0) + (Number(taxCess) || 0)) <= 0 ? (
+              <select
+                aria-label="Tax Classification"
+                value={taxClass === 'TAXABLE' ? 'EXEMPT' : taxClass}
+                onChange={e => setTaxClass(e.target.value as TaxClassification)}
+                style={{ padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
+              >
+                <option value="EXEMPT">EXEMPT (0%)</option>
+                <option value="NIL_RATED">NIL_RATED (0%)</option>
+                <option value="ZERO_RATED">ZERO_RATED (0%)</option>
+                <option value="NON_GST">NON_GST</option>
+              </select>
+            ) : (
+              <span style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border)', fontSize: 12, fontWeight: 700, alignSelf: 'center' }}>
+                TAXABLE
+              </span>
+            )}
             <button type="submit" className="bb-btn-primary">
               <Plus size={14} /> {editingTaxId ? (isEnglish ? 'Update Tax Slab' : 'வரிப் பிரிவைப் புதுப்பி') : (isEnglish ? 'Add Tax Slab' : 'வரிப் பிரிவு சேர்')}
             </button>
@@ -1540,6 +1568,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             <thead>
               <tr>
                 <th>{isEnglish ? 'Tax Slab' : 'வரிப் பிரிவு'}</th>
+                <th>{isEnglish ? 'Classification' : 'வகை'}</th>
                 <th>CGST %</th>
                 <th>SGST %</th>
                 <th>{isEnglish ? 'Total GST %' : 'மொத்த GST %'}</th>
@@ -1551,6 +1580,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               {taxSlabs.map(t => (
                 <tr key={t.id}>
                   <td style={{ fontWeight: 700 }}>{t.name}</td>
+                  <td><span className="bb-badge">{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNSPECIFIED')}</span></td>
                   <td>{t.cgst}%</td>
                   <td>{t.sgst}%</td>
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{t.cgst + t.sgst}%</td>
@@ -1566,6 +1596,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           setTaxCgst(String(t.cgst));
                           setTaxSgst(String(t.sgst));
                           setTaxCess(String(t.cess));
+                          setTaxClass(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'EXEMPT'));
                         }}
                       >
                         <Edit3 size={12} /> Edit

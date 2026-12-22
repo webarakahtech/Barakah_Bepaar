@@ -37,9 +37,11 @@ import {
   acknowledgeQueuedDeltaOp,
   canAcceptServerSnapshot,
   clearPendingAdminSync,
+  computeStorePayloadIdentity,
   enqueueAdminDeltaOp,
   enqueueAdminStoreSync,
   generateOperationId,
+  getPendingAdminSyncState,
   getPendingOutboxCount,
   getPersistedStoreRevision,
   hasPendingAdminSync,
@@ -205,7 +207,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      void enqueueAdminStoreSync(baseRevision).then(queued => {
+      void enqueueAdminStoreSync(baseRevision, next).then(queued => {
         if (!queued) {
           handleNotify({
             type: 'error',
@@ -217,15 +219,26 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       return;
     }
 
+    const submittedSnapHash = computeStorePayloadIdentity(next);
+    const submitEpoch = snapshotEpochRef.current;
     inFlightSaveCountRef.current += 1;
     void saveStoreToApi(next, baseRevision)
       .then((res) => {
         applyAcceptedRevision(res?.storeRevision);
-        void clearPendingAdminSync();
+        const pendingState = getPendingAdminSyncState();
+        if (pendingState.pending && pendingState.payloadHash === submittedSnapHash) {
+          void clearPendingAdminSync({
+            generation: pendingState.generation,
+            payloadHash: submittedSnapHash,
+            operationId: pendingState.operationId
+          });
+        }
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
-          void enqueueAdminStoreSync(baseRevision);
+          if (snapshotEpochRef.current === submitEpoch) {
+            void enqueueAdminStoreSync(baseRevision, next);
+          }
           handleNotify({
             type: 'error',
             title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
@@ -234,7 +247,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           return;
         }
         if (err instanceof ApiError && err.status === 409) {
-          if (inFlightSaveCountRef.current <= 1) {
+          if (inFlightSaveCountRef.current <= 1 && snapshotEpochRef.current === submitEpoch) {
             setStore(prevStore);
             saveAdminStore(prevStore);
           }
@@ -263,7 +276,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           });
           return;
         }
-        void enqueueAdminStoreSync(baseRevision);
+        if (snapshotEpochRef.current === submitEpoch) {
+          void enqueueAdminStoreSync(baseRevision, next);
+        }
         handleNotify({
           type: 'warning',
           title: isEnglish ? 'Sync Pending (Saved Locally)' : 'ஒத்திசைவு நிலுவை (உள்ளூர் சேமிப்பு)',
@@ -325,8 +340,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
 
     const savedLocally = saveAdminStore(next);
+    const effectiveOpId = enq.operationId;
+    const expectedGen = enq.generation;
+    const expectedHash = enq.payloadHash;
     if (!savedLocally) {
-      await acknowledgeQueuedDeltaOp(operationId);
+      await acknowledgeQueuedDeltaOp(effectiveOpId, { generation: expectedGen, payloadHash: expectedHash });
       handleNotify({
         type: 'error',
         title: isEnglish ? 'Local Storage Failed' : 'உள்ளூர் சேமிப்பு தோல்வி',
@@ -335,36 +353,38 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       return {
         ok: false,
         status: 'storage_failed',
-        operationId,
+        operationId: effectiveOpId,
         error: 'Browser storage is full or unavailable.'
       };
     }
     setStore(next);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return { ok: true, status: 'queued', queued: true, operationId };
+      return { ok: true, status: 'queued', queued: true, operationId: effectiveOpId };
     }
 
     inFlightSaveCountRef.current += 1;
     let rejected = false;
     try {
-      const res = await sendAdminDeltaToApi(action, data, operationId);
+      const res = await sendAdminDeltaToApi(action, data, effectiveOpId);
       applyAcceptedRevision(res?.storeRevision);
-      await acknowledgeQueuedDeltaOp(operationId);
+      await acknowledgeQueuedDeltaOp(effectiveOpId, { generation: expectedGen, payloadHash: expectedHash });
       return {
         ok: true,
         status: 'committed',
         queued: false,
-        operationId,
+        operationId: effectiveOpId,
         storeRevision: typeof res?.storeRevision === 'number' ? res.storeRevision : undefined
       };
     } catch (err) {
       const status = err instanceof ApiError ? err.status : 0;
       const message = err instanceof Error ? err.message : 'Request failed';
       if (status === 401) {
-        await updateQueuedDeltaOpStatus(operationId, 'pending', {
+        await updateQueuedDeltaOpStatus(effectiveOpId, 'pending', {
           lastError: 'Session expired. Sign in again to resume.',
-          lastHttpStatus: 401
+          lastHttpStatus: 401,
+          expectedGeneration: expectedGen,
+          expectedPayloadHash: expectedHash
         });
         handleNotify({
           type: 'error',
@@ -373,14 +393,16 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             ? 'Your session has expired. Operation is held in queue until you sign in again.'
             : 'அமர்வு முடிந்தது. மீண்டும் உள்நுழையும் வரை செயல் வரிசையில் பாதுகாக்கப்படுகிறது.'
         });
-        return { ok: false, status: 'auth_required', operationId, error: message };
+        return { ok: false, status: 'auth_required', operationId: effectiveOpId, error: message };
       }
       if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
         rejected = true;
-        await updateQueuedDeltaOpStatus(operationId, 'rejected', {
+        await updateQueuedDeltaOpStatus(effectiveOpId, 'rejected', {
           lastError: message,
           lastHttpStatus: status,
-          attempts: 1
+          attempts: 1,
+          expectedGeneration: expectedGen,
+          expectedPayloadHash: expectedHash
         });
         if (inFlightSaveCountRef.current <= 1) {
           setStore(prevStore);
@@ -391,15 +413,17 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
           message
         });
-        return { ok: false, status: 'rejected', operationId, error: message };
+        return { ok: false, status: 'rejected', operationId: effectiveOpId, error: message };
       }
       // Network error / 408 / 429 / 5xx: keep pending with backoff for receipt check + bounded retry;
       // transitions to permanently-paused `outcome_unknown` only once MAX_RETRY_ATTEMPTS is exhausted.
       const nextStatus = 1 >= MAX_RETRY_ATTEMPTS ? 'outcome_unknown' : 'pending';
-      await updateQueuedDeltaOpStatus(operationId, nextStatus, {
+      await updateQueuedDeltaOpStatus(effectiveOpId, nextStatus, {
         lastError: message,
         lastHttpStatus: status,
         attempts: 1,
+        expectedGeneration: expectedGen,
+        expectedPayloadHash: expectedHash,
         ...(nextStatus === 'pending' ? { nextRetryAt: new Date(Date.now() + 2_000).toISOString() } : {})
       });
       handleNotify({
@@ -409,7 +433,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           ? 'Connection interrupted before confirmation. Operation is queued and will reconcile automatically.'
           : 'உறுதிப்படுத்தும் முன் இணைப்பு துண்டிக்கப்பட்டது. தானாகவே சரிபார்க்கப்படும்.'
       });
-      return { ok: true, status: 'outcome_unknown', queued: true, operationId, error: message };
+      return { ok: true, status: 'outcome_unknown', queued: true, operationId: effectiveOpId, error: message };
     } finally {
       inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       if (rejected) {
@@ -443,17 +467,28 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     if (!getApiToken()) return;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      void enqueueAdminStoreSync(baseRev);
+      void enqueueAdminStoreSync(baseRev, fresh);
       return;
     }
 
+    const freshHash = computeStorePayloadIdentity(fresh);
+    const resetEpoch = snapshotEpochRef.current;
     void saveStoreToApi(fresh, baseRev)
       .then((res) => {
         applyAcceptedRevision(res?.storeRevision);
-        void clearPendingAdminSync();
+        const pendingState = getPendingAdminSyncState();
+        if (pendingState.pending && pendingState.payloadHash === freshHash) {
+          void clearPendingAdminSync({
+            generation: pendingState.generation,
+            payloadHash: freshHash,
+            operationId: pendingState.operationId
+          });
+        }
       })
       .catch(() => {
-        void enqueueAdminStoreSync(baseRev);
+        if (snapshotEpochRef.current === resetEpoch) {
+          void enqueueAdminStoreSync(baseRev, fresh);
+        }
       });
   };
 

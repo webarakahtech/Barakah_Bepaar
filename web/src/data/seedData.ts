@@ -44,7 +44,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000001',
     currentStock: 45.500
   },
@@ -60,7 +60,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000173',
     currentStock: 30.000
   },
@@ -76,7 +76,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000172',
     currentStock: 50.000
   },
@@ -92,7 +92,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000375',
     currentStock: 15.200
   },
@@ -108,7 +108,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000144',
     currentStock: 25.000
   },
@@ -124,7 +124,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000159',
     currentStock: 120.000
   },
@@ -140,7 +140,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000346',
     currentStock: 200.000
   },
@@ -156,7 +156,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000461',
     currentStock: 40.000
   },
@@ -172,7 +172,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Kg',
     isDecimal: true,
     isWeighingMachine: true,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000436',
     currentStock: 80.000
   },
@@ -188,7 +188,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'T1',
+    taxSlabId: 'TAX-5',
     barcode: '890100000123',
     currentStock: 95.000
   },
@@ -205,7 +205,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'T4', // 18% GST
+    taxSlabId: 'TAX-18', // 18% GST
     barcode: '8901030623066',
     currentStock: 64.000
   },
@@ -221,7 +221,7 @@ export const SEED_PRODUCTS: Product[] = [
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'T4', // 18% GST
+    taxSlabId: 'TAX-18', // 18% GST
     barcode: '8901571001873',
     currentStock: 50.000
   }

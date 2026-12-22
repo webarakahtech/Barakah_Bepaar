@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
+import type { TaxClassification } from '../types';
 import {
   AdminLedgerAccount,
   AdminLedgerGroup,
@@ -333,7 +334,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         isWeighingMachine: Boolean(p.isWeighingMachine),
         supplier: p.supplier,
         extraBarcodes: p.extraBarcodes,
-        taxSlabId: p.taxSlabId || 'TAX-5',
+        taxSlabId: p.taxSlabId || '',
         hsnCode: p.hsnCode,
         barcode: p.barcode,
         currentStock: roundStock3(p.shopStocks?.[shopId || currentStore.shops[0]?.id || 'shop-1'] ?? p.currentStock ?? 0)
@@ -359,7 +360,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'TAX-5',
+    taxSlabId: '',
     barcode: '',
     currentStock: 0
   };
@@ -367,8 +368,8 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const initPrate = initialAdminProd?.purchasePrice ?? (prod.wholesaleRate || prod.rate);
   const initProfitPct = initPrate > 0 ? (((prod.rate - initPrate) / initPrate) * 100).toFixed(2) : '0.00';
 
-  const [taxSlabId, setTaxSlabId] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || 'TAX-5');
-  const [purchaseTax, setPurchaseTax] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || 'TAX-5');
+  const [taxSlabId, setTaxSlabId] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || '');
+  const [purchaseTax, setPurchaseTax] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || '');
   const [prodCode, setProdCode] = useState(prod.code);
   const [prodName, setProdName] = useState(() => formatUnifiedProductName(prod.name, prod.tamilName));
   const [category, setCategory] = useState(initialAdminProd?.category || availableCategories[0] || 'Groceries');
@@ -431,8 +432,8 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     setProdCode(p.code);
     setProdName(formatUnifiedProductName(p.name, p.tamilName));
     if (ap?.category) setCategory(ap.category);
-    setTaxSlabId(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || 'TAX-5');
-    setPurchaseTax(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || 'TAX-5');
+    setTaxSlabId(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || '');
+    setPurchaseTax(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || '');
     setUnit(p.unit);
     const stockVal = ap?.centralStock ?? p.currentStock;
     setOpeningStock(String(stockVal));
@@ -544,7 +545,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         rate: rateNum,
         wholesaleRate: wrateNum,
         barcode: primaryBarcode,
-        taxSlabId: taxSlabId || existing.taxSlabId || 'TAX-5',
+        taxSlabId: taxSlabId || existing.taxSlabId || '',
         lowStockThreshold: Number(reorderLevel) || existing.lowStockThreshold || 10,
         centralStock: stockNum,
         hsnCode: hsnCode.trim() || undefined,
@@ -573,7 +574,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         centralStock: stockNum,
         shopStocks: {},
         barcode: primaryBarcode,
-        taxSlabId: taxSlabId || 'TAX-5',
+        taxSlabId: taxSlabId || '',
         hsnCode: hsnCode.trim() || undefined,
         isDecimal: isDec,
         isRateAlter,
@@ -2974,11 +2975,15 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
   const ledgerGroups = currentStore.ledgerGroups || DEFAULT_LEDGER_GROUPS;
 
   // Tax Slab fields
-  const [taxId, setTaxId] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.id || 'TAX-5'));
-  const [taxName, setTaxName] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.name || 'GST 5% (2.5% + 2.5%)'));
-  const [cgst, setCgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cgst ?? 2.5));
-  const [sgst, setSgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.sgst ?? 2.5));
+  const [taxId, setTaxId] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.id || ''));
+  const [taxName, setTaxName] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.name || ''));
+  const [cgst, setCgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cgst ?? 0));
+  const [sgst, setSgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.sgst ?? 0));
   const [cess, setCess] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cess ?? 0));
+  const [taxClassification, setTaxClassification] = useState<TaxClassification>(() =>
+    loadAdminStore().taxSlabs?.[0]?.taxClassification ||
+    (((loadAdminStore().taxSlabs?.[0]?.cgst ?? 0) + (loadAdminStore().taxSlabs?.[0]?.sgst ?? 0)) > 0 ? 'TAXABLE' : 'EXEMPT')
+  );
 
   // Group Master fields
   const [grpCode, setGrpCode] = useState<string>(() => (loadAdminStore().ledgerGroups?.[0]?.code || 'G1'));
@@ -2989,9 +2994,10 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
     if (isTax) {
       setTaxId(`TAX-${Date.now().toString().slice(-4)}`);
       setTaxName('');
-      setCgst('2.5');
-      setSgst('2.5');
+      setCgst('0');
+      setSgst('0');
       setCess('0');
+      setTaxClassification('EXEMPT');
     } else {
       setGrpCode(`G${ledgerGroups.length + 1}`);
       setGrpName('');
@@ -3006,12 +3012,20 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
         void posAlert(isEnglish ? 'Enter Tax ID and Slab Name.' : 'வரி குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Tax Validation' : 'சரிபார்ப்பு', tone: 'warning' });
         return;
       }
+      const cVal = parseFloat(cgst) || 0;
+      const sVal = parseFloat(sgst) || 0;
+      const ceVal = parseFloat(cess) || 0;
+      const totalRate = cVal + sVal + ceVal;
+      const resolvedCls: TaxClassification = totalRate > 0.0001
+        ? 'TAXABLE'
+        : (taxClassification === 'TAXABLE' ? 'EXEMPT' : taxClassification);
       upsertTaxSlabInStore({
         id: taxId.trim().toUpperCase(),
         name: taxName.trim(),
-        cgst: parseFloat(cgst) || 0,
-        sgst: parseFloat(sgst) || 0,
-        cess: parseFloat(cess) || 0
+        cgst: cVal,
+        sgst: sVal,
+        cess: ceVal,
+        taxClassification: resolvedCls
       });
       void posAlert(isEnglish ? 'GST Tax slab saved & synced!' : 'வரி விவரம் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
     } else {
@@ -3121,6 +3135,22 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                       Total: {((parseFloat(cgst) || 0) + (parseFloat(sgst) || 0) + (parseFloat(cess) || 0)).toFixed(1)}%
                     </span>
                   </div>
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Classification</label>
+                  {((parseFloat(cgst) || 0) + (parseFloat(sgst) || 0) + (parseFloat(cess) || 0)) > 0 ? (
+                    <span style={{ fontWeight: 'bold', color: '#1F4E63' }}>TAXABLE</span>
+                  ) : (
+                    <select
+                      className="win-input-classic"
+                      style={{ width: 170, fontWeight: 'bold' }}
+                      value={taxClassification === 'TAXABLE' ? 'EXEMPT' : taxClassification}
+                      onChange={e => setTaxClassification(e.target.value as TaxClassification)}
+                    >
+                      <option value="EXEMPT">EXEMPT</option>
+                      <option value="NIL_RATED">NIL_RATED</option>
+                      <option value="ZERO_RATED">ZERO_RATED</option>
+                      <option value="NON_GST">NON_GST</option>
+                    </select>
+                  )}
                 </div>
               </div>
             ) : (
@@ -3148,6 +3178,7 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                     <tr>
                       <th style={{ width: 85 }}>ID</th>
                       <th>GST Slab Name</th>
+                      <th style={{ width: 95 }}>Class</th>
                       <th style={{ width: 65, textAlign: 'right' }}>CGST%</th>
                       <th style={{ width: 65, textAlign: 'right' }}>SGST%</th>
                       <th style={{ width: 65, textAlign: 'right' }}>Cess%</th>
@@ -3165,11 +3196,13 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                           setCgst(String(t.cgst));
                           setSgst(String(t.sgst));
                           setCess(String(t.cess));
+                          setTaxClassification(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'EXEMPT'));
                           setTab('info');
                         }}
                       >
                         <td><b>{t.id}</b></td>
                         <td style={{ fontWeight: 'bold' }}>{t.name}</td>
+                        <td>{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNSPECIFIED')}</td>
                         <td style={{ textAlign: 'right' }}>{t.cgst}</td>
                         <td style={{ textAlign: 'right' }}>{t.sgst}</td>
                         <td style={{ textAlign: 'right' }}>{t.cess}</td>

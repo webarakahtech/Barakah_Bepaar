@@ -228,6 +228,7 @@ if ($method === 'GET' && $action === 'poll_live') {
         'cgst' => (float) $r['cgst'],
         'sgst' => (float) $r['sgst'],
         'cess' => (float) $r['cess'],
+        'taxClassification' => (string) ($r['tax_classification'] ?? (((float) $r['cgst'] + (float) $r['sgst'] + (float) $r['cess']) > 0 ? 'TAXABLE' : '')),
     ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
 
     $purchaseReturns = array_map(static fn(array $r) => [
@@ -544,6 +545,17 @@ if ($method === 'POST' && $action === 'record_pos_event') {
     json_ok(['recorded' => $type, 'storeRevision' => $rev]);
 }
 
+function qa_maybe_inject_fault(string $point): void
+{
+    if (getenv('BARAKAH_QA_ALLOW_FAULT_INJECTION') !== '1') {
+        return;
+    }
+    $requested = trim((string) ($_SERVER['HTTP_X_QA_FAULT_INJECT'] ?? ''));
+    if ($requested !== '' && hash_equals($point, $requested)) {
+        throw new RuntimeException("QA fault injected at {$point}");
+    }
+}
+
 if ($method === 'POST' && $action === 'allocate_stock') {
     if ($auth['level'] !== 'Administrator') {
         json_error('Administrator permission required', 403);
@@ -668,6 +680,7 @@ if ($method === 'POST' && $action === 'allocate_stock') {
                 (string) ($alloc['note'] ?? ''),
             ]);
             record_stock_movement($pdo, 'ALLOCATE', $productId, 'HQ', $toShopId, $allocQty, $allocId, (string) $auth['username'], (string) ($alloc['note'] ?? 'HQ Allocation'));
+            qa_maybe_inject_fault('allocate_after_first_mutation');
         }
 
         $nextCentral = from_milli(max(0, $centralMilli - $appliedAllocMilli));
@@ -680,6 +693,7 @@ if ($method === 'POST' && $action === 'allocate_stock') {
         if ($opId !== '') {
             record_sync_operation_receipt($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint, $productId, $receiptResult);
         }
+        qa_maybe_inject_fault('allocate_before_commit');
         $pdo->commit();
     } catch (DomainException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
@@ -2433,18 +2447,37 @@ if ($method === 'POST' && $action === 'upsert_tax_slab') {
     if (!is_array($slab) || empty($slab['id']) || empty($slab['name'])) {
         json_error('Invalid GST tax slab payload.', 400);
     }
+    try {
+        $cgstVal = parse_supported_decimal($slab['cgst'] ?? 0, 'CGST %', 2, 100.0, true);
+        $sgstVal = parse_supported_decimal($slab['sgst'] ?? 0, 'SGST %', 2, 100.0, true);
+        $cessVal = parse_supported_decimal($slab['cess'] ?? 0, 'Cess %', 2, 100.0, true);
+    } catch (InvalidArgumentException $e) {
+        json_error($e->getMessage(), 422);
+    }
+    $totalPct = round($cgstVal + $sgstVal + $cessVal, 4);
+    $rawCls = isset($slab['taxClassification']) ? trim((string) $slab['taxClassification']) : '';
+    $resolvedCls = normalize_explicit_tax_classification_php($rawCls, $totalPct);
+    if ($resolvedCls === null) {
+        json_error(
+            $totalPct > 0.0001
+                ? 'Non-zero tax slabs must have taxClassification TAXABLE.'
+                : 'Zero-rate tax slabs require explicit taxClassification (EXEMPT, NIL_RATED, ZERO_RATED, or NON_GST).',
+            422
+        );
+    }
     $pdo->beginTransaction();
     try {
         $pdo->prepare(
-            'INSERT INTO tax_slabs (id, name, cgst, sgst, cess)
-             VALUES (?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE name = VALUES(name), cgst = VALUES(cgst), sgst = VALUES(sgst), cess = VALUES(cess)'
+            'INSERT INTO tax_slabs (id, name, cgst, sgst, cess, tax_classification)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE name = VALUES(name), cgst = VALUES(cgst), sgst = VALUES(sgst), cess = VALUES(cess), tax_classification = VALUES(tax_classification)'
         )->execute([
             (string) $slab['id'],
             (string) $slab['name'],
-            (float) ($slab['cgst'] ?? 0),
-            (float) ($slab['sgst'] ?? 0),
-            (float) ($slab['cess'] ?? 0),
+            $cgstVal,
+            $sgstVal,
+            $cessVal,
+            $resolvedCls,
         ]);
         $rev = bump_store_revision($pdo);
         $pdo->commit();
@@ -2453,7 +2486,7 @@ if ($method === 'POST' && $action === 'upsert_tax_slab') {
         error_log('Barakah upsert_tax_slab error: ' . $e->getMessage());
         json_error('Failed to save tax slab.', 500);
     }
-    json_ok(['action' => 'upsert_tax_slab', 'storeRevision' => $rev]);
+    json_ok(['action' => 'upsert_tax_slab', 'taxClassification' => $resolvedCls, 'storeRevision' => $rev]);
 }
 
 if ($method === 'POST' && $action === 'delete_tax_slab') {

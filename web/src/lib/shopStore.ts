@@ -1,7 +1,15 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
-import { BillEditEntry, Customer, Invoice, PaymentSplitBreakdown, Product, TaxClassification, UpiSlotId } from '../types';
-import { getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
-import { enqueueAdminDeltaOp, enqueueBillForSync, setPersistedStoreRevision, syncOfflineData } from './offlineSync';
+import { BillEditEntry, Customer, Invoice, InvoiceTaxClassification, PaymentSplitBreakdown, Product, TaxClassification, UpiSlotId } from '../types';
+import { AdminDeltaAction, ApiError, getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
+import {
+  acknowledgeQueuedDeltaOp,
+  enqueueAdminDeltaOp,
+  enqueueBillForSync,
+  generateOperationId,
+  setPersistedStoreRevision,
+  syncOfflineData,
+  updateQueuedDeltaOpStatus
+} from './offlineSync';
 import {
   addStock3,
   ALL_BASE_UNITS,
@@ -143,7 +151,7 @@ export interface AdminBill {
   cessAmount?: number;
   pointsRedeemed?: number;
   isGstBill?: boolean;
-  taxClassification?: TaxClassification;
+  taxClassification?: InvoiceTaxClassification;
   costTotal: number;
   roundOff?: number;
   netAmount: number;
@@ -157,6 +165,9 @@ export interface AdminBill {
   saleType: 'Retail' | 'Wholesale';
   syncStatus?: 'pending' | 'synced' | 'rejected';
   syncError?: string;
+  syncGeneration?: number;
+  payloadHash?: string;
+  operationId?: string;
   items?: AdminBillLineItem[];
   isEdited?: boolean;
   editCount?: number;
@@ -1283,11 +1294,14 @@ function buildInitialSeedData(): AdminStoreData {
   ];
 
   const taxSlabs: AdminTaxSlab[] = [
-    { id: 'TAX-0', name: 'GST 0% (Exempt)', cgst: 0, sgst: 0, cess: 0 },
-    { id: 'TAX-5', name: 'GST 5% (2.5% + 2.5%)', cgst: 2.5, sgst: 2.5, cess: 0 },
-    { id: 'TAX-12', name: 'GST 12% (6% + 6%)', cgst: 6, sgst: 6, cess: 0 },
-    { id: 'TAX-18', name: 'GST 18% (9% + 9%)', cgst: 9, sgst: 9, cess: 0 },
-    { id: 'TAX-28', name: 'GST 28% (14% + 14%)', cgst: 14, sgst: 14, cess: 0 }
+    { id: 'TAX-0', name: 'GST 0% (Exempt)', cgst: 0, sgst: 0, cess: 0, taxClassification: 'EXEMPT' },
+    { id: 'TAX-NIL', name: 'Nil Rated (0%)', cgst: 0, sgst: 0, cess: 0, taxClassification: 'NIL_RATED' },
+    { id: 'TAX-ZERO', name: 'Zero Rated (0%)', cgst: 0, sgst: 0, cess: 0, taxClassification: 'ZERO_RATED' },
+    { id: 'TAX-NONGST', name: 'Non-GST (0%)', cgst: 0, sgst: 0, cess: 0, taxClassification: 'NON_GST' },
+    { id: 'TAX-5', name: 'GST 5% (2.5% + 2.5%)', cgst: 2.5, sgst: 2.5, cess: 0, taxClassification: 'TAXABLE' },
+    { id: 'TAX-12', name: 'GST 12% (6% + 6%)', cgst: 6, sgst: 6, cess: 0, taxClassification: 'TAXABLE' },
+    { id: 'TAX-18', name: 'GST 18% (9% + 9%)', cgst: 9, sgst: 9, cess: 0, taxClassification: 'TAXABLE' },
+    { id: 'TAX-28', name: 'GST 28% (14% + 14%)', cgst: 14, sgst: 14, cess: 0, taxClassification: 'TAXABLE' }
   ];
 
   const company: CompanyProfile = {
@@ -2647,36 +2661,70 @@ export function recordPosInvoiceToAdminStore(
   return newBill;
 }
 
-function sendShopDeltaWithRevision(
-  action: Parameters<typeof sendAdminDeltaToApi>[0],
-  payload: Record<string, unknown>
-): void {
+function sendShopDeltaWithRevision(action: AdminDeltaAction, payload: Record<string, unknown>): void {
   if (!getApiToken()) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine) {
-    void sendAdminDeltaToApi(action, payload)
-      .then(res => setPersistedStoreRevision(res?.storeRevision))
-      .catch(() => {
-        void enqueueAdminDeltaOp(action, payload);
+  const opId = generateOperationId(action === 'record_pos_event' ? 'ev' : 'op');
+  const onlineNow = typeof navigator !== 'undefined' && navigator.onLine;
+  const inFlightUntil = new Date(Date.now() + 30_000).toISOString();
+  void (async () => {
+    const enq = await enqueueAdminDeltaOp(action, payload, {
+      operationId: opId,
+      status: 'pending',
+      ...(onlineNow ? { inFlightUntil } : {})
+    });
+    if (!enq.ok || !onlineNow) return;
+    try {
+      const res =
+        action === 'record_pos_event'
+          ? await recordPosEventToApi(
+              payload.type as 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
+              (payload.data || {}) as Record<string, unknown>,
+              enq.operationId
+            )
+          : await sendAdminDeltaToApi(action, payload, enq.operationId);
+      if (typeof res?.storeRevision === 'number') {
+        setPersistedStoreRevision(res.storeRevision);
+      }
+      await acknowledgeQueuedDeltaOp(enq.operationId, {
+        generation: enq.generation,
+        payloadHash: enq.payloadHash
       });
-  } else {
-    void enqueueAdminDeltaOp(action, payload);
-  }
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      const msg = err instanceof Error ? err.message : 'Sync failed';
+      if (status === 400 || status === 403 || status === 404 || status === 409 || status === 422) {
+        await updateQueuedDeltaOpStatus(enq.operationId, 'rejected', {
+          lastError: msg,
+          lastHttpStatus: status,
+          attempts: 1,
+          expectedGeneration: enq.generation,
+          expectedPayloadHash: enq.payloadHash
+        });
+      } else if (status === 401) {
+        await updateQueuedDeltaOpStatus(enq.operationId, 'pending', {
+          lastError: 'Session expired. Sign in again to resume.',
+          lastHttpStatus: 401,
+          expectedGeneration: enq.generation,
+          expectedPayloadHash: enq.payloadHash
+        });
+      } else {
+        await updateQueuedDeltaOpStatus(enq.operationId, 'pending', {
+          lastError: msg,
+          lastHttpStatus: status,
+          attempts: 1,
+          expectedGeneration: enq.generation,
+          expectedPayloadHash: enq.payloadHash
+        });
+      }
+    }
+  })();
 }
 
 function sendPosEventWithRevision(
   type: 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
   data: Record<string, unknown>
 ): void {
-  if (!getApiToken()) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine) {
-    void recordPosEventToApi(type, data)
-      .then(res => setPersistedStoreRevision(res?.storeRevision))
-      .catch(() => {
-        void enqueueAdminDeltaOp('record_pos_event', { type, data });
-      });
-  } else {
-    void enqueueAdminDeltaOp('record_pos_event', { type, data });
-  }
+  sendShopDeltaWithRevision('record_pos_event', { type, data });
 }
 
 function syncShopTransferOp(
@@ -3204,8 +3252,8 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
         const taxAmt = hasComponentBreakdown
           ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + recordedCessAmt).toFixed(2))
           : taxP > 0
-          ? Number((it.total - it.total / (1 + taxP / 100)).toFixed(2))
-          : 0;
+            ? Number((it.total - it.total / (1 + taxP / 100)).toFixed(2))
+            : 0;
         const activeVariant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
         const trueFloor = it.hqBaseRate ?? activeVariant?.rate ?? prod?.rate ?? it.rate;
         const lineMrp = activeVariant?.mrp ?? prod?.mrp ?? it.rate;
@@ -3443,7 +3491,9 @@ export function recordPosSalesReturnToStore(params: {
     customerCode: params.customerCode,
     restockItems: resolvedItemsPayload
   } as unknown as Record<string, unknown>;
-  sendPosEventWithRevision('sales_return', returnEventPayload);
+  if (getApiToken()) {
+    sendPosEventWithRevision('sales_return', returnEventPayload);
+  }
 }
 
 export function recordPosExpenseToStore(params: {
@@ -3463,7 +3513,9 @@ export function recordPosExpenseToStore(params: {
     amount: Number(params.amount || 0)
   };
   saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
-  sendPosEventWithRevision('expense', rec as unknown as Record<string, unknown>);
+  if (getApiToken()) {
+    sendPosEventWithRevision('expense', rec as unknown as Record<string, unknown>);
+  }
 }
 
 export function recordPosDenominationToStore(params: {
@@ -3570,7 +3622,9 @@ export function recordPosStockAdjustToStore(params: {
     rate: params.newRate,
     shopStocks: updatedShopStocks
   };
-  sendShopDeltaWithRevision('stock_adjust', payload);
+  if (getApiToken()) {
+    sendShopDeltaWithRevision('stock_adjust', payload);
+  }
 }
 
 export function recordPosPurchaseToStore(params: {
@@ -3725,7 +3779,8 @@ export function recordPosPurchaseToStore(params: {
 
   if (getApiToken() && updatedVendor && deltaOpsToSend.length > 0) {
     for (const op of deltaOpsToSend) {
-      sendShopDeltaWithRevision('purchase_inward', { product: op.product, vendor: updatedVendor, purchase: op.purchase });
+      const payload = { product: op.product, vendor: updatedVendor, purchase: op.purchase };
+      sendShopDeltaWithRevision('purchase_inward', payload);
     }
   }
 }
@@ -3822,12 +3877,13 @@ export function recordPosPurchaseReturnToStore(params: {
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
 
   if (getApiToken()) {
-    sendShopDeltaWithRevision('purchase_return', {
+    const payload = {
       purchaseReturn: retRec,
       vendorCode: matchedVendor?.code || cleanVCode,
       shopId: params.shopId || '',
       items: resolvedItems
-    });
+    };
+    sendShopDeltaWithRevision('purchase_return', payload);
   }
 }
 
@@ -3880,7 +3936,8 @@ export function recordPosVendorPaymentToStore(params: {
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
 
   if (getApiToken()) {
-    sendShopDeltaWithRevision('vendor_payment', { payment: vpRec });
+    const payload = { payment: vpRec };
+    sendShopDeltaWithRevision('vendor_payment', payload);
   }
 }
 
@@ -3938,7 +3995,8 @@ export function recordPosStockConversionToStore(params: {
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
 
   if (getApiToken()) {
-    sendShopDeltaWithRevision('convert_stock', { conversion: convRec, shopId: params.shopId || '' });
+    const payload = { conversion: convRec, shopId: params.shopId || '' };
+    sendShopDeltaWithRevision('convert_stock', payload);
   }
   return nextStore;
 }
@@ -4068,7 +4126,8 @@ export function upsertProductInStore(product: AdminProduct): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    sendShopDeltaWithRevision('upsert_product', { product, preserveShopStocks: idx >= 0 });
+    const payload = { product, preserveShopStocks: idx >= 0 };
+    sendShopDeltaWithRevision('upsert_product', payload);
   }
   return nextStore;
 }
@@ -4085,7 +4144,8 @@ export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    sendShopDeltaWithRevision('upsert_customer', { customer: normalized });
+    const payload = { customer: normalized };
+    sendShopDeltaWithRevision('upsert_customer', payload);
   }
   return nextStore;
 }
@@ -4099,7 +4159,8 @@ export function deleteCustomerInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    sendShopDeltaWithRevision('delete_customer', { code: cleanCode });
+    const payload = { code: cleanCode };
+    sendShopDeltaWithRevision('delete_customer', payload);
   }
   return nextStore;
 }
@@ -4119,7 +4180,8 @@ export function upsertCategoryInStore(cat: AdminCategory): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    sendShopDeltaWithRevision('upsert_category', { category: cat });
+    const payload = { category: cat };
+    sendShopDeltaWithRevision('upsert_category', payload);
   }
   return nextStore;
 }
@@ -4132,7 +4194,8 @@ export function deleteCategoryInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && clean) {
-    sendShopDeltaWithRevision('delete_category', { code: clean });
+    const payload = { code: clean };
+    sendShopDeltaWithRevision('delete_category', payload);
   }
   return nextStore;
 }
@@ -4146,7 +4209,8 @@ export function deleteProductInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && clean) {
-    sendShopDeltaWithRevision('delete_product', { code: clean, id: match?.id || '' });
+    const payload = { code: clean, id: match?.id || '' };
+    sendShopDeltaWithRevision('delete_product', payload);
   }
   return nextStore;
 }
@@ -4163,7 +4227,8 @@ export function upsertVendorInStore(vendor: AdminVendor): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    sendShopDeltaWithRevision('upsert_vendor', { vendor });
+    const payload = { vendor };
+    sendShopDeltaWithRevision('upsert_vendor', payload);
   }
   return nextStore;
 }
@@ -4176,7 +4241,8 @@ export function deleteVendorInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && clean) {
-    sendShopDeltaWithRevision('delete_vendor', { code: clean });
+    const payload = { code: clean };
+    sendShopDeltaWithRevision('delete_vendor', payload);
   }
   return nextStore;
 }
@@ -4192,7 +4258,8 @@ export function upsertTaxSlabInStore(slab: AdminTaxSlab): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    sendShopDeltaWithRevision('upsert_tax_slab', { taxSlab: slab });
+    const payload = { taxSlab: slab };
+    sendShopDeltaWithRevision('upsert_tax_slab', payload);
   }
   return nextStore;
 }
@@ -4204,19 +4271,21 @@ export function deleteTaxSlabInStore(id: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && id) {
-    sendShopDeltaWithRevision('delete_tax_slab', { id });
+    const payload = { id };
+    sendShopDeltaWithRevision('delete_tax_slab', payload);
   }
   return nextStore;
 }
 
 function syncAccountingMastersToApi(store: AdminStoreData): void {
   if (!getApiToken()) return;
-  sendShopDeltaWithRevision('save_accounting_masters', {
+  const payload = {
     ledgerGroups: store.ledgerGroups || [],
     ledgers: store.ledgers || [],
     vouchers: store.vouchers || [],
     stockConversions: store.stockConversions || []
-  });
+  };
+  sendShopDeltaWithRevision('save_accounting_masters', payload);
 }
 
 export function upsertLedgerGroupInStore(group: AdminLedgerGroup): AdminStoreData {
