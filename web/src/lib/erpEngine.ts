@@ -59,27 +59,50 @@ function resolveShopCostCenter(store: AdminStoreData, shopId?: string): { cc: st
 }
 
 function computeBillTaxAmount(store: AdminStoreData, bill: AdminBill): number {
-  if (bill.netAmount <= 0) return 0;
-  const slabs = new Map((store.taxSlabs || []).map(t => [t.id, (t.cgst || 0) + (t.sgst || 0) + (t.cess || 0)]));
-  const productsById = new Map(store.products.map(p => [p.id, p]));
+  if (bill.netAmount <= 0 || bill.isGstBill === false) return 0;
+  if (typeof bill.taxAmount === 'number') {
+    return round2(Math.max(0, bill.taxAmount));
+  }
+  const slabs = new Map((store.taxSlabs || []).map(t => [t.id.toUpperCase(), (t.cgst || 0) + (t.sgst || 0) + (t.cess || 0)]));
   if (bill.items && bill.items.length > 0) {
     let computedTax = 0;
     let totalItemVal = 0;
+    let hasHistoricalEvidence = false;
     for (const item of bill.items) {
-      const prod = productsById.get(item.productId);
-      const pct = prod?.taxSlabId ? (slabs.get(prod.taxSlabId) ?? 5) : 5;
       const lineTotal = Number(item.total) || 0;
       totalItemVal += lineTotal;
-      if (pct > 0 && lineTotal > 0) {
-        computedTax += lineTotal - lineTotal / (1 + pct / 100);
+      if (
+        typeof item.cgstAmount === 'number' ||
+        typeof item.sgstAmount === 'number' ||
+        typeof item.cessAmount === 'number'
+      ) {
+        hasHistoricalEvidence = true;
+        computedTax += Math.max(0, (item.cgstAmount || 0) + (item.sgstAmount || 0) + (item.cessAmount || 0));
+        continue;
+      }
+      if (typeof item.taxPercent === 'number') {
+        hasHistoricalEvidence = true;
+        if (item.taxPercent > 0 && lineTotal > 0) {
+          computedTax += lineTotal - lineTotal / (1 + item.taxPercent / 100);
+        }
+        continue;
+      }
+      if (item.taxSlabId && slabs.has(item.taxSlabId.toUpperCase())) {
+        hasHistoricalEvidence = true;
+        const pct = slabs.get(item.taxSlabId.toUpperCase()) || 0;
+        if (pct > 0 && lineTotal > 0) {
+          computedTax += lineTotal - lineTotal / (1 + pct / 100);
+        }
       }
     }
-    if (totalItemVal > 0) {
+    if (!hasHistoricalEvidence) return 0;
+    if (totalItemVal > 0 && computedTax > 0) {
       const ratio = bill.netAmount / totalItemVal;
       return round2(computedTax * ratio);
     }
+    return round2(computedTax);
   }
-  return round2(bill.netAmount - bill.netAmount / 1.05);
+  return 0;
 }
 
 /**

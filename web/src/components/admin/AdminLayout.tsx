@@ -39,7 +39,10 @@ import {
   enqueueAdminDeltaOp,
   enqueueAdminStoreSync,
   generateOperationId,
+  getPersistedStoreRevision,
   hasPendingAdminSync,
+  MAX_RETRY_ATTEMPTS,
+  setPersistedStoreRevision,
   STORE_SYNCED_EVENT,
   syncOfflineData,
   updateQueuedDeltaOpStatus,
@@ -144,9 +147,17 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const inFlightSaveCountRef = useRef(0);
-  const storeRevisionRef = useRef<number | null>(null);
+  const storeRevisionRef = useRef<number | null>(getPersistedStoreRevision());
+  const applyAcceptedRevision = (rev: number | null | undefined) => {
+    if (typeof rev === 'number' && Number.isFinite(rev) && rev >= 1) {
+      storeRevisionRef.current = Math.floor(rev);
+      setPersistedStoreRevision(storeRevisionRef.current);
+    }
+  };
 
   const handleUpdateStore = (next: AdminStoreData) => {
+    const prevStore = store;
+    const baseRevision = storeRevisionRef.current ?? getPersistedStoreRevision();
     const savedLocally = saveAdminStore(next);
     if (!savedLocally) {
       handleNotify({
@@ -172,7 +183,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      const queued = enqueueAdminStoreSync(storeRevisionRef.current);
+      const queued = enqueueAdminStoreSync(baseRevision);
       if (!queued) {
         handleNotify({
           type: 'error',
@@ -184,16 +195,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
 
     inFlightSaveCountRef.current += 1;
-    void saveStoreToApi(next, storeRevisionRef.current)
+    void saveStoreToApi(next, baseRevision)
       .then((res) => {
-        if (typeof res?.storeRevision === 'number') {
-          storeRevisionRef.current = res.storeRevision;
-        }
+        applyAcceptedRevision(res?.storeRevision);
         clearPendingAdminSync();
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
-          enqueueAdminStoreSync(storeRevisionRef.current);
+          enqueueAdminStoreSync(baseRevision);
           handleNotify({
             type: 'error',
             title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
@@ -202,14 +211,28 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           return;
         }
         if (err instanceof ApiError && err.status === 409) {
+          if (inFlightSaveCountRef.current <= 1) {
+            setStore(prevStore);
+            saveAdminStore(prevStore);
+          }
+          void fetchStoreFromApi()
+            .then(freshRes => {
+              if (freshRes.store && !hasPendingAdminSync()) {
+                const hydrated = hydrateAdminStoreDefaults(freshRes.store);
+                applyAcceptedRevision(freshRes.storeRevision);
+                setStore(hydrated);
+                saveAdminStore(hydrated);
+              }
+            })
+            .catch(() => {});
           handleNotify({
             type: 'error',
-            title: isEnglish ? 'Server Conflict — Refresh Required' : 'சேவையக முரண்பாடு — புதுப்பிக்கவும்',
+            title: isEnglish ? 'Server Conflict — Refreshed Latest State' : 'சேவையக முரண்பாடு — புதுப்பிக்கப்பட்டது',
             message: err.message
           });
           return;
         }
-        enqueueAdminStoreSync(storeRevisionRef.current);
+        enqueueAdminStoreSync(baseRevision);
         handleNotify({
           type: 'warning',
           title: isEnglish ? 'Sync Pending (Saved Locally)' : 'ஒத்திசைவு நிலுவை (உள்ளூர் சேமிப்பு)',
@@ -248,8 +271,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       });
     }
 
-    // Phase 01F: Record recoverable write-ahead outbox entry BEFORE online submit
-    const enq = enqueueAdminDeltaOp(action, data, { operationId });
+    // Phase 01F: Record recoverable write-ahead outbox entry BEFORE online submit (with inFlightUntil guard when online)
+    const onlineNow = typeof navigator === 'undefined' || navigator.onLine;
+    const enq = enqueueAdminDeltaOp(action, data, {
+      operationId,
+      ...(onlineNow ? { inFlightUntil: new Date(Date.now() + 35_000).toISOString() } : {})
+    });
     if (!enq.ok) {
       handleNotify({
         type: 'error',
@@ -289,9 +316,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     let rejected = false;
     return sendAdminDeltaToApi(action, data, operationId)
       .then((res): AdminDeltaResult => {
-        if (typeof res?.storeRevision === 'number') {
-          storeRevisionRef.current = res.storeRevision;
-        }
+        applyAcceptedRevision(res?.storeRevision);
         acknowledgeQueuedDeltaOp(operationId);
         return {
           ok: true,
@@ -320,7 +345,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         }
         if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
           rejected = true;
-          // Retain immediate rejection consistently in queue instead of discarding
           updateQueuedDeltaOpStatus(operationId, 'rejected', {
             lastError: message,
             lastHttpStatus: status,
@@ -337,11 +361,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           });
           return { ok: false, status: 'rejected', operationId, error: message };
         }
-        // Network error / 408 / 429 / 5xx: server commit outcome is unknown -> keep in queue for receipt reconciliation
-        updateQueuedDeltaOpStatus(operationId, 'outcome_unknown', {
+        // Network error / 408 / 429 / 5xx: keep pending with backoff for receipt check + bounded retry;
+        // transitions to permanently-paused `outcome_unknown` only once MAX_RETRY_ATTEMPTS is exhausted.
+        const nextStatus = 1 >= MAX_RETRY_ATTEMPTS ? 'outcome_unknown' : 'pending';
+        updateQueuedDeltaOpStatus(operationId, nextStatus, {
           lastError: message,
           lastHttpStatus: status,
-          attempts: 1
+          attempts: 1,
+          ...(nextStatus === 'pending' ? { nextRetryAt: new Date(Date.now() + 2_000).toISOString() } : {})
         });
         handleNotify({
           type: 'warning',
@@ -357,10 +384,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         if (rejected) {
           void fetchStoreFromApi()
             .then(res => {
-              if (typeof res.storeRevision === 'number') {
-                storeRevisionRef.current = res.storeRevision;
-              }
               if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
+                applyAcceptedRevision(res.storeRevision);
                 const hydrated = hydrateAdminStoreDefaults(res.store);
                 setStore(hydrated);
                 saveAdminStore(hydrated);
@@ -372,26 +397,32 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const handleResetDemo = () => {
+    const baseRev = storeRevisionRef.current ?? getPersistedStoreRevision();
     const fresh = resetAdminStore();
     setStore(fresh);
     if (!getApiToken()) return;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      enqueueAdminStoreSync();
+      enqueueAdminStoreSync(baseRev);
       return;
     }
 
-    void saveStoreToApi(fresh)
-      .then(() => {
+    void saveStoreToApi(fresh, baseRev)
+      .then((res) => {
+        applyAcceptedRevision(res?.storeRevision);
         clearPendingAdminSync();
       })
       .catch(() => {
-        enqueueAdminStoreSync();
+        enqueueAdminStoreSync(baseRev);
       });
   };
 
   useEffect(() => {
     const onSynced = () => {
+      const latestRev = getPersistedStoreRevision();
+      if (latestRev !== null) {
+        storeRevisionRef.current = latestRev;
+      }
       setStore(loadAdminStore());
     };
     window.addEventListener(STORE_SYNCED_EVENT, onSynced);
@@ -405,7 +436,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     const onStoreSynced = (e: Event) => {
       const detail = (e as CustomEvent<AdminStoreData>).detail;
-      if (detail) setStore(hydrateAdminStoreDefaults(detail));
+      if (detail) {
+        const latestRev = getPersistedStoreRevision();
+        if (latestRev !== null) {
+          storeRevisionRef.current = latestRev;
+        }
+        setStore(hydrateAdminStoreDefaults(detail));
+      }
     };
     window.addEventListener(STORE_SYNCED_EVENT, onStoreSynced);
 
@@ -416,10 +453,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
       const res = await fetchStoreFromApi();
       if (cancelled) return;
-      if (typeof res.storeRevision === 'number') {
-        storeRevisionRef.current = res.storeRevision;
-      }
       if (res.empty) {
+        applyAcceptedRevision(res.storeRevision);
         // Containment: never silently upload browser demo seed data into an empty cloud database.
         handleNotify({
           type: 'warning',
@@ -429,6 +464,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             : 'கிளவுட் பதிவுகள் இல்லை. தானியங்கி மாதிரி தரவு பதிவேற்றம் முடக்கப்பட்டுள்ளது.'
         });
       } else if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
+        applyAcceptedRevision(res.storeRevision);
         const hydrated = hydrateAdminStoreDefaults(res.store);
         setStore(hydrated);
         saveAdminStore(hydrated);
@@ -492,7 +528,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
                 ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
               };
-              saveAdminStore(merged);
+              if (saveAdminStore(merged)) {
+                applyAcceptedRevision(res.storeRevision);
+              }
               return merged;
             });
           })
@@ -875,6 +913,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             <AdminSettingsView
               store={store}
               onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
               onResetDemoData={handleResetDemo}
               onPreviewClassicPos={onPreviewClassicPos}
               onNotify={handleNotify}

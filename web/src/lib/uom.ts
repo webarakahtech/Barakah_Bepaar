@@ -126,11 +126,17 @@ export function inferUomMetadata(
 export function resolveUomDefinition(
   unit: string,
   baseUnits?: UomDefinitionLike[],
-  baseUnitId?: string
+  baseUnitId?: string,
+  productBaseUnit?: string
 ): { semanticType: UomSemanticType; canonicalCode?: string; name: string; isDefaultCount?: boolean } {
+  const norm = (unit || '').trim().toLowerCase();
+  const normProdBase = (productBaseUnit || '').trim().toLowerCase();
+  const effectiveBaseUnitId =
+    baseUnitId && (!normProdBase || !norm || norm === normProdBase)
+      ? baseUnitId
+      : undefined;
   if (baseUnits && baseUnits.length > 0) {
-    const byId = baseUnitId ? baseUnits.find(b => b.id && b.id === baseUnitId) : undefined;
-    const norm = (unit || '').trim().toLowerCase();
+    const byId = effectiveBaseUnitId ? baseUnits.find(b => b.id && b.id === effectiveBaseUnitId) : undefined;
     const byName = !byId && norm ? baseUnits.find(b => b.name.trim().toLowerCase() === norm) : undefined;
     const found = byId || byName;
     if (found) {
@@ -147,8 +153,13 @@ export function resolveUomDefinition(
   return { ...inferred, name: (unit || '').trim() || 'Nos' };
 }
 
-export function getCanonicalUnitToken(unit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): string {
-  const def = resolveUomDefinition(unit, baseUnits, baseUnitId);
+export function getCanonicalUnitToken(
+  unit: string,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string,
+  productBaseUnit?: string
+): string {
+  const def = resolveUomDefinition(unit, baseUnits, baseUnitId, productBaseUnit);
   if (def.canonicalCode) return def.canonicalCode.toLowerCase();
   return (unit || '').trim().toLowerCase();
 }
@@ -163,15 +174,25 @@ export function getDefaultCountUnit(baseUnits?: UomDefinitionLike[]): string {
   return 'Nos';
 }
 
-export function getUomFamily(unit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): 'weight' | 'volume' | 'count' {
-  const def = resolveUomDefinition(unit, baseUnits, baseUnitId);
+export function getUomFamily(
+  unit: string,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string,
+  productBaseUnit?: string
+): 'weight' | 'volume' | 'count' {
+  const def = resolveUomDefinition(unit, baseUnits, baseUnitId, productBaseUnit);
   if (def.semanticType === 'weight') return 'weight';
   if (def.semanticType === 'volume') return 'volume';
   return 'count';
 }
 
-export function isDiscreteSellingUnit(unit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): boolean {
-  return getUomFamily(unit, baseUnits, baseUnitId) === 'count';
+export function isDiscreteSellingUnit(
+  unit: string,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string,
+  productBaseUnit?: string
+): boolean {
+  return getUomFamily(unit, baseUnits, baseUnitId, productBaseUnit) === 'count';
 }
 
 export interface PosQtySummaryLine {
@@ -179,6 +200,7 @@ export interface PosQtySummaryLine {
   unit?: string;
   baseQtyDeducted?: number;
   baseUnit?: string;
+  baseUnitId?: string;
 }
 
 function fmtSummaryQty(n: number): string {
@@ -191,7 +213,10 @@ function fmtSummaryQty(n: number): string {
  * incompatible dimensions. Weight normalizes to Kg, volume to L; count lines normalize to the
  * shared Master base unit when every count line shares one, else listed per selling unit.
  */
-export function summarizePosCartQuantities(lines: PosQtySummaryLine[]): { text: string; lineCount: number; isMixed: boolean } {
+export function summarizePosCartQuantities(
+  lines: PosQtySummaryLine[],
+  baseUnits?: UomDefinitionLike[]
+): { text: string; lineCount: number; isMixed: boolean } {
   const lineCount = lines.length;
   if (lineCount === 0) return { text: '0 Items', lineCount: 0, isMixed: false };
   let kg = 0;
@@ -200,35 +225,41 @@ export function summarizePosCartQuantities(lines: PosQtySummaryLine[]): { text: 
   let hasVolume = false;
   const countLines: PosQtySummaryLine[] = [];
   for (const l of lines) {
-    const unit = (l.unit || l.baseUnit || 'Nos').trim();
-    const u = unit.toLowerCase();
-    const fam = getUomFamily(unit);
+    const unit = (l.unit || l.baseUnit || getDefaultCountUnit(baseUnits)).trim();
+    const fam = getUomFamily(unit, baseUnits, l.baseUnitId, l.baseUnit);
+    const canon = getCanonicalUnitToken(unit, baseUnits, l.baseUnitId, l.baseUnit);
     const q = Number(l.quantity) || 0;
     if (fam === 'weight') {
       hasWeight = true;
-      kg += u === 'kg' ? q : q / 1000;
+      kg += canon === 'g' || canon === 'gram' || canon === 'grams' ? q / 1000 : q;
     } else if (fam === 'volume') {
       hasVolume = true;
-      litres += u === 'ml' ? q / 1000 : q;
+      litres += canon === 'ml' ? q / 1000 : q;
     } else {
       countLines.push({ ...l, unit });
     }
   }
+  const kgLbl = baseUnits?.find(b => getCanonicalUnitToken(b.name, baseUnits, b.id) === 'kg')?.name || 'Kg';
+  const lLbl = baseUnits?.find(b => getCanonicalUnitToken(b.name, baseUnits, b.id) === 'l')?.name || 'L';
   const parts: string[] = [];
-  if (hasWeight) parts.push(`${fmtSummaryQty(kg)} Kg`);
-  if (hasVolume) parts.push(`${fmtSummaryQty(litres)} L`);
+  if (hasWeight) parts.push(`${fmtSummaryQty(kg)} ${kgLbl}`);
+  if (hasVolume) parts.push(`${fmtSummaryQty(litres)} ${lLbl}`);
   if (countLines.length > 0) {
     const sellUnits = new Set(countLines.map(l => (l.unit || '').toLowerCase()));
-    const baseUnits = new Set(countLines.map(l => (l.baseUnit || '').toLowerCase()));
-    const sharedBase = baseUnits.size === 1 ? countLines[0].baseUnit || '' : '';
+    const baseUnitSet = new Set(countLines.map(l => (l.baseUnit || '').toLowerCase()));
+    const sharedBase = baseUnitSet.size === 1 ? countLines[0].baseUnit || '' : '';
     if (sellUnits.size === 1) {
       parts.push(`${fmtSummaryQty(countLines.reduce((s, l) => s + (Number(l.quantity) || 0), 0))} ${countLines[0].unit}`);
-    } else if (sharedBase && getUomFamily(sharedBase) === 'count' && countLines.every(l => Number.isFinite(l.baseQtyDeducted))) {
+    } else if (
+      sharedBase &&
+      getUomFamily(sharedBase, baseUnits, countLines[0].baseUnitId, sharedBase) === 'count' &&
+      countLines.every(l => Number.isFinite(l.baseQtyDeducted))
+    ) {
       parts.push(`${fmtSummaryQty(countLines.reduce((s, l) => s + Number(l.baseQtyDeducted || 0), 0))} ${sharedBase}`);
     } else {
       const byUnit = new Map<string, number>();
       for (const l of countLines) {
-        const key = l.unit || 'Nos';
+        const key = l.unit || getDefaultCountUnit(baseUnits);
         byUnit.set(key, (byUnit.get(key) || 0) + (Number(l.quantity) || 0));
       }
       byUnit.forEach((v, k) => parts.push(`${fmtSummaryQty(v)} ${k}`));
@@ -291,12 +322,49 @@ export function validatePosSellingAndBaseQty(
 }
 
 export function getCompatibleUnits(baseUnit: string, baseUnits?: UomDefinitionLike[], baseUnitId?: string): string[] {
+  const def = resolveUomDefinition(baseUnit, baseUnits, baseUnitId);
   const canon = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId);
-  if (canon === 'bag') return ['Bag', 'Kg', 'g', 'Nos', 'Pack'];
   const fam = getUomFamily(baseUnit, baseUnits, baseUnitId);
-  if (fam === 'weight') return ['Kg', 'g', 'Bag', 'Box'];
-  if (fam === 'volume') return ['L', 'ml', 'Box'];
-  return ['Nos', 'Pack', 'Dozen', 'Box', 'Bag'];
+  const primaryName = (baseUnit || '').trim() || def.name;
+
+  const findByCanon = (target: string, fallback: string) =>
+    baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === target)?.name || fallback;
+
+  const kgName = findByCanon('kg', 'Kg');
+  const gName = findByCanon('g', 'g');
+  const lName = findByCanon('l', 'L');
+  const mlName = findByCanon('ml', 'ml');
+  const countName = getDefaultCountUnit(baseUnits);
+  const boxName = findByCanon('box', 'Box');
+  const bagName = findByCanon('bag', 'Bag');
+  const packName = findByCanon('pack', 'Pack');
+  const dozenName = findByCanon('dozen', 'Dozen');
+
+  const uniq = (list: string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      const clean = (item || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+    }
+    return out;
+  };
+
+  if (fam === 'weight') {
+    // Weighted products (including weight-semantic Bag or renamed Kilogram) never mix discrete Nos/Pack
+    return uniq([primaryName, kgName, gName, bagName, boxName]);
+  }
+  if (fam === 'volume') {
+    return uniq([primaryName, lName, mlName, boxName]);
+  }
+  if (canon === 'bag') {
+    return uniq([primaryName, bagName, kgName, gName, countName, packName]);
+  }
+  return uniq([primaryName, countName, packName, dozenName, boxName, bagName]);
 }
 
 /**
@@ -326,11 +394,15 @@ export function getUnitFactorRatio(
   baseUnits?: UomDefinitionLike[],
   baseUnitId?: string
 ): UnitFactorRatio {
-  const sel = getCanonicalUnitToken(selectedUnit, baseUnits);
-  const base = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId);
+  const selDef = resolveUomDefinition(selectedUnit, baseUnits, baseUnitId, baseUnit);
+  const baseDef = resolveUomDefinition(baseUnit, baseUnits, baseUnitId, baseUnit);
+  const sel = getCanonicalUnitToken(selectedUnit, baseUnits, baseUnitId, baseUnit);
+  const base = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId, baseUnit);
   const pack = Math.max(1, Number(boxSize) || 1);
 
   if (sel === base) return { num: 1, den: 1, factor: 1 };
+
+  const isSingleCountSel = sel === 'nos' || sel === 'pack' || selDef.semanticType === 'count';
 
   // Bulk pack units relative to base unit
   if (sel === 'bag' || sel === 'box') {
@@ -351,7 +423,7 @@ export function getUnitFactorRatio(
   }
 
   // Weight conversions
-  if (base === 'kg') {
+  if (base === 'kg' || (baseDef.semanticType === 'weight' && base !== 'g' && base !== 'gram' && base !== 'grams' && base !== 'bag')) {
     if (sel === 'g' || sel === 'gram' || sel === 'grams') return { num: 1, den: 1000, factor: 0.001 };
   }
   if (base === 'g' || base === 'gram' || base === 'grams') {
@@ -359,7 +431,7 @@ export function getUnitFactorRatio(
   }
 
   // Volume conversions
-  if (base === 'l' || base === 'ltr' || base === 'litre' || base === 'liter') {
+  if (base === 'l' || base === 'ltr' || base === 'litre' || base === 'liter' || (baseDef.semanticType === 'volume' && base !== 'ml')) {
     if (sel === 'ml') return { num: 1, den: 1000, factor: 0.001 };
   }
   if (base === 'ml') {
@@ -367,10 +439,10 @@ export function getUnitFactorRatio(
   }
 
   // Splitting from Dozen/Bag/Box into individual/weight units
-  if (base === 'dozen' && (sel === 'nos' || sel === 'pack')) {
+  if (base === 'dozen' && isSingleCountSel) {
     return { num: 1, den: 12, factor: Number((1 / 12).toFixed(8)) };
   }
-  if ((base === 'bag' || base === 'box') && (sel === 'kg' || sel === 'nos' || sel === 'l')) {
+  if ((base === 'bag' || base === 'box') && (sel === 'kg' || sel === 'l' || isSingleCountSel)) {
     return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
   }
   if ((base === 'bag' || base === 'box') && (sel === 'g' || sel === 'ml')) {
@@ -381,8 +453,14 @@ export function getUnitFactorRatio(
   return { num: 1, den: 1, factor: 1 };
 }
 
-export function getUnitFactorToBase(selectedUnit: string, baseUnit: string, boxSize = 1): number {
-  return getUnitFactorRatio(selectedUnit, baseUnit, boxSize).factor;
+export function getUnitFactorToBase(
+  selectedUnit: string,
+  baseUnit: string,
+  boxSize = 1,
+  baseUnits?: UomDefinitionLike[],
+  baseUnitId?: string
+): number {
+  return getUnitFactorRatio(selectedUnit, baseUnit, boxSize, baseUnits, baseUnitId).factor;
 }
 
 export interface GeneratedVariantPreset {

@@ -16,12 +16,15 @@ import {
   ApiHealthResult,
   checkHealthFromApi,
   getApiToken,
-  saveStoreToApi
+  sendAdminDeltaToApi
 } from '../lib/apiClient';
 import {
   STORE_SYNCED_EVENT,
+  enqueueAdminDeltaOp,
+  generateOperationId,
   getLastSyncTime,
   getPendingOutboxCount,
+  setPersistedStoreRevision,
   syncOfflineData
 } from '../lib/offlineSync';
 import { posAlert } from '../lib/posDialog';
@@ -120,12 +123,23 @@ export const CompanyInfoScreen: React.FC<CompanyInfoScreenProps> = ({
       saveAdminStore(nextStore);
       setStoreSnapshot(nextStore);
       let cloudMsg = '';
-      if (getApiToken() && navigator.onLine) {
-        try {
-          await saveStoreToApi(nextStore);
-          cloudMsg = isEnglish ? ' Synced to MySQL.' : ' தரவுத்தளத்தில் சேமிக்கப்பட்டது.';
-        } catch {
-          cloudMsg = isEnglish ? ' Saved locally (sync retry queued).' : ' உள்ளூரில் சேமிக்கப்பட்டது.';
+      if (getApiToken()) {
+        const opId = generateOperationId('cmp');
+        const payload = { company: updatedCompany, ownerWhatsapp: ownerWhatsapp.trim() };
+        if (navigator.onLine) {
+          try {
+            const res = await sendAdminDeltaToApi('save_company_profile', payload, opId);
+            if (typeof res?.storeRevision === 'number') {
+              setPersistedStoreRevision(res.storeRevision);
+            }
+            cloudMsg = isEnglish ? ' Synced to MySQL.' : ' தரவுத்தளத்தில் சேமிக்கப்பட்டது.';
+          } catch {
+            enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+            cloudMsg = isEnglish ? ' Saved locally (sync retry queued).' : ' உள்ளூரில் சேமிக்கப்பட்டது.';
+          }
+        } else {
+          enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+          cloudMsg = isEnglish ? ' Saved locally (offline queue).' : ' ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது.';
         }
       }
       await posAlert(

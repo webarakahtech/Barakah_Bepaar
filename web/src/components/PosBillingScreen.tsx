@@ -23,6 +23,7 @@ import {
   computeInclusiveTaxAmount,
   computeInvoiceNetRoundOff,
   computePosLineTotal,
+  computePosTaxBreakdown,
   computePosUnitChangeQuote,
   filterAndRankPosProducts,
   findDirectPosProductMatch,
@@ -405,12 +406,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (!selectedProduct) return;
 
     const q = parseFloat(entryQty) || 1;
+    const adminStore = loadAdminStore();
     const quote = computePosUnitChangeQuote({
       selectedProduct,
       newUnit,
       rateType,
-      adminProducts: loadAdminStore().products,
+      adminProducts: adminStore.products,
       shopId,
+      baseUnits: adminStore.baseUnits,
       getTaxPercentFromSlab
     });
 
@@ -428,12 +431,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   useEffect(() => {
     if (!selectedProduct) return;
     const activeUnit = entryUnit || (selectedProduct.variantId ? '__variant__' : selectedProduct.unit);
+    const adminStore = loadAdminStore();
     const quote = computePosUnitChangeQuote({
       selectedProduct,
       newUnit: activeUnit,
       rateType,
-      adminProducts: loadAdminStore().products,
+      adminProducts: adminStore.products,
       shopId,
+      baseUnits: adminStore.baseUnits,
       getTaxPercentFromSlab
     });
     const q = parseFloat(entryQty) || 1;
@@ -479,16 +484,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const activeUnitLabel = isPackVariant
       ? (prod.variantLabel || prod.unit)
       : (unitSelection || prod.unit);
+    const adminStore = loadAdminStore();
     const quote = computePosUnitChangeQuote({
       selectedProduct: prod,
       newUnit: isPackVariant ? '__variant__' : activeUnitLabel,
       rateType,
-      adminProducts: loadAdminStore().products,
+      adminProducts: adminStore.products,
       shopId,
+      baseUnits: adminStore.baseUnits,
       getTaxPercentFromSlab
     });
     const activeFactor = quote.factor;
-    const adminAllProducts = loadAdminStore().products;
+    const adminAllProducts = adminStore.products;
     const masterProd = adminAllProducts.find(p => p.id === (prod.baseProductId || prod.id));
     const baseUnit = masterProd?.unit || prod.unit;
     const boxSize = masterProd?.boxSize || prod.boxSize || 1;
@@ -498,7 +505,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       baseUnit,
       boxSize,
       isPackVariant ? (prod.factorToBase || 1) : undefined,
-      loadAdminStore().baseUnits,
+      adminStore.baseUnits,
       masterProd?.baseUnitId
     );
     if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
@@ -532,7 +539,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       adminProducts: adminAllProducts
     });
     if (!stockCheck.ok) {
-      const activeShopCode = loadAdminStore().shops.find(s => s.id === shopId)?.code || shopId || 'this shop';
+      const activeShopCode = adminStore.shops.find(s => s.id === shopId)?.code || shopId || 'this shop';
       void posAlert(
         formatStrictStockBlockMessage(stockCheck, activeShopCode, isEnglishOnly),
         {
@@ -546,10 +553,29 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     const { lineVal, promoNote } = applyActiveOfferToLine(prod, q, r, activeFactor, isPackVariant ? prod.unit : activeUnitLabel);
-    const taxP = !isGstEnabled ? 0 : (gstOverride !== undefined ? gstOverride : getTaxPercentFromSlab(prod.taxSlabId));
-    const taxAmt = taxP > 0 ? computeInclusiveTaxAmount(lineVal, taxP) : 0;
-    const cgstAmt = round2(taxAmt / 2);
-    const sgstAmt = round2(taxAmt - cgstAmt);
+    const activeVariantSlab = prod.variantId
+      ? masterProd?.variants?.find(v => v.id === prod.variantId)?.taxSlabId
+      : undefined;
+    const effectiveSlabId = (activeVariantSlab || prod.taxSlabId || masterProd?.taxSlabId || '').trim();
+    const taxRes = computePosTaxBreakdown(lineVal, effectiveSlabId, adminStore.taxSlabs, isGstEnabled);
+    if (!taxRes.valid) {
+      void posAlert(
+        taxRes.error || (isEnglishOnly ? 'Unknown GST tax slab on product.' : 'தவறான GST வரிப் பிரிவு.'),
+        { title: isEnglishOnly ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு', tone: 'warning' }
+      );
+      return;
+    }
+    const useOverride = isGstEnabled && gstOverride !== undefined && Math.abs(gstOverride - (taxRes.taxPercent + taxRes.cessPercent)) > 0.01;
+    const taxP = !isGstEnabled ? 0 : (useOverride ? gstOverride : taxRes.taxPercent);
+    const taxAmt = !isGstEnabled
+      ? 0
+      : useOverride
+      ? (gstOverride > 0 ? computeInclusiveTaxAmount(lineVal, gstOverride) : 0)
+      : taxRes.totalTaxAmount;
+    const cgstAmt = !isGstEnabled ? 0 : (useOverride ? round2(taxAmt / 2) : taxRes.cgstAmount);
+    const sgstAmt = !isGstEnabled ? 0 : (useOverride ? round2(taxAmt - cgstAmt) : taxRes.sgstAmount);
+    const cessAmt = !isGstEnabled ? 0 : (useOverride ? 0 : taxRes.cessAmount);
+    const cessPct = !isGstEnabled ? 0 : (useOverride ? 0 : taxRes.cessPercent);
 
     const newItem: CartItem = {
       serialNo: cartItems.length + 1,
@@ -562,11 +588,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       hqBaseRate: hqFloor,
       lineValue: lineVal,
       mrp: mrpVal,
+      taxSlabId: taxRes.taxSlabId || undefined,
       taxPercent: taxP,
       taxAmount: taxAmt,
       cgstAmount: cgstAmt,
       sgstAmount: sgstAmt,
-      cessAmount: 0,
+      cessPercent: cessPct,
+      cessAmount: cessAmt,
       additionalCess: 0,
       ...(promoNote ? { promoNote } : {})
     };
@@ -671,8 +699,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         handleSelectProduct(directFound);
         return;
       }
+      const scaleAdminStore = loadAdminStore();
       const scaleHit = !disableWeighingMachine
-        ? findScaleBarcodeProductMatch(rawScan, products, loadAdminStore().products)
+        ? findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits)
         : null;
       if (scaleHit) {
         const baseRate = getProductRate(scaleHit.prod);
@@ -825,10 +854,19 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           ? applyActiveOfferToLine(item.product, nextQty, nextRate, nextFactor, item.unit)
           : { lineVal: computePosLineTotal(nextQty, nextRate), promoNote: item.promoNote };
         const lineVal = offerRes.lineVal;
-        const activeTaxPct = !isGstEnabled ? 0 : item.taxPercent;
-        const taxAmt = activeTaxPct > 0 ? computeInclusiveTaxAmount(lineVal, activeTaxPct) : 0;
-        const cgstAmt = round2(taxAmt / 2);
-        const sgstAmt = round2(taxAmt - cgstAmt);
+        const adminTaxStore = loadAdminStore();
+        const slabIdForItem = item.taxSlabId || item.product.taxSlabId || masterProd?.taxSlabId || '';
+        const taxRes = computePosTaxBreakdown(lineVal, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
+        const taxP = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.taxPercent : item.taxPercent);
+        const taxAmt = !isGstEnabled
+          ? 0
+          : taxRes.valid
+          ? taxRes.totalTaxAmount
+          : (taxP > 0 ? computeInclusiveTaxAmount(lineVal, taxP) : 0);
+        const cgstAmt = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.cgstAmount : round2(taxAmt / 2));
+        const sgstAmt = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.sgstAmount : round2(taxAmt - cgstAmt));
+        const cessAmt = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.cessAmount : 0);
+        const cessPct = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.cessPercent : (item.cessPercent || 0));
         return {
           ...item,
           quantity: nextQty,
@@ -838,9 +876,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           rate: nextRate,
           mrp: nextMrp,
           lineValue: lineVal,
+          taxSlabId: taxRes.taxSlabId || item.taxSlabId,
+          taxPercent: taxP,
           taxAmount: taxAmt,
           cgstAmount: cgstAmt,
           sgstAmount: sgstAmt,
+          cessPercent: cessPct,
+          cessAmount: cessAmt,
           ...(offerRes.promoNote ? { promoNote: offerRes.promoNote } : { promoNote: undefined })
         };
       })
@@ -1004,6 +1046,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Print handler (Print button / ALT+P)
   const handlePrintClick = () => {
+    if (historyIdx !== null && !editingBillId) {
+      const viewedInv = invoicesHistory[historyIdx] || latestInvoice;
+      if (viewedInv) {
+        setLatestInvoice(viewedInv);
+        setIsReceiptModalOpen(true);
+        return;
+      }
+    }
     if (cartItems.length > 0) {
       handleSaveBill();
     } else if (latestInvoice) {
@@ -1133,6 +1183,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Save Bill (CTRL+S) -> triggers unified Confirm Items + Payment + Finalize dialog
   const handleSaveBill = () => {
+    if (historyIdx !== null && !editingBillId) {
+      void posAlert(
+        isEnglishOnly
+          ? 'Viewing saved invoice in read-only history. Click Edit Bill (Sales List) to modify this bill, or Press >> / New to start a fresh bill.'
+          : 'பழைய பில்லைப் பார்வையிடுகிறீர்கள். திருத்த Edit Bill அல்லது புதிய பில் தொடங்க New என்பதைக் கிளிக் செய்யவும்.',
+        { title: isEnglishOnly ? 'Saved Invoice History' : 'சேமித்த பில் வரலாறு', tone: 'info' }
+      );
+      return;
+    }
     if (cartItems.length === 0) {
       void posAlert(isEnglishOnly ? 'Cart is empty. Please scan items to bill.' : 'பொருட்கள் எதுவும் சேர்க்கப்படவில்லை.', {
         title: isEnglishOnly ? 'Empty Bill' : 'பொருட்கள் இல்லை',
@@ -1305,6 +1364,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setIsSaveConfirmOpen(false);
     const isEdit = Boolean(editingBillId);
     const combinedMisc = Number((miscNum + otherNum + surchargeAdd).toFixed(2));
+    const totalCessSum = round2(cartItems.reduce((s, it) => s + (it.cessAmount || 0), 0));
     const newInv: Invoice = {
       id: editingBillId || `inv-${Date.now()}`,
       invoiceNo: invoiceNo,
@@ -1317,7 +1377,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       grossAmount: totalGrossAmt,
       pointsRedeemed: redeemedPtsNum,
       taxAmount: totalTaxAmt,
-      cessAmount: 0,
+      cessAmount: totalCessSum,
       additionalCess: 0,
       discountAmount: billDiscNum,
       deliveryCharge: deliveryNum,
@@ -1433,22 +1493,35 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Keep cart line taxes synced live when GST header toggle changes
   useEffect(() => {
+    const adminTaxStore = loadAdminStore();
     setCartItems(prev => {
       if (prev.length === 0) return prev;
       let anyChanged = false;
       const next = prev.map(it => {
-        const nextPct = isGstEnabled ? getTaxPercentFromSlab(it.product.taxSlabId) : 0;
-        const nextAmt = nextPct > 0 ? computeInclusiveTaxAmount(it.lineValue, nextPct) : 0;
-        const nextCgst = round2(nextAmt / 2);
-        const nextSgst = round2(nextAmt - nextCgst);
-        if (Math.abs(nextPct - it.taxPercent) > 0.001 || Math.abs(nextAmt - it.taxAmount) > 0.005) {
+        const masterProd = adminTaxStore.products.find(p => p.id === (it.product.baseProductId || it.product.id));
+        const slabIdForItem = it.taxSlabId || it.product.taxSlabId || masterProd?.taxSlabId || '';
+        const taxRes = computePosTaxBreakdown(it.lineValue, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
+        const nextPct = isGstEnabled ? (taxRes.valid ? taxRes.taxPercent : getTaxPercentFromSlab(it.product.taxSlabId)) : 0;
+        const nextAmt = isGstEnabled ? (taxRes.valid ? taxRes.totalTaxAmount : (nextPct > 0 ? computeInclusiveTaxAmount(it.lineValue, nextPct) : 0)) : 0;
+        const nextCgst = isGstEnabled ? (taxRes.valid ? taxRes.cgstAmount : round2(nextAmt / 2)) : 0;
+        const nextSgst = isGstEnabled ? (taxRes.valid ? taxRes.sgstAmount : round2(nextAmt - nextCgst)) : 0;
+        const nextCess = isGstEnabled && taxRes.valid ? taxRes.cessAmount : 0;
+        const nextCessPct = isGstEnabled && taxRes.valid ? taxRes.cessPercent : 0;
+        if (
+          Math.abs(nextPct - it.taxPercent) > 0.001 ||
+          Math.abs(nextAmt - it.taxAmount) > 0.005 ||
+          Math.abs(nextCess - (it.cessAmount || 0)) > 0.005
+        ) {
           anyChanged = true;
           return {
             ...it,
+            taxSlabId: taxRes.taxSlabId || it.taxSlabId,
             taxPercent: nextPct,
             taxAmount: nextAmt,
             cgstAmount: nextCgst,
-            sgstAmount: nextSgst
+            sgstAmount: nextSgst,
+            cessPercent: nextCessPct,
+            cessAmount: nextCess
           };
         }
         return it;
@@ -1460,16 +1533,19 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Calculate totals
   const totalItemsCount = cartItems.length;
   const totalQtySum = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const summaryStore = loadAdminStore();
   const cartQtySummary = summarizePosCartQuantities(
     cartItems.map(item => {
-      const master = loadAdminStore().products.find(p => p.id === (item.product.baseProductId || item.product.id));
+      const master = summaryStore.products.find(p => p.id === (item.product.baseProductId || item.product.id));
       return {
         quantity: item.quantity,
         unit: item.unit || item.product.unit,
         baseQtyDeducted: item.baseQtyDeducted,
-        baseUnit: master?.unit || item.product.unit
+        baseUnit: master?.unit || item.product.unit,
+        baseUnitId: master?.baseUnitId || item.product.baseUnitId
       };
-    })
+    }),
+    summaryStore.baseUnits
   );
   const totalGrossAmt = cartItems.reduce((sum, item) => sum + item.lineValue, 0);
 
@@ -2742,7 +2818,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               const masterU = selectedProduct.masterUnit || selectedProduct.unit;
               const masterPool = selectedProduct.masterStock ?? selectedProduct.currentStock;
               const activeU = entryUnit || selectedProduct.unit;
-              const factor = getUnitFactorToBase(activeU, masterU, selectedProduct.boxSize || 1);
+              const adminUnitsStore = loadAdminStore();
+              const adminProdRef = adminUnitsStore.products.find(p => p.id === (selectedProduct.baseProductId || selectedProduct.id));
+              const factor = getUnitFactorToBase(activeU, masterU, selectedProduct.boxSize || 1, adminUnitsStore.baseUnits, adminProdRef?.baseUnitId);
               const converted = masterPool / Math.max(1e-6, factor);
               const dec = Math.abs(converted - Number(converted.toFixed(2))) > 0.0004 ? 3 : 2;
               return `Stock : ${converted.toFixed(dec)} ${activeU}`;
@@ -2890,7 +2968,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     )}
                     {(() => {
                       const baseUnitForList = selectedProduct.masterUnit || selectedProduct.unit;
-                      return getCompatibleUnits(baseUnitForList).map(u => (
+                      const adminUnitsStore = loadAdminStore();
+                      const adminProdRef = adminUnitsStore.products.find(p => p.id === (selectedProduct.baseProductId || selectedProduct.id));
+                      return getCompatibleUnits(baseUnitForList, adminUnitsStore.baseUnits, adminProdRef?.baseUnitId).map(u => (
                         <option key={u} value={u}>{u}</option>
                       ));
                     })()}

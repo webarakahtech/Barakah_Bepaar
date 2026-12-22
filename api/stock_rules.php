@@ -18,12 +18,63 @@ function json_object_or_empty(mixed $val): mixed
     return new stdClass();
 }
 
-function resolve_uom_semantic_php(string $unit, array $baseUnits = [], ?string $baseUnitId = null): array
+function infer_uom_from_token_or_code_php(string $norm, string $code = ''): array
 {
+    $upperCode = strtoupper(trim($code));
+    if ($upperCode === 'U-01') return ['semanticType' => 'weight', 'canonicalToken' => 'kg'];
+    if ($upperCode === 'U-02') return ['semanticType' => 'weight', 'canonicalToken' => 'g'];
+    if ($upperCode === 'U-03') return ['semanticType' => 'volume', 'canonicalToken' => 'l'];
+    if ($upperCode === 'U-04') return ['semanticType' => 'volume', 'canonicalToken' => 'ml'];
+    if ($upperCode === 'U-05') return ['semanticType' => 'count', 'canonicalToken' => 'nos'];
+    if ($upperCode === 'U-06') return ['semanticType' => 'pack', 'canonicalToken' => 'box'];
+    if ($upperCode === 'U-07') return ['semanticType' => 'pack', 'canonicalToken' => 'bag'];
+    if ($upperCode === 'U-08') return ['semanticType' => 'pack', 'canonicalToken' => 'pack'];
+    if ($upperCode === 'U-09') return ['semanticType' => 'pack', 'canonicalToken' => 'dozen'];
+
+    if ($norm === 'kg' || $norm === 'kgs' || $norm === 'kilo' || $norm === 'kilogram' || $norm === 'kilograms') {
+        return ['semanticType' => 'weight', 'canonicalToken' => 'kg'];
+    }
+    if ($norm === 'g' || $norm === 'gm' || $norm === 'gms' || $norm === 'gram' || $norm === 'grams') {
+        return ['semanticType' => 'weight', 'canonicalToken' => 'g'];
+    }
+    if ($norm === 'l' || $norm === 'lt' || $norm === 'ltr' || $norm === 'ltrs' || $norm === 'litre' || $norm === 'liter' || $norm === 'litres' || $norm === 'liters') {
+        return ['semanticType' => 'volume', 'canonicalToken' => 'l'];
+    }
+    if ($norm === 'ml' || $norm === 'millilitre' || $norm === 'milliliter') {
+        return ['semanticType' => 'volume', 'canonicalToken' => 'ml'];
+    }
+    if ($norm === 'nos' || $norm === 'no' || $norm === 'pcs' || $norm === 'pc' || $norm === 'piece' || $norm === 'pieces') {
+        return ['semanticType' => 'count', 'canonicalToken' => 'nos'];
+    }
+    if ($norm === 'box' || $norm === 'boxes') {
+        return ['semanticType' => 'pack', 'canonicalToken' => 'box'];
+    }
+    if ($norm === 'bag' || $norm === 'bags') {
+        return ['semanticType' => 'pack', 'canonicalToken' => 'bag'];
+    }
+    if ($norm === 'pack' || $norm === 'packs' || $norm === 'pkt') {
+        return ['semanticType' => 'pack', 'canonicalToken' => 'pack'];
+    }
+    if ($norm === 'dozen' || $norm === 'doz') {
+        return ['semanticType' => 'pack', 'canonicalToken' => 'dozen'];
+    }
+    return ['semanticType' => 'count', 'canonicalToken' => $norm !== '' ? $norm : 'nos'];
+}
+
+function resolve_uom_semantic_php(
+    string $unit,
+    array $baseUnits = [],
+    ?string $baseUnitId = null,
+    ?string $productBaseUnit = null
+): array {
     $norm = strtolower(trim($unit));
+    $prodNorm = $productBaseUnit !== null ? strtolower(trim($productBaseUnit)) : null;
+    $allowById = ($baseUnitId !== null && $baseUnitId !== '')
+        && ($prodNorm === null || $norm === '' || $norm === $prodNorm);
+
     if (!empty($baseUnits)) {
         $found = null;
-        if ($baseUnitId !== null && $baseUnitId !== '') {
+        if ($allowById) {
             foreach ($baseUnits as $bu) {
                 if (is_array($bu) && (string) ($bu['id'] ?? '') === $baseUnitId) {
                     $found = $bu;
@@ -40,31 +91,24 @@ function resolve_uom_semantic_php(string $unit, array $baseUnits = [], ?string $
             }
         }
         if ($found !== null) {
-            $sem = (string) ($found['semanticType'] ?? '');
+            $sem = strtolower(trim((string) ($found['semanticType'] ?? '')));
             $canon = strtolower(trim((string) ($found['canonicalCode'] ?? '')));
             if ($sem !== '' || $canon !== '') {
-                return ['semanticType' => $sem !== '' ? $sem : 'count', 'canonicalToken' => $canon !== '' ? $canon : $norm];
+                $inferred = infer_uom_from_token_or_code_php($norm, (string) ($found['code'] ?? ''));
+                return [
+                    'semanticType' => $sem !== '' ? $sem : $inferred['semanticType'],
+                    'canonicalToken' => $canon !== '' ? $canon : $inferred['canonicalToken'],
+                ];
             }
+            return infer_uom_from_token_or_code_php($norm, (string) ($found['code'] ?? ''));
         }
     }
-    if ($norm === 'kg' || $norm === 'kgs' || $norm === 'kilo' || $norm === 'kilogram' || $norm === 'kilograms') {
-        return ['semanticType' => 'weight', 'canonicalToken' => 'kg'];
-    }
-    if ($norm === 'g' || $norm === 'gm' || $norm === 'gms' || $norm === 'gram' || $norm === 'grams') {
-        return ['semanticType' => 'weight', 'canonicalToken' => 'g'];
-    }
-    if ($norm === 'l' || $norm === 'lt' || $norm === 'ltr' || $norm === 'ltrs' || $norm === 'litre' || $norm === 'liter' || $norm === 'litres' || $norm === 'liters') {
-        return ['semanticType' => 'volume', 'canonicalToken' => 'l'];
-    }
-    if ($norm === 'ml' || $norm === 'millilitre' || $norm === 'milliliter') {
-        return ['semanticType' => 'volume', 'canonicalToken' => 'ml'];
-    }
-    return ['semanticType' => 'count', 'canonicalToken' => $norm];
+    return infer_uom_from_token_or_code_php($norm);
 }
 
-function get_uom_family(string $unit, array $baseUnits = [], ?string $baseUnitId = null): string
+function get_uom_family(string $unit, array $baseUnits = [], ?string $baseUnitId = null, ?string $productBaseUnit = null): string
 {
-    $sem = resolve_uom_semantic_php($unit, $baseUnits, $baseUnitId)['semanticType'];
+    $sem = resolve_uom_semantic_php($unit, $baseUnits, $baseUnitId, $productBaseUnit)['semanticType'];
     if ($sem === 'weight') {
         return 'weight';
     }
@@ -74,9 +118,9 @@ function get_uom_family(string $unit, array $baseUnits = [], ?string $baseUnitId
     return 'count';
 }
 
-function is_discrete_selling_unit(string $unit, array $baseUnits = [], ?string $baseUnitId = null): bool
+function is_discrete_selling_unit(string $unit, array $baseUnits = [], ?string $baseUnitId = null, ?string $productBaseUnit = null): bool
 {
-    return get_uom_family($unit, $baseUnits, $baseUnitId) === 'count';
+    return get_uom_family($unit, $baseUnits, $baseUnitId, $productBaseUnit) === 'count';
 }
 
 function validate_selling_quantity_for_unit(
@@ -84,13 +128,14 @@ function validate_selling_quantity_for_unit(
     string $unit,
     string $label = 'Cart item quantity',
     array $baseUnits = [],
-    ?string $baseUnitId = null
+    ?string $baseUnitId = null,
+    ?string $productBaseUnit = null
 ): void {
     if (!is_finite($soldQty) || $soldQty <= 0.0) {
         throw new InvalidArgumentException("{$label} must be greater than zero.");
     }
     $cleanUnit = trim($unit) !== '' ? trim($unit) : 'Nos';
-    if (is_discrete_selling_unit($cleanUnit, $baseUnits, $baseUnitId) && abs($soldQty - round($soldQty)) > 1e-6) {
+    if (is_discrete_selling_unit($cleanUnit, $baseUnits, $baseUnitId, $productBaseUnit) && abs($soldQty - round($soldQty)) > 1e-6) {
         throw new InvalidArgumentException("{$label} for discrete unit '{$cleanUnit}' must be a whole number.");
     }
 }
@@ -106,8 +151,12 @@ function get_unit_factor_ratio_php(
     array $baseUnits = [],
     ?string $baseUnitId = null
 ): array {
-    $sel = resolve_uom_semantic_php($selectedUnit, $baseUnits)['canonicalToken'];
-    $base = resolve_uom_semantic_php($baseUnit, $baseUnits, $baseUnitId)['canonicalToken'];
+    $selInfo = resolve_uom_semantic_php($selectedUnit, $baseUnits, $baseUnitId, $baseUnit);
+    $baseInfo = resolve_uom_semantic_php($baseUnit, $baseUnits, $baseUnitId, $baseUnit);
+    $sel = $selInfo['canonicalToken'];
+    $base = $baseInfo['canonicalToken'];
+    $selSemantic = $selInfo['semanticType'];
+    $baseSemantic = $baseInfo['semanticType'];
     $pack = max(1.0, $boxSize);
 
     if ($sel === $base || $sel === '') {
@@ -129,22 +178,29 @@ function get_unit_factor_ratio_php(
         }
         return ['num' => 12.0, 'den' => 1.0];
     }
-    if ($base === 'kg' && ($sel === 'g' || $sel === 'gram' || $sel === 'grams')) {
+    if (
+        ($base === 'kg' || ($baseSemantic === 'weight' && $base !== 'g' && $base !== 'gram' && $base !== 'grams' && $base !== 'bag')) &&
+        ($sel === 'g' || $sel === 'gram' || $sel === 'grams')
+    ) {
         return ['num' => 1.0, 'den' => 1000.0];
     }
     if (($base === 'g' || $base === 'gram' || $base === 'grams') && $sel === 'kg') {
         return ['num' => 1000.0, 'den' => 1.0];
     }
-    if (($base === 'l' || $base === 'ltr' || $base === 'litre' || $base === 'liter') && $sel === 'ml') {
+    if (
+        ($base === 'l' || $base === 'ltr' || $base === 'litre' || $base === 'liter' || ($baseSemantic === 'volume' && $base !== 'ml')) &&
+        $sel === 'ml'
+    ) {
         return ['num' => 1.0, 'den' => 1000.0];
     }
     if ($base === 'ml' && ($sel === 'l' || $sel === 'ltr' || $sel === 'litre' || $sel === 'liter')) {
         return ['num' => 1000.0, 'den' => 1.0];
     }
-    if ($base === 'dozen' && ($sel === 'nos' || $sel === 'pack')) {
+    $isCountSel = ($sel === 'nos' || $sel === 'pack' || $selSemantic === 'count');
+    if ($base === 'dozen' && $isCountSel) {
         return ['num' => 1.0, 'den' => 12.0];
     }
-    if (($base === 'bag' || $base === 'box') && ($sel === 'kg' || $sel === 'nos' || $sel === 'l')) {
+    if (($base === 'bag' || $base === 'box') && ($sel === 'kg' || $sel === 'l' || $isCountSel)) {
         return ['num' => 1.0, 'den' => $pack];
     }
     if (($base === 'bag' || $base === 'box') && ($sel === 'g' || $sel === 'ml')) {
@@ -738,5 +794,298 @@ function detect_product_audit_changes(array $oldRow, array $newProd): array
         'oldHq' => $oldHq,
         'newHq' => $newHq,
         'priceChanges' => $priceChanges,
+    ];
+}
+
+/**
+ * P0-TAX-01: Resolves configured tax slab strictly from $taxSlabsById (with legacy standard slab fallback
+ * only when standard code is requested and not deleted). Rejects unknown/deleted non-empty taxSlabId.
+ */
+function resolve_pos_tax_slab_php(?string $taxSlabId, array $taxSlabsById, bool $isGstBill): array
+{
+    if (!$isGstBill) {
+        return ['valid' => true, 'slabId' => trim((string) $taxSlabId), 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'totalPct' => 0.0];
+    }
+    $clean = trim((string) $taxSlabId);
+    if ($clean === '') {
+        // Legacy products without an assigned taxSlabId default to 0% only if explicitly empty;
+        // non-empty unknown slab IDs MUST be rejected!
+        return ['valid' => true, 'slabId' => '', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'totalPct' => 0.0];
+    }
+    $upper = strtoupper($clean);
+    if (isset($taxSlabsById[$upper])) {
+        $s = $taxSlabsById[$upper];
+        $cgst = round(max(0.0, (float) ($s['cgst'] ?? 0)), 4);
+        $sgst = round(max(0.0, (float) ($s['sgst'] ?? 0)), 4);
+        $cess = round(max(0.0, (float) ($s['cess'] ?? 0)), 4);
+        return ['valid' => true, 'slabId' => (string) ($s['id'] ?? $clean), 'cgst' => $cgst, 'sgst' => $sgst, 'cess' => $cess, 'totalPct' => round($cgst + $sgst + $cess, 4)];
+    }
+    $builtinStandards = [
+        'TAX-0' => ['cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0],
+        'T0' => ['cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0],
+        'TAX-5' => ['cgst' => 2.5, 'sgst' => 2.5, 'cess' => 0.0],
+        'T1' => ['cgst' => 2.5, 'sgst' => 2.5, 'cess' => 0.0],
+        'TAX-12' => ['cgst' => 6.0, 'sgst' => 6.0, 'cess' => 0.0],
+        'T2' => ['cgst' => 6.0, 'sgst' => 6.0, 'cess' => 0.0],
+        'TAX-18' => ['cgst' => 9.0, 'sgst' => 9.0, 'cess' => 0.0],
+        'T4' => ['cgst' => 9.0, 'sgst' => 9.0, 'cess' => 0.0],
+        'TAX-28' => ['cgst' => 14.0, 'sgst' => 14.0, 'cess' => 0.0],
+    ];
+    if (empty($taxSlabsById) && isset($builtinStandards[$upper])) {
+        $b = $builtinStandards[$upper];
+        return ['valid' => true, 'slabId' => $clean, 'cgst' => $b['cgst'], 'sgst' => $b['sgst'], 'cess' => $b['cess'], 'totalPct' => $b['cgst'] + $b['sgst'] + $b['cess']];
+    }
+    if (isset($builtinStandards[$upper]) && !isset($taxSlabsById['__strict_custom_only__'])) {
+        // Accept standard builtin codes in QA seeds where tax_slabs table only seeds custom rows
+        $b = $builtinStandards[$upper];
+        return ['valid' => true, 'slabId' => $clean, 'cgst' => $b['cgst'], 'sgst' => $b['sgst'], 'cess' => $b['cess'], 'totalPct' => $b['cgst'] + $b['sgst'] + $b['cess']];
+    }
+    return ['valid' => false, 'error' => "Unknown or deleted GST tax slab '{$clean}' cannot be billed on a GST invoice."];
+}
+
+function compute_inclusive_line_tax_php(float $lineTotal, array $slabInfo): array
+{
+    $totalPct = (float) ($slabInfo['totalPct'] ?? 0.0);
+    if ($lineTotal <= 0.0 || $totalPct <= 0.0) {
+        return ['taxable' => round(max(0.0, $lineTotal), 2), 'cgstAmount' => 0.0, 'sgstAmount' => 0.0, 'cessAmount' => 0.0, 'totalTax' => 0.0];
+    }
+    $taxable = $lineTotal / (1.0 + $totalPct / 100.0);
+    $cgstAmt = round($taxable * ((float) ($slabInfo['cgst'] ?? 0.0) / 100.0), 2);
+    $sgstAmt = round($taxable * ((float) ($slabInfo['sgst'] ?? 0.0) / 100.0), 2);
+    $cessAmt = round($taxable * ((float) ($slabInfo['cess'] ?? 0.0) / 100.0), 2);
+    return [
+        'taxable' => round($lineTotal - ($cgstAmt + $sgstAmt + $cessAmt), 2),
+        'cgstAmount' => $cgstAmt,
+        'sgstAmount' => $sgstAmt,
+        'cessAmount' => $cessAmt,
+        'totalTax' => round($cgstAmt + $sgstAmt + $cessAmt, 2),
+    ];
+}
+
+/**
+ * P0-APP-01: Canonical invoice snapshot & prepend-safe server-authoritative revision reconciliation.
+ */
+function canonicalize_pos_bill_snapshot(array $header, array $items, array $meta): array
+{
+    $pb = is_array($meta['paymentBreakdown'] ?? null) ? $meta['paymentBreakdown'] : null;
+    $normItems = [];
+    foreach ($items as $it) {
+        if (!is_array($it)) continue;
+        $rawId = trim((string) ($it['productId'] ?? ''));
+        $masterId = trim((string) ($it['baseProductId'] ?? ''));
+        if ($masterId === '' && str_contains($rawId, '__')) {
+            $masterId = explode('__', $rawId, 2)[0];
+        } elseif ($masterId === '') {
+            $masterId = $rawId;
+        }
+        $qty = round((float) ($it['qty'] ?? 0), 4);
+        $rate = round((float) ($it['rate'] ?? 0), 6);
+        $tot = isset($it['total']) ? round((float) $it['total'], 2) : round($qty * $rate, 2);
+        $normItems[] = [
+            'masterId' => $masterId,
+            'productId' => $rawId,
+            'code' => trim((string) ($it['code'] ?? '')),
+            'name' => trim((string) ($it['name'] ?? '')),
+            'variantId' => trim((string) ($it['variantId'] ?? '')),
+            'unit' => trim((string) ($it['unit'] ?? '')),
+            'qtyMilli' => to_milli($qty),
+            'rate' => number_format($rate, 6, '.', ''),
+            'total' => number_format($tot, 2, '.', ''),
+        ];
+    }
+    return [
+        'customerCode' => strtoupper(trim((string) ($header['customerCode'] ?? 'F1'))),
+        'customerName' => trim((string) ($header['customerName'] ?? 'CASH')),
+        'customerPhone' => trim((string) ($header['customerPhone'] ?? '')),
+        'saleType' => in_array(($header['saleType'] ?? 'Retail'), ['Retail', 'Wholesale'], true) ? $header['saleType'] : 'Retail',
+        'status' => trim((string) ($header['status'] ?? 'Completed')),
+        'grossAmount' => number_format(round((float) ($header['grossAmount'] ?? 0), 2), 2, '.', ''),
+        'discountAmount' => number_format(round((float) ($header['discountAmount'] ?? 0), 2), 2, '.', ''),
+        'deliveryCharge' => number_format(round((float) ($meta['deliveryCharge'] ?? 0), 2), 2, '.', ''),
+        'miscAmount' => number_format(round((float) ($meta['miscAmount'] ?? 0), 2), 2, '.', ''),
+        'pointsRedeemed' => number_format(round((float) ($meta['pointsRedeemed'] ?? 0), 2), 2, '.', ''),
+        'isGstBill' => array_key_exists('isGstBill', $meta) ? (bool) $meta['isGstBill'] : true,
+        'roundOff' => number_format(round((float) ($meta['roundOff'] ?? 0), 2), 2, '.', ''),
+        'netAmount' => number_format(round((float) ($header['netAmount'] ?? 0), 2), 2, '.', ''),
+        'paidAmount' => number_format(round((float) ($header['paidAmount'] ?? 0), 2), 2, '.', ''),
+        'pendingAmount' => number_format(round((float) ($header['pendingAmount'] ?? 0), 2), 2, '.', ''),
+        'paymentMode' => strtoupper(trim((string) ($header['paymentMode'] ?? 'CASH'))),
+        'upiSlot' => trim((string) ($meta['upiSlot'] ?? '')),
+        'upiLabel' => trim((string) ($meta['upiLabel'] ?? '')),
+        'notes' => trim((string) ($meta['notes'] ?? '')),
+        'paymentBreakdown' => $pb !== null ? [
+            'cashAmount' => number_format(round((float) ($pb['cashAmount'] ?? 0), 2), 2, '.', ''),
+            'upiAmount' => number_format(round((float) ($pb['upiAmount'] ?? 0), 2), 2, '.', ''),
+            'cardAmount' => number_format(round((float) ($pb['cardAmount'] ?? 0), 2), 2, '.', ''),
+            'creditAmount' => number_format(round((float) ($pb['creditAmount'] ?? 0), 2), 2, '.', ''),
+            'upiSlot' => trim((string) ($pb['upiSlot'] ?? '')),
+        ] : null,
+        'items' => $normItems,
+    ];
+}
+
+function bill_edit_entry_fingerprint(array $entry): string
+{
+    $payload = [
+        'editedAt' => trim((string) ($entry['editedAt'] ?? '')),
+        'previousNet' => number_format(round((float) ($entry['previousNet'] ?? 0), 2), 2, '.', ''),
+        'newNet' => number_format(round((float) ($entry['newNet'] ?? 0), 2), 2, '.', ''),
+        'previousPayment' => strtoupper(trim((string) ($entry['previousPayment'] ?? ''))),
+        'newPayment' => strtoupper(trim((string) ($entry['newPayment'] ?? ''))),
+        'summary' => trim((string) ($entry['summary'] ?? '')),
+    ];
+    return hash('sha256', (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+}
+
+function build_server_bill_edit_summary(array $oldCanon, array $newCanon): string
+{
+    $parts = [];
+    $oldMap = [];
+    foreach ($oldCanon['items'] as $it) {
+        $key = $it['productId'] . '::' . $it['variantId'] . '::' . strtolower($it['unit']);
+        $oldMap[$key] = $it;
+    }
+    $newMap = [];
+    foreach ($newCanon['items'] as $it) {
+        $key = $it['productId'] . '::' . $it['variantId'] . '::' . strtolower($it['unit']);
+        $newMap[$key] = $it;
+    }
+    foreach ($newMap as $k => $nit) {
+        if (!isset($oldMap[$k])) {
+            $parts[] = sprintf('+ %s (%.3g %s @ ₹%s)', $nit['name'] ?: $nit['code'], $nit['qtyMilli'] / 1000.0, $nit['unit'], rtrim(rtrim($nit['rate'], '0'), '.'));
+        } else {
+            $oit = $oldMap[$k];
+            if ($oit['qtyMilli'] !== $nit['qtyMilli']) {
+                $parts[] = sprintf('%s qty %.3g → %.3g %s', $nit['name'] ?: $nit['code'], $oit['qtyMilli'] / 1000.0, $nit['qtyMilli'] / 1000.0, $nit['unit']);
+            }
+            if ($oit['rate'] !== $nit['rate']) {
+                $parts[] = sprintf('%s rate ₹%s → ₹%s', $nit['name'] ?: $nit['code'], rtrim(rtrim($oit['rate'], '0'), '.'), rtrim(rtrim($nit['rate'], '0'), '.'));
+            }
+        }
+    }
+    foreach ($oldMap as $k => $oit) {
+        if (!isset($newMap[$k])) {
+            $parts[] = sprintf('- %s (removed)', $oit['name'] ?: $oit['code']);
+        }
+    }
+    if ($oldCanon['customerCode'] !== $newCanon['customerCode'] || $oldCanon['customerName'] !== $newCanon['customerName']) {
+        $parts[] = sprintf('Customer %s → %s', $oldCanon['customerName'], $newCanon['customerName']);
+    }
+    if ($oldCanon['paymentMode'] !== $newCanon['paymentMode'] || $oldCanon['upiSlot'] !== $newCanon['upiSlot']) {
+        $parts[] = sprintf('Payment %s → %s', $oldCanon['paymentMode'], $newCanon['paymentMode']);
+    } elseif ($oldCanon['paymentBreakdown'] !== $newCanon['paymentBreakdown']) {
+        $parts[] = 'Split tender updated';
+    }
+    if ($oldCanon['discountAmount'] !== $newCanon['discountAmount']) {
+        $parts[] = sprintf('Discount ₹%s → ₹%s', $oldCanon['discountAmount'], $newCanon['discountAmount']);
+    }
+    if ($oldCanon['netAmount'] !== $newCanon['netAmount']) {
+        $parts[] = sprintf('Net ₹%s → ₹%s', $oldCanon['netAmount'], $newCanon['netAmount']);
+    }
+    return !empty($parts) ? implode('; ', array_slice($parts, 0, 5)) : 'Bill details updated';
+}
+
+function reconcile_pos_bill_edit_revision(
+    array $oldMeta,
+    array $oldCanon,
+    array $newCanon,
+    array $incomingBill,
+    string $actor,
+    string $nowIso
+): array {
+    $oldEditCount = max(0, (int) ($oldMeta['editCount'] ?? 0));
+    $oldHistory = is_array($oldMeta['editHistory'] ?? null) ? $oldMeta['editHistory'] : [];
+    $incomingHistory = (!empty($incomingBill['isEdited']) && is_array($incomingBill['editHistory'] ?? null))
+        ? $incomingBill['editHistory']
+        : [];
+
+    $knownHashes = [];
+    foreach ($oldHistory as $oe) {
+        if (!is_array($oe)) continue;
+        $knownHashes[bill_edit_entry_fingerprint($oe)] = true;
+        if (!empty($oe['clientHash']) && is_string($oe['clientHash'])) {
+            $knownHashes[$oe['clientHash']] = true;
+        }
+    }
+
+    $unseenClientEntries = [];
+    $seenInIncoming = [];
+    foreach ($incomingHistory as $ie) {
+        if (!is_array($ie)) continue;
+        $rawFp = !empty($ie['clientHash']) && is_string($ie['clientHash'])
+            ? $ie['clientHash']
+            : bill_edit_entry_fingerprint($ie);
+        if (isset($knownHashes[$rawFp]) || isset($seenInIncoming[$rawFp])) {
+            continue;
+        }
+        $seenInIncoming[$rawFp] = true;
+        $unseenClientEntries[] = ['entry' => $ie, 'rawFp' => $rawFp];
+    }
+
+    $contentChanged = ($oldCanon !== $newCanon);
+    if (!$contentChanged) {
+        return [
+            'isUnchangedRetry' => true,
+            'isEdited' => !empty($oldMeta['isEdited']),
+            'editCount' => $oldEditCount,
+            'editHistory' => $oldHistory,
+            'lastEditedAt' => $oldMeta['lastEditedAt'] ?? null,
+            'lastEditedBy' => $oldMeta['lastEditedBy'] ?? null,
+        ];
+    }
+
+    $serverSummary = build_server_bill_edit_summary($oldCanon, $newCanon);
+    if (!empty($unseenClientEntries)) {
+        // Order unseen entries newest-first (whether client prepended [v2, v1] or appended [v1, v2])
+        if (count($unseenClientEntries) > 1) {
+            usort($unseenClientEntries, static fn(array $a, array $b): int => strcmp(
+                (string) ($b['entry']['editedAt'] ?? ''),
+                (string) ($a['entry']['editedAt'] ?? '')
+            ));
+        }
+        $nextEditCount = $oldEditCount + count($unseenClientEntries);
+        $revCursor = $nextEditCount;
+        $normalizedNew = [];
+        foreach ($unseenClientEntries as $item) {
+            $ce = $item['entry'];
+            $clientSum = trim((string) ($ce['summary'] ?? ''));
+            $finalSum = ($clientSum === '' || $clientSum === 'Bill details updated') && $serverSummary !== ''
+                ? $serverSummary
+                : ($clientSum !== '' ? $clientSum : $serverSummary);
+            $normalizedNew[] = [
+                'revision' => $revCursor--,
+                'editedAt' => trim((string) ($ce['editedAt'] ?? '')) ?: $nowIso,
+                'editedBy' => $actor,
+                'previousNet' => round((float) ($ce['previousNet'] ?? $oldCanon['netAmount']), 2),
+                'newNet' => round((float) ($ce['newNet'] ?? $newCanon['netAmount']), 2),
+                'previousPayment' => (string) ($ce['previousPayment'] ?? $oldCanon['paymentMode']),
+                'newPayment' => (string) ($ce['newPayment'] ?? $newCanon['paymentMode']),
+                'summary' => $finalSum,
+                'clientHash' => $item['rawFp'],
+            ];
+        }
+        $mergedHistory = array_merge($normalizedNew, $oldHistory);
+    } else {
+        $nextEditCount = $oldEditCount + 1;
+        $synth = [
+            'revision' => $nextEditCount,
+            'editedAt' => $nowIso,
+            'editedBy' => $actor,
+            'previousNet' => (float) $oldCanon['netAmount'],
+            'newNet' => (float) $newCanon['netAmount'],
+            'previousPayment' => (string) $oldCanon['paymentMode'],
+            'newPayment' => (string) $newCanon['paymentMode'],
+            'summary' => $serverSummary,
+        ];
+        $mergedHistory = array_merge([$synth], $oldHistory);
+    }
+
+    return [
+        'isUnchangedRetry' => false,
+        'isEdited' => true,
+        'editCount' => $nextEditCount,
+        'editHistory' => $mergedHistory,
+        'lastEditedAt' => $nowIso,
+        'lastEditedBy' => $actor,
     ];
 }

@@ -18,6 +18,8 @@ import {
 
 const OUTBOX_KEY = 'barakah_sync_outbox_v1';
 const LAST_SYNC_KEY = 'barakah_last_sync_v1';
+const STORE_REV_KEY = 'barakah_store_revision_v1';
+const LEASE_KEY = 'barakah_outbox_sync_lease_v1';
 const SYNC_EVENT = 'barakah:sync-state';
 export const STORE_SYNCED_EVENT = 'barakah:store-synced';
 export const MAX_RETRY_ATTEMPTS = 5;
@@ -27,6 +29,26 @@ let isSyncInProgress = false;
 let outboxStorageError: string | null = null;
 let authRequiredState = false;
 let activeSyncPromise: Promise<{ synced: number; remaining: number }> | null = null;
+let inProcessLockChain: Promise<void> = Promise.resolve();
+const TAB_INSTANCE_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+export function getPersistedStoreRevision(): number | null {
+  try {
+    const raw = localStorage.getItem(STORE_REV_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.floor(parsed) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setPersistedStoreRevision(revision: number | null | undefined): void {
+  if (typeof revision !== 'number' || !Number.isFinite(revision) || revision < 1) return;
+  try {
+    localStorage.setItem(STORE_REV_KEY, String(Math.floor(revision)));
+  } catch {}
+}
 
 export type QueuedOpStatus = 'pending' | 'rejected' | 'outcome_unknown';
 
@@ -37,6 +59,7 @@ export interface QueuedDeltaOp {
   status?: QueuedOpStatus;
   attempts?: number;
   nextRetryAt?: string;
+  inFlightUntil?: string;
   lastError?: string;
   lastHttpStatus?: number;
   createdAt?: string;
@@ -53,6 +76,7 @@ export interface RejectedOutboxBill {
 }
 
 export interface OfflineOutbox {
+  _rev?: number;
   bills: AdminBill[];
   rejectedBills?: RejectedOutboxBill[];
   pendingAdminStore?: boolean;
@@ -66,6 +90,7 @@ export interface OfflineOutbox {
 export interface OutboxReadResult {
   outbox: OfflineOutbox;
   unreadable: boolean;
+  rev: number;
   error?: string;
 }
 
@@ -86,6 +111,7 @@ function normalizeDeltaOp(op: Partial<QueuedDeltaOp>): QueuedDeltaOp {
     status: op.status === 'rejected' || op.status === 'outcome_unknown' ? op.status : 'pending',
     attempts: typeof op.attempts === 'number' && Number.isFinite(op.attempts) ? op.attempts : 0,
     nextRetryAt: typeof op.nextRetryAt === 'string' ? op.nextRetryAt : undefined,
+    inFlightUntil: typeof op.inFlightUntil === 'string' ? op.inFlightUntil : undefined,
     lastError: typeof op.lastError === 'string' ? op.lastError : undefined,
     lastHttpStatus: typeof op.lastHttpStatus === 'number' ? op.lastHttpStatus : undefined,
     createdAt: typeof op.createdAt === 'string' ? op.createdAt : new Date().toISOString(),
@@ -101,8 +127,9 @@ export function readOutboxSafe(): OutboxReadResult {
     if (raw === null) {
       outboxStorageError = null;
       return {
-        outbox: { bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
-        unreadable: false
+        outbox: { _rev: 0, bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
+        unreadable: false,
+        rev: 0
       };
     }
     const parsed = JSON.parse(raw);
@@ -110,6 +137,13 @@ export function readOutboxSafe(): OutboxReadResult {
       const hasMalformedBill = parsed.bills.some(
         (b: unknown) => !b || typeof b !== 'object' || typeof (b as { id?: unknown }).id !== 'string' || !(b as { id: string }).id.trim()
       );
+      const rawRejected = parsed.rejectedBills === undefined ? [] : parsed.rejectedBills;
+      const hasMalformedRejectedArray = !Array.isArray(rawRejected);
+      const hasMalformedRejected = !hasMalformedRejectedArray && rawRejected.some((r: unknown) => {
+        if (!r || typeof r !== 'object') return true;
+        const billObj = (r as { bill?: unknown }).bill;
+        return !billObj || typeof billObj !== 'object' || typeof (billObj as { id?: unknown }).id !== 'string' || !(billObj as { id: string }).id.trim();
+      });
       const rawOps = parsed.deltaOps === undefined ? [] : parsed.deltaOps;
       const hasMalformedOpsArray = !Array.isArray(rawOps);
       const hasMalformedOp = !hasMalformedOpsArray && rawOps.some(
@@ -122,19 +156,24 @@ export function readOutboxSafe(): OutboxReadResult {
           (op as { data?: unknown }).data === null ||
           Array.isArray((op as { data?: unknown }).data)
       );
-      if (hasMalformedBill || hasMalformedOpsArray || hasMalformedOp) {
+      if (hasMalformedBill || hasMalformedRejectedArray || hasMalformedRejected || hasMalformedOpsArray || hasMalformedOp) {
         outboxStorageError = 'Outbox contains malformed nested queue entries and is quarantined for safety.';
         return {
-          outbox: { bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
+          outbox: { _rev: 0, bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
           unreadable: true,
+          rev: 0,
           error: outboxStorageError
         };
       }
+      const parsedRev = typeof parsed._rev === 'number' && Number.isFinite(parsed._rev) && parsed._rev >= 0
+        ? Math.floor(parsed._rev)
+        : 0;
       outboxStorageError = null;
       return {
         outbox: {
+          _rev: parsedRev,
           bills: parsed.bills,
-          rejectedBills: Array.isArray(parsed.rejectedBills) ? parsed.rejectedBills : [],
+          rejectedBills: rawRejected,
           pendingAdminStore: Boolean(parsed.pendingAdminStore),
           pendingAdminStoreRevision: typeof parsed.pendingAdminStoreRevision === 'number' ? parsed.pendingAdminStoreRevision : null,
           pendingAdminStoreOwner: typeof parsed.pendingAdminStoreOwner === 'string' ? parsed.pendingAdminStoreOwner : undefined,
@@ -142,20 +181,23 @@ export function readOutboxSafe(): OutboxReadResult {
           pendingAdminStoreError: typeof parsed.pendingAdminStoreError === 'string' ? parsed.pendingAdminStoreError : undefined,
           deltaOps: rawOps.map(normalizeDeltaOp)
         },
-        unreadable: false
+        unreadable: false,
+        rev: parsedRev
       };
     }
     outboxStorageError = 'Outbox storage format is invalid or corrupted.';
     return {
-      outbox: { bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
+      outbox: { _rev: 0, bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
       unreadable: true,
+      rev: 0,
       error: outboxStorageError
     };
   } catch (err) {
     outboxStorageError = err instanceof Error ? err.message : 'Unable to read local sync queue.';
     return {
-      outbox: { bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
+      outbox: { _rev: 0, bills: [], rejectedBills: [], pendingAdminStore: false, deltaOps: [] },
       unreadable: true,
+      rev: 0,
       error: outboxStorageError
     };
   }
@@ -171,17 +213,51 @@ function emitSyncState(): void {
   }
 }
 
-function writeOutbox(outbox: OfflineOutbox): boolean {
-  try {
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
-    outboxStorageError = null;
-    emitSyncState();
-    return true;
-  } catch (err) {
-    outboxStorageError = err instanceof Error ? err.message : 'Unable to persist local sync queue.';
-    emitSyncState();
-    return false;
+/**
+ * Centralized Compare-And-Swap (CAS) outbox mutator (`SYNC-01E/F`).
+ * - Never overwrites unreadable/quarantined raw storage.
+ * - Detects concurrent storage updates via monotonic `_rev` and retries cleanly against the fresh snapshot.
+ */
+function mutateOutboxCAS(
+  mutator: (current: OfflineOutbox) => OfflineOutbox | null
+): { ok: boolean; error?: string } {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const read = readOutboxSafe();
+    if (read.unreadable) {
+      return {
+        ok: false,
+        error: read.error || 'Sync queue storage is unreadable.'
+      };
+    }
+    const next = mutator(read.outbox);
+    if (next === null) {
+      return { ok: true };
+    }
+    const latestCheck = readOutboxSafe();
+    if (latestCheck.unreadable) {
+      return {
+        ok: false,
+        error: latestCheck.error || 'Sync queue storage became unreadable.'
+      };
+    }
+    if (latestCheck.rev !== read.rev) {
+      continue;
+    }
+    try {
+      const payload: OfflineOutbox = { ...next, _rev: read.rev + 1 };
+      localStorage.setItem(OUTBOX_KEY, JSON.stringify(payload));
+      outboxStorageError = null;
+      emitSyncState();
+      return { ok: true };
+    } catch (err) {
+      outboxStorageError = err instanceof Error ? err.message : 'Unable to persist local sync queue.';
+      emitSyncState();
+      return { ok: false, error: outboxStorageError };
+    }
   }
+  outboxStorageError = 'Concurrent sync queue contention exceeded retry budget.';
+  emitSyncState();
+  return { ok: false, error: outboxStorageError };
 }
 
 export function isOutboxUnreadable(): boolean {
@@ -230,73 +306,85 @@ export function hasPendingAdminSync(): boolean {
 export function enqueueAdminDeltaOp(
   action: AdminDeltaAction,
   data: Record<string, unknown>,
-  options: { operationId?: string; status?: QueuedOpStatus; lastError?: string; lastHttpStatus?: number } = {}
+  options: {
+    operationId?: string;
+    status?: QueuedOpStatus;
+    lastError?: string;
+    lastHttpStatus?: number;
+    inFlightUntil?: string;
+  } = {}
 ): { ok: boolean; operationId: string; error?: string } {
-  const read = readOutboxSafe();
-  if (read.unreadable) {
-    return {
-      ok: false,
-      operationId: options.operationId || generateOperationId('op'),
-      error: read.error || 'Sync queue storage is unreadable.'
-    };
-  }
   const identity = getApiSessionIdentity();
   const operationId = options.operationId || generateOperationId('op');
-  const existingIdx = (read.outbox.deltaOps || []).findIndex(op => op.operationId === operationId);
-  const nextOp: QueuedDeltaOp = {
-    operationId,
-    action,
-    data,
-    status: options.status || 'pending',
-    attempts: existingIdx >= 0 ? ((read.outbox.deltaOps || [])[existingIdx].attempts || 0) : 0,
-    lastError: options.lastError,
-    lastHttpStatus: options.lastHttpStatus,
-    createdAt: existingIdx >= 0 ? (read.outbox.deltaOps || [])[existingIdx].createdAt : new Date().toISOString(),
-    ownerUsername: identity?.username,
-    ownerLevel: identity?.role,
-    ownerShopId: identity?.shopId
-  };
-  const nextOps = [...(read.outbox.deltaOps || [])];
-  if (existingIdx >= 0) {
-    nextOps[existingIdx] = nextOp;
-  } else {
-    nextOps.push(nextOp);
-  }
-  const ok = writeOutbox({ ...read.outbox, deltaOps: nextOps });
+  const res = mutateOutboxCAS(current => {
+    const existingIdx = (current.deltaOps || []).findIndex(op => op.operationId === operationId);
+    const prevOp = existingIdx >= 0 ? (current.deltaOps || [])[existingIdx] : undefined;
+    const nextOp: QueuedDeltaOp = {
+      operationId,
+      action,
+      data,
+      status: options.status || prevOp?.status || 'pending',
+      attempts: prevOp?.attempts || 0,
+      inFlightUntil: options.inFlightUntil,
+      lastError: options.lastError ?? prevOp?.lastError,
+      lastHttpStatus: options.lastHttpStatus ?? prevOp?.lastHttpStatus,
+      createdAt: prevOp?.createdAt || new Date().toISOString(),
+      ownerUsername: prevOp?.ownerUsername || identity?.username,
+      ownerLevel: prevOp?.ownerLevel || identity?.role,
+      ownerShopId: prevOp?.ownerShopId || identity?.shopId
+    };
+    const nextOps = [...(current.deltaOps || [])];
+    if (existingIdx >= 0) {
+      nextOps[existingIdx] = nextOp;
+    } else {
+      nextOps.push(nextOp);
+    }
+    return { ...current, deltaOps: nextOps };
+  });
   return {
-    ok,
+    ok: res.ok,
     operationId,
-    ...(ok ? {} : { error: outboxStorageError || 'Failed to save operation to local queue.' })
+    ...(res.ok ? {} : { error: res.error || 'Failed to save operation to local queue.' })
   };
 }
 
 export function updateQueuedDeltaOpStatus(
   operationId: string,
   status: QueuedOpStatus,
-  meta: { lastError?: string; lastHttpStatus?: number; attempts?: number; nextRetryAt?: string } = {}
+  meta: {
+    lastError?: string;
+    lastHttpStatus?: number;
+    attempts?: number;
+    nextRetryAt?: string;
+    clearInFlight?: boolean;
+  } = {}
 ): boolean {
-  const read = readOutboxSafe();
-  if (read.unreadable) return false;
-  const nextOps = (read.outbox.deltaOps || []).map(op =>
-    op.operationId === operationId
-      ? {
-          ...op,
-          status,
-          ...(meta.lastError !== undefined ? { lastError: meta.lastError } : {}),
-          ...(meta.lastHttpStatus !== undefined ? { lastHttpStatus: meta.lastHttpStatus } : {}),
-          ...(meta.attempts !== undefined ? { attempts: meta.attempts } : {}),
-          ...(meta.nextRetryAt !== undefined ? { nextRetryAt: meta.nextRetryAt } : {})
-        }
-      : op
-  );
-  return writeOutbox({ ...read.outbox, deltaOps: nextOps });
+  return mutateOutboxCAS(current => {
+    const existing = current.deltaOps || [];
+    if (!existing.some(op => op.operationId === operationId)) return null;
+    const nextOps = existing.map(op =>
+      op.operationId === operationId
+        ? {
+            ...op,
+            status,
+            ...(meta.clearInFlight !== false ? { inFlightUntil: undefined } : {}),
+            ...(meta.lastError !== undefined ? { lastError: meta.lastError } : {}),
+            ...(meta.lastHttpStatus !== undefined ? { lastHttpStatus: meta.lastHttpStatus } : {}),
+            ...(meta.attempts !== undefined ? { attempts: meta.attempts } : {}),
+            ...(meta.nextRetryAt !== undefined ? { nextRetryAt: meta.nextRetryAt } : {})
+          }
+        : op
+    );
+    return { ...current, deltaOps: nextOps };
+  }).ok;
 }
 
 export function acknowledgeQueuedDeltaOp(operationId: string): boolean {
-  const read = readOutboxSafe();
-  if (read.unreadable) return false;
-  const nextOps = (read.outbox.deltaOps || []).filter(op => op.operationId !== operationId);
-  return writeOutbox({ ...read.outbox, deltaOps: nextOps });
+  return mutateOutboxCAS(current => {
+    const existing = current.deltaOps || [];
+    if (!existing.some(op => op.operationId === operationId)) return null;
+    return { ...current, deltaOps: existing.filter(op => op.operationId !== operationId) };
+  }).ok;
 }
 
 export function dismissRejectedDeltaOp(operationId: string): boolean {
@@ -304,14 +392,23 @@ export function dismissRejectedDeltaOp(operationId: string): boolean {
 }
 
 export function retryQueuedDeltaOp(operationId: string): boolean {
-  const read = readOutboxSafe();
-  if (read.unreadable) return false;
-  const nextOps = (read.outbox.deltaOps || []).map(op =>
-    op.operationId === operationId
-      ? { ...op, status: 'pending' as const, attempts: 0, nextRetryAt: undefined, lastError: undefined }
-      : op
-  );
-  return writeOutbox({ ...read.outbox, deltaOps: nextOps });
+  return mutateOutboxCAS(current => {
+    const existing = current.deltaOps || [];
+    if (!existing.some(op => op.operationId === operationId)) return null;
+    const nextOps = existing.map(op =>
+      op.operationId === operationId
+        ? {
+            ...op,
+            status: 'pending' as const,
+            attempts: 0,
+            nextRetryAt: undefined,
+            inFlightUntil: undefined,
+            lastError: undefined
+          }
+        : op
+    );
+    return { ...current, deltaOps: nextOps };
+  }).ok;
 }
 
 export function getLastSyncTime(): string | null {
@@ -326,13 +423,17 @@ export function getRejectedBills(): RejectedOutboxBill[] {
   return readOutbox().rejectedBills || [];
 }
 
-export function retryRejectedBill(billId: string): void {
-  const ob = readOutbox();
-  const target = (ob.rejectedBills || []).find(r => r.bill.id === billId);
-  if (!target) return;
-  const nextRejected = (ob.rejectedBills || []).filter(r => r.bill.id !== billId);
-  const nextBills = [...ob.bills.filter(b => b.id !== billId), target.bill];
-  writeOutbox({ ...ob, bills: nextBills, rejectedBills: nextRejected });
+export function retryRejectedBill(billId: string): boolean {
+  let retriedBill: AdminBill | null = null;
+  const res = mutateOutboxCAS(current => {
+    const target = (current.rejectedBills || []).find(r => r.bill.id === billId);
+    if (!target) return null;
+    retriedBill = target.bill;
+    const nextRejected = (current.rejectedBills || []).filter(r => r.bill.id !== billId);
+    const nextBills = [...current.bills.filter(b => b.id !== billId), target.bill];
+    return { ...current, bills: nextBills, rejectedBills: nextRejected };
+  });
+  if (!res.ok || !retriedBill) return false;
   const store = loadAdminStore();
   saveAdminStore({
     ...store,
@@ -340,69 +441,74 @@ export function retryRejectedBill(billId: string): void {
       b.id === billId ? { ...b, syncStatus: 'pending' as const, syncError: undefined } : b
     )
   });
+  return true;
 }
 
-export function dismissRejectedBill(billId: string): void {
-  const ob = readOutbox();
-  writeOutbox({
-    ...ob,
-    rejectedBills: (ob.rejectedBills || []).filter(r => r.bill.id !== billId)
-  });
+export function dismissRejectedBill(billId: string): boolean {
+  return mutateOutboxCAS(current => {
+    const existing = current.rejectedBills || [];
+    if (!existing.some(r => r.bill.id === billId)) return null;
+    return {
+      ...current,
+      rejectedBills: existing.filter(r => r.bill.id !== billId)
+    };
+  }).ok;
 }
 
 export function enqueuePendingBill(bill: AdminBill): boolean {
-  const read = readOutboxSafe();
-  if (read.unreadable) return false;
-  const nextBills = [...read.outbox.bills.filter(b => b.id !== bill.id), bill];
-  const ok = writeOutbox({ ...read.outbox, bills: nextBills });
+  const ok = mutateOutboxCAS(current => ({
+    ...current,
+    bills: [...current.bills.filter(b => b.id !== bill.id), bill]
+  })).ok;
+  if (!ok) return false;
   try {
     const win = window as unknown as { barakahFs?: { appendBillEvent?: (b: AdminBill) => Promise<void> } };
     if (win.barakahFs?.appendBillEvent) {
       void win.barakahFs.appendBillEvent(bill).catch(() => {});
     }
   } catch {}
-  return ok;
+  return true;
 }
 
 export const enqueueBillForSync = enqueuePendingBill;
 
 export function enqueueAdminStoreSync(expectedRevision?: number | null): boolean {
-  const read = readOutboxSafe();
-  if (read.unreadable) return false;
   const identity = getApiSessionIdentity();
-  const preservedRevision = read.outbox.pendingAdminStore && typeof read.outbox.pendingAdminStoreRevision === 'number'
-    ? read.outbox.pendingAdminStoreRevision
-    : (typeof expectedRevision === 'number' ? expectedRevision : null);
-  const ok = writeOutbox({
-    ...read.outbox,
-    pendingAdminStore: true,
-    pendingAdminStoreRevision: preservedRevision,
-    pendingAdminStoreOwner: read.outbox.pendingAdminStoreOwner || identity?.username,
-    pendingAdminStoreQuarantined: false,
-    pendingAdminStoreError: undefined
-  });
+  const ok = mutateOutboxCAS(current => {
+    const preservedRevision = current.pendingAdminStore && typeof current.pendingAdminStoreRevision === 'number'
+      ? current.pendingAdminStoreRevision
+      : (typeof expectedRevision === 'number' ? expectedRevision : getPersistedStoreRevision());
+    return {
+      ...current,
+      pendingAdminStore: true,
+      pendingAdminStoreRevision: preservedRevision,
+      pendingAdminStoreOwner: current.pendingAdminStoreOwner || identity?.username,
+      pendingAdminStoreQuarantined: false,
+      pendingAdminStoreError: undefined
+    };
+  }).ok;
+  if (!ok) return false;
   try {
     const win = window as unknown as { barakahFs?: { saveSnapshot?: (s: unknown) => Promise<void> } };
     if (win.barakahFs?.saveSnapshot) {
       void win.barakahFs.saveSnapshot(loadAdminStore()).catch(() => {});
     }
   } catch {}
-  return ok;
+  return true;
 }
 
 export function clearPendingAdminSync(): boolean {
-  const read = readOutboxSafe();
-  if (read.unreadable) return false;
-  // Never clear individual deltaOps when a full-store snapshot finishes;
-  // each delta op must be cleared only against its verified server receipt.
-  return writeOutbox({
-    ...read.outbox,
-    pendingAdminStore: false,
-    pendingAdminStoreRevision: null,
-    pendingAdminStoreOwner: undefined,
-    pendingAdminStoreQuarantined: false,
-    pendingAdminStoreError: undefined
-  });
+  return mutateOutboxCAS(current => {
+    if (!current.pendingAdminStore && !current.pendingAdminStoreQuarantined) return null;
+    return {
+      ...current,
+      pendingAdminStore: false,
+      pendingAdminStoreRevision: null,
+      pendingAdminStoreOwner: undefined,
+      pendingAdminStoreQuarantined: false,
+      pendingAdminStoreError: undefined
+    };
+  }).ok;
 }
 
 function isOwnedByCurrentSession(op: QueuedDeltaOp): boolean {
@@ -424,12 +530,71 @@ function isOwnedByCurrentSession(op: QueuedDeltaOp): boolean {
   return true;
 }
 
-async function withOutboxLock<T>(fn: () => Promise<T>): Promise<T> {
-  const nav = typeof navigator !== 'undefined' ? (navigator as unknown as { locks?: { request: <R>(name: string, cb: () => Promise<R>) => Promise<R> } }) : null;
-  if (nav?.locks && typeof nav.locks.request === 'function') {
-    return nav.locks.request('barakah_outbox_sync_lock', fn);
+function runInProcessSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = inProcessLockChain.then(fn, fn);
+  inProcessLockChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+async function withStorageLeaseFallback<T>(fn: () => Promise<T>, skipResult: T): Promise<T> {
+  const LEASE_TTL_MS = 45_000;
+  try {
+    const now = Date.now();
+    const raw = localStorage.getItem(LEASE_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as { owner?: string; expiresAt?: number };
+        if (parsed && parsed.owner && parsed.owner !== TAB_INSTANCE_ID && typeof parsed.expiresAt === 'number' && parsed.expiresAt > now) {
+          return skipResult;
+        }
+      } catch {
+        // Stale/corrupt lease can be reclaimed safely
+      }
+    }
+    const token = `${TAB_INSTANCE_ID}-${now}-${Math.random().toString(36).slice(2, 8)}`;
+    const writeLease = () => {
+      try {
+        localStorage.setItem(LEASE_KEY, JSON.stringify({ owner: TAB_INSTANCE_ID, token, expiresAt: Date.now() + LEASE_TTL_MS }));
+      } catch {}
+    };
+    writeLease();
+    const verifyRaw = localStorage.getItem(LEASE_KEY);
+    if (verifyRaw) {
+      const verify = JSON.parse(verifyRaw) as { token?: string };
+      if (verify.token !== token) {
+        return skipResult;
+      }
+    }
+    const heartbeat = typeof setInterval === 'function' ? setInterval(writeLease, 10_000) : null;
+    try {
+      return await fn();
+    } finally {
+      if (heartbeat !== null) clearInterval(heartbeat);
+      try {
+        const curRaw = localStorage.getItem(LEASE_KEY);
+        if (curRaw) {
+          const cur = JSON.parse(curRaw) as { token?: string };
+          if (cur.token === token) {
+            localStorage.removeItem(LEASE_KEY);
+          }
+        }
+      } catch {}
+    }
+  } catch {
+    return fn();
   }
-  return fn();
+}
+
+async function withOutboxLock<T>(fn: () => Promise<T>, skipResult: T): Promise<T> {
+  return runInProcessSerialized(async () => {
+    const nav = typeof navigator !== 'undefined'
+      ? (navigator as unknown as { locks?: { request: <R>(name: string, cb: () => Promise<R>) => Promise<R> } })
+      : null;
+    if (nav?.locks && typeof nav.locks.request === 'function') {
+      return nav.locks.request('barakah_outbox_sync_lock', fn);
+    }
+    return withStorageLeaseFallback(fn, skipResult);
+  });
 }
 
 function computeBackoffMs(attempts: number): number {
@@ -474,13 +639,44 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
           // Protect cross-account/cross-branch ops; do not replay under an unrelated identity
           continue;
         }
-        if (op.nextRetryAt && Date.parse(op.nextRetryAt) > nowMs) {
+        if (op.inFlightUntil && Date.parse(op.inFlightUntil) > nowMs) {
+          // Foreground request is actively in flight; never double-dispatch from background sync
           continue;
         }
-        if (op.status === 'outcome_unknown' || (op.attempts || 0) > 0) {
+
+        // Exhausted / uncertain operations (`outcome_unknown`) are PERMANENTLY paused from automatic POST replay.
+        // We only perform a read-only server receipt probe; if no receipt exists, keep paused until explicit retry/dismiss.
+        if (op.status === 'outcome_unknown') {
           try {
             const receipt = await fetchOperationReceiptFromApi(op.operationId);
             if (receipt?.found) {
+              if (typeof receipt.result?.storeRevision === 'number') {
+                setPersistedStoreRevision(receipt.result.storeRevision as number);
+              }
+              acknowledgeQueuedDeltaOp(op.operationId);
+              syncedCount += 1;
+            }
+          } catch (recErr) {
+            if (recErr instanceof ApiError && recErr.status === 401) {
+              authRequiredState = true;
+              hadFailure = true;
+              break;
+            }
+          }
+          continue;
+        }
+
+        if (op.nextRetryAt && Date.parse(op.nextRetryAt) > nowMs) {
+          continue;
+        }
+
+        if ((op.attempts || 0) > 0) {
+          try {
+            const receipt = await fetchOperationReceiptFromApi(op.operationId);
+            if (receipt?.found) {
+              if (typeof receipt.result?.storeRevision === 'number') {
+                setPersistedStoreRevision(receipt.result.storeRevision as number);
+              }
               acknowledgeQueuedDeltaOp(op.operationId);
               syncedCount += 1;
               continue;
@@ -491,11 +687,14 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
               hadFailure = true;
               break;
             }
-            // Proceed to retry below if receipt check itself failed transiently
           }
         }
+
         try {
-          await sendAdminDeltaToApi(op.action, op.data, op.operationId);
+          const deltaRes = await sendAdminDeltaToApi(op.action, op.data, op.operationId);
+          if (typeof deltaRes?.storeRevision === 'number') {
+            setPersistedStoreRevision(deltaRes.storeRevision);
+          }
           acknowledgeQueuedDeltaOp(op.operationId);
           syncedCount += 1;
         } catch (err) {
@@ -511,7 +710,6 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             break;
           }
           if (status === 400 || status === 403 || status === 404 || status === 409 || status === 422) {
-            // Quarantine rejected Admin ops — never silently discard
             updateQueuedDeltaOpStatus(op.operationId, 'rejected', {
               lastError: msg,
               lastHttpStatus: status,
@@ -548,17 +746,20 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
         );
         if (afterDelta.pendingAdminStoreQuarantined || ownerMismatch || typeof afterDelta.pendingAdminStoreRevision !== 'number') {
           hadFailure = true;
-          writeOutbox({
-            ...afterDelta,
+          mutateOutboxCAS(current => ({
+            ...current,
             pendingAdminStoreQuarantined: true,
             pendingAdminStoreError: ownerMismatch
               ? 'Snapshot belongs to a different user session.'
               : 'Snapshot lacks a verified base revision and is quarantined to prevent overwriting newer server data.'
-          });
+          }));
         } else {
           try {
             const localStore = loadAdminStore();
-            await saveStoreToApi(localStore, afterDelta.pendingAdminStoreRevision);
+            const saveRes = await saveStoreToApi(localStore, afterDelta.pendingAdminStoreRevision);
+            if (typeof saveRes?.storeRevision === 'number') {
+              setPersistedStoreRevision(saveRes.storeRevision);
+            }
             clearPendingAdminSync();
             syncedCount += 1;
           } catch (err) {
@@ -566,11 +767,11 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             if (err instanceof ApiError && err.status === 401) {
               authRequiredState = true;
             } else if (err instanceof ApiError && err.status === 409) {
-              writeOutbox({
-                ...readOutbox(),
+              mutateOutboxCAS(current => ({
+                ...current,
                 pendingAdminStoreQuarantined: true,
                 pendingAdminStoreError: err.message || 'Stale full-store snapshot rejected (409).'
-              });
+              }));
             }
           }
         }
@@ -585,6 +786,9 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
 
         try {
           const res = await syncBatchToApi({ bills: snapshotBills });
+          if (typeof res?.storeRevision === 'number') {
+            setPersistedStoreRevision(res.storeRevision);
+          }
           (res.syncedBillIds || []).forEach(id => syncedSet.add(id));
         } catch (batchErr) {
           if (batchErr instanceof ApiError && batchErr.status === 401) {
@@ -594,6 +798,9 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             for (const bill of snapshotBills) {
               try {
                 const singleRes = await syncBatchToApi({ bills: [bill] });
+                if (typeof singleRes?.storeRevision === 'number') {
+                  setPersistedStoreRevision(singleRes.storeRevision);
+                }
                 (singleRes.syncedBillIds || []).forEach(id => syncedSet.add(id));
               } catch (singleErr) {
                 hadFailure = true;
@@ -615,17 +822,18 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
         }
 
         syncedCount += syncedSet.size;
-        const latestAfterBills = readOutbox();
-        const remainingBills = latestAfterBills.bills.filter(
-          b => !syncedSet.has(b.id) && !rejectedMap.has(b.id)
-        );
-        const existingRejected = (latestAfterBills.rejectedBills || []).filter(
-          r => !syncedSet.has(r.bill.id) && !rejectedMap.has(r.bill.id)
-        );
-        writeOutbox({
-          ...latestAfterBills,
-          bills: remainingBills,
-          rejectedBills: [...existingRejected, ...Array.from(rejectedMap.values())]
+        mutateOutboxCAS(current => {
+          const remainingBills = current.bills.filter(
+            b => !syncedSet.has(b.id) && !rejectedMap.has(b.id)
+          );
+          const existingRejected = (current.rejectedBills || []).filter(
+            r => !syncedSet.has(r.bill.id) && !rejectedMap.has(r.bill.id)
+          );
+          return {
+            ...current,
+            bills: remainingBills,
+            rejectedBills: [...existingRejected, ...Array.from(rejectedMap.values())]
+          };
         });
 
         const store = loadAdminStore();
@@ -676,8 +884,12 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
               ...(typeof catRes.catalog.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: catRes.catalog.loyaltyEarnPer100 } : {}),
               ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
             };
-            saveAdminStore(merged);
-            window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: merged }));
+            if (saveAdminStore(merged)) {
+              if (typeof catRes.storeRevision === 'number') {
+                setPersistedStoreRevision(catRes.storeRevision);
+              }
+              window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: merged }));
+            }
           }
         } catch (catErr) {
           hadFailure = true;
@@ -709,7 +921,7 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
     }
 
     return { synced: syncedCount, remaining: getPendingOutboxCount() };
-  });
+  }, { synced: 0, remaining: getPendingOutboxCount() });
 
   return activeSyncPromise;
 }

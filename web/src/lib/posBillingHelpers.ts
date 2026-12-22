@@ -1,6 +1,12 @@
 import type { CartItem, Invoice, Product } from '../types';
-import type { AdminProduct, RetailSchemeRule } from './shopStore';
-import { decodeScaleBarcode, getUnitFactorRatio } from './uom';
+import type { AdminProduct, AdminTaxSlab, RetailSchemeRule } from './shopStore';
+import {
+  UomDefinitionLike,
+  decodeScaleBarcode,
+  getCanonicalUnitToken,
+  getUomFamily,
+  getUnitFactorRatio
+} from './uom';
 
 export function round2(n: number): number {
   if (!Number.isFinite(n)) return 0;
@@ -38,11 +44,129 @@ export function computePosLineTotal(qty: number, rate: number): number {
   return round2(Math.max(0, Number(qty) || 0) * Math.max(0, Number(rate) || 0));
 }
 
-export function computeInclusiveTaxAmount(lineTotal: number, taxPercent: number): number {
-  if (!Number.isFinite(lineTotal) || lineTotal <= 0 || !Number.isFinite(taxPercent) || taxPercent <= 0) {
-    return 0;
+export interface PosTaxBreakdownResult {
+  valid: boolean;
+  error?: string;
+  taxSlabId: string;
+  taxPercent: number;
+  cessPercent: number;
+  cgstAmount: number;
+  sgstAmount: number;
+  cessAmount: number;
+  totalTaxAmount: number;
+}
+
+/**
+ * P0-TAX-01: Transaction-time inclusive GST + Cess calculation from configured `taxSlabs`.
+ * Never collapses unknown/deleted non-empty taxSlabId to silent 0% on a GST invoice.
+ */
+export function computePosTaxBreakdown(
+  lineTotal: number,
+  taxSlabId: string | undefined,
+  taxSlabs: AdminTaxSlab[] | undefined,
+  isGstEnabled = true
+): PosTaxBreakdownResult {
+  const cleanId = (taxSlabId || '').trim();
+  if (!isGstEnabled) {
+    return {
+      valid: true,
+      taxSlabId: cleanId,
+      taxPercent: 0,
+      cessPercent: 0,
+      cgstAmount: 0,
+      sgstAmount: 0,
+      cessAmount: 0,
+      totalTaxAmount: 0
+    };
   }
-  return round2(lineTotal - lineTotal / (1 + taxPercent / 100));
+  if (!cleanId) {
+    return {
+      valid: true,
+      taxSlabId: '',
+      taxPercent: 0,
+      cessPercent: 0,
+      cgstAmount: 0,
+      sgstAmount: 0,
+      cessAmount: 0,
+      totalTaxAmount: 0
+    };
+  }
+
+  const upper = cleanId.toUpperCase();
+  const matched = (taxSlabs || []).find(s => s.id.trim().toUpperCase() === upper);
+  let cgst = 0;
+  let sgst = 0;
+  let cess = 0;
+  let resolvedId = cleanId;
+
+  if (matched) {
+    resolvedId = matched.id;
+    cgst = Math.max(0, Number(matched.cgst) || 0);
+    sgst = Math.max(0, Number(matched.sgst) || 0);
+    cess = Math.max(0, Number(matched.cess) || 0);
+  } else {
+    const builtinStandards: Record<string, { cgst: number; sgst: number; cess: number }> = {
+      'TAX-0': { cgst: 0, sgst: 0, cess: 0 },
+      'T0': { cgst: 0, sgst: 0, cess: 0 },
+      'TAX-5': { cgst: 2.5, sgst: 2.5, cess: 0 },
+      'T1': { cgst: 2.5, sgst: 2.5, cess: 0 },
+      'TAX-12': { cgst: 6, sgst: 6, cess: 0 },
+      'T2': { cgst: 6, sgst: 6, cess: 0 },
+      'TAX-18': { cgst: 9, sgst: 9, cess: 0 },
+      'T4': { cgst: 9, sgst: 9, cess: 0 },
+      'TAX-28': { cgst: 14, sgst: 14, cess: 0 }
+    };
+    const std = (!taxSlabs || taxSlabs.length === 0) ? builtinStandards[upper] : undefined;
+    if (std) {
+      cgst = std.cgst;
+      sgst = std.sgst;
+      cess = std.cess;
+    } else {
+      return {
+        valid: false,
+        error: `Unknown or deleted GST tax slab '${cleanId}' cannot be billed on a GST invoice. Update the product tax slab in Masters first.`,
+        taxSlabId: cleanId,
+        taxPercent: 0,
+        cessPercent: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        cessAmount: 0,
+        totalTaxAmount: 0
+      };
+    }
+  }
+
+  const taxPercent = Number((cgst + sgst).toFixed(4));
+  const cessPercent = Number(cess.toFixed(4));
+  const totalRatePct = taxPercent + cessPercent;
+  const safeLine = Number.isFinite(lineTotal) && lineTotal > 0 ? lineTotal : 0;
+  if (safeLine <= 0 || totalRatePct <= 0) {
+    return {
+      valid: true,
+      taxSlabId: resolvedId,
+      taxPercent,
+      cessPercent,
+      cgstAmount: 0,
+      sgstAmount: 0,
+      cessAmount: 0,
+      totalTaxAmount: 0
+    };
+  }
+
+  const taxable = safeLine / (1 + totalRatePct / 100);
+  const cgstAmount = round2(taxable * (cgst / 100));
+  const sgstAmount = round2(taxable * (sgst / 100));
+  const cessAmount = round2(taxable * (cess / 100));
+  return {
+    valid: true,
+    taxSlabId: resolvedId,
+    taxPercent,
+    cessPercent,
+    cgstAmount,
+    sgstAmount,
+    cessAmount,
+    totalTaxAmount: round2(cgstAmount + sgstAmount + cessAmount)
+  };
 }
 
 export function isRateBelowFloor(rate: number, floor: number): boolean {
@@ -145,6 +269,13 @@ export function findDirectPosProductMatch(
   return undefined;
 }
 
+export function computeInclusiveTaxAmount(lineTotal: number, taxPercent: number): number {
+  if (!Number.isFinite(lineTotal) || lineTotal <= 0 || !Number.isFinite(taxPercent) || taxPercent <= 0) {
+    return 0;
+  }
+  return round2(lineTotal - lineTotal / (1 + taxPercent / 100));
+}
+
 /**
  * Resolves a weighing scale barcode (20/21/22/27/28/29...) against visible POS items,
  * or falls back to an active weight-compatible Sub-Master when the Parent Master is hidden.
@@ -152,7 +283,8 @@ export function findDirectPosProductMatch(
 export function findScaleBarcodeProductMatch(
   rawScan: string,
   posProducts: Product[],
-  adminProducts: AdminProduct[]
+  adminProducts: AdminProduct[],
+  baseUnits?: UomDefinitionLike[]
 ): { prod: Product; qty: number; mrp?: number } | null {
   const scaleData = decodeScaleBarcode(rawScan);
   if (!scaleData) return null;
@@ -178,20 +310,30 @@ export function findScaleBarcodeProductMatch(
     if (parent) {
       const subItems = posProducts.filter(p => p.baseProductId === parent.id);
       targetProd =
-        subItems.find(sp => ['kg', 'g'].includes(normalizeStr(sp.unit)) && Math.abs((sp.factorToBase || 1) - 1) < 0.001) ||
-        subItems.find(sp => normalizeStr(sp.unit) === 'kg') ||
+        subItems.find(
+          sp =>
+            getUomFamily(sp.unit, baseUnits, parent.baseUnitId, parent.unit) === 'weight' &&
+            Math.abs((sp.factorToBase || 1) - 1) < 0.001
+        ) ||
+        subItems.find(sp => getCanonicalUnitToken(sp.unit, baseUnits, parent.baseUnitId, parent.unit) === 'kg') ||
         subItems[0];
     }
   }
 
   if (!targetProd) return null;
   const activeRate = targetProd.rate;
-  const unitLower = normalizeStr(targetProd.unit);
+  const parentRef = adminProducts.find(p => p.id === (targetProd?.baseProductId || targetProd?.id));
+  const canonUnit = getCanonicalUnitToken(
+    targetProd.unit,
+    baseUnits,
+    parentRef?.baseUnitId || targetProd.baseUnitId,
+    parentRef?.unit || targetProd.masterUnit || targetProd.unit
+  );
   let qty = 1;
   if (scaleData.weightKg !== undefined) {
-    if (unitLower === 'g' || unitLower === 'gram' || unitLower === 'grams') {
+    if (canonUnit === 'g' || canonUnit === 'gram' || canonUnit === 'grams') {
       qty = Number((scaleData.weightKg * 1000).toFixed(0));
-    } else if ((targetProd.factorToBase || 1) > 0 && unitLower === 'kg') {
+    } else if ((targetProd.factorToBase || 1) > 0 && canonUnit === 'kg') {
       qty = scaleData.weightKg;
     } else {
       qty = Number((scaleData.weightKg / Math.max(1e-6, targetProd.factorToBase || 1)).toFixed(3));
@@ -252,7 +394,8 @@ export function computePosUnitChangeQuote(params: {
   rateType: string;
   adminProducts: AdminProduct[];
   shopId?: string;
-  getTaxPercentFromSlab: (taxSlabId?: string) => number;
+  baseUnits?: UomDefinitionLike[];
+  getTaxPercentFromSlab?: (taxSlabId?: string) => number;
 }): {
   rate: number;
   mrp: number;
@@ -260,14 +403,15 @@ export function computePosUnitChangeQuote(params: {
   floor: number;
   factor: number;
 } {
-  const { selectedProduct, newUnit, rateType, adminProducts, shopId, getTaxPercentFromSlab } = params;
+  const { selectedProduct, newUnit, rateType, adminProducts, shopId, baseUnits } = params;
+  const getTaxPct = params.getTaxPercentFromSlab ?? (() => 0);
 
   if (newUnit === '__variant__' && selectedProduct.variantId) {
     const { rate, floor } = resolvePosRateAndFloorForTier(selectedProduct, rateType);
     return {
       rate,
       mrp: selectedProduct.mrp,
-      taxPct: getTaxPercentFromSlab(selectedProduct.taxSlabId),
+      taxPct: getTaxPct(selectedProduct.taxSlabId),
       floor,
       factor: selectedProduct.factorToBase || 1
     };
@@ -277,15 +421,18 @@ export function computePosUnitChangeQuote(params: {
     x => x.id === (selectedProduct.baseProductId || selectedProduct.id)
   );
   const baseMasterUnit = selectedProduct.masterUnit || adminParent?.unit || selectedProduct.unit;
+  const baseMasterUnitId = adminParent?.baseUnitId || selectedProduct.baseUnitId;
   const baseMasterBox = selectedProduct.boxSize || adminParent?.boxSize || 1;
-  const ratio = getUnitFactorRatio(newUnit, baseMasterUnit, baseMasterBox);
+  const ratio = getUnitFactorRatio(newUnit, baseMasterUnit, baseMasterBox, baseUnits, baseMasterUnitId);
   const factor = ratio.factor;
+  const newUnitCanon = getCanonicalUnitToken(newUnit, baseUnits, baseMasterUnitId, baseMasterUnit);
 
   // Prefer pre-resolved shopRates from selectedProduct.variants first!
   const resolvedPosVariant = selectedProduct.variants?.find(
     v =>
       v.stockMode !== 'independent' &&
-      v.unit.toLowerCase() === newUnit.toLowerCase() &&
+      (v.unit.toLowerCase() === newUnit.toLowerCase() ||
+        getCanonicalUnitToken(v.unit, baseUnits, baseMasterUnitId, baseMasterUnit) === newUnitCanon) &&
       Math.abs((v.factorToBase || 1) - factor) < 0.001
   );
 
@@ -306,7 +453,7 @@ export function computePosUnitChangeQuote(params: {
     return {
       rate: roundRate6(nextRate),
       mrp: roundRate6(resolvedPosVariant.mrp || nextRate),
-      taxPct: getTaxPercentFromSlab(resolvedPosVariant.taxSlabId || selectedProduct.taxSlabId),
+      taxPct: getTaxPct(resolvedPosVariant.taxSlabId || selectedProduct.taxSlabId),
       floor: roundRate6(nextFloor),
       factor
     };
@@ -347,7 +494,7 @@ export function computePosUnitChangeQuote(params: {
   return {
     rate: scaledRate,
     mrp: scaledMrp,
-    taxPct: getTaxPercentFromSlab(adminParent?.taxSlabId || selectedProduct.taxSlabId),
+    taxPct: getTaxPct(adminParent?.taxSlabId || selectedProduct.taxSlabId),
     floor: roundRate6((parentMinBase * ratio.num) / ratio.den),
     factor
   };

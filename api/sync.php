@@ -11,6 +11,10 @@ $method = $_SERVER['REQUEST_METHOD'];
 $action = $_GET['action'] ?? '';
 
 if ($method === 'GET' && $action === 'catalog') {
+    $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    $pdo->exec('START TRANSACTION READ ONLY');
+    try {
+    $catalogRevision = get_store_revision($pdo);
     $shops = fetch_all_shops_with_biometrics($pdo);
 
     $categories = array_map(static fn(array $r) => [
@@ -147,9 +151,17 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['loyaltyEarnPer100'])) {
         $catalogPayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
+    $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->exec('ROLLBACK');
+        }
+        throw $e;
+    }
 
     json_ok([
         'serverTime' => gmdate('c'),
+        'storeRevision' => $catalogRevision,
         'catalog' => $catalogPayload,
     ]);
 }
@@ -164,6 +176,7 @@ if ($method === 'POST') {
     }
 
     $syncedBillIds = [];
+    $finalStoreRevision = get_store_revision($pdo);
     ensure_relational_stock_tables($pdo);
     $pdo->beginTransaction();
     try {
@@ -171,8 +184,12 @@ if ($method === 'POST') {
             if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
                 continue;
             }
-            upsert_pos_bill_record($pdo, $b, $auth);
+            $res = upsert_pos_bill_record($pdo, $b, $auth);
+            $finalStoreRevision = (int) ($res['storeRevision'] ?? $finalStoreRevision);
             $syncedBillIds[] = (string) $b['id'];
+        }
+        if (empty($syncedBillIds)) {
+            $finalStoreRevision = get_store_revision($pdo);
         }
 
         $pdo->commit();
@@ -187,6 +204,7 @@ if ($method === 'POST') {
 
     json_ok([
         'syncedBillIds' => $syncedBillIds,
+        'storeRevision' => $finalStoreRevision,
         'serverTime' => gmdate('c'),
     ]);
 }

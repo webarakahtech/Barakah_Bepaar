@@ -22,10 +22,12 @@ import {
   formatINR,
   exportRowsToCSV,
   collectCustomerUdharPayment,
-  localTodayStr
+  localTodayStr,
+  saveAdminStore
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
-import { AdminDeltaAction } from '../../lib/apiClient';
+import { AdminDeltaAction, commitPosBillToApi, getApiToken } from '../../lib/apiClient';
+import { enqueueBillForSync, setPersistedStoreRevision, STORE_SYNCED_EVENT } from '../../lib/offlineSync';
 
 interface AdminCustomersViewProps {
   store: AdminStoreData;
@@ -218,22 +220,25 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       return;
     }
     if (editingCustCode) {
-      onUpdateStore({
+      const existingCust = store.customers.find(c => c.code === editingCustCode);
+      const updatedCustomer: AdminCustomer = {
+        ...(existingCust || { code: editingCustCode, balance: 0, totalOrders: 0, totalSpent: 0 }),
+        name: newName.trim(),
+        tamilName: newTamilName.trim() || undefined,
+        phone1: cleanPhone,
+        customerType: newType,
+        creditLimit: Number(newLimit) || 5000,
+        points: Math.max(0, Number(newPoints) || 0)
+      };
+      const nextStore = {
         ...store,
-        customers: store.customers.map(c =>
-          c.code === editingCustCode
-            ? {
-                ...c,
-                name: newName.trim(),
-                tamilName: newTamilName.trim() || undefined,
-                phone1: cleanPhone,
-                customerType: newType,
-                creditLimit: Number(newLimit) || 5000,
-                points: Math.max(0, Number(newPoints) || 0)
-              }
-            : c
-        )
-      });
+        customers: store.customers.map(c => (c.code === editingCustCode ? updatedCustomer : c))
+      };
+      if (onDeltaUpdate) {
+        void onDeltaUpdate(nextStore, 'upsert_customer', { customer: updatedCustomer });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify?.({ type: 'success', title: 'Customer Updated', message: `${newName.trim()} (${editingCustCode}) saved.` });
     } else {
       const nextCode = `C${store.customers.length + 13}`;
@@ -250,7 +255,12 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         totalOrders: 0,
         totalSpent: 0
       };
-      onUpdateStore({ ...store, customers: [created, ...store.customers] });
+      const nextStore = { ...store, customers: [created, ...store.customers] };
+      if (onDeltaUpdate) {
+        void onDeltaUpdate(nextStore, 'upsert_customer', { customer: created });
+      } else {
+        onUpdateStore(nextStore);
+      }
       onNotify?.({ type: 'success', title: 'Customer Added', message: `${created.name} (${created.code}) registered.` });
     }
     setNewName('');
@@ -344,12 +354,25 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
             ]
           : paymentsLog;
 
-      onUpdateStore({
+      const nextStore = {
         ...store,
         customers: nextCustomers,
         bills: [newBill, ...store.bills],
         customerPayments: nextPayments
-      });
+      };
+      if (getApiToken()) {
+        saveAdminStore(nextStore);
+        window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: nextStore }));
+        if (typeof navigator !== 'undefined' && navigator.onLine) {
+          void commitPosBillToApi(newBill)
+            .then(res => setPersistedStoreRevision(res?.storeRevision))
+            .catch(() => enqueueBillForSync(newBill));
+        } else {
+          enqueueBillForSync(newBill);
+        }
+      } else {
+        onUpdateStore(nextStore);
+      }
       setNewUdharOpen(false);
       onNotify?.({
         type: 'success',

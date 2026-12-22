@@ -28,6 +28,7 @@ export interface Product {
   wholesaleRate?: number;
   branchRate?: number;
   unit: string;
+  baseUnitId?: string;
   boxSize?: number;
   isDecimal: boolean;
   isRateAlter?: boolean;
@@ -60,10 +61,12 @@ export interface CartItem {
   hqBaseRate?: number;
   lineValue: number;
   mrp: number;
+  taxSlabId?: string;
   taxPercent: number;
   taxAmount: number;
   cgstAmount?: number;
   sgstAmount?: number;
+  cessPercent?: number;
   cessAmount: number;
   additionalCess: number;
   promoNote?: string;
@@ -93,6 +96,7 @@ export interface PaymentSplitBreakdown {
 }
 
 export interface BillEditEntry {
+  revision?: number;
   editedAt: string;
   editedBy: string;
   previousNet: number;
@@ -100,6 +104,7 @@ export interface BillEditEntry {
   previousPayment: string;
   newPayment: string;
   summary: string;
+  clientHash?: string;
 }
 
 export interface PaymentDetails {

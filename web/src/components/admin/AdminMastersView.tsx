@@ -1250,7 +1250,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         style={{ padding: '4px 8px', fontSize: 11.5 }}
                         onClick={() => {
                           const removeCat = () => {
-                            onUpdateStore({ ...store, categories: categories.filter(x => x.id !== c.id) });
+                            const nextStore = { ...store, categories: categories.filter(x => x.id !== c.id) };
+                            if (onDeltaUpdate) {
+                              void onDeltaUpdate(nextStore, 'delete_category', { code: c.code });
+                            } else {
+                              onUpdateStore(nextStore);
+                            }
                             onNotify({ type: 'info', title: 'Category Removed', message: `${c.name} (${c.code}) was removed.` });
                           };
                           if (onConfirm) {
@@ -1351,7 +1356,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                             return;
                           }
                           const removeUnit = () => {
-                            onUpdateStore({ ...store, baseUnits: baseUnits.filter(x => x.id !== u.id) });
+                            const nextUnits = baseUnits.filter(x => x.id !== u.id);
+                            const nextStore = { ...store, baseUnits: nextUnits };
+                            if (onDeltaUpdate) {
+                              void onDeltaUpdate(nextStore, 'save_erp_state', { erpState: { baseUnits: nextUnits } });
+                            } else {
+                              onUpdateStore(nextStore);
+                            }
                             onNotify({ type: 'info', title: 'Base Unit Removed', message: `"${u.name}" (${u.code}) was removed.` });
                           };
                           if (onConfirm) {
@@ -1460,7 +1471,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         style={{ padding: '4px 8px', fontSize: 11.5 }}
                         onClick={() => {
                           const removeSup = () => {
-                            onUpdateStore({ ...store, vendors: store.vendors.filter(x => x.id !== v.id) });
+                            const nextStore = { ...store, vendors: store.vendors.filter(x => x.id !== v.id) };
+                            if (onDeltaUpdate) {
+                              void onDeltaUpdate(nextStore, 'delete_vendor', { code: v.code });
+                            } else {
+                              onUpdateStore(nextStore);
+                            }
                             onNotify({ type: 'info', title: 'Supplier Removed', message: `${v.name} removed.` });
                           };
                           if (onConfirm) {
@@ -1559,7 +1575,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         style={{ padding: '4px 8px', fontSize: 11.5 }}
                         onClick={() => {
                           const removeTax = () => {
-                            onUpdateStore({ ...store, taxSlabs: taxSlabs.filter(x => x.id !== t.id) });
+                            const nextStore = { ...store, taxSlabs: taxSlabs.filter(x => x.id !== t.id) };
+                            if (onDeltaUpdate) {
+                              void onDeltaUpdate(nextStore, 'delete_tax_slab', { id: t.id });
+                            } else {
+                              onUpdateStore(nextStore);
+                            }
                             onNotify({ type: 'info', title: 'GST Slab Deleted', message: `${t.name} removed.` });
                           };
                           if (onConfirm) {

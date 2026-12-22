@@ -86,7 +86,6 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           const storePhone = company?.phone || '98400 48123';
           const storeGstin = company?.gstin || '33AAACB1234F1Z5';
           const taxSlabsById = new Map((store.taxSlabs || []).map(t => [t.id, t]));
-          const prodsById = new Map(store.products.map(p => [p.id, p]));
           let totalTaxable = 0;
           let totalCgst = 0;
           let totalSgst = 0;
@@ -94,14 +93,36 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           let nonTaxable = 0;
 
           invoice.items.forEach(item => {
-            const masterProd = prodsById.get(item.product.baseProductId || item.product.id);
-            const slab = taxSlabsById.get(item.product.taxSlabId || masterProd?.taxSlabId || '');
+            const lineVal = Number(item.lineValue) || 0;
+            if (invoice.isEstimate || invoice.isGstBill === false) {
+              nonTaxable += lineVal;
+              return;
+            }
+            if (
+              typeof item.cgstAmount === 'number' ||
+              typeof item.sgstAmount === 'number' ||
+              typeof item.cessAmount === 'number'
+            ) {
+              const lCgst = Number(item.cgstAmount || 0);
+              const lSgst = Number(item.sgstAmount || 0);
+              const lCess = Number(item.cessAmount || 0);
+              if (lCgst + lSgst + lCess > 0) {
+                totalCgst += lCgst;
+                totalSgst += lSgst;
+                totalCess += lCess;
+                totalTaxable += Math.max(0, lineVal - lCgst - lSgst - lCess);
+              } else {
+                nonTaxable += lineVal;
+              }
+              return;
+            }
+            const recordedSlabId = item.taxSlabId || item.product.taxSlabId || '';
+            const slab = recordedSlabId ? taxSlabsById.get(recordedSlabId) : undefined;
             const cgstPct = slab ? slab.cgst : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
             const sgstPct = slab ? slab.sgst : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
-            const cessPct = slab ? slab.cess : 0;
+            const cessPct = slab ? slab.cess : (item.cessPercent || 0);
             const totalPct = cgstPct + sgstPct + cessPct;
-            const lineVal = Number(item.lineValue) || 0;
-            if (totalPct > 0 && !invoice.isEstimate && invoice.isGstBill !== false) {
+            if (totalPct > 0) {
               const taxable = lineVal / (1 + totalPct / 100);
               totalTaxable += taxable;
               totalCgst += taxable * (cgstPct / 100);
