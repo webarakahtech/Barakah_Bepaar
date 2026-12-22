@@ -1388,7 +1388,11 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_bill_metadata_table($pdo);
     ensure_sync_operation_receipts_table($pdo);
     // Seed initial store_revision row outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
-    $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
+    try {
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
+    } catch (PDOException) {
+        // Initial pre-schema bootstrap (e.g., seed_mysql_qa.php schema) creates app_settings right after connecting.
+    }
 }
 
 function ensure_sync_operation_receipts_table(PDO $pdo): void
