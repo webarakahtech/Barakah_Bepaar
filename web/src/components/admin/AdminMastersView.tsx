@@ -765,7 +765,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const totalPct = cVal + sVal + ceVal;
     const resolvedClassification: TaxClassification = totalPct > 0.0001
       ? 'TAXABLE'
-      : (taxClass === 'TAXABLE' ? 'EXEMPT' : taxClass);
+      : (taxClass === 'TAXABLE' || taxClass === 'UNCLASSIFIED' ? 'EXEMPT' : taxClass);
     if (editingTaxId) {
       const updatedSlab: AdminTaxSlab = {
         id: editingTaxId,
@@ -1533,10 +1533,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             {((Number(taxCgst) || 0) + (Number(taxSgst) || 0) + (Number(taxCess) || 0)) <= 0 ? (
               <select
                 aria-label="Tax Classification"
-                value={taxClass === 'TAXABLE' ? 'EXEMPT' : taxClass}
+                value={taxClass === 'TAXABLE' ? 'UNCLASSIFIED' : taxClass}
                 onChange={e => setTaxClass(e.target.value as TaxClassification)}
                 style={{ padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
               >
+                <option value="UNCLASSIFIED">— Select Classification (Requires Review) —</option>
                 <option value="EXEMPT">EXEMPT (0%)</option>
                 <option value="NIL_RATED">NIL_RATED (0%)</option>
                 <option value="ZERO_RATED">ZERO_RATED (0%)</option>
@@ -1580,7 +1581,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               {taxSlabs.map(t => (
                 <tr key={t.id}>
                   <td style={{ fontWeight: 700 }}>{t.name}</td>
-                  <td><span className="bb-badge">{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNSPECIFIED')}</span></td>
+                  <td><span className="bb-badge">{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNCLASSIFIED')}</span></td>
                   <td>{t.cgst}%</td>
                   <td>{t.sgst}%</td>
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{t.cgst + t.sgst}%</td>
@@ -1596,7 +1597,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           setTaxCgst(String(t.cgst));
                           setTaxSgst(String(t.sgst));
                           setTaxCess(String(t.cess));
-                          setTaxClass(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'EXEMPT'));
+                          setTaxClass(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNCLASSIFIED'));
                         }}
                       >
                         <Edit3 size={12} /> Edit

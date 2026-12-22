@@ -842,14 +842,68 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           : { lineVal: computePosLineTotal(nextQty, nextRate), promoNote: item.promoNote };
         const lineVal = offerRes.lineVal;
         const adminTaxStore = loadAdminStore();
-        const slabIdForItem = item.taxSlabId || item.product.taxSlabId || masterProd?.taxSlabId || '';
-        const taxRes = computePosTaxBreakdown(lineVal, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
-        if (!taxRes.valid) {
+        const origMatchedItem = editingOriginalInv?.items.find(
+          oi => oi.product.id === item.product.id && (oi.unit || '') === (item.unit || '')
+        );
+        const isOrigItemUnattributed = Boolean(
+          origMatchedItem &&
+          !origMatchedItem.taxSlabId &&
+          origMatchedItem.cgstRate === undefined &&
+          origMatchedItem.sgstRate === undefined &&
+          origMatchedItem.cessRate === undefined &&
+          origMatchedItem.taxRate === undefined &&
+          !origMatchedItem.taxClassification &&
+          origMatchedItem.cgstAmount === undefined &&
+          origMatchedItem.sgstAmount === undefined
+        );
+        if (isOrigItemUnattributed && (field === 'quantity' || field === 'rate')) {
           void posAlert(
-            taxRes.error || (isEnglishOnly ? 'Invalid GST tax slab on cart item.' : 'தவறான GST வரிப் பிரிவு.'),
-            { title: isEnglishOnly ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு', tone: 'warning' }
+            isEnglishOnly
+              ? 'This legacy invoice lacks recorded historical tax metadata; tax-affecting edits require explicit review.'
+              : 'இந்த பழைய பில்லில் வரி வரலாறு இல்லை; அளவு/விலை மாற்றம் மதிப்பாய்வு தேவை.',
+            { title: isEnglishOnly ? 'Historical Tax Metadata Missing' : 'வரி வரலாறு இல்லை', tone: 'warning' }
           );
           return item;
+        }
+        const hasHistoricalRates = Boolean(
+          origMatchedItem &&
+          (typeof item.cgstRate === 'number' || typeof item.sgstRate === 'number')
+        );
+        let taxRes: ReturnType<typeof computePosTaxBreakdown>;
+        if (hasHistoricalRates) {
+          const hCg = Math.max(0, Number(item.cgstRate || 0));
+          const hSg = Math.max(0, Number(item.sgstRate || 0));
+          const hCe = Math.max(0, Number(item.cessRate || 0));
+          const hTot = Number((hCg + hSg + hCe).toFixed(4));
+          const taxable = hTot > 0 ? lineVal / (1 + hTot / 100) : lineVal;
+          const hCgAmt = isGstEnabled && hTot > 0 ? round2(taxable * (hCg / 100)) : 0;
+          const hSgAmt = isGstEnabled && hTot > 0 ? round2(taxable * (hSg / 100)) : 0;
+          const hCeAmt = isGstEnabled && hTot > 0 ? round2(taxable * (hCe / 100)) : 0;
+          taxRes = {
+            valid: true,
+            taxSlabId: item.taxSlabId || origMatchedItem?.taxSlabId || '',
+            taxPercent: isGstEnabled ? Number((hCg + hSg).toFixed(4)) : 0,
+            cessPercent: isGstEnabled ? hCe : 0,
+            cgstRate: isGstEnabled ? hCg : 0,
+            sgstRate: isGstEnabled ? hSg : 0,
+            cessRate: isGstEnabled ? hCe : 0,
+            taxRate: isGstEnabled ? hTot : 0,
+            taxClassification: !isGstEnabled ? 'NON_GST' : (item.taxClassification || (hTot > 0 ? 'TAXABLE' : 'UNCLASSIFIED')),
+            cgstAmount: hCgAmt,
+            sgstAmount: hSgAmt,
+            cessAmount: hCeAmt,
+            totalTaxAmount: round2(hCgAmt + hSgAmt + hCeAmt)
+          };
+        } else {
+          const slabIdForItem = item.taxSlabId || item.product.taxSlabId || masterProd?.taxSlabId || '';
+          taxRes = computePosTaxBreakdown(lineVal, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
+          if (!taxRes.valid) {
+            void posAlert(
+              taxRes.error || (isEnglishOnly ? 'Invalid GST tax slab on cart item.' : 'தவறான GST வரிப் பிரிவு.'),
+              { title: isEnglishOnly ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு', tone: 'warning' }
+            );
+            return item;
+          }
         }
         const taxP = !isGstEnabled ? 0 : taxRes.taxPercent;
         const taxAmt = !isGstEnabled ? 0 : taxRes.totalTaxAmount;
@@ -1356,20 +1410,52 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         return;
       }
       if (isGstEnabled) {
-        const subMaster = masterProd?.variants?.find(v => v.id === item.product.variantId);
-        const authoritativeSlabId = subMaster?.taxSlabId || masterProd?.taxSlabId || item.taxSlabId;
-        const taxCheck = computePosTaxBreakdown(
-          item.lineValue,
-          authoritativeSlabId,
-          adminStoreForSave.taxSlabs,
-          true
+        const origItem = editingOriginalInv?.items.find(
+          oi => oi.product.id === item.product.id && (oi.unit || '') === (item.unit || '')
         );
-        if (!taxCheck.valid) {
-          void posAlert(
-            `${item.product.name}: ${taxCheck.error || 'Missing or invalid GST tax slab configuration.'}`,
-            { title: isEnglishOnly ? 'Invalid GST Tax Configuration' : 'தவறான GST வரி அமைப்பு', tone: 'warning' }
+        const origHasRates = Boolean(
+          origItem && (typeof origItem.cgstRate === 'number' || typeof origItem.sgstRate === 'number') && origItem.taxClassification
+        );
+        const origUnattributed = Boolean(
+          origItem &&
+          !origItem.taxSlabId &&
+          origItem.cgstRate === undefined &&
+          origItem.sgstRate === undefined &&
+          origItem.cessRate === undefined &&
+          origItem.taxRate === undefined &&
+          !origItem.taxClassification &&
+          origItem.cgstAmount === undefined &&
+          origItem.sgstAmount === undefined
+        );
+        if (origUnattributed) {
+          const itemTaxChanged =
+            Math.abs(item.quantity - origItem!.quantity) > 0.0001 ||
+            Math.abs(item.rate - origItem!.rate) > 0.005 ||
+            Math.abs(billDiscNum - (editingOriginalInv?.discountAmount || 0)) > 0.01 ||
+            Math.abs(redeemedPtsNum - (editingOriginalInv?.pointsRedeemed || 0)) > 0.01;
+          if (itemTaxChanged) {
+            void posAlert(
+              `${item.product.name}: ${isEnglishOnly ? 'Legacy invoice lacks historical tax metadata; tax-affecting edits require explicit review.' : 'பழைய பில் வரி வரலாறு இல்லை; மதிப்பாய்வு தேவை.'}`,
+              { title: isEnglishOnly ? 'Historical Tax Review Required' : 'வரி மதிப்பாய்வு தேவை', tone: 'warning' }
+            );
+            return;
+          }
+        } else if (!origHasRates) {
+          const subMaster = masterProd?.variants?.find(v => v.id === item.product.variantId);
+          const authoritativeSlabId = subMaster?.taxSlabId || masterProd?.taxSlabId || item.taxSlabId;
+          const taxCheck = computePosTaxBreakdown(
+            item.lineValue,
+            authoritativeSlabId,
+            adminStoreForSave.taxSlabs,
+            true
           );
-          return;
+          if (!taxCheck.valid) {
+            void posAlert(
+              `${item.product.name}: ${taxCheck.error || 'Missing or invalid GST tax slab configuration.'}`,
+              { title: isEnglishOnly ? 'Invalid GST Tax Configuration' : 'தவறான GST வரி அமைப்பு', tone: 'warning' }
+            );
+            return;
+          }
         }
       }
     }
@@ -1396,7 +1482,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       deliveryCharge: deliveryNum,
       miscAmount: combinedMisc,
       isGstBill: isGstEnabled,
-      taxClassification: resolveInvoiceBillTaxClassification(apportionedForSave.items, isGstEnabled),
+      taxClassification: editingOriginalInv?.items.some(
+        oi => !oi.taxSlabId && oi.cgstRate === undefined && oi.sgstRate === undefined && !oi.taxClassification && oi.cgstAmount === undefined && oi.sgstAmount === undefined
+      ) ? 'UNRESOLVED' : resolveInvoiceBillTaxClassification(apportionedForSave.items, isGstEnabled),
       roundOff: finalSettlement.roundOff,
       netAmount: roundedNet,
       payment: finalPayment,
@@ -1513,6 +1601,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       let anyChanged = false;
       let invalidMsg: string | null = null;
       const next = prev.map(it => {
+        const origItem = editingOriginalInv?.items.find(
+          oi => oi.product.id === it.product.id && (oi.unit || '') === (it.unit || '')
+        );
+        const origUnattributed = Boolean(
+          origItem &&
+          !origItem.taxSlabId &&
+          origItem.cgstRate === undefined &&
+          origItem.sgstRate === undefined &&
+          !origItem.taxClassification &&
+          origItem.cgstAmount === undefined &&
+          origItem.sgstAmount === undefined
+        );
+        if (origUnattributed) {
+          return it;
+        }
+        if (origItem && (typeof origItem.cgstRate === 'number' || typeof origItem.sgstRate === 'number')) {
+          return it;
+        }
         const masterProd = adminTaxStore.products.find(p => p.id === (it.product.baseProductId || it.product.id));
         const slabIdForItem = it.taxSlabId || it.product.taxSlabId || masterProd?.taxSlabId || '';
         const taxRes = computePosTaxBreakdown(it.lineValue, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);

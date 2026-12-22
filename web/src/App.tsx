@@ -4,7 +4,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
-import { getPendingOutboxCount, getPersistedStoreRevision, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
+import { getOutcomeUnknownCount, getPendingOutboxCount, getPersistedStoreRevision, getRejectedOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
 import { savePermissionsForUser } from './lib/userStore';
 import './styles/classicTheme.css';
@@ -357,7 +357,9 @@ export const App: React.FC = () => {
           !storeRes.empty &&
           storeRes.store &&
           !hasPendingAdminSync() &&
-          getPendingOutboxCount() === 0
+          getPendingOutboxCount() === 0 &&
+          getRejectedOutboxCount() === 0 &&
+          getOutcomeUnknownCount() === 0
         ) {
           const latestRev = getPersistedStoreRevision();
           const revAdvancedDuringFetch = revBeforeFetch !== null && latestRev !== null && latestRev > revBeforeFetch;

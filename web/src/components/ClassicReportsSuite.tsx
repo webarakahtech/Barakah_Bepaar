@@ -929,7 +929,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         rawRows = (store.products || []).map(p => {
           const slab = p.taxSlabId ? taxSlabById.get(p.taxSlabId) : undefined;
           const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          return [slab?.name || 'Exempt (0%)', `${pct}%`, p.code, p.name, p.hsnCode || '-', p.mrp.toFixed(2), p.rate.toFixed(2)];
+          return [slab?.name || 'Unclassified', slab ? `${pct}%` : 'Review Needed', p.code, p.name, p.hsnCode || '-', p.mrp.toFixed(2), p.rate.toFixed(2)];
         });
         break;
       }
@@ -1238,8 +1238,10 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               ? 'Nil Rated (0%)'
               : it.taxClassification === 'ZERO_RATED'
               ? 'Zero Rated (0%)'
-              : totalPct === 0
+              : it.taxClassification === 'EXEMPT'
               ? 'Exempt (0%)'
+              : totalPct === 0
+              ? 'Unattributed (Legacy)'
               : `${totalPct}%`;
             const denom = 100 + totalPct;
             const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (adjTotal * cgPct) / denom : 0);
@@ -1373,6 +1375,10 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               ? 'Nil Rated'
               : it.taxClassification === 'ZERO_RATED'
               ? 'Zero Rated'
+              : it.taxClassification === 'EXEMPT'
+              ? 'Exempt'
+              : totalPct === 0
+              ? 'Unattributed'
               : `${totalPct}%`;
             rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, rateLabel, Math.max(0, adjTotal - cg - sg - cs).toFixed(2), cg.toFixed(2), sg.toFixed(2), cs.toFixed(2), adjTotal.toFixed(2)]);
           });
@@ -1420,12 +1426,14 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               typeof it.sgstRate === 'number';
             const label = b.isGstBill === false || it.taxClassification === 'NON_GST'
               ? 'Non-GST'
-              : !hasRecorded
+              : !hasRecorded || (!it.taxClassification && Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0))) <= 0)
               ? 'Unattributed (Legacy)'
               : it.taxClassification === 'NIL_RATED'
               ? 'Nil Rated (0%)'
               : it.taxClassification === 'ZERO_RATED'
               ? 'Zero Rated (0%)'
+              : it.taxClassification === 'EXEMPT'
+              ? 'Exempt (0%)'
               : `GST ${Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)))}%`;
             const pct = b.isGstBill === false || !hasRecorded
               ? 0

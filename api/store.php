@@ -475,9 +475,9 @@ if ($method === 'POST') {
             $tSg = round(max(0.0, (float) ($t['sgst'] ?? 0)), 2);
             $tCe = round(max(0.0, (float) ($t['cess'] ?? 0)), 2);
             $tTotal = $tCg + $tSg + $tCe;
-            $tCls = normalize_explicit_tax_classification_php(isset($t['taxClassification']) ? (string) $t['taxClassification'] : null, $tTotal);
+            $tCls = normalize_stored_tax_classification_php(isset($t['taxClassification']) ? (string) $t['taxClassification'] : null, $tTotal);
             if ($tCls === null) {
-                throw new InvalidArgumentException(sprintf("Tax slab '%s' requires an explicit valid taxClassification.", (string) ($t['id'] ?? 'unknown')));
+                throw new InvalidArgumentException(sprintf("Tax slab '%s' has an invalid taxClassification.", (string) ($t['id'] ?? 'unknown')));
             }
             $stmtTax->execute([$t['id'], $t['name'], $tCg, $tSg, $tCe, $tCls]);
         }
@@ -557,10 +557,24 @@ if ($method === 'POST') {
             unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory'], $b['lastEditedAt'], $b['lastEditedBy']);
             if ($billIdKey !== '' && isset($existingBillMetaMap[$billIdKey]) && is_array($existingBillMetaMap[$billIdKey])) {
                 $prevBm = $existingBillMetaMap[$billIdKey];
-                foreach (['isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $protectedField) {
+                foreach (['isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory', 'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount'] as $protectedField) {
                     if (array_key_exists($protectedField, $prevBm)) {
                         $b[$protectedField] = $prevBm[$protectedField];
                     }
+                }
+                if (is_array($prevBm['itemsExtra'] ?? null) && is_array($b['items'] ?? null)) {
+                    $taxExtraKeys = ['taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'taxClassification', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount'];
+                    foreach ($b['items'] as $itemI => &$bIt) {
+                        if (!is_array($bIt)) continue;
+                        $prevExtra = $prevBm['itemsExtra'][$itemI] ?? null;
+                        foreach ($taxExtraKeys as $tk) {
+                            unset($bIt[$tk]);
+                            if (is_array($prevExtra) && array_key_exists($tk, $prevExtra)) {
+                                $bIt[$tk] = $prevExtra[$tk];
+                            }
+                        }
+                    }
+                    unset($bIt);
                 }
             } else {
                 $b['isEdited'] = false;

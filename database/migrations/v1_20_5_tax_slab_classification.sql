@@ -1,15 +1,22 @@
--- Phase 0 / Release Closure (v1.20.5): Persist explicit taxClassification on tax_slabs (TAX-CLASS-01)
--- Safe & backward-compatible DDL for MariaDB / Hostinger production.
+-- Combined v1.20.5 migration (separated DDL + deterministic idempotent backfill)
+-- Prefer running _schema.sql then _backfill.sql separately in production maintenance windows;
+-- running this combined file twice or after crash-between-steps preserves all valid manual classifications.
 
+-- Step 1: Schema DDL
 ALTER TABLE tax_slabs
-  ADD COLUMN IF NOT EXISTS tax_classification VARCHAR(24) NOT NULL DEFAULT 'TAXABLE' AFTER cess;
+  ADD COLUMN IF NOT EXISTS tax_classification VARCHAR(24) NOT NULL DEFAULT 'UNCLASSIFIED' AFTER cess;
 
+-- Step 2: Deterministic Idempotent Backfill (never infers from display names; never overwrites valid zero-rate rows)
 UPDATE tax_slabs
 SET tax_classification = CASE
   WHEN (cgst + sgst + cess) > 0 THEN 'TAXABLE'
-  WHEN LOWER(name) LIKE '%non-gst%' OR LOWER(name) LIKE '%non gst%' THEN 'NON_GST'
-  WHEN LOWER(name) LIKE '%nil%' THEN 'NIL_RATED'
-  WHEN LOWER(name) LIKE '%zero%' THEN 'ZERO_RATED'
-  ELSE 'EXEMPT'
+  ELSE 'UNCLASSIFIED'
 END
-WHERE (cgst + sgst + cess) <= 0 OR tax_classification = '' OR tax_classification IS NULL;
+WHERE tax_classification IS NULL
+   OR TRIM(tax_classification) = ''
+   OR UPPER(TRIM(tax_classification)) IN ('UNCLASSIFIED', 'REQUIRES_REVIEW');
+
+UPDATE tax_slabs
+SET tax_classification = 'UNCLASSIFIED'
+WHERE (cgst + sgst + cess) <= 0
+  AND UPPER(TRIM(tax_classification)) = 'TAXABLE';

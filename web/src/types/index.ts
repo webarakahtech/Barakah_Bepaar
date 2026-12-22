@@ -50,8 +50,8 @@ export interface Product {
   variants?: PosPackVariant[];
 }
 
-export type TaxClassification = 'TAXABLE' | 'EXEMPT' | 'NIL_RATED' | 'ZERO_RATED' | 'NON_GST';
-export type InvoiceTaxClassification = TaxClassification | 'MIXED';
+export type TaxClassification = 'TAXABLE' | 'EXEMPT' | 'NIL_RATED' | 'ZERO_RATED' | 'NON_GST' | 'UNCLASSIFIED';
+export type InvoiceTaxClassification = TaxClassification | 'MIXED' | 'UNRESOLVED';
 
 export interface CartItem {
   serialNo: number;

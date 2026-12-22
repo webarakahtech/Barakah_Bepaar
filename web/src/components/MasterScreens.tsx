@@ -2982,7 +2982,7 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
   const [cess, setCess] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cess ?? 0));
   const [taxClassification, setTaxClassification] = useState<TaxClassification>(() =>
     loadAdminStore().taxSlabs?.[0]?.taxClassification ||
-    (((loadAdminStore().taxSlabs?.[0]?.cgst ?? 0) + (loadAdminStore().taxSlabs?.[0]?.sgst ?? 0)) > 0 ? 'TAXABLE' : 'EXEMPT')
+    (((loadAdminStore().taxSlabs?.[0]?.cgst ?? 0) + (loadAdminStore().taxSlabs?.[0]?.sgst ?? 0)) > 0 ? 'TAXABLE' : 'UNCLASSIFIED')
   );
 
   // Group Master fields
@@ -3016,9 +3016,13 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
       const sVal = parseFloat(sgst) || 0;
       const ceVal = parseFloat(cess) || 0;
       const totalRate = cVal + sVal + ceVal;
+      if (totalRate <= 0.0001 && (taxClassification === 'TAXABLE' || taxClassification === 'UNCLASSIFIED')) {
+        void posAlert(isEnglish ? 'Select an explicit zero-rate classification (EXEMPT, NIL_RATED, ZERO_RATED, or NON_GST).' : 'வரி வகையை தேர்ந்தெடுக்கவும்.', { title: isEnglish ? 'Classification Required' : 'வரி வகை தேவை', tone: 'warning' });
+        return;
+      }
       const resolvedCls: TaxClassification = totalRate > 0.0001
         ? 'TAXABLE'
-        : (taxClassification === 'TAXABLE' ? 'EXEMPT' : taxClassification);
+        : taxClassification;
       upsertTaxSlabInStore({
         id: taxId.trim().toUpperCase(),
         name: taxName.trim(),
@@ -3142,9 +3146,10 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                     <select
                       className="win-input-classic"
                       style={{ width: 170, fontWeight: 'bold' }}
-                      value={taxClassification === 'TAXABLE' ? 'EXEMPT' : taxClassification}
+                      value={taxClassification === 'TAXABLE' ? 'UNCLASSIFIED' : taxClassification}
                       onChange={e => setTaxClassification(e.target.value as TaxClassification)}
                     >
+                      <option value="UNCLASSIFIED">— Requires Review —</option>
                       <option value="EXEMPT">EXEMPT</option>
                       <option value="NIL_RATED">NIL_RATED</option>
                       <option value="ZERO_RATED">ZERO_RATED</option>
@@ -3196,13 +3201,13 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                           setCgst(String(t.cgst));
                           setSgst(String(t.sgst));
                           setCess(String(t.cess));
-                          setTaxClassification(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'EXEMPT'));
+                          setTaxClassification(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNCLASSIFIED'));
                           setTab('info');
                         }}
                       >
                         <td><b>{t.id}</b></td>
                         <td style={{ fontWeight: 'bold' }}>{t.name}</td>
-                        <td>{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNSPECIFIED')}</td>
+                        <td>{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNCLASSIFIED')}</td>
                         <td style={{ textAlign: 'right' }}>{t.cgst}</td>
                         <td style={{ textAlign: 'right' }}>{t.sgst}</td>
                         <td style={{ textAlign: 'right' }}>{t.cess}</td>

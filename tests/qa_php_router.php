@@ -4,9 +4,41 @@ declare(strict_types=1);
 /**
  * Built-in PHP server router for Real PHP + Real MySQL QA Integration Testing ONLY.
  * Serves /api/*.php scripts directly and serves compiled web/dist SPA assets.
+ * Also hosts QA-only mid-transaction fault injection outside production api/*.php artifacts.
  */
 $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $root = dirname(__DIR__);
+
+if (
+    PHP_SAPI === 'cli-server' &&
+    $uriPath === '/api/delta.php' &&
+    ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' &&
+    ($_GET['action'] ?? '') === 'allocate_stock' &&
+    getenv('BARAKAH_QA_ALLOW_FAULT_INJECTION') === '1'
+) {
+    $requestedFault = trim((string) ($_SERVER['HTTP_X_QA_FAULT_INJECT'] ?? ''));
+    $faultMap = [
+        'allocate_after_first_mutation' => 'after_first_item',
+        'allocate_before_commit' => 'before_commit',
+    ];
+    if ($requestedFault !== '' && isset($faultMap[$requestedFault])) {
+        require_once $root . '/api/db.php';
+        $pdo = get_pdo();
+        ensure_default_users_seeded($pdo);
+        $auth = require_auth($pdo);
+        if ($auth['level'] !== 'Administrator') {
+            json_error('Administrator permission required', 403);
+        }
+        $body = read_json_body();
+        $targetPoint = $faultMap[$requestedFault];
+        $res = allocate_stock_transaction($pdo, $auth, $body, static function (string $cp) use ($targetPoint, $requestedFault): void {
+            if (hash_equals($targetPoint, $cp)) {
+                throw new RuntimeException("QA fault injected at {$requestedFault}");
+            }
+        });
+        json_ok($res);
+    }
+}
 
 if (str_starts_with($uriPath, '/api/')) {
     $phpFile = $root . $uriPath;

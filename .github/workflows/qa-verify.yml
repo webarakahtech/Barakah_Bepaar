@@ -57,6 +57,11 @@ jobs:
         working-directory: web
         run: npx playwright install chromium --with-deps
 
+      - name: Verify Production Artifact Excludes All QA & Fault-Injection Hooks
+        run: |
+          node scripts/build-prod-artifact.mjs --out /tmp/prod_pkg_qa --require-php
+          rm -rf /tmp/prod_pkg_qa
+
       - name: Real PHP 8.3 + Real MariaDB 12.3 HTTP Integration & Browser Suite
         run: |
           cat > api/config.php <<'EOF'

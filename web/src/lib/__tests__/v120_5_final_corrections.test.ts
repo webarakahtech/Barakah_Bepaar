@@ -258,7 +258,9 @@ describe('v1.20.5 Final Targeted Corrections', () => {
     const ob = readOutboxSafe().outbox;
     expect(ob.bills).toHaveLength(1);
     expect(ob.bills[0].netAmount).toBe(300);
-    expect(ob.rejectedBills || []).toHaveLength(0);
+    // Gen 1 rejection MUST remain preserved by operation identity while Gen 2 stays pending!
+    expect(ob.rejectedBills || []).toHaveLength(1);
+    expect((ob.rejectedBills || [])[0].error).toContain('Stale v1 rate below floor');
     expect(loadAdminStore().bills.find(b => b.id === 'b-rej-race')?.syncStatus).toBe('pending');
   });
 
@@ -379,14 +381,14 @@ describe('v1.20.5 Final Targeted Corrections', () => {
     const store = hydrateAdminStoreDefaults(loadAdminStore());
     saveAdminStore(store);
 
-    // 1. Seed a rejected bill and verify re-enqueue clears stale rejectedBills entry
+    // 1. Seed a rejected bill and verify re-enqueue preserves prior rejected operation identity in ledger
     localStorage.setItem(
-      'barakah_bepaar_offline_outbox_v1',
+      'barakah_sync_outbox_v1',
       JSON.stringify({
         _rev: 1,
         nextGeneration: 2,
         bills: [],
-        rejectedBills: [{ bill: makeBill('bill-requeue-1', 100), error: 'Old 422', status: 422, failedAt: '2026-12-22T09:00:00Z' }],
+        rejectedBills: [{ bill: makeBill('bill-requeue-1', 100), operationId: 'bill-old-requeue', generation: 1, payloadHash: 'old-hash', error: 'Old 422', status: 422, rejectedAt: '2026-12-22T09:00:00Z' }],
         pendingAdminStore: false,
         deltaOps: []
       })
@@ -394,7 +396,7 @@ describe('v1.20.5 Final Targeted Corrections', () => {
     await enqueueBillForSync(makeBill('bill-requeue-1', 150));
     const obAfterBill = readOutboxSafe().outbox;
     expect(obAfterBill.bills).toHaveLength(1);
-    expect(obAfterBill.rejectedBills || []).toHaveLength(0);
+    expect(obAfterBill.rejectedBills || []).toHaveLength(1);
 
     // 2. upsertProductInStore & recordPosExpenseToStore enqueue write-ahead deltaOps with upfront operationId
     upsertProductInStore({ ...store.products[0], name: 'Updated Product WriteAhead' });

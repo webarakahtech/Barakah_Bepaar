@@ -9,6 +9,7 @@
     "test": "vitest run",
     "verify:version": "node scripts/verify-version-sync.mjs",
     "verify:nav": "node scripts/verify-keyboard-nav.mjs",
+    "verify:prod": "node ../scripts/build-prod-artifact.mjs --out ../.prod-pkg-verify",
     "build": "node scripts/verify-version-sync.mjs && node scripts/verify-keyboard-nav.mjs && tsc && vite build",
     "preview": "vite preview"
   },

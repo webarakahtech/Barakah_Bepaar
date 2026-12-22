@@ -86,7 +86,31 @@ export function canAcceptServerSnapshot(params: {
   return true;
 }
 
-export type QueuedOpStatus = 'pending' | 'rejected' | 'outcome_unknown';
+export type QueuedOpStatus =
+  | 'pending'
+  | 'rejected'
+  | 'outcome_unknown'
+  | 'resolved'
+  | 'superseded'
+  | 'dismissed';
+
+export type BillRejectionLifecycleStatus = 'rejected' | 'resolved' | 'superseded' | 'dismissed';
+
+export interface OperationIdentity {
+  operationId: string;
+  generation: number;
+  payloadHash: string;
+}
+
+export interface OperationResolution {
+  kind: 'resolved' | 'superseded' | 'dismissed';
+  at: string;
+  actor?: string;
+  reason?: string;
+  byOperationId?: string;
+  byGeneration?: number;
+  byPayloadHash?: string;
+}
 
 export interface QueuedDeltaOp {
   operationId: string;
@@ -95,6 +119,7 @@ export interface QueuedDeltaOp {
   action: AdminDeltaAction;
   data: Record<string, unknown>;
   status?: QueuedOpStatus;
+  resolution?: OperationResolution;
   attempts?: number;
   nextRetryAt?: string;
   inFlightUntil?: string;
@@ -114,6 +139,11 @@ export interface RejectedOutboxBill {
   error: string;
   status: number;
   rejectedAt: string;
+  opStatus?: BillRejectionLifecycleStatus;
+  resolution?: OperationResolution;
+  ownerUsername?: string;
+  ownerLevel?: string;
+  ownerShopId?: string;
 }
 
 export interface OfflineOutbox {
@@ -188,9 +218,48 @@ export function computeStorePayloadIdentity(store: unknown): string {
   return computeCanonicalPayloadHash(store);
 }
 
+function normalizeRejectedBill(r: Partial<RejectedOutboxBill>): RejectedOutboxBill {
+  const billObj = (r.bill || {}) as AdminBill;
+  const opStatus: BillRejectionLifecycleStatus =
+    r.opStatus === 'resolved' || r.opStatus === 'superseded' || r.opStatus === 'dismissed'
+      ? r.opStatus
+      : 'rejected';
+  return {
+    bill: billObj,
+    operationId:
+      typeof r.operationId === 'string' && r.operationId.trim() !== ''
+        ? r.operationId.trim().slice(0, 64)
+        : (billObj.operationId?.trim() || generateOperationId('legacy-bill')),
+    generation:
+      typeof r.generation === 'number' && Number.isFinite(r.generation) && r.generation >= 0
+        ? Math.floor(r.generation)
+        : (typeof billObj.syncGeneration === 'number' ? Math.floor(billObj.syncGeneration) : 0),
+    payloadHash:
+      typeof r.payloadHash === 'string' && r.payloadHash.trim() !== ''
+        ? r.payloadHash.trim()
+        : (billObj.payloadHash || computeBillPayloadIdentity(billObj)),
+    error: typeof r.error === 'string' ? r.error : 'Rejected by server',
+    status: typeof r.status === 'number' ? r.status : 422,
+    rejectedAt: typeof r.rejectedAt === 'string' ? r.rejectedAt : new Date().toISOString(),
+    opStatus,
+    ...(r.resolution ? { resolution: r.resolution } : {}),
+    ...(typeof r.ownerUsername === 'string' ? { ownerUsername: r.ownerUsername } : {}),
+    ...(typeof r.ownerLevel === 'string' ? { ownerLevel: r.ownerLevel } : {}),
+    ...(typeof r.ownerShopId === 'string' ? { ownerShopId: r.ownerShopId } : {})
+  };
+}
+
 function normalizeDeltaOp(op: Partial<QueuedDeltaOp>): QueuedDeltaOp {
   const action = op.action as AdminDeltaAction;
   const data = op.data && typeof op.data === 'object' ? op.data : {};
+  const validStatus: QueuedOpStatus =
+    op.status === 'rejected' ||
+    op.status === 'outcome_unknown' ||
+    op.status === 'resolved' ||
+    op.status === 'superseded' ||
+    op.status === 'dismissed'
+      ? op.status
+      : 'pending';
   return {
     operationId: typeof op.operationId === 'string' && op.operationId.trim() !== ''
       ? op.operationId.trim().slice(0, 64)
@@ -203,7 +272,8 @@ function normalizeDeltaOp(op: Partial<QueuedDeltaOp>): QueuedDeltaOp {
       : computeDeltaPayloadIdentity(action, data),
     action,
     data,
-    status: op.status === 'rejected' || op.status === 'outcome_unknown' ? op.status : 'pending',
+    status: validStatus,
+    ...(op.resolution ? { resolution: op.resolution } : {}),
     attempts: typeof op.attempts === 'number' && Number.isFinite(op.attempts) ? op.attempts : 0,
     nextRetryAt: typeof op.nextRetryAt === 'string' ? op.nextRetryAt : undefined,
     inFlightUntil: typeof op.inFlightUntil === 'string' ? op.inFlightUntil : undefined,
@@ -272,7 +342,7 @@ export function readOutboxSafe(): OutboxReadResult {
           _rev: parsedRev,
           nextGeneration: parsedNextGen,
           bills: parsed.bills,
-          rejectedBills: rawRejected,
+          rejectedBills: (rawRejected as Partial<RejectedOutboxBill>[]).map(normalizeRejectedBill),
           pendingAdminStore: Boolean(parsed.pendingAdminStore),
           pendingAdminStoreRevision: typeof parsed.pendingAdminStoreRevision === 'number' ? parsed.pendingAdminStoreRevision : null,
           pendingAdminStoreGeneration: typeof parsed.pendingAdminStoreGeneration === 'number' ? parsed.pendingAdminStoreGeneration : undefined,
@@ -411,8 +481,9 @@ export function getPendingOutboxCount(): number {
 
 export function getRejectedOutboxCount(): number {
   const ob = readOutbox();
+  const rejectedBills = (ob.rejectedBills || []).filter(r => (r.opStatus || 'rejected') === 'rejected').length;
   const rejectedDelta = (ob.deltaOps || []).filter(op => op.status === 'rejected').length;
-  return (ob.rejectedBills?.length || 0) + rejectedDelta;
+  return rejectedBills + rejectedDelta;
 }
 
 export function getOutcomeUnknownCount(): number {
@@ -422,7 +493,10 @@ export function getOutcomeUnknownCount(): number {
 
 export function hasPendingAdminSync(): boolean {
   const ob = readOutbox();
-  const unresolvedDelta = (ob.deltaOps || []).length > 0;
+  const unresolvedDelta = (ob.deltaOps || []).some(op => {
+    const st = op.status || 'pending';
+    return st === 'pending' || st === 'rejected' || st === 'outcome_unknown';
+  });
   return Boolean(ob.pendingAdminStore) || unresolvedDelta || isOutboxUnreadable();
 }
 
@@ -553,23 +627,99 @@ export async function acknowledgeQueuedDeltaOp(
   })).ok;
 }
 
-export async function dismissRejectedDeltaOp(operationId: string): Promise<boolean> {
-  return acknowledgeQueuedDeltaOp(operationId);
+function isAuthorizedToDismiss(ownerUsername?: string, ownerShopId?: string): { ok: boolean; actor: string } {
+  const token = getApiToken();
+  const identity = getApiSessionIdentity();
+  if (!token || !identity || !identity.username) {
+    return { ok: false, actor: '' };
+  }
+  if (identity.role === 'Administrator') {
+    return { ok: true, actor: identity.username };
+  }
+  if (!ownerUsername || ownerUsername.toUpperCase() !== identity.username.toUpperCase()) {
+    return { ok: false, actor: '' };
+  }
+  if (ownerShopId && identity.shopId && ownerShopId !== identity.shopId) {
+    return { ok: false, actor: '' };
+  }
+  return { ok: true, actor: identity.username };
 }
 
-export async function retryQueuedDeltaOp(operationId: string): Promise<boolean> {
+function matchesRejectedBillSelector(
+  rec: RejectedOutboxBill,
+  selector: string | OperationIdentity
+): boolean {
+  if (typeof selector === 'object' && selector !== null) {
+    return (
+      (rec.operationId || '') === (selector.operationId || '') &&
+      (rec.generation || 0) === (selector.generation || 0) &&
+      (rec.payloadHash || '') === (selector.payloadHash || '')
+    );
+  }
+  return (rec.operationId || '') === selector || rec.bill.id === selector;
+}
+
+export async function dismissRejectedDeltaOp(
+  operationId: string,
+  expected?: { generation?: number; payloadHash?: string; reason?: string }
+): Promise<boolean> {
+  let authorizedOk = true;
+  const res = await mutateOutboxLockedAsync(current => {
+    const existing = current.deltaOps || [];
+    const target = existing.find(op =>
+      op.operationId === operationId &&
+      (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
+      (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
+    );
+    if (!target || target.status !== 'rejected') return null;
+    const authz = isAuthorizedToDismiss(target.ownerUsername, target.ownerShopId);
+    if (!authz.ok) {
+      authorizedOk = false;
+      return null;
+    }
+    const nextOps = existing.map(op =>
+      op.operationId === target.operationId &&
+      (op.generation || 0) === (target.generation || 0) &&
+      op.payloadHash === target.payloadHash
+        ? {
+            ...op,
+            status: 'dismissed' as const,
+            resolution: {
+              kind: 'dismissed' as const,
+              at: new Date().toISOString(),
+              actor: authz.actor,
+              ...(expected?.reason ? { reason: expected.reason } : {})
+            }
+          }
+        : op
+    );
+    return { ...current, deltaOps: nextOps };
+  });
+  return authorizedOk && res.ok;
+}
+
+export async function retryQueuedDeltaOp(
+  operationId: string,
+  expected?: { generation?: number; payloadHash?: string }
+): Promise<boolean> {
   return (await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
-    if (!existing.some(op => op.operationId === operationId)) return null;
+    const target = existing.find(op =>
+      op.operationId === operationId &&
+      (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
+      (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
+    );
+    if (!target) return null;
     const nextOps = existing.map(op =>
-      op.operationId === operationId
+      op.operationId === target.operationId &&
+      (op.generation || 0) === (target.generation || 0) &&
+      op.payloadHash === target.payloadHash
         ? {
             ...op,
             status: 'pending' as const,
             attempts: 0,
             nextRetryAt: undefined,
-            inFlightUntil: undefined,
-            lastError: undefined
+            inFlightUntil: undefined
           }
         : op
     );
@@ -586,39 +736,102 @@ export function getLastSyncTime(): string | null {
 }
 
 export function getRejectedBills(): RejectedOutboxBill[] {
+  return (readOutbox().rejectedBills || []).filter(r => (r.opStatus || 'rejected') === 'rejected');
+}
+
+export function getRejectedBillHistory(): RejectedOutboxBill[] {
   return readOutbox().rejectedBills || [];
 }
 
-export async function retryRejectedBill(billId: string): Promise<boolean> {
+export async function retryRejectedBill(selector: string | OperationIdentity): Promise<boolean> {
   let retriedBill: AdminBill | null = null;
   const res = await mutateOutboxLockedAsync(current => {
-    const target = (current.rejectedBills || []).find(r => r.bill.id === billId);
+    const candidates = (current.rejectedBills || []).filter(r => (r.opStatus || 'rejected') === 'rejected');
+    let target: RejectedOutboxBill | undefined;
+    if (typeof selector === 'object' && selector !== null) {
+      target = candidates.find(r => matchesRejectedBillSelector(r, selector));
+    } else {
+      target = candidates.find(r => (r.operationId || '') === selector);
+      if (!target) {
+        const byBillId = candidates.filter(r => r.bill.id === selector);
+        if (byBillId.length === 1) {
+          target = byBillId[0];
+        }
+      }
+    }
     if (!target) return null;
-    retriedBill = target.bill;
-    const nextRejected = (current.rejectedBills || []).filter(r => r.bill.id !== billId);
-    const nextBills = [...current.bills.filter(b => b.id !== billId), target.bill];
-    return { ...current, bills: nextBills, rejectedBills: nextRejected };
+    const targetBill: AdminBill = {
+      ...target.bill,
+      operationId: target.operationId || target.bill.operationId || generateOperationId('bill'),
+      syncGeneration: target.generation ?? target.bill.syncGeneration ?? 1,
+      payloadHash: target.payloadHash || target.bill.payloadHash || computeBillPayloadIdentity(target.bill)
+    };
+    retriedBill = targetBill;
+    // Preserve rejection evidence in rejectedBills until server explicitly ACKs this exact operation identity!
+    const nextBills = [...current.bills.filter(b => b.id !== targetBill.id), targetBill];
+    return { ...current, bills: nextBills };
   });
   if (!res.ok || !retriedBill) return false;
+  const billIdForStore = (retriedBill as AdminBill).id;
   const store = loadAdminStore();
   saveAdminStore({
     ...store,
     bills: store.bills.map(b =>
-      b.id === billId ? { ...b, syncStatus: 'pending' as const, syncError: undefined } : b
+      b.id === billIdForStore ? { ...b, syncStatus: 'pending' as const, syncError: undefined } : b
     )
   });
   return true;
 }
 
-export async function dismissRejectedBill(billId: string): Promise<boolean> {
-  return (await mutateOutboxLockedAsync(current => {
+export async function dismissRejectedBill(
+  selector: string | OperationIdentity,
+  opts?: { reason?: string }
+): Promise<boolean> {
+  let authorizedOk = true;
+  const res = await mutateOutboxLockedAsync(current => {
     const existing = current.rejectedBills || [];
-    if (!existing.some(r => r.bill.id === billId)) return null;
+    const unresolved = existing.filter(r => (r.opStatus || 'rejected') === 'rejected');
+    let target: RejectedOutboxBill | undefined;
+    if (typeof selector === 'object' && selector !== null) {
+      target = unresolved.find(r => matchesRejectedBillSelector(r, selector));
+    } else {
+      target = unresolved.find(r => (r.operationId || '') === selector);
+      if (!target) {
+        const byBillId = unresolved.filter(r => r.bill.id === selector);
+        if (byBillId.length === 1) {
+          target = byBillId[0];
+        }
+      }
+    }
+    if (!target) return null;
+    const authz = isAuthorizedToDismiss(target.ownerUsername, target.ownerShopId);
+    if (!authz.ok) {
+      authorizedOk = false;
+      return null;
+    }
+    const nextRejected = existing.map(r =>
+      (r.opStatus || 'rejected') === 'rejected' &&
+      (r.operationId || '') === (target!.operationId || '') &&
+      (r.generation || 0) === (target!.generation || 0) &&
+      (r.payloadHash || '') === (target!.payloadHash || '')
+        ? {
+            ...r,
+            opStatus: 'dismissed' as const,
+            resolution: {
+              kind: 'dismissed' as const,
+              at: new Date().toISOString(),
+              actor: authz.actor,
+              ...(opts?.reason ? { reason: opts.reason } : {})
+            }
+          }
+        : r
+    );
     return {
       ...current,
-      rejectedBills: existing.filter(r => r.bill.id !== billId)
+      rejectedBills: nextRejected
     };
-  })).ok;
+  });
+  return authorizedOk && res.ok;
 }
 
 export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
@@ -643,8 +856,7 @@ export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
     return {
       ...current,
       nextGeneration: Math.max(current.nextGeneration || 0, nextGen),
-      bills: [...current.bills.filter(b => b.id !== bill.id), queuedBill],
-      rejectedBills: (current.rejectedBills || []).filter(r => r.bill.id !== bill.id)
+      bills: [...current.bills.filter(b => b.id !== bill.id), queuedBill]
     };
   })).ok;
   if (!ok) return false;
@@ -1015,43 +1227,67 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       const billOutbox = readOutbox();
       if (billOutbox.bills.length > 0 && !authRequiredState) {
         const snapshotBills = [...billOutbox.bills];
-        const submittedMetaById = new Map<string, { generation: number; payloadHash: string; operationId: string }>(
-          snapshotBills.map(b => [
-            b.id,
-            {
-              generation: b.syncGeneration || 0,
-              payloadHash: b.payloadHash || computeBillPayloadIdentity(b),
-              operationId: b.operationId || ''
+        const opIdentity = getApiSessionIdentity();
+        const opKey = (id: string, meta: { operationId?: string; generation?: number; payloadHash?: string }) =>
+          `${id}::${meta.operationId || ''}::${meta.generation || 0}::${meta.payloadHash || ''}`;
+
+        const submittedList = snapshotBills.map(b => ({
+          id: b.id,
+          generation: b.syncGeneration || 0,
+          payloadHash: b.payloadHash || computeBillPayloadIdentity(b),
+          operationId: b.operationId || ''
+        }));
+        const submittedMetaById = new Map(submittedList.map(m => [m.id, m]));
+        const syncedOps: Array<{ id: string; operationId: string; generation: number; payloadHash: string }> = [];
+        const rejectedOps: RejectedOutboxBill[] = [];
+
+        const recordSyncedResponse = (
+          res: {
+            syncedBillIds?: string[];
+            syncedOperations?: Array<{ id: string; operationId?: string; generation?: number; payloadHash?: string }>;
+          },
+          subset: typeof submittedList
+        ) => {
+          if (Array.isArray(res.syncedOperations) && res.syncedOperations.length > 0) {
+            for (const sOp of res.syncedOperations) {
+              const matchedSubmitted = subset.find(
+                m =>
+                  m.id === sOp.id &&
+                  (!sOp.operationId || m.operationId === sOp.operationId) &&
+                  (sOp.generation === undefined || m.generation === sOp.generation) &&
+                  (!sOp.payloadHash || m.payloadHash === sOp.payloadHash)
+              );
+              if (matchedSubmitted) {
+                syncedOps.push(matchedSubmitted);
+              }
             }
-          ])
-        );
-        const syncedMap = new Map<string, { generation: number; payloadHash: string; operationId: string }>();
-        const rejectedMap = new Map<string, RejectedOutboxBill>();
+            return;
+          }
+          (res.syncedBillIds || []).forEach(id => {
+            const m = subset.find(x => x.id === id);
+            if (m) syncedOps.push(m);
+          });
+        };
 
         try {
           const res = await syncBatchToApi({ bills: snapshotBills });
           if (typeof res?.storeRevision === 'number') {
             setPersistedStoreRevision(res.storeRevision);
           }
-          (res.syncedBillIds || []).forEach(id => {
-            const m = submittedMetaById.get(id);
-            if (m) syncedMap.set(id, m);
-          });
+          recordSyncedResponse(res, submittedList);
         } catch (batchErr) {
           if (batchErr instanceof ApiError && batchErr.status === 401) {
             authRequiredState = true;
             hadFailure = true;
           } else {
             for (const bill of snapshotBills) {
+              const m = submittedMetaById.get(bill.id)!;
               try {
                 const singleRes = await syncBatchToApi({ bills: [bill] });
                 if (typeof singleRes?.storeRevision === 'number') {
                   setPersistedStoreRevision(singleRes.storeRevision);
                 }
-                (singleRes.syncedBillIds || []).forEach(id => {
-                  const m = submittedMetaById.get(id);
-                  if (m) syncedMap.set(id, m);
-                });
+                recordSyncedResponse(singleRes, [m]);
               } catch (singleErr) {
                 hadFailure = true;
                 if (singleErr instanceof ApiError && singleErr.status === 401) {
@@ -1059,15 +1295,22 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
                   break;
                 }
                 if (singleErr instanceof ApiError && singleErr.status >= 400 && singleErr.status < 500) {
-                  const m = submittedMetaById.get(bill.id);
-                  rejectedMap.set(bill.id, {
+                  rejectedOps.push({
                     bill,
-                    generation: m?.generation ?? 0,
-                    payloadHash: m?.payloadHash ?? computeBillPayloadIdentity(bill),
-                    operationId: m?.operationId ?? '',
+                    generation: m.generation,
+                    payloadHash: m.payloadHash,
+                    operationId: m.operationId,
                     error: singleErr.message || `Rejected by server (HTTP ${singleErr.status})`,
                     status: singleErr.status,
-                    rejectedAt: new Date().toISOString()
+                    rejectedAt: new Date().toISOString(),
+                    opStatus: 'rejected',
+                    ...(opIdentity
+                      ? {
+                          ownerUsername: opIdentity.username,
+                          ownerLevel: opIdentity.role,
+                          ownerShopId: opIdentity.shopId
+                        }
+                      : {})
                   });
                 }
               }
@@ -1075,7 +1318,7 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
           }
         }
 
-        syncedCount += syncedMap.size;
+        syncedCount += syncedOps.length;
         const isExactQueuedMatch = (
           b: AdminBill,
           meta: { generation?: number; payloadHash?: string; operationId?: string }
@@ -1089,48 +1332,107 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             curOpId === (meta.operationId || '')
           );
         };
+        const isExactRejectedMatch = (
+          r: RejectedOutboxBill,
+          meta: { generation?: number; payloadHash?: string; operationId?: string }
+        ): boolean => {
+          return (
+            (r.generation || 0) === (meta.generation || 0) &&
+            (r.payloadHash || '') === (meta.payloadHash || '') &&
+            (r.operationId || '') === (meta.operationId || '')
+          );
+        };
 
+        const nowIso = new Date().toISOString();
         await mutateOutboxLockedAsync(current => {
           const remainingBills = current.bills.filter(b => {
-            const ackMeta = syncedMap.get(b.id);
-            if (ackMeta && isExactQueuedMatch(b, ackMeta)) return false;
-            const rejMeta = rejectedMap.get(b.id);
-            if (rejMeta && isExactQueuedMatch(b, rejMeta)) return false;
+            if (syncedOps.some(s => s.id === b.id && isExactQueuedMatch(b, s))) return false;
+            if (rejectedOps.some(rj => rj.bill.id === b.id && isExactQueuedMatch(b, rj))) return false;
             return true;
           });
-          // Only mark exact-generation bills in rejectedBills if a newer update isn't superseding it in remainingBills
-          const acceptedRejections = Array.from(rejectedMap.values()).filter(
-            rej => !remainingBills.some(b => b.id === rej.bill.id)
+
+          const existingKeys = new Set(
+            (current.rejectedBills || []).map(r => opKey(r.bill.id, r))
           );
-          const existingRejected = (current.rejectedBills || []).filter(r => {
-            const ackMeta = syncedMap.get(r.bill.id);
-            if (ackMeta) return false;
-            if (acceptedRejections.some(nr => nr.bill.id === r.bill.id)) return false;
-            return true;
+
+          const updatedExistingRejected = (current.rejectedBills || []).map(r => {
+            if ((r.opStatus || 'rejected') !== 'rejected') {
+              return r;
+            }
+            const exactAck = syncedOps.find(s => s.id === r.bill.id && isExactRejectedMatch(r, s));
+            if (exactAck) {
+              return {
+                ...r,
+                opStatus: 'resolved' as const,
+                resolution: {
+                  kind: 'resolved' as const,
+                  at: nowIso,
+                  byOperationId: exactAck.operationId,
+                  byGeneration: exactAck.generation,
+                  byPayloadHash: exactAck.payloadHash
+                }
+              };
+            }
+            const newerAck = syncedOps.find(s => s.id === r.bill.id && s.generation > (r.generation || 0));
+            if (newerAck) {
+              return {
+                ...r,
+                opStatus: 'superseded' as const,
+                resolution: {
+                  kind: 'superseded' as const,
+                  at: nowIso,
+                  byOperationId: newerAck.operationId,
+                  byGeneration: newerAck.generation,
+                  byPayloadHash: newerAck.payloadHash
+                }
+              };
+            }
+            return r;
           });
+
+          const appendedRejections = rejectedOps.filter(rj => !existingKeys.has(opKey(rj.bill.id, rj)));
+
           return {
             ...current,
             bills: remainingBills,
-            rejectedBills: [...existingRejected, ...acceptedRejections]
+            rejectedBills: [...updatedExistingRejected, ...appendedRejections]
           };
         });
 
-        const latestQueuedIds = new Set(readOutbox().bills.map(b => b.id));
+        const afterOutbox = readOutbox();
+        const latestQueuedIds = new Set(afterOutbox.bills.map(b => b.id));
+        const unresolvedRejectedById = new Map<string, RejectedOutboxBill>();
+        for (const r of afterOutbox.rejectedBills || []) {
+          if ((r.opStatus || 'rejected') === 'rejected') {
+            unresolvedRejectedById.set(r.bill.id, r);
+          }
+        }
         const store = loadAdminStore();
         let changed = false;
         const nextBills = store.bills.map(b => {
           // Never mark store bill synced or rejected if a newer generation is still waiting in outbox.bills!
           if (latestQueuedIds.has(b.id)) {
+            if (b.syncStatus !== 'pending' || b.syncError) {
+              changed = true;
+              return { ...b, syncStatus: 'pending' as const, syncError: undefined };
+            }
             return b;
           }
-          if (syncedMap.has(b.id) && (b.syncStatus !== 'synced' || b.syncError)) {
+          const storeBillHasIdentity = Boolean(b.operationId || b.syncGeneration);
+          const matchedAck = syncedOps.find(s =>
+            s.id === b.id &&
+            (storeBillHasIdentity
+              ? isExactQueuedMatch(b, s)
+              : computeBillPayloadIdentity(b) === s.payloadHash)
+          );
+          if (matchedAck && (b.syncStatus !== 'synced' || b.syncError)) {
             changed = true;
             return { ...b, syncStatus: 'synced' as const, syncError: undefined };
           }
-          const rej = rejectedMap.get(b.id);
-          if (rej && (b.syncStatus !== 'rejected' || b.syncError !== rej.error)) {
+          const unresolvedRej = unresolvedRejectedById.get(b.id);
+          if (unresolvedRej && (b.syncStatus !== 'rejected' || b.syncError !== unresolvedRej.error)) {
             changed = true;
-            return { ...b, syncStatus: 'rejected' as const, syncError: rej.error };
+            return { ...b, syncStatus: 'rejected' as const, syncError: unresolvedRej.error };
           }
           return b;
         });

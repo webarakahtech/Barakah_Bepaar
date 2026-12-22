@@ -177,6 +177,7 @@ if ($method === 'POST') {
     }
 
     $syncedBillIds = [];
+    $syncedOperations = [];
     $finalStoreRevision = get_store_revision($pdo);
     ensure_relational_stock_tables($pdo);
     ensure_sync_operation_receipts_table($pdo);
@@ -206,6 +207,8 @@ if ($method === 'POST') {
                 continue;
             }
             $bOpId = extract_operation_id($b);
+            $bGen = isset($b['syncGeneration']) && is_numeric($b['syncGeneration']) ? (int) $b['syncGeneration'] : 0;
+            $bHash = isset($b['payloadHash']) && is_string($b['payloadHash']) ? trim($b['payloadHash']) : '';
             if ($bOpId !== '') {
                 $fpBody = $b;
                 unset($fpBody['operationId'], $fpBody['opId'], $fpBody['syncGeneration'], $fpBody['payloadHash']);
@@ -213,6 +216,12 @@ if ($method === 'POST') {
                 $existingRec = check_sync_operation_receipt($pdo, $opStoreKey, $bOpId, 'pos_bill', $bFp);
                 if ($existingRec !== null) {
                     $syncedBillIds[] = (string) $b['id'];
+                    $syncedOperations[] = [
+                        'id' => (string) $b['id'],
+                        'operationId' => $bOpId,
+                        'generation' => $bGen,
+                        'payloadHash' => $bHash,
+                    ];
                     continue;
                 }
                 $res = upsert_pos_bill_record($pdo, $b, $auth);
@@ -225,11 +234,23 @@ if ($method === 'POST') {
                 ];
                 record_sync_operation_receipt($pdo, $opStoreKey, $bOpId, 'pos_bill', $bFp, (string) $b['id'], $respPayload);
                 $syncedBillIds[] = (string) $b['id'];
+                $syncedOperations[] = [
+                    'id' => (string) $b['id'],
+                    'operationId' => $bOpId,
+                    'generation' => $bGen,
+                    'payloadHash' => $bHash,
+                ];
                 continue;
             }
             $res = upsert_pos_bill_record($pdo, $b, $auth);
             $finalStoreRevision = (int) ($res['storeRevision'] ?? $finalStoreRevision);
             $syncedBillIds[] = (string) $b['id'];
+            $syncedOperations[] = [
+                'id' => (string) $b['id'],
+                'operationId' => '',
+                'generation' => $bGen,
+                'payloadHash' => $bHash,
+            ];
         }
         if (empty($syncedBillIds)) {
             $finalStoreRevision = get_store_revision($pdo);
@@ -254,6 +275,7 @@ if ($method === 'POST') {
 
     json_ok([
         'syncedBillIds' => $syncedBillIds,
+        'syncedOperations' => $syncedOperations,
         'storeRevision' => $finalStoreRevision,
         'serverTime' => gmdate('c'),
     ]);

@@ -817,6 +817,27 @@ function normalize_explicit_tax_classification_php(?string $explicitClass, float
     return null;
 }
 
+function normalize_stored_tax_classification_php(?string $explicitClass, float $totalPct): ?string
+{
+    $cleanExplicit = strtoupper(trim((string) $explicitClass));
+    if ($cleanExplicit === 'REQUIRES_REVIEW') {
+        $cleanExplicit = 'UNCLASSIFIED';
+    }
+    if ($totalPct > 0.0001) {
+        if ($cleanExplicit !== '' && $cleanExplicit !== 'TAXABLE' && $cleanExplicit !== 'UNCLASSIFIED') {
+            return null;
+        }
+        return 'TAXABLE';
+    }
+    if (in_array($cleanExplicit, ['EXEMPT', 'NIL_RATED', 'ZERO_RATED', 'NON_GST', 'UNCLASSIFIED'], true)) {
+        return $cleanExplicit;
+    }
+    if ($cleanExplicit === '') {
+        return 'UNCLASSIFIED';
+    }
+    return null;
+}
+
 function resolve_tax_classification_php(?string $explicitClass, float $totalPct, bool $isGstBill): ?string
 {
     if (!$isGstBill) {
@@ -884,28 +905,32 @@ function compute_bill_summary_tax_classification_php(array $items, bool $isGstBi
     if (!$isGstBill) {
         return 'NON_GST';
     }
+    if (empty($items)) {
+        return 'UNRESOLVED';
+    }
     $seen = [];
     foreach ($items as $it) {
-        if (!is_array($it)) continue;
-        $cls = strtoupper(trim((string) ($it['taxClassification'] ?? '')));
-        if ($cls !== '') {
-            $seen[$cls] = true;
+        if (!is_array($it)) {
+            return 'UNRESOLVED';
         }
+        $cls = strtoupper(trim((string) ($it['taxClassification'] ?? '')));
+        if ($cls === '' || $cls === 'UNCLASSIFIED' || $cls === 'UNRESOLVED') {
+            return 'UNRESOLVED';
+        }
+        $seen[$cls] = true;
     }
     $keys = array_keys($seen);
     if (count($keys) > 1) {
         return 'MIXED';
     }
-    if (count($keys) === 1) {
-        return $keys[0];
-    }
-    return 'EXEMPT';
+    return $keys[0];
 }
 
 function compute_inclusive_line_tax_php(float $lineTotal, array $slabInfo): array
 {
     $totalPct = (float) ($slabInfo['totalPct'] ?? 0.0);
-    $cls = (string) ($slabInfo['taxClassification'] ?? ($totalPct > 0.0 ? 'TAXABLE' : 'EXEMPT'));
+    $rawCls = strtoupper(trim((string) ($slabInfo['taxClassification'] ?? '')));
+    $cls = $rawCls !== '' ? $rawCls : ($totalPct > 0.0001 ? 'TAXABLE' : '');
     if ($lineTotal <= 0.0 || $totalPct <= 0.0) {
         return [
             'taxable' => round(max(0.0, $lineTotal), 2),
@@ -961,6 +986,20 @@ function apportion_bill_discount_and_tax_php(array $items, float $discountAmount
     $billTax = 0.0;
     $billCess = 0.0;
     foreach ($items as &$it) {
+        $hasTaxMeta =
+            isset($it['cgstRate']) ||
+            isset($it['sgstRate']) ||
+            isset($it['cessRate']) ||
+            isset($it['taxRate']) ||
+            isset($it['taxPercent']) ||
+            isset($it['cgstAmount']) ||
+            isset($it['sgstAmount']) ||
+            isset($it['cessAmount']) ||
+            trim((string) ($it['taxClassification'] ?? '')) !== '';
+        if (!$hasTaxMeta) {
+            // Preserve unattributed legacy items without manufacturing EXEMPT or zero tax components
+            continue;
+        }
         $lineGross = max(0.0, (float) ($it['total'] ?? 0.0));
         $netLine = round($lineGross * $discountRatio, 2);
         $cgstRate = (float) ($it['cgstRate'] ?? (((float) ($it['taxPercent'] ?? 0.0)) / 2.0));
@@ -1021,6 +1060,11 @@ function canonicalize_pos_bill_snapshot(array $header, array $items, array $meta
             'qtyMilli' => to_milli($qty),
             'rate' => number_format($rate, 6, '.', ''),
             'total' => number_format($tot, 2, '.', ''),
+            'taxSlabId' => trim((string) ($it['taxSlabId'] ?? '')),
+            'taxClassification' => strtoupper(trim((string) ($it['taxClassification'] ?? ''))),
+            'cgstRate' => isset($it['cgstRate']) ? number_format(round((float) $it['cgstRate'], 4), 4, '.', '') : '',
+            'sgstRate' => isset($it['sgstRate']) ? number_format(round((float) $it['sgstRate'], 4), 4, '.', '') : '',
+            'cessRate' => isset($it['cessRate']) ? number_format(round((float) $it['cessRate'], 4), 4, '.', '') : '',
         ];
     }
     return [

@@ -1312,6 +1312,81 @@ async function main() {
   assert.equal(afterCleanAlloc.shop_stock_balances['shop-2:qa-count-20'], rec02Sh2Before + 3);
   assert.equal(afterCleanAlloc.sync_operation_receipts.filter(r => r.operation_id === 'op-rec02-alloc-fault-1').length, 1);
 
+  // 19. Breakthrough Suite: TAX-CLASS-01-A Migration Safety & P0-TAX-01-R2-A Historical Tax Integrity in Real MariaDB 12.3
+  const migRes = runSeeder('migrate_verify');
+  assert.equal(migRes.ok, true, 'TAX-CLASS-01-A: isolated MariaDB migration + interrupted recovery + rerun test must pass');
+
+  const legSeed = runSeeder('seed_legacy_r2a');
+  assert.equal(legSeed.seededLegacyBill, 'bill-legacy-r2a');
+
+  // Scenario B (tax-affecting edit on legacy bill lacking historical tax metadata) -> MUST reject 422!
+  const legTaxEditRes = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-legacy-r2a', billNo: 'SH1-LEG-R2A', shopId: 'shop-1', date: '2026-10-01', time: '09:00 AM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 2, grossAmount: 370, discountAmount: 0, costTotal: 280, netAmount: 370, paidAmount: 0, pendingAmount: 370, paymentMode: 'CREDIT',
+      isEdited: true,
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 185, cost: 140, total: 370 }]
+    }
+  });
+  assert.equal(legTaxEditRes.status, 422, 'P0-TAX-01-R2-A Scenario B: tax-affecting qty edit on unattributed legacy bill must be rejected 422');
+
+  // Scenario C (client submits invented historical tax components on legacy bill) -> MUST reject 422!
+  const legInventRes = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-legacy-r2a', billNo: 'SH1-LEG-R2A', shopId: 'shop-1', date: '2026-10-01', time: '09:00 AM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 0, pendingAmount: 185, paymentMode: 'CREDIT',
+      taxAmount: 18,
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185, cgstRate: 9, sgstRate: 9, taxClassification: 'TAXABLE' }]
+    }
+  });
+  assert.equal(legInventRes.status, 422, 'P0-TAX-01-R2-A Scenario C: invented client historical tax fields on legacy bill must be rejected 422');
+
+  // Scenario D (non-tax-affecting payment/collection via collect_udhar AND non-tax note update via pos_bill.php) -> succeeds WITHOUT fabricating EXEMPT!
+  const legNonTaxNote = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-legacy-r2a', billNo: 'SH1-LEG-R2A', shopId: 'shop-1', date: '2026-10-01', time: '09:00 AM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 0, pendingAmount: 185, paymentMode: 'CREDIT',
+      isEdited: true, notes: 'Verified credit customer phone',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
+    }
+  });
+  assert.equal(legNonTaxNote.status, 201, 'P0-TAX-01-R2-A Scenario D: non-tax note edit on legacy bill must succeed');
+  const legLoaded = (await api('/api/store.php', { token: freshAdminToken })).json.store.bills.find(b => b.id === 'bill-legacy-r2a');
+  assert.equal(legLoaded.taxClassification, 'UNRESOLVED', 'Legacy bill must NEVER be auto-stamped EXEMPT');
+  assert.equal(legLoaded.items[0].taxClassification, undefined, 'Legacy item must NOT fabricate EXEMPT classification');
+  assert.equal(legLoaded.items[0].cgstRate, undefined, 'Legacy item must NOT fabricate cgstRate');
+
+  const legUdharPay = await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: freshAdminToken,
+    body: { customerCode: 'C900', payment: { id: 'cpay-leg-r2a', date: '2026-12-22', time: '11:30 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-LEG-R2A', amount: 85, method: 'CASH' } }
+  });
+  assert.equal(legUdharPay.status, 200, 'P0-TAX-01-R2-A Scenario D: collect_udhar payment on legacy bill must succeed safely');
+  const legAfterUdhar = (await api('/api/store.php', { token: freshAdminToken })).json.store.bills.find(b => b.id === 'bill-legacy-r2a');
+  assert.equal(legAfterUdhar.paidAmount, 85);
+  assert.equal(legAfterUdhar.pendingAmount, 100);
+  assert.equal(legAfterUdhar.taxClassification, 'UNRESOLVED', 'Payment collection must preserve UNRESOLVED status');
+
+  // Scenario A: client cannot alter historical rate on complete snapshot (bill-fc-mixed-1 recorded at 9+9 even after product changed to TAX-5)
+  const histTamper = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-fc-mixed-1', billNo: 'SH1-FC-MIX', shopId: 'shop-1', date: '2026-12-22', time: '10:05 AM',
+      customerCode: 'F1', customerName: 'CASH', cashier: 'QASHOP1', isGstBill: true, isEdited: true,
+      itemsCount: 2, totalQty: 3, grossAmount: 281, discountAmount: 0, costTotal: 190, netAmount: 281, paidAmount: 281, pendingAmount: 0, paymentMode: 'CASH',
+      items: [
+        { productId: 'fc-tax18-prod', code: '9501', name: 'FC-TAX18-PROD', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 118, cost: 80, total: 236, taxSlabId: 'TAX-18', cgstRate: 2.5, sgstRate: 2.5 },
+        { productId: 'fc-tax18-prod__fc-var-nil', baseProductId: 'fc-tax18-prod', variantId: 'fc-var-nil', code: '9501-S1', name: 'Nil Pack', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 45, cost: 30, total: 45, taxSlabId: 'TAX-NIL' }
+      ]
+    }
+  });
+  assert.equal(histTamper.status, 422, 'P0-TAX-01-R2-A Scenario A/C: client altering recorded historical CGST/SGST rate must be rejected 422');
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

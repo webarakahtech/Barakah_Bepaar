@@ -53,7 +53,7 @@ import {
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
-import { buildGstr1ReconciliationRows } from '../../lib/posBillingHelpers';
+import { buildGstr1ExportData, buildGstr1ReconciliationRows } from '../../lib/posBillingHelpers';
 import { isDecimalUnit, parseAllocationQtyToSafeMilli } from '../../lib/hqAllocation';
 import { toMilliUnits } from '../../lib/uom';
 import {
@@ -3024,41 +3024,25 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     );
   };
 
-  const buildGstr1Rows = () => buildGstr1ReconciliationRows(store, periodBills);
+  const periodSalesReturns = useMemo(() =>
+    (store.salesReturns || []).filter(sr =>
+      sr.date >= periodBounds.from && sr.date <= periodBounds.to
+    ), [store.salesReturns, periodBounds]);
+
+  const buildGstr1Rows = () => buildGstr1ReconciliationRows(store, periodBills, periodSalesReturns);
 
   const handleExportGstr1Csv = () => {
-    const { billRows, hsnRows } = buildGstr1Rows();
+    const { csvHeaders, csvRows } = buildGstr1ExportData(store, periodBills, periodBounds.from, periodSalesReturns);
     exportRowsToCSV(
       `Barakah_GSTR1_${periodBounds.from}_to_${periodBounds.to}.csv`,
-      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status', 'Taxable Value', 'Exempt Value', 'Nil Rated Value', 'Zero Rated Value', 'Non-GST Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
-      [
-        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus, r.taxableValue, r.exemptValue, r.nilRatedValue, r.zeroRatedValue, r.nonGstValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
-        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'Exempt', 'Nil', 'Zero', 'Non-GST', 'CGST', 'SGST', 'CESS', 'Total'],
-        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), 0, 0, 0, 0, Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.cess.toFixed(2)), Number(h.total.toFixed(2))])
-      ]
+      csvHeaders,
+      csvRows
     );
   };
 
   const handleExportGstr1Json = () => {
-    const { billRows, hsnRows } = buildGstr1Rows();
-    const payload = {
-      gstin: store.company?.gstin || store.shops[0]?.gstin || '',
-      fp: periodBounds.from.slice(5, 7) + periodBounds.from.slice(0, 4),
-      generatedAt: new Date().toISOString(),
-      b2b: billRows.filter(r => r.supplyType.startsWith('B2B')),
-      b2cs: billRows.filter(r => r.supplyType.startsWith('B2C')),
-      hsn: hsnRows.map(h => ({
-        hsn_sc: h.hsn,
-        desc: h.desc,
-        qty: Number(h.qty.toFixed(2)),
-        txval: Number(h.taxable.toFixed(2)),
-        camt: Number(h.cgst.toFixed(2)),
-        samt: Number(h.sgst.toFixed(2)),
-        csamt: Number(h.cess.toFixed(2)),
-        val: Number(h.total.toFixed(2))
-      }))
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const { jsonPayload } = buildGstr1ExportData(store, periodBills, periodBounds.from, periodSalesReturns);
+    const blob = new Blob([JSON.stringify(jsonPayload, null, 2)], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

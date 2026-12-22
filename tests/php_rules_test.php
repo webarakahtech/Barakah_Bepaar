@@ -414,4 +414,14 @@ assert_true(
     'Prepended [v2, v1] equal-total edit must preserve newest-first [rev 2, rev 1] without duplicating v1'
 );
 
-echo "All PHP stock_rules tests passed (76 assertions).\n";
+// P0-TAX-01-R2-A & TAX-CLASS-01-A rules checks
+assert_true(compute_bill_summary_tax_classification_php([], true) === 'UNRESOLVED', 'Empty GST items summary must be UNRESOLVED, never EXEMPT');
+assert_true(compute_bill_summary_tax_classification_php([['total' => 100]], true) === 'UNRESOLVED', 'Missing item classification on GST invoice must be UNRESOLVED, never EXEMPT');
+assert_true(compute_bill_summary_tax_classification_php([['taxClassification' => 'TAXABLE'], ['total' => 50]], true) === 'UNRESOLVED', 'Mixed invoice containing unattributed item must be UNRESOLVED');
+$legacyApportion = apportion_bill_discount_and_tax_php([['total' => 100, 'qty' => 1, 'rate' => 100]], 0.0, 0.0, true);
+assert_true(!array_key_exists('taxClassification', $legacyApportion['items'][0]) && !array_key_exists('cgstAmount', $legacyApportion['items'][0]), 'apportion_bill_discount_and_tax_php must never fabricate EXEMPT or zero tax components onto unattributed legacy item');
+assert_true(normalize_stored_tax_classification_php('UNCLASSIFIED', 0.0) === 'UNCLASSIFIED', 'Stored 0% slab accepts UNCLASSIFIED awaiting review');
+assert_true(normalize_stored_tax_classification_php('REQUIRES_REVIEW', 0.0) === 'UNCLASSIFIED', 'REQUIRES_REVIEW normalizes to UNCLASSIFIED for stored slabs');
+assert_true(normalize_explicit_tax_classification_php('UNCLASSIFIED', 0.0) === null, 'Strict POS/upsert explicit classification rejects UNCLASSIFIED');
+
+echo "All PHP stock_rules tests passed (82 assertions).\n";

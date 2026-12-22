@@ -197,7 +197,12 @@ export async function commitPosBillToApi(bill: AdminBill): Promise<{
 
 export async function syncBatchToApi(payload: {
   bills: AdminBill[];
-}): Promise<{ syncedBillIds: string[]; storeRevision?: number; serverTime: string }> {
+}): Promise<{
+  syncedBillIds: string[];
+  syncedOperations?: Array<{ id: string; operationId?: string; generation?: number; payloadHash?: string }>;
+  storeRevision?: number;
+  serverTime: string;
+}> {
   return apiRequest('/api/sync.php', {
     method: 'POST',
     body: JSON.stringify(payload)
