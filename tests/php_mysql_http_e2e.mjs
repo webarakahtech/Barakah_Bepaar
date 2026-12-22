@@ -480,7 +480,7 @@ async function main() {
       product: {
         id: 'qa-uom-pcs', code: '9201', name: 'QA-UOM-PCS', category: 'Spices',
         unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 20, purchasePrice: 10, mrp: 20, rate: 15,
-        wholesaleRate: 14, branchRate: 15, centralStock: 100, shopStocks: { 'shop-1': 100 }, lowStockThreshold: 5,
+        wholesaleRate: 14, branchRate: 15, centralStock: 100, shopStocks: { 'shop-1': 100 }, lowStockThreshold: 5, taxSlabId: 'tax-0',
         variants: [
           { id: 'qa-uom-pcs-box', code: '9201-BOX', label: 'QA-UOM-PCS Box', unit: 'Box', factorToBase: 20, stockMode: 'master', mrp: 400, rate: 300, wholesaleRate: 280, branchRate: 300 },
           { id: 'qa-uom-pcs-one', code: '9201-PCS', label: 'QA-UOM-PCS Pcs', unit: 'Pcs', factorToBase: 1, stockMode: 'master', mrp: 20, rate: 15, wholesaleRate: 14, branchRate: 15 }
@@ -494,7 +494,7 @@ async function main() {
       product: {
         id: 'qa-uom-bag', code: '9202', name: 'QA-UOM-BAG', category: 'Spices',
         unit: 'Bag', baseUnitId: 'unit-seed-7', boxSize: 1, purchasePrice: 40, mrp: 60, rate: 50,
-        wholesaleRate: 48, branchRate: 50, centralStock: 10, shopStocks: { 'shop-1': 10 }, lowStockThreshold: 2
+        wholesaleRate: 48, branchRate: 50, centralStock: 10, shopStocks: { 'shop-1': 10 }, lowStockThreshold: 2, taxSlabId: 'tax-0'
       }
     }
   })).status, 200);
@@ -564,7 +564,7 @@ async function main() {
     product: {
       id: 'p1-life-prod', code: '9301', name: 'P1-LIFE-COUNT', category: 'Spices',
       unit: 'Pcs', baseUnitId: 'unit-seed-5', boxSize: 20, purchasePrice: 30, mrp: 44, rate: 44,
-      wholesaleRate: 40, branchRate: 42, centralStock: 100, shopStocks: {}, lowStockThreshold: 10
+      wholesaleRate: 40, branchRate: 42, centralStock: 100, shopStocks: {}, lowStockThreshold: 10, taxSlabId: 'tax-0'
     }
   };
   const p1Prod1 = await api('/api/delta.php?action=upsert_product', { method: 'POST', token: adminToken, body: p1ProdPayload });
@@ -814,6 +814,15 @@ async function main() {
       items: [{ productId: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 15, cost: 10, total: 15 }]
     }
   })).status, 422, 'GST bill with unknown/deleted product taxSlabId must be rejected with 422');
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      id: 'bill-rc-empty-tax', billNo: 'SH1-RC-EMPTYTAX', shopId: 'shop-1', date: '2026-12-20', time: '11:05 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isGstBill: true,
+      itemsCount: 1, totalQty: 1, grossAmount: 15, discountAmount: 0, costTotal: 10, netAmount: 15, paidAmount: 15, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'rc-bad-tax-prod', code: '9402', name: 'RC-BAD-TAX', taxSlabId: '', unit: 'Pcs', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 15, cost: 10, total: 15 }]
+    }
+  })).status, 422, 'GST bill with missing empty taxSlabId must be rejected with 422');
 
   const nonGstBillRes = await api('/api/pos_bill.php', {
     method: 'POST', token: shop1Token,

@@ -887,7 +887,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
             }
         }
         $selExistingProd = $pdo->prepare(
-            'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE'
+            'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json, tax_slab_id FROM products WHERE id = ? LIMIT 1 FOR UPDATE'
         );
         $selExistingProd->execute([(string) $p['id']]);
         $existingProdRow = $selExistingProd->fetch() ?: null;
@@ -913,6 +913,9 @@ if ($method === 'POST' && $action === 'upsert_product') {
                 shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
                 tax_slab_id = VALUES(tax_slab_id), last_sold_days_ago = VALUES(last_sold_days_ago)'
         );
+        $resolvedTaxSlabId = array_key_exists('taxSlabId', $p)
+            ? ($p['taxSlabId'] ?: null)
+            : ($existingProdRow ? ($existingProdRow['tax_slab_id'] ?? null) : null);
         $stmt->execute([
             (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
             (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), $cleanBoxSize,
@@ -921,7 +924,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
             encode_product_meta($p),
             $allShopStock, $cleanLowThresh, $cleanCentralQty,
             json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-            (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
+            (string) ($p['barcode'] ?? ''), $resolvedTaxSlabId, (int) ($p['lastSoldDaysAgo'] ?? 0),
         ]);
         foreach ($shopStocks as $sid => $sqty) {
             sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
