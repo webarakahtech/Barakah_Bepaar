@@ -92,6 +92,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const [noteInput, setNoteInput] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
+  const wasSubmittingRef = useRef(false);
   const skipRestoreOnUnmountRef = useRef(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +100,22 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const capturedTriggerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  // Keep focus inside the dialog cleanly when async submission completes and inputs re-enable
+  useEffect(() => {
+    if (isSubmitting) {
+      wasSubmittingRef.current = true;
+      return;
+    }
+    if (!wasSubmittingRef.current) return;
+    wasSubmittingRef.current = false;
+    const qtyEl = document.getElementById('inv-alloc-qty') as HTMLInputElement | null;
+    if (qtyEl && !qtyEl.disabled && dialogRef.current?.contains(qtyEl)) {
+      qtyEl.focus({ preventScroll: true });
+    } else if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
+      closeBtnRef.current?.focus({ preventScroll: true });
+    }
+  }, [isSubmitting]);
 
   // Capture triggering control synchronously on first render
   if (capturedTriggerRef.current === null && typeof document !== 'undefined') {
@@ -294,6 +311,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
     if (submitLockRef.current || isSubmitting || !plan.ok) return;
 
     submitLockRef.current = true;
+    closeBtnRef.current?.focus({ preventScroll: true });
     setIsSubmitting(true);
     try {
       const today = localTodayStr(0);
@@ -381,8 +399,8 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       setNoteInput('');
       setQtyInput('1');
       window.requestAnimationFrame(() => {
-        const qtyEl = document.getElementById('inv-alloc-qty');
-        if (qtyEl && dialogRef.current?.contains(qtyEl)) {
+        const qtyEl = document.getElementById('inv-alloc-qty') as HTMLInputElement | null;
+        if (qtyEl && !qtyEl.disabled && dialogRef.current?.contains(qtyEl)) {
           qtyEl.focus({ preventScroll: true });
         } else {
           closeBtnRef.current?.focus({ preventScroll: true });
