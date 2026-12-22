@@ -1203,44 +1203,54 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         headers = ['GST Rate %', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Output Tax', 'Invoice Total'];
         const byGst = new Map<string, { taxable: number; cgst: number; sgst: number; cess: number; total: number }>();
         activeBills.forEach(b => {
-          (b.items || []).forEach(it => {
-            if (b.isGstBill === false) {
-              const cur = byGst.get('Non-GST / Exempt') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-              cur.taxable += it.total;
-              cur.total += it.total;
-              byGst.set('Non-GST / Exempt', cur);
+          const items = b.items || [];
+          const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+          const totalDisc = Math.min(grossSum, Math.max(0, Number(b.discountAmount || 0) + Number(b.pointsRedeemed || 0)));
+          const discRatio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+          items.forEach(it => {
+            const adjTotal = Number((it.total * discRatio).toFixed(2));
+            if (b.isGstBill === false || it.taxClassification === 'NON_GST') {
+              const cur = byGst.get('Non-GST') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
+              cur.taxable += adjTotal;
+              cur.total += adjTotal;
+              byGst.set('Non-GST', cur);
               return;
             }
-            const recordedSlab = it.taxSlabId ? taxSlabById.get(it.taxSlabId) : undefined;
             const hasRecorded =
               typeof it.cgstAmount === 'number' ||
               typeof it.sgstAmount === 'number' ||
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
-              Boolean(recordedSlab);
+              typeof it.cgstRate === 'number' ||
+              typeof it.sgstRate === 'number';
             if (!hasRecorded) {
               const cur = byGst.get('Unattributed (Legacy)') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-              cur.taxable += it.total;
-              cur.total += it.total;
+              cur.taxable += adjTotal;
+              cur.total += adjTotal;
               byGst.set('Unattributed (Legacy)', cur);
               return;
             }
-            const cessPct = typeof it.cessPercent === 'number' ? it.cessPercent : (recordedSlab?.cess ?? 0);
-            const gstPct = typeof it.taxPercent === 'number'
-              ? it.taxPercent
-              : (recordedSlab ? (recordedSlab.cgst || 0) + (recordedSlab.sgst || 0) : 0);
-            const totalPct = gstPct + cessPct;
-            const key = `${totalPct}%`;
+            const cgPct = typeof it.cgstRate === 'number' ? it.cgstRate : (Number(it.taxPercent || 0) / 2);
+            const sgPct = typeof it.sgstRate === 'number' ? it.sgstRate : (Number(it.taxPercent || 0) / 2);
+            const cessPct = typeof it.cessRate === 'number' ? it.cessRate : Number(it.cessPercent || 0);
+            const totalPct = cgPct + sgPct + cessPct;
+            const key = it.taxClassification === 'NIL_RATED'
+              ? 'Nil Rated (0%)'
+              : it.taxClassification === 'ZERO_RATED'
+              ? 'Zero Rated (0%)'
+              : totalPct === 0
+              ? 'Exempt (0%)'
+              : `${totalPct}%`;
             const denom = 100 + totalPct;
-            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (it.total * cessPct) / denom : 0);
+            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (adjTotal * cgPct) / denom : 0);
+            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (adjTotal * sgPct) / denom : 0);
+            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (adjTotal * cessPct) / denom : 0);
             const cur = byGst.get(key) || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-            cur.taxable += Math.max(0, it.total - cg - sg - cs);
+            cur.taxable += Math.max(0, adjTotal - cg - sg - cs);
             cur.cgst += cg;
             cur.sgst += sg;
             cur.cess += cs;
-            cur.total += it.total;
+            cur.total += adjTotal;
             byGst.set(key, cur);
           });
         });
@@ -1254,16 +1264,23 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         headers = ['GST Rate %', 'Purchases Count', 'Taxable Value', 'Input CGST', 'Input SGST', 'Total Input Tax'];
         const byGst = new Map<string, { count: number; taxable: number; cgst: number; sgst: number }>();
         (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
-          const prod = productById.get(p.productId);
-          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
-          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          const key = `${pct}%`;
-          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
+          const pur = p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number; taxPercent?: number };
+          const hasRecorded = typeof pur.taxAmount === 'number' || typeof pur.cgstAmount === 'number' || typeof pur.sgstAmount === 'number';
+          const taxTotal = hasRecorded
+            ? Math.max(0, typeof pur.taxAmount === 'number' ? pur.taxAmount : (Number(pur.cgstAmount || 0) + Number(pur.sgstAmount || 0) + Number(pur.cessAmount || 0)))
+            : 0;
+          const cg = typeof pur.cgstAmount === 'number' ? pur.cgstAmount : taxTotal / 2;
+          const sg = typeof pur.sgstAmount === 'number' ? pur.sgstAmount : (taxTotal - cg);
+          const key = !hasRecorded
+            ? 'Unattributed (No Historical Tax)'
+            : typeof pur.taxPercent === 'number'
+            ? `${pur.taxPercent}%`
+            : (taxTotal === 0 ? 'Exempt (0%)' : 'Recorded Tax');
           const cur = byGst.get(key) || { count: 0, taxable: 0, cgst: 0, sgst: 0 };
           cur.count += 1;
-          cur.taxable += p.totalAmount - taxTotal;
-          cur.cgst += taxTotal / 2;
-          cur.sgst += taxTotal / 2;
+          cur.taxable += Math.max(0, p.totalAmount - taxTotal);
+          cur.cgst += cg;
+          cur.sgst += sg;
           byGst.set(key, cur);
         });
         rawRows = Array.from(byGst.entries()).map(([k, v]) => [
@@ -1322,33 +1339,42 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'gstr_1': {
         headers = ['Date', 'Bill No', 'Customer', 'HSN', 'Item', 'GST %', 'Taxable', 'CGST', 'SGST', 'CESS', 'Invoice Total'];
         activeBills.forEach(b => {
-          (b.items || []).forEach(it => {
+          const items = b.items || [];
+          const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+          const totalDisc = Math.min(grossSum, Math.max(0, Number(b.discountAmount || 0) + Number(b.pointsRedeemed || 0)));
+          const discRatio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+          items.forEach(it => {
             const prod = productById.get(it.productId);
-            if (b.isGstBill === false) {
-              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Non-GST', it.total.toFixed(2), '0.00', '0.00', '0.00', it.total.toFixed(2)]);
+            const adjTotal = Number((it.total * discRatio).toFixed(2));
+            if (b.isGstBill === false || it.taxClassification === 'NON_GST') {
+              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Non-GST', adjTotal.toFixed(2), '0.00', '0.00', '0.00', adjTotal.toFixed(2)]);
               return;
             }
-            const recordedSlab = it.taxSlabId ? taxSlabById.get(it.taxSlabId) : undefined;
             const hasRecorded =
               typeof it.cgstAmount === 'number' ||
               typeof it.sgstAmount === 'number' ||
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
-              Boolean(recordedSlab);
+              typeof it.cgstRate === 'number' ||
+              typeof it.sgstRate === 'number';
             if (!hasRecorded) {
-              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Unattributed', it.total.toFixed(2), '0.00', '0.00', '0.00', it.total.toFixed(2)]);
+              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Unattributed', adjTotal.toFixed(2), '0.00', '0.00', '0.00', adjTotal.toFixed(2)]);
               return;
             }
-            const cessPct = typeof it.cessPercent === 'number' ? it.cessPercent : (recordedSlab?.cess ?? 0);
-            const gstPct = typeof it.taxPercent === 'number'
-              ? it.taxPercent
-              : (recordedSlab ? (recordedSlab.cgst || 0) + (recordedSlab.sgst || 0) : 0);
-            const totalPct = gstPct + cessPct;
+            const cgPct = typeof it.cgstRate === 'number' ? it.cgstRate : (Number(it.taxPercent || 0) / 2);
+            const sgPct = typeof it.sgstRate === 'number' ? it.sgstRate : (Number(it.taxPercent || 0) / 2);
+            const cessPct = typeof it.cessRate === 'number' ? it.cessRate : Number(it.cessPercent || 0);
+            const totalPct = cgPct + sgPct + cessPct;
             const denom = 100 + totalPct;
-            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (it.total * cessPct) / denom : 0);
-            rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, `${totalPct}%`, Math.max(0, it.total - cg - sg - cs).toFixed(2), cg.toFixed(2), sg.toFixed(2), cs.toFixed(2), it.total.toFixed(2)]);
+            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (adjTotal * cgPct) / denom : 0);
+            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (adjTotal * sgPct) / denom : 0);
+            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (adjTotal * cessPct) / denom : 0);
+            const rateLabel = it.taxClassification === 'NIL_RATED'
+              ? 'Nil Rated'
+              : it.taxClassification === 'ZERO_RATED'
+              ? 'Zero Rated'
+              : `${totalPct}%`;
+            rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, rateLabel, Math.max(0, adjTotal - cg - sg - cs).toFixed(2), cg.toFixed(2), sg.toFixed(2), cs.toFixed(2), adjTotal.toFixed(2)]);
           });
         });
         break;
@@ -1358,11 +1384,19 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'gstr_2': {
         headers = ['Date', 'Invoice No', 'Supplier', 'Product', 'GST %', 'Taxable Value', 'Input CGST', 'Input SGST', 'Total Amt'];
         (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
-          const prod = productById.get(p.productId);
-          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
-          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
-          rawRows.push([p.date, p.invoiceNo, p.vendorName, p.productName, `${pct}%`, (p.totalAmount - taxTotal).toFixed(2), (taxTotal / 2).toFixed(2), (taxTotal / 2).toFixed(2), p.totalAmount.toFixed(2)]);
+          const pur = p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number; taxPercent?: number };
+          const hasRecorded = typeof pur.taxAmount === 'number' || typeof pur.cgstAmount === 'number' || typeof pur.sgstAmount === 'number';
+          const taxTotal = hasRecorded
+            ? Math.max(0, typeof pur.taxAmount === 'number' ? pur.taxAmount : (Number(pur.cgstAmount || 0) + Number(pur.sgstAmount || 0) + Number(pur.cessAmount || 0)))
+            : 0;
+          const cg = typeof pur.cgstAmount === 'number' ? pur.cgstAmount : taxTotal / 2;
+          const sg = typeof pur.sgstAmount === 'number' ? pur.sgstAmount : (taxTotal - cg);
+          const pctLabel = !hasRecorded
+            ? 'Unattributed'
+            : typeof pur.taxPercent === 'number'
+            ? `${pur.taxPercent}%`
+            : 'Recorded';
+          rawRows.push([p.date, p.invoiceNo, p.vendorName, p.productName, pctLabel, Math.max(0, p.totalAmount - taxTotal).toFixed(2), cg.toFixed(2), sg.toFixed(2), p.totalAmount.toFixed(2)]);
         });
         break;
       }
@@ -1370,39 +1404,55 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'vat_report': {
         headers = ['Tax Slab', 'Output Taxable', 'Output Tax', 'Input Taxable', 'Input Tax', 'Net Tax Liability'];
         const summary = new Map<string, { outTaxable: number; outTax: number; inTaxable: number; inTax: number }>();
-        activeBills.forEach(b => (b.items || []).forEach(it => {
-          const recordedSlab = it.taxSlabId ? taxSlabById.get(it.taxSlabId) : undefined;
-          const hasRecorded =
-            typeof it.cgstAmount === 'number' ||
-            typeof it.sgstAmount === 'number' ||
-            typeof it.cessAmount === 'number' ||
-            typeof it.taxPercent === 'number' ||
-            Boolean(recordedSlab);
-          const label = b.isGstBill === false
-            ? 'Non-GST / Exempt'
-            : !hasRecorded
-            ? 'Unattributed (Legacy)'
-            : (recordedSlab?.name || `GST ${(it.taxPercent || 0) + (it.cessPercent || 0)}%`);
-          const pct = b.isGstBill === false || !hasRecorded
-            ? 0
-            : Number(it.taxPercent ?? (recordedSlab ? recordedSlab.cgst + recordedSlab.sgst : 0)) + Number(it.cessPercent ?? (recordedSlab?.cess || 0));
-          const recordedTax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
-            ? Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0)
-            : (pct > 0 ? (it.total * pct) / (100 + pct) : 0);
-          const taxTotal = b.isGstBill === false ? 0 : recordedTax;
-          const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
-          cur.outTaxable += Math.max(0, it.total - taxTotal);
-          cur.outTax += taxTotal;
-          summary.set(label, cur);
-        }));
+        activeBills.forEach(b => {
+          const items = b.items || [];
+          const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+          const totalDisc = Math.min(grossSum, Math.max(0, Number(b.discountAmount || 0) + Number(b.pointsRedeemed || 0)));
+          const discRatio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+          items.forEach(it => {
+            const adjTotal = Number((it.total * discRatio).toFixed(2));
+            const hasRecorded =
+              typeof it.cgstAmount === 'number' ||
+              typeof it.sgstAmount === 'number' ||
+              typeof it.cessAmount === 'number' ||
+              typeof it.taxPercent === 'number' ||
+              typeof it.cgstRate === 'number' ||
+              typeof it.sgstRate === 'number';
+            const label = b.isGstBill === false || it.taxClassification === 'NON_GST'
+              ? 'Non-GST'
+              : !hasRecorded
+              ? 'Unattributed (Legacy)'
+              : it.taxClassification === 'NIL_RATED'
+              ? 'Nil Rated (0%)'
+              : it.taxClassification === 'ZERO_RATED'
+              ? 'Zero Rated (0%)'
+              : `GST ${Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)))}%`;
+            const pct = b.isGstBill === false || !hasRecorded
+              ? 0
+              : Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)));
+            const recordedTax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
+              ? Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0)
+              : (pct > 0 ? (adjTotal * pct) / (100 + pct) : 0);
+            const taxTotal = b.isGstBill === false ? 0 : recordedTax;
+            const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
+            cur.outTaxable += Math.max(0, adjTotal - taxTotal);
+            cur.outTax += taxTotal;
+            summary.set(label, cur);
+          });
+        });
         (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
-          const prod = productById.get(p.productId);
-          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
-          const label = slab?.name || 'Exempt (0%)';
-          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
+          const pur = p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number; taxPercent?: number };
+          const hasRecorded = typeof pur.taxAmount === 'number' || typeof pur.cgstAmount === 'number' || typeof pur.sgstAmount === 'number';
+          const label = !hasRecorded
+            ? 'Unattributed (Legacy)'
+            : typeof pur.taxPercent === 'number'
+            ? `GST ${pur.taxPercent}%`
+            : 'Recorded Input Tax';
+          const taxTotal = hasRecorded
+            ? Math.max(0, typeof pur.taxAmount === 'number' ? pur.taxAmount : (Number(pur.cgstAmount || 0) + Number(pur.sgstAmount || 0) + Number(pur.cessAmount || 0)))
+            : 0;
           const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
-          cur.inTaxable += p.totalAmount - taxTotal;
+          cur.inTaxable += Math.max(0, p.totalAmount - taxTotal);
           cur.inTax += taxTotal;
           summary.set(label, cur);
         });

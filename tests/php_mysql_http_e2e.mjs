@@ -907,6 +907,145 @@ async function main() {
   assert.equal(Number(reloadedWtBill.items[0].cost), 0.00078, 'bill_metadata must restore lossless sub-paise cost 0.00078 on reload');
   assert.equal(Number(reloadedWtBill.items[0].factorToBase), 0.001, 'bill_metadata must restore exact factorToBase');
 
+  // 17. Deterministic Transaction Recovery & P0-TAX-01 GST Persistence Verification
+  const recSnapBefore = runSeeder('inspect');
+  const custBalBefore = recSnapBefore.customers['C900']?.balance || 0;
+  const custOrdersBefore = recSnapBefore.customers['C900']?.total_orders || 0;
+  const prodBalBefore = recSnapBefore.shop_stock_balances['shop-1:qa-price-floor'] || 0;
+  const receiptsBeforeCount = recSnapBefore.sync_operation_receipts.length;
+
+  // (a) Interrupted-ack retry on new credit pos_bill with operationId + bill discount apportionment (5% GST)
+  const recBillPayload = {
+    operationId: 'op-rec-bill-credit-1',
+    id: 'bill-rec-credit-1',
+    billNo: 'SH1-REC-C1',
+    shopId: 'shop-1',
+    date: '2026-12-22',
+    time: '09:00 AM',
+    customerCode: 'C900',
+    customerName: 'QA Credit',
+    cashier: 'QASHOP1',
+    isGstBill: true,
+    itemsCount: 1,
+    totalQty: 1,
+    grossAmount: 210,
+    discountAmount: 10,
+    costTotal: 140,
+    netAmount: 200,
+    paidAmount: 0,
+    pendingAmount: 200,
+    paymentMode: 'CREDIT',
+    items: [
+      { productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 210, cost: 140, total: 210, taxSlabId: 'TAX-5' }
+    ]
+  };
+  const recBillFirst = await api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: recBillPayload });
+  assert.equal(recBillFirst.status, 201, 'Credit GST bill with discount must commit');
+  // Simulate lost ack -> client retries exact same operationId + bill
+  const recBillRetry = await api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: recBillPayload });
+  assert.equal(recBillRetry.status, 201);
+  assert.equal(recBillRetry.json.idempotent, true, 'Interrupted ack retry on pos_bill.php must replay operation receipt safely');
+
+  const recSnapAfterBill = runSeeder('inspect');
+  assert.equal(Number((prodBalBefore - recSnapAfterBill.shop_stock_balances['shop-1:qa-price-floor']).toFixed(3)), 1, 'Credit bill retry must deduct stock exactly once');
+  assert.equal(Number((recSnapAfterBill.customers['C900'].balance - custBalBefore).toFixed(2)), 200, 'Credit bill retry must increase customer liability exactly once');
+  assert.equal(recSnapAfterBill.customers['C900'].total_orders - custOrdersBefore, 1, 'Credit bill retry must increment customer orders exactly once');
+  const billOpReceipts = recSnapAfterBill.sync_operation_receipts.filter(r => r.operation_id === 'op-rec-bill-credit-1');
+  assert.equal(billOpReceipts.length, 1, 'Must persist exact 1 operation receipt row on retry');
+  assert.equal(recSnapAfterBill.sync_operation_receipts.length, receiptsBeforeCount + 1);
+
+  // Verify transaction-time GST discount apportionment + rates survived DB round-trip
+  const reloadedRecBill = (await api('/api/store.php', { token: freshAdminToken })).json.store.bills.find(b => b.id === 'bill-rec-credit-1');
+  assert.equal(reloadedRecBill.taxAmount, 9.52, 'Bill taxAmount must reflect 5% GST on post-discount ₹200 (₹9.52)');
+  assert.equal(reloadedRecBill.items[0].cgstRate, 2.5, 'Item must persist transaction-time cgstRate');
+  assert.equal(reloadedRecBill.items[0].sgstRate, 2.5, 'Item must persist transaction-time sgstRate');
+  assert.equal(reloadedRecBill.items[0].taxClassification, 'TAXABLE', 'Item must persist transaction-time taxClassification');
+
+  // (b) Interrupted-ack retry on collect_udhar & record_pos_event with operationId
+  const udharPayload = {
+    operationId: 'op-rec-udhar-1',
+    customerCode: 'C900',
+    payment: { id: 'cpay-rec-1', date: '2026-12-22', time: '09:05 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-REC-C1', amount: 200, method: 'CASH' }
+  };
+  assert.equal((await api('/api/delta.php?action=collect_udhar', { method: 'POST', token: freshAdminToken, body: udharPayload })).status, 200);
+  const udharRetry = await api('/api/delta.php?action=collect_udhar', { method: 'POST', token: freshAdminToken, body: udharPayload });
+  assert.equal(udharRetry.status, 200);
+  assert.equal(udharRetry.json.idempotent, true, 'collect_udhar lost-ack retry must replay receipt without double-crediting customer');
+  const expPayload = { operationId: 'op-rec-exp-1', type: 'expense', data: { id: 'exp-rec-1', date: '2026-12-22', title: 'Tea', category: 'Shop', amount: 50 } };
+  assert.equal((await api('/api/delta.php?action=record_pos_event', { method: 'POST', token: shop1Token, body: expPayload })).status, 200);
+  const expRetry = await api('/api/delta.php?action=record_pos_event', { method: 'POST', token: shop1Token, body: expPayload });
+  assert.equal(expRetry.status, 200);
+  assert.equal(expRetry.json.idempotent, true, 'record_pos_event lost-ack retry must replay operation receipt');
+
+  const snapAfterUdhar = runSeeder('inspect');
+  assert.equal(Number(snapAfterUdhar.customers['C900'].balance.toFixed(2)), custBalBefore, 'Customer balance must return to pre-bill baseline with zero double payment');
+  assert.equal(snapAfterUdhar.sync_operation_receipts.filter(r => r.operation_id === 'op-rec-udhar-1').length, 1);
+  assert.equal(snapAfterUdhar.sync_operation_receipts.filter(r => r.operation_id === 'op-rec-exp-1').length, 1);
+
+  // (c) True mid-transaction failure & complete rollback on multi-item shop_transfer & multi-item allocate_stock
+  const preFailSnap = runSeeder('inspect');
+  const sh1FloorBefore = preFailSnap.shop_stock_balances['shop-1:qa-price-floor'] || 0;
+  const sh2FloorBefore = preFailSnap.shop_stock_balances['shop-2:qa-price-floor'] || 0;
+  const sh1CountBefore = preFailSnap.shop_stock_balances['shop-1:qa-count-20'] || 0;
+  const hqCountBefore = preFailSnap.products['qa-count-20'].central_stock;
+  const revBeforeFail = preFailSnap.store_revision;
+  const mvBeforeFail = preFailSnap.stock_movements.length;
+  const recCountBeforeFail = preFailSnap.sync_operation_receipts.length;
+  const trCountBeforeFail = preFailSnap.shop_transfers.length;
+
+  // sortedPids runs 'qa-count-20' FIRST (mutating shop_stock_balances & products) and 'qa-price-floor' SECOND (failing mid-tx)!
+  const midFailTransferRes = await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST',
+    token: freshAdminToken,
+    body: {
+      operationId: 'op-rec-tr-fail-1',
+      operation: 'dispatch',
+      transfer: {
+        id: 'ist-mid-fail-1',
+        transferNo: 'IST-FAIL-1',
+        date: '2026-12-22',
+        fromShopId: 'shop-1',
+        fromShopName: 'QA Store 1',
+        toShopId: 'shop-2',
+        toShopName: 'QA Store 2',
+        productId: 'qa-count-20',
+        productName: 'Multi-item Fail Test',
+        qty: 10000,
+        status: 'Dispatched',
+        items: [
+          { productId: 'qa-count-20', qty: 1 },
+          { productId: 'qa-price-floor', qty: 9999 }
+        ]
+      }
+    }
+  });
+  assert.equal(midFailTransferRes.status, 422, 'Multi-item transfer failing on item 2 must return 422');
+
+  // Multi-item allocate_stock failing on item 2 after item 1 succeeds in-tx
+  const midFailAllocRes = await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST',
+    token: freshAdminToken,
+    body: {
+      operationId: 'op-rec-alloc-fail-1',
+      productId: 'qa-count-20',
+      allocations: [
+        { id: 'alloc-mid-ok-1', date: '2026-12-22', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 1, note: 'Item 1 ok' },
+        { id: 'alloc-mid-fail-2', date: '2026-12-22', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 99999, note: 'Item 2 overflow' }
+      ]
+    }
+  });
+  assert.equal(midFailAllocRes.status, 422, 'Multi-item allocation failing on item 2 must return 422');
+
+  const postFailSnap = runSeeder('inspect');
+  assert.equal(postFailSnap.shop_stock_balances['shop-1:qa-price-floor'], sh1FloorBefore, 'Item 1 source stock must roll back completely');
+  assert.equal(postFailSnap.shop_stock_balances['shop-2:qa-price-floor'] || 0, sh2FloorBefore, 'Item 1 dest stock must roll back completely');
+  assert.equal(postFailSnap.shop_stock_balances['shop-1:qa-count-20'], sh1CountBefore, 'Alloc item 1 shop stock must roll back completely');
+  assert.equal(postFailSnap.products['qa-count-20'].central_stock, hqCountBefore, 'HQ stock must roll back completely');
+  assert.equal(postFailSnap.shop_transfers.length, trCountBeforeFail, 'No transfer header row may commit on rollback');
+  assert.equal(postFailSnap.stock_movements.length, mvBeforeFail, 'No partial stock movements may commit on rollback');
+  assert.equal(postFailSnap.sync_operation_receipts.length, recCountBeforeFail, 'Failed transactions must write zero operation receipts');
+  assert.equal(postFailSnap.store_revision, revBeforeFail, 'Failed transactions must not increment store_revision');
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

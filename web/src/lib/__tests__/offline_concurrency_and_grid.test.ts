@@ -68,8 +68,38 @@ function makeBill(id: string, billNo: string, netAmount = 250): AdminBill {
   };
 }
 
+function createMemoryWebLocks() {
+  const queues = new Map<string, Promise<void>>();
+  const held = new Set<string>();
+  return {
+    held,
+    request<T>(
+      name: string,
+      optsOrCb: { mode?: string; ifAvailable?: boolean } | ((lock: unknown) => Promise<T> | T),
+      maybeCb?: (lock: unknown) => Promise<T> | T
+    ): Promise<T> {
+      const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!;
+      const opts = typeof optsOrCb === 'function' ? {} : optsOrCb;
+      if (opts.ifAvailable && held.has(name)) return Promise.resolve(cb(null));
+      const prev = queues.get(name) ?? Promise.resolve();
+      let release!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      queues.set(name, gate);
+      return prev.then(async () => {
+        held.add(name);
+        try {
+          return await cb({ name });
+        } finally {
+          held.delete(name);
+          release();
+        }
+      });
+    }
+  };
+}
+
 describe('Offline Outbox Replay, Concurrency & Grid Controls Suite', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.stubGlobal('localStorage', createMemoryStorage());
     vi.stubGlobal('sessionStorage', createMemoryStorage());
     vi.stubGlobal('window', { dispatchEvent: vi.fn(), location: { hostname: 'localhost' } });
@@ -84,8 +114,8 @@ describe('Offline Outbox Replay, Concurrency & Grid Controls Suite', () => {
         }
       }
     );
-    vi.stubGlobal('navigator', { onLine: true });
-    clearPendingAdminSync();
+    vi.stubGlobal('navigator', { onLine: true, locks: createMemoryWebLocks() });
+    await clearPendingAdminSync();
     setApiToken('tok-test-v1194');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
   });
@@ -100,12 +130,12 @@ describe('Offline Outbox Replay, Concurrency & Grid Controls Suite', () => {
     const b2 = makeBill('b-off-2', 'SH1-261218-SI2', 580);
     saveAdminStore({ ...store, bills: [b2, b1, ...store.bills] });
 
-    enqueueAdminDeltaOp('upsert_product', {
+    await enqueueAdminDeltaOp('upsert_product', {
       product: { id: 'p-soap', code: '612', name: 'SOAP MASTER' },
       preserveShopStocks: true
     });
-    enqueueBillForSync(b1);
-    enqueueBillForSync(b2);
+    await enqueueBillForSync(b1);
+    await enqueueBillForSync(b2);
     expect(getPendingOutboxCount()).toBe(3);
 
     const callOrder: string[] = [];
@@ -150,8 +180,8 @@ describe('Offline Outbox Replay, Concurrency & Grid Controls Suite', () => {
     const goodBill = makeBill('b-good-200', 'SH1-261218-SI10', 560);
     saveAdminStore({ ...store, bills: [goodBill, badBill] });
 
-    enqueueBillForSync(badBill);
-    enqueueBillForSync(goodBill);
+    await enqueueBillForSync(badBill);
+    await enqueueBillForSync(goodBill);
 
     const fetchMock = vi.fn(async (input: string, init?: { body?: string }) => {
       if (input.includes('/api/sync.php') && init?.body) {
@@ -191,7 +221,7 @@ describe('Offline Outbox Replay, Concurrency & Grid Controls Suite', () => {
   });
 
   it('preserves pending deltaOps cleanly when backend returns 401 session expired', async () => {
-    enqueueAdminDeltaOp('allocate_stock', { productId: 'p-1', toShopId: 'shop-1', qty: 10 });
+    await enqueueAdminDeltaOp('allocate_stock', { productId: 'p-1', toShopId: 'shop-1', qty: 10 });
     expect(getPendingOutboxCount()).toBe(1);
     const fetchMock = vi.fn(async () => ({
       ok: false,

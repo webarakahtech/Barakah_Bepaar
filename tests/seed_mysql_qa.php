@@ -47,14 +47,38 @@ if ($mode === 'inspect') {
     $movements = $pdo->query('SELECT movement_type, product_id, from_location, to_location, qty, reference_id, actor FROM stock_movements ORDER BY created_at ASC, id ASC')->fetchAll();
     $auditLogs = $pdo->query('SELECT entity_type, entity_id, action_type, actor, summary FROM admin_audit_logs ORDER BY created_at ASC, id ASC')->fetchAll();
     $billItemsCount = (int) $pdo->query('SELECT COUNT(*) FROM bill_items')->fetchColumn();
+    $bills = $pdo->query('SELECT id, bill_no, customer_code, net_amount, paid_amount, pending_amount, status, items_count FROM bills ORDER BY id')->fetchAll();
+    $customers = [];
+    foreach ($pdo->query('SELECT code, name, balance, points, total_orders, total_spent FROM customers ORDER BY code')->fetchAll() as $cr) {
+        $customers[$cr['code']] = [
+            'balance' => (float) $cr['balance'],
+            'points' => (float) $cr['points'],
+            'total_orders' => (int) $cr['total_orders'],
+            'total_spent' => (float) $cr['total_spent'],
+        ];
+    }
+    $vendors = [];
+    foreach ($pdo->query('SELECT id, code, name, total_purchased, total_paid, balance_due FROM vendors ORDER BY id')->fetchAll() as $vr) {
+        $vendors[$vr['id']] = [
+            'total_purchased' => (float) $vr['total_purchased'],
+            'total_paid' => (float) $vr['total_paid'],
+            'balance_due' => (float) $vr['balance_due'],
+        ];
+    }
+    $receipts = $pdo->query('SELECT store_id, operation_id, operation_type, entity_id FROM sync_operation_receipts ORDER BY committed_at ASC, operation_id ASC')->fetchAll();
     $transfers = $pdo->query('SELECT id, status, qty, from_shop_id, to_shop_id FROM shop_transfers')->fetchAll();
     echo json_encode([
         'ok' => true,
+        'store_revision' => get_store_revision($pdo),
         'products' => $products,
         'shop_stock_balances' => $balances,
         'stock_movements' => $movements,
         'admin_audit_logs' => $auditLogs,
         'bill_items_count' => $billItemsCount,
+        'bills' => $bills,
+        'customers' => $customers,
+        'vendors' => $vendors,
+        'sync_operation_receipts' => $receipts,
         'shop_transfers' => $transfers,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit(0);
@@ -120,7 +144,12 @@ foreach ($userDefs as [$u, $p, $lvl, $sid, $perms]) {
 
 // Seed Categories & Tax Slabs
 $pdo->prepare('INSERT INTO categories (id, code, name, tamil_name, description) VALUES (?, ?, ?, ?, ?)')->execute(['cat-1', 'CAT01', 'Groceries', '', 'General groceries']);
-$pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)')->execute(['tax-0', 'Exempt 0%', 0, 0, 0]);
+$insTaxSlab = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)');
+$insTaxSlab->execute(['tax-0', 'Exempt 0%', 0, 0, 0]);
+$insTaxSlab->execute(['TAX-5', 'GST 5%', 2.5, 2.5, 0]);
+$insTaxSlab->execute(['TAX-12', 'GST 12%', 6, 6, 0]);
+$insTaxSlab->execute(['TAX-18', 'GST 18%', 9, 9, 0]);
+$insTaxSlab->execute(['TAX-28', 'GST 28%', 14, 14, 0]);
 
 // Seed §8 QA Products
 $products = [

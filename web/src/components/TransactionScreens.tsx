@@ -19,6 +19,7 @@ import {
   upsertPosVoucherToStore
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { computePosTaxBreakdown } from '../lib/posBillingHelpers';
 import { validatePosSellingAndBaseQty } from '../lib/uom';
 import { posAlert, posConfirm, posPrompt } from '../lib/posDialog';
 import '../styles/classicTheme.css';
@@ -271,12 +272,24 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       });
       return;
     }
+    const taxStore = loadAdminStore();
+    const masterProd = taxStore.products.find(p => p.id === (prod.baseProductId || prod.id));
+    const taxRes = computePosTaxBreakdown(prod.rate, prod.taxSlabId || masterProd?.taxSlabId, taxStore.taxSlabs, true);
+    if (!taxRes.valid) {
+      void posAlert(taxRes.error || 'Missing or invalid GST tax slab on product.', {
+        title: isEnglish ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு',
+        tone: 'warning'
+      });
+      return;
+    }
+    const taxP = taxRes.taxRate;
+    const taxAmt = taxRes.totalTaxAmount;
     setRows(prev => [...prev, {
       productId: prod.baseProductId || prod.id,
       factorToBase: prod.factorToBase || 1,
       unit: prod.unit,
       code: prod.code, name: prod.name, rate: prod.rate, qty: 1,
-      mrp: prod.mrp, tamil: prod.tamilName, tax: 0, taxP: 5, val: prod.rate
+      mrp: prod.mrp, tamil: prod.tamilName, tax: taxAmt, taxP, val: prod.rate
     }]);
     setBarcode('');
   };
@@ -459,9 +472,13 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                               const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
                                 const prod = prods.find(p => p.id === it.productId || p.code === it.code);
                                 const variant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
-                                const taxP = Number(it.taxPercent ?? 5);
+                                const taxP = b.isGstBill === false
+                                  ? 0
+                                  : Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)));
                                 const val = it.rate * it.qty;
-                                const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
+                                const tax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
+                                  ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + (it.cessAmount || 0)).toFixed(2))
+                                  : (taxP > 0 ? val - val / (1 + taxP / 100) : 0);
                                 return {
                                   productId: prod?.id || it.productId,
                                   factorToBase: it.factorToBase ?? variant?.factorToBase ?? 1,
@@ -525,9 +542,13 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                           const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
                             const prod = prods.find(p => p.id === it.productId || p.code === it.code);
                             const variant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
-                            const taxP = Number(it.taxPercent ?? 5);
+                            const taxP = b.isGstBill === false
+                              ? 0
+                              : Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)));
                             const val = it.rate * it.qty;
-                            const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
+                            const tax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
+                              ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + (it.cessAmount || 0)).toFixed(2))
+                              : (taxP > 0 ? val - val / (1 + taxP / 100) : 0);
                             return {
                               productId: prod?.id || it.productId,
                               factorToBase: (it.baseQtyDeducted && it.qty > 0)

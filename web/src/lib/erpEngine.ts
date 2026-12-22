@@ -80,16 +80,11 @@ function computeBillTaxAmount(store: AdminStoreData, bill: AdminBill): number {
         computedTax += Math.max(0, (item.cgstAmount || 0) + (item.sgstAmount || 0) + (item.cessAmount || 0));
         continue;
       }
-      if (typeof item.taxPercent === 'number') {
+      if (typeof item.taxPercent === 'number' || typeof item.cgstRate === 'number' || typeof item.sgstRate === 'number' || typeof item.cessRate === 'number') {
         hasHistoricalEvidence = true;
-        if (item.taxPercent > 0 && lineTotal > 0) {
-          computedTax += lineTotal - lineTotal / (1 + item.taxPercent / 100);
-        }
-        continue;
-      }
-      if (item.taxSlabId && slabs.has(item.taxSlabId.toUpperCase())) {
-        hasHistoricalEvidence = true;
-        const pct = slabs.get(item.taxSlabId.toUpperCase()) || 0;
+        const pct = (typeof item.cgstRate === 'number' || typeof item.sgstRate === 'number' || typeof item.cessRate === 'number')
+          ? (Number(item.cgstRate || 0) + Number(item.sgstRate || 0) + Number(item.cessRate || 0))
+          : (Number(item.taxPercent || 0) + Number(item.cessPercent || 0));
         if (pct > 0 && lineTotal > 0) {
           computedTax += lineTotal - lineTotal / (1 + pct / 100);
         }
@@ -97,8 +92,8 @@ function computeBillTaxAmount(store: AdminStoreData, bill: AdminBill): number {
     }
     if (!hasHistoricalEvidence) return 0;
     if (totalItemVal > 0 && computedTax > 0) {
-      const ratio = bill.netAmount / totalItemVal;
-      return round2(computedTax * ratio);
+      const discountFactor = Math.max(0, totalItemVal - (bill.discountAmount || 0) - (bill.pointsRedeemed || 0)) / totalItemVal;
+      return round2(computedTax * discountFactor);
     }
     return round2(computedTax);
   }
@@ -122,8 +117,18 @@ export function getAllJournalEntries(store: AdminStoreData): FiJournalEntry[] {
     const { cc, pc } = isDirectShop
       ? resolveShopCostCenter(store, p.targetLocation)
       : { cc: 'CC-HQ-MM', pc: 'PC-HQ' };
-    const preTax = round2(amt / 1.05);
-    const inputGst = round2(amt - preTax);
+    // Never invent/hardcode 5% Input GST on historical purchases lacking recorded tax amounts.
+    const recordedTaxRaw = (p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number });
+    const explicitComponentTax =
+      typeof recordedTaxRaw.cgstAmount === 'number' ||
+      typeof recordedTaxRaw.sgstAmount === 'number' ||
+      typeof recordedTaxRaw.cessAmount === 'number'
+        ? round2(Math.max(0, (recordedTaxRaw.cgstAmount || 0) + (recordedTaxRaw.sgstAmount || 0) + (recordedTaxRaw.cessAmount || 0)))
+        : 0;
+    const inputGst = typeof recordedTaxRaw.taxAmount === 'number'
+      ? round2(Math.max(0, Math.min(amt, recordedTaxRaw.taxAmount)))
+      : Math.min(amt, explicitComponentTax);
+    const preTax = round2(amt - inputGst);
 
     auto.push({
       id: `auto-mm-inv-${p.id}`,

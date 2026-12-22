@@ -474,7 +474,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+        foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'taxClassification', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
             if (array_key_exists($k, $it) && $it[$k] !== null && $it[$k] !== '') {
                 $extra[$k] = $it[$k];
             }
@@ -484,7 +484,7 @@ function extract_bill_meta_payload(array $b): array
 
     $meta = ['itemsExtra' => $itemsExtra];
     foreach ([
-        'isGstBill', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
+        'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
         'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff',
         'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy',
         'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory',
@@ -512,7 +512,7 @@ function save_bill_metadata(PDO $pdo, array $b): void
 function merge_bill_metadata(array $bill, array $meta): array
 {
     foreach ([
-        'isGstBill', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
+        'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
         'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff',
         'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy',
         'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory',
@@ -525,7 +525,7 @@ function merge_bill_metadata(array $bill, array $meta): array
         foreach ($bill['items'] as $idx => &$item) {
             $extra = $meta['itemsExtra'][$idx] ?? null;
             if (is_array($extra)) {
-                foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+                foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'taxClassification', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
                     if (array_key_exists($k, $extra)) {
                         $item[$k] = $extra[$k];
                     }
@@ -838,11 +838,23 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             $cessAmt = round(max(0.0, (float) ($it['cessAmount'] ?? 0)), 2);
             if (!$isGstBill) {
                 $it['taxPercent'] = 0.0;
+                $it['cgstRate'] = 0.0;
+                $it['sgstRate'] = 0.0;
+                $it['cessRate'] = 0.0;
+                $it['taxRate'] = 0.0;
                 $it['cgstAmount'] = 0.0;
                 $it['sgstAmount'] = 0.0;
                 $it['cessPercent'] = 0.0;
                 $it['cessAmount'] = 0.0;
+                $it['taxClassification'] = 'NON_GST';
             } else {
+                $histPct = round((float) ($it['taxPercent'] ?? 0), 4);
+                $histCessPct = round((float) ($it['cessPercent'] ?? 0), 4);
+                $it['cgstRate'] = round((float) ($it['cgstRate'] ?? ($histPct / 2.0)), 4);
+                $it['sgstRate'] = round((float) ($it['sgstRate'] ?? ($histPct / 2.0)), 4);
+                $it['cessRate'] = round((float) ($it['cessRate'] ?? $histCessPct), 4);
+                $it['taxRate'] = round($it['cgstRate'] + $it['sgstRate'] + $it['cessRate'], 4);
+                $it['taxClassification'] = (string) ($it['taxClassification'] ?? ($it['taxRate'] > 0 ? 'TAXABLE' : 'EXEMPT'));
                 $computedBillTaxTotal += ($cgstAmt + $sgstAmt + $cessAmt);
                 $computedBillCessTotal += $cessAmt;
             }
@@ -855,14 +867,23 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 throw new InvalidArgumentException((string) ($slabRes['error'] ?? 'Invalid GST tax slab on invoice item.'));
             }
             $actualTotalForTax = (float) ($it['total'] ?? round(((float) ($it['rate'] ?? 0)) * $soldQty, 2));
+            $it['total'] = $actualTotalForTax;
             $lineTax = compute_inclusive_line_tax_php($actualTotalForTax, $slabRes);
             if ($slabRes['slabId'] !== '') {
                 $it['taxSlabId'] = $slabRes['slabId'];
             }
-            $it['taxPercent'] = round((float) ($slabRes['cgst'] ?? 0) + (float) ($slabRes['sgst'] ?? 0), 4);
+            $cRate = round((float) ($slabRes['cgst'] ?? 0), 4);
+            $sRate = round((float) ($slabRes['sgst'] ?? 0), 4);
+            $ceRate = round((float) ($slabRes['cess'] ?? 0), 4);
+            $it['cgstRate'] = $cRate;
+            $it['sgstRate'] = $sRate;
+            $it['cessRate'] = $ceRate;
+            $it['taxRate'] = round($cRate + $sRate + $ceRate, 4);
+            $it['taxClassification'] = (string) ($slabRes['taxClassification'] ?? ($it['taxRate'] > 0 ? 'TAXABLE' : 'EXEMPT'));
+            $it['taxPercent'] = round($cRate + $sRate, 4);
             $it['cgstAmount'] = $lineTax['cgstAmount'];
             $it['sgstAmount'] = $lineTax['sgstAmount'];
-            $it['cessPercent'] = round((float) ($slabRes['cess'] ?? 0), 4);
+            $it['cessPercent'] = $ceRate;
             $it['cessAmount'] = $lineTax['cessAmount'];
             $computedBillTaxTotal += $lineTax['totalTax'];
             $computedBillCessTotal += $lineTax['cessAmount'];
@@ -912,9 +933,17 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     }
     unset($it);
 
-    $b['items'] = $cleanItems;
-    $b['taxAmount'] = $isGstBill ? round($computedBillTaxTotal, 2) : 0.0;
-    $b['cessAmount'] = $isGstBill ? round($computedBillCessTotal, 2) : 0.0;
+    $pointsRedeemed = max(0.0, (float) ($b['pointsRedeemed'] ?? 0.0));
+    $apportionRes = apportion_bill_discount_and_tax_php($cleanItems, $discountAmount, $pointsRedeemed, $isGstBill);
+    $b['items'] = $apportionRes['items'];
+    $cleanItems = $apportionRes['items'];
+    $b['taxAmount'] = $isGstBill ? $apportionRes['taxAmount'] : 0.0;
+    $b['cessAmount'] = $isGstBill ? $apportionRes['cessAmount'] : 0.0;
+    if (!$isGstBill) {
+        $b['taxClassification'] = 'NON_GST';
+    } else {
+        $b['taxClassification'] = ($b['taxAmount'] > 0) ? 'TAXABLE' : ($cleanItems[0]['taxClassification'] ?? 'EXEMPT');
+    }
 
     // P0-APP-01: Reconcile server-authoritative revision & detect unchanged retries before mutating stock
     $revDecision = null;
@@ -1358,6 +1387,8 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_shop_transfer_meta_table($pdo);
     ensure_bill_metadata_table($pdo);
     ensure_sync_operation_receipts_table($pdo);
+    // Seed initial store_revision row outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
+    $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
 }
 
 function ensure_sync_operation_receipts_table(PDO $pdo): void

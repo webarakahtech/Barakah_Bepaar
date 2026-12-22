@@ -343,15 +343,26 @@ $cntRatio = get_unit_factor_ratio_php('Bottle', 'Box', 12.0, $customWeightUnits)
 assert_true($cntRatio['num'] === 1.0 && $cntRatio['den'] === 12.0, 'Custom count unit splitting from Box converts at 1/pack');
 
 $taxSlabsMap = [
-    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0],
+    'TAX-0' => ['id' => 'TAX-0', 'name' => 'Exempt 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0],
+    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'name' => 'GST 28% + 12% Cess', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0],
 ];
 $unknownTaxRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, true);
 assert_true($unknownTaxRes['valid'] === false, 'Unknown/deleted GST tax slab must be rejected on GST bills');
+$deletedStdRes = resolve_pos_tax_slab_php('TAX-5', $taxSlabsMap, true);
+assert_true($deletedStdRes['valid'] === false, 'Deleted standard slab missing from configured tax_slabs must be rejected on GST bills');
+$missingEmptyRes = resolve_pos_tax_slab_php('', $taxSlabsMap, true);
+assert_true($missingEmptyRes['valid'] === false, 'Missing empty taxSlabId must be rejected on GST bills when tax_slabs are configured');
 $nonGstRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, false);
-assert_true($nonGstRes['valid'] === true && $nonGstRes['totalPct'] === 0.0, 'Non-GST bill skips GST tax calculation cleanly');
+assert_true($nonGstRes['valid'] === true && $nonGstRes['totalPct'] === 0.0 && $nonGstRes['taxClassification'] === 'NON_GST', 'Non-GST bill skips GST tax calculation with NON_GST classification');
+assert_true(resolve_tax_classification_php('Nil Rated 0%', 0.0, true) === 'NIL_RATED', 'Nil-rated classification preserved');
+assert_true(resolve_tax_classification_php('Zero Rated Export', 0.0, true) === 'ZERO_RATED', 'Zero-rated classification preserved');
 $cessSlabRes = resolve_pos_tax_slab_php('TAX-CESS-40', $taxSlabsMap, true);
 $cessCalc = compute_inclusive_line_tax_php(140.0, $cessSlabRes);
 assert_true($cessCalc['cgstAmount'] === 14.0 && $cessCalc['sgstAmount'] === 14.0 && $cessCalc['cessAmount'] === 12.0, 'Inclusive CGST+SGST+Cess breakdown must be exact');
+$discAppRes = apportion_bill_discount_and_tax_php([
+    ['total' => 105.0, 'cgstRate' => 2.5, 'sgstRate' => 2.5, 'cessRate' => 0.0, 'taxClassification' => 'TAXABLE'],
+], 5.0, 0.0, true);
+assert_true($discAppRes['taxAmount'] === 4.76 && $discAppRes['items'][0]['cgstAmount'] === 2.38 && $discAppRes['items'][0]['sgstAmount'] === 2.38, 'Bill discount apportionment must compute GST on net ₹100 (₹4.76)');
 
 $canonBase = canonicalize_pos_bill_snapshot(
     ['customerCode' => 'F1', 'customerName' => 'CASH', 'netAmount' => 15, 'paidAmount' => 15, 'pendingAmount' => 0, 'paymentMode' => 'CASH', 'grossAmount' => 15, 'discountAmount' => 0],

@@ -1182,9 +1182,26 @@ export const SdSalesOrdersPanel: React.FC<PanelProps> = ({
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         void commitPosBillToApi(newBill)
           .then(res => setPersistedStoreRevision(res?.storeRevision))
-          .catch(() => enqueueBillForSync(newBill));
+          .catch(async () => {
+            const queued = await enqueueBillForSync(newBill);
+            if (!queued) {
+              onNotify?.({
+                type: 'error',
+                title: `Queue Blocked (${billNo})`,
+                message: 'Safe cross-tab Web Locks unavailable; bill could not be queued offline.'
+              });
+            }
+          });
       } else {
-        enqueueBillForSync(newBill);
+        void enqueueBillForSync(newBill).then(queued => {
+          if (!queued) {
+            onNotify?.({
+              type: 'error',
+              title: `Queue Blocked (${billNo})`,
+              message: 'Safe cross-tab Web Locks unavailable; bill could not be queued offline.'
+            });
+          }
+        });
       }
       void onDeltaUpdate(nextStore, 'save_erp_state', {
         erpState: { warehouseTasks: nextTasks, salesOrders: nextSalesOrders }

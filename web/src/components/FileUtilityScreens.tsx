@@ -134,11 +134,25 @@ export const CompanyInfoScreen: React.FC<CompanyInfoScreenProps> = ({
             }
             cloudMsg = isEnglish ? ' Synced to MySQL.' : ' தரவுத்தளத்தில் சேமிக்கப்பட்டது.';
           } catch {
-            enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+            const qRes = await enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+            if (!qRes.ok) {
+              await posAlert(qRes.error || 'Safe outbox locking unavailable; could not queue offline change.', {
+                title: isEnglish ? 'Queue Blocked' : 'வரிசை தடை செய்யப்பட்டது',
+                tone: 'error'
+              });
+              return;
+            }
             cloudMsg = isEnglish ? ' Saved locally (sync retry queued).' : ' உள்ளூரில் சேமிக்கப்பட்டது.';
           }
         } else {
-          enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+          const qRes = await enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+          if (!qRes.ok) {
+            await posAlert(qRes.error || 'Safe outbox locking unavailable; could not queue offline change.', {
+              title: isEnglish ? 'Queue Blocked' : 'வரிசை தடை செய்யப்பட்டது',
+              tone: 'error'
+            });
+            return;
+          }
           cloudMsg = isEnglish ? ' Saved locally (offline queue).' : ' ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது.';
         }
       }

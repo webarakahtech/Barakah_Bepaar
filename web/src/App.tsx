@@ -4,7 +4,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
-import { getPendingOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
+import { getPendingOutboxCount, getPersistedStoreRevision, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
 import { savePermissionsForUser } from './lib/userStore';
 import './styles/classicTheme.css';
@@ -340,27 +340,41 @@ export const App: React.FC = () => {
     let cancelled = false;
     fetchMeApi()
       .then((me) => {
-        if (cancelled) return;
+        if (cancelled) return undefined;
         if (me.permissions) {
           savePermissionsForUser(me.user.username, me.permissions);
         }
-        return syncOfflineData().then(() => fetchStoreFromApi());
+        return syncOfflineData().then(() => {
+          const revBeforeFetch = getPersistedStoreRevision();
+          return fetchStoreFromApi().then((storeRes) => ({ storeRes, revBeforeFetch }));
+        });
       })
-      .then((storeRes) => {
+      .then((pack) => {
+        if (!pack || cancelled) return;
+        const { storeRes, revBeforeFetch } = pack;
         if (
-          !cancelled &&
           storeRes &&
           !storeRes.empty &&
           storeRes.store &&
           !hasPendingAdminSync() &&
           getPendingOutboxCount() === 0
         ) {
-          if (typeof storeRes.storeRevision === 'number') {
-            setPersistedStoreRevision(storeRes.storeRevision);
+          const latestRev = getPersistedStoreRevision();
+          const revAdvancedDuringFetch = revBeforeFetch !== null && latestRev !== null && latestRev > revBeforeFetch;
+          const incomingOld =
+            typeof storeRes.storeRevision === 'number' &&
+            latestRev !== null &&
+            Math.floor(storeRes.storeRevision) < latestRev;
+          if (revAdvancedDuringFetch || incomingOld) {
+            return;
           }
           const hydrated = hydrateAdminStoreDefaults(storeRes.store);
-          saveAdminStore(hydrated);
-          window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
+          if (saveAdminStore(hydrated)) {
+            if (typeof storeRes.storeRevision === 'number') {
+              setPersistedStoreRevision(storeRes.storeRevision);
+            }
+            window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
+          }
         }
       })
       .catch((err) => {

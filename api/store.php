@@ -26,8 +26,9 @@ if ($method === 'GET') {
     try {
     $shopCount = (int) $pdo->query('SELECT COUNT(*) FROM shops')->fetchColumn();
     if ($shopCount === 0) {
+        $emptyRev = get_store_revision($pdo);
         $pdo->exec('COMMIT');
-        json_ok(['empty' => true, 'store' => null]);
+        json_ok(['empty' => true, 'storeRevision' => $emptyRev, 'store' => null]);
     }
 
     $settingsRows = $pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll();
@@ -383,12 +384,12 @@ if ($method === 'POST') {
 
     $pdo->beginTransaction();
     try {
-        $currentRevision = get_store_revision($pdo, true);
-        $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops FOR UPDATE')->fetchColumn();
-        if ($existingShops > 0 && $auth['level'] !== 'Administrator') {
+        if ($auth['level'] !== 'Administrator') {
             $pdo->rollBack();
             json_error('Only Administrator can perform full store sync.', 403);
         }
+        $currentRevision = get_store_revision($pdo, true);
+        $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops FOR UPDATE')->fetchColumn();
         if ($existingShops > 0 && ($expectedRevision === null || $expectedRevision !== $currentRevision)) {
             $pdo->rollBack();
             $expLabel = $expectedRevision === null ? 'missing' : (string) $expectedRevision;

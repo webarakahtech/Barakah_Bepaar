@@ -294,7 +294,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       return;
     }
 
-    const commitUdharBill = () => {
+    const commitUdharBill = async () => {
       const nextSeq = 119 + store.bills.length;
       const now = new Date();
       const newBill: AdminBill = {
@@ -366,12 +366,34 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           void commitPosBillToApi(newBill)
             .then(res => setPersistedStoreRevision(res?.storeRevision))
-            .catch(() => enqueueBillForSync(newBill));
+            .catch(async () => {
+              const queued = await enqueueBillForSync(newBill);
+              if (!queued) {
+                onNotify?.({
+                  type: 'error',
+                  title: `Queue Blocked (${newBill.billNo})`,
+                  message: 'Safe cross-tab Web Locks unavailable; bill was not queued offline.'
+                });
+              }
+            });
         } else {
-          enqueueBillForSync(newBill);
+          const queued = await enqueueBillForSync(newBill);
+          if (!queued) {
+            onNotify?.({
+              type: 'error',
+              title: `Queue Blocked (${newBill.billNo})`,
+              message: 'Safe cross-tab Web Locks unavailable; bill was not queued offline.'
+            });
+            return;
+          }
         }
       } else {
-        onUpdateStore(nextStore);
+        onNotify?.({
+          type: 'error',
+          title: 'Authorization Required',
+          message: 'Please sign in to record a credit bill.'
+        });
+        return;
       }
       setNewUdharOpen(false);
       onNotify?.({

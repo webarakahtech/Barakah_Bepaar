@@ -1108,21 +1108,51 @@ export const AdminOrdersView: React.FC<{
       }
     }
 
-    onUpdateStore({
-      ...store,
-      bills: store.bills.map(b => {
-        if (b.id !== billId) return b;
-        const applied = Math.min(payAmt, b.pendingAmount);
-        const nextPaid = b.paidAmount + applied;
-        const nextPending = Math.max(0, Number((b.netAmount - nextPaid).toFixed(2)));
-        return {
-          ...b,
-          paidAmount: nextPaid,
-          pendingAmount: nextPending,
-          status: nextPending === 0 ? 'Completed' : 'Credit Pending'
-        };
-      })
+    const nextBills = store.bills.map(b => {
+      if (b.id !== billId) return b;
+      const applied = Math.min(payAmt, b.pendingAmount);
+      const nextPaid = b.paidAmount + applied;
+      const nextPending = Math.max(0, Number((b.netAmount - nextPaid).toFixed(2)));
+      return {
+        ...b,
+        paidAmount: nextPaid,
+        pendingAmount: nextPending,
+        status: nextPending === 0 ? ('Completed' as const) : ('Credit Pending' as const)
+      };
     });
+    const walkInPayment = {
+      id: `cpay-${Date.now()}`,
+      date: new Date().toISOString().slice(0, 10),
+      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      customerCode: targetBill.customerCode || 'F1',
+      customerName: targetBill.customerName || 'CASH',
+      customerPhone: targetBill.customerPhone || '',
+      billNo: targetBill.billNo,
+      amount: Math.min(payAmt, targetBill.pendingAmount),
+      method: 'CASH' as const,
+      balanceAfter: 0,
+      note: `Settled from Orders (${targetBill.billNo})`
+    };
+    const nextStore: AdminStoreData = {
+      ...store,
+      bills: nextBills,
+      customerPayments: [walkInPayment, ...(store.customerPayments || [])]
+    };
+    if (onDeltaUpdate) {
+      const updatedBill = nextBills.find(b => b.id === billId);
+      onDeltaUpdate(nextStore, 'collect_udhar', {
+        customerCode: targetBill.customerCode || 'F1',
+        billUpdates: updatedBill ? [{
+          id: updatedBill.id,
+          paidAmount: updatedBill.paidAmount,
+          pendingAmount: updatedBill.pendingAmount,
+          status: updatedBill.status
+        }] : [],
+        payment: walkInPayment
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setPayAmountInput('');
   };
 
@@ -1758,11 +1788,7 @@ export const AdminOrdersView: React.FC<{
                       ? printBill.taxAmount
                       : Number(
                         (printBill.items || [])
-                          .reduce(
-                            (s, it) =>
-                              s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0),
-                            0
-                          )
+                          .reduce((s, it) => s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0), 0)
                           .toFixed(2)
                       );
                   if (computedTax <= 0) return null;
@@ -3020,12 +3046,19 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           const recordedItem = it as unknown as {
             taxSlabId?: string;
             taxPercent?: number;
+            cgstRate?: number;
+            sgstRate?: number;
+            cessRate?: number;
+            taxClassification?: string;
             cgstAmount?: number;
             sgstAmount?: number;
             cessAmount?: number;
             hsnCode?: string;
           };
-          // Prefer transaction-time tax snapshot recorded on the invoice item over current product tax settings
+          const netItemTotal = b.grossAmount > 0 && (b.discountAmount || b.pointsRedeemed)
+            ? Number((lineTotal * Math.max(0, b.grossAmount - (b.discountAmount || 0) - (b.pointsRedeemed || 0)) / b.grossAmount).toFixed(2))
+            : lineTotal;
+          // Prefer transaction-time tax snapshot recorded on the invoice item; never substitute current product/slab settings.
           if (
             typeof recordedItem.cgstAmount === 'number' ||
             typeof recordedItem.sgstAmount === 'number' ||
@@ -3034,7 +3067,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             const lCgst = Number(recordedItem.cgstAmount || 0);
             const lSgst = Number(recordedItem.sgstAmount || 0);
             const lCess = Number(recordedItem.cessAmount || 0);
-            const tVal = Math.max(0, lineTotal - (lCgst + lSgst + lCess));
+            const tVal = Math.max(0, netItemTotal - (lCgst + lSgst + lCess));
             if (lCgst + lSgst + lCess > 0) hasNonZeroSlab = true;
             else hasZeroRatedSlab = true;
             taxable += tVal;
@@ -3048,26 +3081,25 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             hCur.cgst += lCgst;
             hCur.sgst += lSgst;
             hCur.cess += lCess;
-            hCur.total += lineTotal;
+            hCur.total += netItemTotal;
             hsnMap.set(hsnKey, hCur);
             return;
           }
-          const slab = recordedItem.taxSlabId ? slabMap.get(recordedItem.taxSlabId) : undefined;
-          if (!slab && typeof recordedItem.taxPercent !== 'number') {
+          if (typeof recordedItem.cgstRate !== 'number' && typeof recordedItem.sgstRate !== 'number' && typeof recordedItem.taxPercent !== 'number') {
             missingSlab = true;
-            missingItemsTotal += lineTotal;
+            missingItemsTotal += netItemTotal;
             return;
           }
-          const cPct = slab ? (slab.cgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
-          const sPct = slab ? (slab.sgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
-          const cePct = slab ? (slab.cess ?? 0) : 0;
+          const cPct = typeof recordedItem.cgstRate === 'number' ? recordedItem.cgstRate : (Number(recordedItem.taxPercent || 0) / 2);
+          const sPct = typeof recordedItem.sgstRate === 'number' ? recordedItem.sgstRate : (Number(recordedItem.taxPercent || 0) / 2);
+          const cePct = typeof recordedItem.cessRate === 'number' ? recordedItem.cessRate : Number((recordedItem as { cessPercent?: number }).cessPercent || 0);
           const pct = cPct + sPct + cePct;
           if (pct > 0) {
             hasNonZeroSlab = true;
           } else {
             hasZeroRatedSlab = true;
           }
-          const tVal = pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal;
+          const tVal = pct > 0 ? netItemTotal / (1 + pct / 100) : netItemTotal;
           const lCgst = tVal * (cPct / 100);
           const lSgst = tVal * (sPct / 100);
           const lCess = tVal * (cePct / 100);
@@ -3083,29 +3115,24 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
           hCur.cgst += lCgst;
           hCur.sgst += lSgst;
           hCur.cess += lCess;
-          hCur.total += lineTotal;
+          hCur.total += netItemTotal;
           hsnMap.set(hsnKey, hCur);
         });
         if (missingSlab) {
-          const recordedTax = typeof b.taxAmount === 'number' ? Math.max(0, b.taxAmount) : 0;
-          const unattributedTax = Math.max(0, recordedTax - (cgst + sgst + cess));
-          taxable += Math.max(0, missingItemsTotal - unattributedTax);
-          cgst += unattributedTax / 2;
-          sgst += unattributedTax / 2;
+          taxable += Math.max(0, missingItemsTotal);
         }
       } else {
-        const storedTax = typeof b.taxAmount === 'number' ? b.taxAmount : 0;
-        if (typeof b.taxAmount !== 'number') missingSlab = true;
-        taxable = b.netAmount - storedTax;
-        cgst = storedTax / 2;
-        sgst = storedTax / 2;
+        missingSlab = true;
+        taxable = b.netAmount;
       }
+      const hasExemptItem = (b.items || []).some(i => i.taxClassification === 'EXEMPT');
+      const hasNilItem = (b.items || []).some(i => i.taxClassification === 'NIL_RATED');
       const taxStatus = b.isGstBill === false
-        ? 'EXEMPT_NON_GST'
+        ? 'NON_GST'
         : missingSlab
           ? 'MISSING_SLAB'
           : (!hasNonZeroSlab && hasZeroRatedSlab)
-            ? 'ZERO_RATED'
+            ? (hasNilItem ? 'NIL_RATED' : hasExemptItem ? 'EXEMPT' : 'ZERO_RATED')
             : 'VALID';
       return {
         supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
@@ -3742,7 +3769,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
    ============================================================================ */
 export const AdminSettingsView: React.FC<{
   store: AdminStoreData;
-  onUpdateStore: (next: AdminStoreData) => void;
+  onUpdateStore: (next: AdminStoreData, options?: { explicitFullReplace?: boolean }) => void;
   onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult>;
   onResetDemoData: () => void;
   onPreviewClassicPos: () => void;
@@ -3925,7 +3952,7 @@ export const AdminSettingsView: React.FC<{
         }
         const applyRestore = () => {
           const hydrated = hydrateAdminStoreDefaults(parsed);
-          onUpdateStore(hydrated);
+          onUpdateStore(hydrated, { explicitFullReplace: true });
           onNotify?.({
             type: 'success',
             title: 'Backup Restored Successfully',

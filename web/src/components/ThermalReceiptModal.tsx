@@ -85,17 +85,17 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           const storeAddr = company?.address || 'No. 42, Broadway Main Road, Chennai - 600108';
           const storePhone = company?.phone || '98400 48123';
           const storeGstin = company?.gstin || '33AAACB1234F1Z5';
-          const taxSlabsById = new Map((store.taxSlabs || []).map(t => [t.id, t]));
           let totalTaxable = 0;
           let totalCgst = 0;
           let totalSgst = 0;
           let totalCess = 0;
-          let nonTaxable = 0;
+          let exemptZeroRated = 0;
+          let nonGstSales = 0;
 
           invoice.items.forEach(item => {
             const lineVal = Number(item.lineValue) || 0;
-            if (invoice.isEstimate || invoice.isGstBill === false) {
-              nonTaxable += lineVal;
+            if (invoice.isEstimate || invoice.isGstBill === false || item.taxClassification === 'NON_GST') {
+              nonGstSales += lineVal;
               return;
             }
             if (
@@ -112,15 +112,14 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 totalCess += lCess;
                 totalTaxable += Math.max(0, lineVal - lCgst - lSgst - lCess);
               } else {
-                nonTaxable += lineVal;
+                exemptZeroRated += lineVal;
               }
               return;
             }
-            const recordedSlabId = item.taxSlabId || item.product.taxSlabId || '';
-            const slab = recordedSlabId ? taxSlabsById.get(recordedSlabId) : undefined;
-            const cgstPct = slab ? slab.cgst : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
-            const sgstPct = slab ? slab.sgst : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
-            const cessPct = slab ? slab.cess : (item.cessPercent || 0);
+            // Only use transaction-time recorded component rates on the invoice item; never substitute current taxSlabs.
+            const cgstPct = typeof item.cgstRate === 'number' ? item.cgstRate : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
+            const sgstPct = typeof item.sgstRate === 'number' ? item.sgstRate : (item.taxPercent > 0 ? item.taxPercent / 2 : 0);
+            const cessPct = typeof item.cessRate === 'number' ? item.cessRate : (item.cessPercent || 0);
             const totalPct = cgstPct + sgstPct + cessPct;
             if (totalPct > 0) {
               const taxable = lineVal / (1 + totalPct / 100);
@@ -129,7 +128,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               totalSgst += taxable * (sgstPct / 100);
               totalCess += taxable * (cessPct / 100);
             } else {
-              nonTaxable += lineVal;
+              exemptZeroRated += lineVal;
             }
           });
           const totalGstAmt = totalCgst + totalSgst + totalCess;
@@ -250,10 +249,16 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                   {totalCess > 0 ? ` + ${totalCess.toFixed(2)}` : ''}
                 </span>
               </div>
-              {nonTaxable > 0 && (
+              {exemptZeroRated > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>Non-Taxable Sales:</span>
-                  <span>{nonTaxable.toFixed(2)}</span>
+                  <span>Exempt / 0% GST:</span>
+                  <span>{exemptZeroRated.toFixed(2)}</span>
+                </div>
+              )}
+              {nonGstSales > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Non-GST Sales:</span>
+                  <span>{nonGstSales.toFixed(2)}</span>
                 </div>
               )}
             </div>

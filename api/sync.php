@@ -12,7 +12,7 @@ $action = $_GET['action'] ?? '';
 
 if ($method === 'GET' && $action === 'catalog') {
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $pdo->exec('START TRANSACTION READ ONLY');
+    $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     try {
     $catalogRevision = get_store_revision($pdo);
     $shops = fetch_all_shops_with_biometrics($pdo);

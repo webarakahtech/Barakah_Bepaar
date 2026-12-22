@@ -1,5 +1,5 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
-import { BillEditEntry, Customer, Invoice, PaymentSplitBreakdown, Product, UpiSlotId } from '../types';
+import { BillEditEntry, Customer, Invoice, PaymentSplitBreakdown, Product, TaxClassification, UpiSlotId } from '../types';
 import { getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
 import { enqueueAdminDeltaOp, enqueueBillForSync, setPersistedStoreRevision, syncOfflineData } from './offlineSync';
 import {
@@ -104,6 +104,11 @@ export interface AdminBillLineItem {
   hsnCode?: string;
   taxSlabId?: string;
   taxPercent?: number;
+  cgstRate?: number;
+  sgstRate?: number;
+  cessRate?: number;
+  taxRate?: number;
+  taxClassification?: TaxClassification;
   cgstAmount?: number;
   sgstAmount?: number;
   cessPercent?: number;
@@ -138,6 +143,7 @@ export interface AdminBill {
   cessAmount?: number;
   pointsRedeemed?: number;
   isGstBill?: boolean;
+  taxClassification?: TaxClassification;
   costTotal: number;
   roundOff?: number;
   netAmount: number;
@@ -376,6 +382,7 @@ export interface AdminTaxSlab {
   cgst: number;
   sgst: number;
   cess: number;
+  taxClassification?: TaxClassification;
 }
 
 export interface UpiAccountConfig {
@@ -1791,7 +1798,7 @@ export function loadAdminStore(): AdminStoreData {
         return hydrateAdminStoreDefaults(parsed as AdminStoreData);
       }
     }
-  } catch {}
+  } catch { }
   const initial = buildInitialSeedData();
   saveAdminStore(initial);
   return initial;
@@ -2298,12 +2305,12 @@ function canonicalBillSnapshotString(b: {
     upiLabel: b.upiLabel || '',
     paymentBreakdown: b.paymentBreakdown
       ? {
-          cashAmount: Number((b.paymentBreakdown.cashAmount || 0).toFixed(2)),
-          upiAmount: Number((b.paymentBreakdown.upiAmount || 0).toFixed(2)),
-          cardAmount: Number((b.paymentBreakdown.cardAmount || 0).toFixed(2)),
-          creditAmount: Number((b.paymentBreakdown.creditAmount || 0).toFixed(2)),
-          upiSlot: b.paymentBreakdown.upiSlot || ''
-        }
+        cashAmount: Number((b.paymentBreakdown.cashAmount || 0).toFixed(2)),
+        upiAmount: Number((b.paymentBreakdown.upiAmount || 0).toFixed(2)),
+        cardAmount: Number((b.paymentBreakdown.cardAmount || 0).toFixed(2)),
+        creditAmount: Number((b.paymentBreakdown.creditAmount || 0).toFixed(2)),
+        upiSlot: b.paymentBreakdown.upiSlot || ''
+      }
       : null,
     items: normItems
   });
@@ -2350,6 +2357,11 @@ export function recordPosInvoiceToAdminStore(
       ...(it.product.hsnCode || prod?.hsnCode ? { hsnCode: it.product.hsnCode || prod?.hsnCode } : {}),
       ...(it.taxSlabId || it.product.taxSlabId ? { taxSlabId: it.taxSlabId || it.product.taxSlabId } : {}),
       taxPercent: it.taxPercent,
+      ...(typeof it.cgstRate === 'number' ? { cgstRate: it.cgstRate } : {}),
+      ...(typeof it.sgstRate === 'number' ? { sgstRate: it.sgstRate } : {}),
+      ...(typeof it.cessRate === 'number' ? { cessRate: it.cessRate } : {}),
+      ...(typeof it.taxRate === 'number' ? { taxRate: it.taxRate } : {}),
+      ...(it.taxClassification ? { taxClassification: it.taxClassification } : {}),
       cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
       sgstAmount: it.sgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
       cessPercent: it.cessPercent ?? 0,
@@ -2372,12 +2384,12 @@ export function recordPosInvoiceToAdminStore(
     modeRaw === 'UPI'
       ? 'UPI'
       : modeRaw === 'SPLIT'
-      ? 'SPLIT'
-      : modeRaw === 'CARD'
-      ? 'CARD'
-      : modeRaw === 'CREDIT'
-      ? 'CREDIT'
-      : 'CASH';
+        ? 'SPLIT'
+        : modeRaw === 'CARD'
+          ? 'CARD'
+          : modeRaw === 'CREDIT'
+            ? 'CREDIT'
+            : 'CASH';
   const paymentBreakdown: PaymentSplitBreakdown | undefined = inv.payment.split
     ? inv.payment.split
     : undefined;
@@ -2406,8 +2418,8 @@ export function recordPosInvoiceToAdminStore(
   const prefixedBillNo = existingBill
     ? existingBill.billNo
     : inv.invoiceNo.startsWith(`${shopCode}-`)
-    ? inv.invoiceNo
-    : `${shopCode}-${dateCompact}-${inv.invoiceNo}`;
+      ? inv.invoiceNo
+      : `${shopCode}-${dateCompact}-${inv.invoiceNo}`;
 
   let editMetadata: Partial<AdminBill> = {};
   if (existingBill) {
@@ -2508,6 +2520,7 @@ export function recordPosInvoiceToAdminStore(
     cessAmount: inv.cessAmount ?? 0,
     pointsRedeemed: inv.pointsRedeemed,
     isGstBill: inv.isGstBill,
+    ...(inv.taxClassification ? { taxClassification: inv.taxClassification } : {}),
     costTotal,
     roundOff: inv.roundOff ?? 0,
     netAmount: inv.netAmount,
@@ -2566,11 +2579,11 @@ export function recordPosInvoiceToAdminStore(
     nextCustomers = nextCustomers.map(c =>
       c.code.toUpperCase() === oldCustCodeUp
         ? {
-            ...c,
-            balance: Math.max(0, Number((c.balance - oldPending).toFixed(2))),
-            totalOrders: Math.max(0, (c.totalOrders || 1) - 1),
-            totalSpent: Math.max(0, Number(((c.totalSpent || 0) - oldNet).toFixed(2)))
-          }
+          ...c,
+          balance: Math.max(0, Number((c.balance - oldPending).toFixed(2))),
+          totalOrders: Math.max(0, (c.totalOrders || 1) - 1),
+          totalSpent: Math.max(0, Number(((c.totalSpent || 0) - oldNet).toFixed(2)))
+        }
         : c
     );
   }
@@ -2589,13 +2602,13 @@ export function recordPosInvoiceToAdminStore(
       nextCustomers = nextCustomers.map(c =>
         c.code.toUpperCase() === newCustCodeUp
           ? {
-              ...c,
-              balance: Math.max(0, Number((c.balance + pendingDelta).toFixed(2))),
-              points: Math.max(0, Number(((c.points || 0) - ptsRedeemed + ptsEarned).toFixed(2))),
-              totalOrders: existingBill && !customerSwapped ? (c.totalOrders || 1) : (c.totalOrders || 0) + 1,
-              totalSpent: Math.max(0, Number(((c.totalSpent || 0) + spentDelta).toFixed(2))),
-              previousPurchase: todayStr(0)
-            }
+            ...c,
+            balance: Math.max(0, Number((c.balance + pendingDelta).toFixed(2))),
+            points: Math.max(0, Number(((c.points || 0) - ptsRedeemed + ptsEarned).toFixed(2))),
+            totalOrders: existingBill && !customerSwapped ? (c.totalOrders || 1) : (c.totalOrders || 0) + 1,
+            totalSpent: Math.max(0, Number(((c.totalSpent || 0) + spentDelta).toFixed(2))),
+            previousPurchase: todayStr(0)
+          }
           : c
       );
     } else if (!existingBill || customerSwapped) {
@@ -2626,10 +2639,11 @@ export function recordPosInvoiceToAdminStore(
     bills: nextBills
   });
 
-    enqueueBillForSync(newBill);
-  if (typeof navigator !== 'undefined' && navigator.onLine && getApiToken()) {
-    void syncOfflineData();
-  }
+  void enqueueBillForSync(newBill).then((queued) => {
+    if (queued && typeof navigator !== 'undefined' && navigator.onLine && getApiToken()) {
+      void syncOfflineData();
+    }
+  });
   return newBill;
 }
 
@@ -2641,9 +2655,11 @@ function sendShopDeltaWithRevision(
   if (typeof navigator !== 'undefined' && navigator.onLine) {
     void sendAdminDeltaToApi(action, payload)
       .then(res => setPersistedStoreRevision(res?.storeRevision))
-      .catch(() => enqueueAdminDeltaOp(action, payload));
+      .catch(() => {
+        void enqueueAdminDeltaOp(action, payload);
+      });
   } else {
-    enqueueAdminDeltaOp(action, payload);
+    void enqueueAdminDeltaOp(action, payload);
   }
 }
 
@@ -2655,9 +2671,11 @@ function sendPosEventWithRevision(
   if (typeof navigator !== 'undefined' && navigator.onLine) {
     void recordPosEventToApi(type, data)
       .then(res => setPersistedStoreRevision(res?.storeRevision))
-      .catch(() => enqueueAdminDeltaOp('record_pos_event', { type, data }));
+      .catch(() => {
+        void enqueueAdminDeltaOp('record_pos_event', { type, data });
+      });
   } else {
-    enqueueAdminDeltaOp('record_pos_event', { type, data });
+    void enqueueAdminDeltaOp('record_pos_event', { type, data });
   }
 }
 
@@ -2665,7 +2683,6 @@ function syncShopTransferOp(
   transfer: ShopTransferRecord,
   productUpdates: { productId: string; shopStocks: Record<string, number> }[]
 ): void {
-  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: loadAdminStore() }));
   if (!getApiToken()) return;
   const payload = {
     operation: transfer.status === 'Received' ? 'receive' : 'dispatch',
@@ -2795,16 +2812,16 @@ export function receiveShopTransferTicket(params: {
     target.items && target.items.length > 0
       ? target.items
       : [
-          {
-            productId: target.productId,
-            code: '',
-            productName: target.productName,
-            qty: target.qty,
-            unitLabel: target.unitLabel,
-            unitRate: 0,
-            lineValue: target.totalValue || 0
-          }
-        ];
+        {
+          productId: target.productId,
+          code: '',
+          productName: target.productName,
+          qty: target.qty,
+          unitLabel: target.unitLabel,
+          unitRate: 0,
+          lineValue: target.totalValue || 0
+        }
+      ];
 
   const receiveDeltaByProd: Record<string, { toAdd: number; toReturnSrc: number }> = {};
   const receivedItems: ShopTransferItem[] = baseItems.map(it => {
@@ -2852,8 +2869,8 @@ export function receiveShopTransferTicket(params: {
       (target.paidAmount || 0) >= (totalReceivedValue || target.totalValue || 0)
         ? 'Settled'
         : (target.paidAmount || 0) > 0
-        ? 'Part-Paid'
-        : 'Credit (Due)'
+          ? 'Part-Paid'
+          : 'Credit (Due)'
   };
 
   const nextStore: AdminStoreData = {
@@ -3169,21 +3186,26 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
           it.factorToBase && it.factorToBase > 0
             ? it.factorToBase
             : it.baseQtyDeducted && it.qty > 0
-            ? Number((it.baseQtyDeducted / it.qty).toFixed(6))
-            : 1;
-        const slabMatch = it.taxSlabId
-          ? (store.taxSlabs || []).find(t => t.id === it.taxSlabId)
-          : undefined;
-        const slabPct = slabMatch ? Number(slabMatch.cgst || 0) + Number(slabMatch.sgst || 0) + Number(slabMatch.cess || 0) : 0;
-        const taxP = typeof it.taxPercent === 'number' ? it.taxPercent : (b.isGstBill === false ? 0 : slabPct);
-        const cessP = typeof it.cessPercent === 'number' ? it.cessPercent : (slabMatch?.cess || 0);
+              ? Number((it.baseQtyDeducted / it.qty).toFixed(6))
+              : 1;
+        const hasComponentBreakdown =
+          typeof it.cgstAmount === 'number' ||
+          typeof it.sgstAmount === 'number' ||
+          typeof it.cessAmount === 'number';
+        const taxP = b.isGstBill === false
+          ? 0
+          : typeof it.taxPercent === 'number'
+            ? it.taxPercent
+            : (typeof it.cgstRate === 'number' || typeof it.sgstRate === 'number' ? Number(it.cgstRate || 0) + Number(it.sgstRate || 0) : 0);
+        const cessP = b.isGstBill === false
+          ? 0
+          : (typeof it.cessPercent === 'number' ? it.cessPercent : (it.cessRate ?? 0));
         const recordedCessAmt = typeof it.cessAmount === 'number' ? Number(it.cessAmount) : 0;
-        const taxAmt =
-          it.cgstAmount !== undefined || it.sgstAmount !== undefined || typeof it.cessAmount === 'number'
-            ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + recordedCessAmt).toFixed(2))
-            : taxP > 0
-            ? Number((it.total - it.total / (1 + taxP / 100)).toFixed(2))
-            : 0;
+        const taxAmt = hasComponentBreakdown
+          ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + recordedCessAmt).toFixed(2))
+          : taxP > 0
+          ? Number((it.total - it.total / (1 + taxP / 100)).toFixed(2))
+          : 0;
         const activeVariant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
         const trueFloor = it.hqBaseRate ?? activeVariant?.rate ?? prod?.rate ?? it.rate;
         const lineMrp = activeVariant?.mrp ?? prod?.mrp ?? it.rate;
@@ -3225,9 +3247,14 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
           mrp: lineMrp,
           taxSlabId: it.taxSlabId,
           taxPercent: taxP,
+          ...(typeof it.cgstRate === 'number' ? { cgstRate: it.cgstRate } : {}),
+          ...(typeof it.sgstRate === 'number' ? { sgstRate: it.sgstRate } : {}),
+          ...(typeof it.cessRate === 'number' ? { cessRate: it.cessRate } : {}),
+          ...(typeof it.taxRate === 'number' ? { taxRate: it.taxRate } : {}),
+          ...(it.taxClassification ? { taxClassification: it.taxClassification } : {}),
           taxAmount: taxAmt,
-          cgstAmount: it.cgstAmount ?? Number(((taxAmt - recordedCessAmt) / 2).toFixed(2)),
-          sgstAmount: it.sgstAmount ?? Number(((taxAmt - recordedCessAmt) / 2).toFixed(2)),
+          cgstAmount: it.cgstAmount ?? (b.isGstBill === false ? 0 : Number(((taxAmt - recordedCessAmt) / 2).toFixed(2))),
+          sgstAmount: it.sgstAmount ?? (b.isGstBill === false ? 0 : Number(((taxAmt - recordedCessAmt) / 2).toFixed(2))),
           cessPercent: cessP,
           cessAmount: recordedCessAmt,
           additionalCess: 0,
@@ -3244,22 +3271,22 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
         time: b.time,
         customer: cust
           ? {
-              code: cust.code,
-              name: cust.name,
-              tamilName: cust.tamilName,
-              phone1: cust.phone1,
-              phone2: cust.phone2,
-              balance: cust.balance,
-              previousPurchase: cust.previousPurchase,
-              points: cust.points
-            }
+            code: cust.code,
+            name: cust.name,
+            tamilName: cust.tamilName,
+            phone1: cust.phone1,
+            phone2: cust.phone2,
+            balance: cust.balance,
+            previousPurchase: cust.previousPurchase,
+            points: cust.points
+          }
           : {
-              code: b.customerCode || 'F1',
-              name: b.customerName || 'CASH',
-              phone1: b.customerPhone || '',
-              balance: 0,
-              points: 0
-            },
+            code: b.customerCode || 'F1',
+            name: b.customerName || 'CASH',
+            phone1: b.customerPhone || '',
+            balance: 0,
+            points: 0
+          },
         rateType: b.saleType === 'Wholesale' ? '3 WRate' : '1 RRate',
         items,
         itemsCount: b.itemsCount || items.length,
@@ -3279,12 +3306,12 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
             b.paymentMode === 'UPI'
               ? 'UPI'
               : b.paymentMode === 'SPLIT'
-              ? 'SPLIT'
-              : b.paymentMode === 'CARD'
-              ? 'CARD'
-              : b.paymentMode === 'CREDIT'
-              ? 'CREDIT'
-              : 'CASH',
+                ? 'SPLIT'
+                : b.paymentMode === 'CARD'
+                  ? 'CARD'
+                  : b.paymentMode === 'CREDIT'
+                    ? 'CREDIT'
+                    : 'CASH',
           amount: b.netAmount,
           paidAmount: b.paidAmount,
           changeAmount: 0,
@@ -3461,12 +3488,8 @@ export function recordPosDenominationToStore(params: {
     note: params.note || 'POS Till Denomination'
   };
   saveAdminStore({ ...store, denominationLogs: [rec, ...(store.denominationLogs || [])] });
-  if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('denomination', rec as unknown as Record<string, unknown>).catch(() =>
-      enqueueAdminDeltaOp('record_pos_event', { type: 'denomination', data: rec })
-    );
-  } else if (getApiToken()) {
-    enqueueAdminDeltaOp('record_pos_event', { type: 'denomination', data: rec });
+  if (getApiToken()) {
+    sendPosEventWithRevision('denomination', rec as unknown as Record<string, unknown>);
   }
 }
 
@@ -3511,12 +3534,8 @@ export function recordPosReceiptToStore(params: {
     method: params.method,
     note: params.note || 'POS Receipt Entry'
   };
-  if (getApiToken() && navigator.onLine) {
-    void recordPosEventToApi('customer_receipt', receiptPayload).catch(() =>
-      enqueueAdminDeltaOp('record_pos_event', { type: 'customer_receipt', data: receiptPayload })
-    );
-  } else if (getApiToken()) {
-    enqueueAdminDeltaOp('record_pos_event', { type: 'customer_receipt', data: receiptPayload });
+  if (getApiToken()) {
+    sendPosEventWithRevision('customer_receipt', receiptPayload);
   }
 }
 
@@ -3690,13 +3709,7 @@ export function recordPosPurchaseToStore(params: {
     };
     nextExpenses = [rec, ...store.expenses];
     if (getApiToken()) {
-      if (navigator.onLine) {
-        void recordPosEventToApi('expense', rec as unknown as Record<string, unknown>).catch(() =>
-          enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec })
-        );
-      } else {
-        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: rec });
-      }
+      sendPosEventWithRevision('expense', rec as unknown as Record<string, unknown>);
     }
   }
 
@@ -3712,8 +3725,7 @@ export function recordPosPurchaseToStore(params: {
 
   if (getApiToken() && updatedVendor && deltaOpsToSend.length > 0) {
     for (const op of deltaOpsToSend) {
-      const payload = { product: op.product, vendor: updatedVendor, purchase: op.purchase };
-      sendShopDeltaWithRevision('purchase_inward', payload);
+      sendShopDeltaWithRevision('purchase_inward', { product: op.product, vendor: updatedVendor, purchase: op.purchase });
     }
   }
 }
@@ -3810,13 +3822,12 @@ export function recordPosPurchaseReturnToStore(params: {
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
 
   if (getApiToken()) {
-    const payload = {
+    sendShopDeltaWithRevision('purchase_return', {
       purchaseReturn: retRec,
       vendorCode: matchedVendor?.code || cleanVCode,
       shopId: params.shopId || '',
       items: resolvedItems
-    };
-    sendShopDeltaWithRevision('purchase_return', payload);
+    });
   }
 }
 
@@ -3850,14 +3861,14 @@ export function recordPosVendorPaymentToStore(params: {
 
   const nextVendors = matched
     ? store.vendors.map(v =>
-        v.id === matched.id
-          ? {
-              ...v,
-              totalPaid: Number((v.totalPaid + amt).toFixed(2)),
-              balanceDue: balanceAfter
-            }
-          : v
-      )
+      v.id === matched.id
+        ? {
+          ...v,
+          totalPaid: Number((v.totalPaid + amt).toFixed(2)),
+          balanceDue: balanceAfter
+        }
+        : v
+    )
     : store.vendors;
 
   const nextStore = {
@@ -3869,8 +3880,7 @@ export function recordPosVendorPaymentToStore(params: {
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
 
   if (getApiToken()) {
-    const payload = { payment: vpRec };
-    sendShopDeltaWithRevision('vendor_payment', payload);
+    sendShopDeltaWithRevision('vendor_payment', { payment: vpRec });
   }
 }
 
@@ -3928,8 +3938,7 @@ export function recordPosStockConversionToStore(params: {
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
 
   if (getApiToken()) {
-    const payload = { conversion: convRec, shopId: params.shopId || '' };
-    sendShopDeltaWithRevision('convert_stock', payload);
+    sendShopDeltaWithRevision('convert_stock', { conversion: convRec, shopId: params.shopId || '' });
   }
   return nextStore;
 }
@@ -3954,13 +3963,7 @@ export function upsertPosVoucherToStore(voucher: PosVoucherRecord, shopId?: stri
     };
     nextExpenses = [exp, ...store.expenses];
     if (getApiToken()) {
-      if (navigator.onLine) {
-        void recordPosEventToApi('expense', exp as unknown as Record<string, unknown>).catch(() =>
-          enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: exp })
-        );
-      } else {
-        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: exp });
-      }
+      sendPosEventWithRevision('expense', exp as unknown as Record<string, unknown>);
     }
   }
 
@@ -4012,10 +4015,8 @@ export function upsertPaidInOutRecordToStore(params: {
       amount: Math.max(0, Number(params.amount || 0))
     };
     nextExpenses = [exp, ...nextExpenses];
-    if (getApiToken() && navigator.onLine && !(store.expenses || []).some(e => e.id === expId)) {
-      void recordPosEventToApi('expense', exp as unknown as Record<string, unknown>).catch(() =>
-        enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: exp })
-      );
+    if (getApiToken() && !(store.expenses || []).some(e => e.id === expId)) {
+      sendPosEventWithRevision('expense', exp as unknown as Record<string, unknown>);
     }
   } else {
     const vch: PosVoucherRecord = {
@@ -4067,8 +4068,7 @@ export function upsertProductInStore(product: AdminProduct): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { product, preserveShopStocks: idx >= 0 };
-    sendShopDeltaWithRevision('upsert_product', payload);
+    sendShopDeltaWithRevision('upsert_product', { product, preserveShopStocks: idx >= 0 });
   }
   return nextStore;
 }
@@ -4085,8 +4085,7 @@ export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { customer: normalized };
-    sendShopDeltaWithRevision('upsert_customer', payload);
+    sendShopDeltaWithRevision('upsert_customer', { customer: normalized });
   }
   return nextStore;
 }
@@ -4100,8 +4099,7 @@ export function deleteCustomerInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { code: cleanCode };
-    sendShopDeltaWithRevision('delete_customer', payload);
+    sendShopDeltaWithRevision('delete_customer', { code: cleanCode });
   }
   return nextStore;
 }
@@ -4121,8 +4119,7 @@ export function upsertCategoryInStore(cat: AdminCategory): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { category: cat };
-    sendShopDeltaWithRevision('upsert_category', payload);
+    sendShopDeltaWithRevision('upsert_category', { category: cat });
   }
   return nextStore;
 }
@@ -4135,8 +4132,7 @@ export function deleteCategoryInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && clean) {
-    const payload = { code: clean };
-    sendShopDeltaWithRevision('delete_category', payload);
+    sendShopDeltaWithRevision('delete_category', { code: clean });
   }
   return nextStore;
 }
@@ -4150,8 +4146,7 @@ export function deleteProductInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && clean) {
-    const payload = { code: clean, id: match?.id || '' };
-    sendShopDeltaWithRevision('delete_product', payload);
+    sendShopDeltaWithRevision('delete_product', { code: clean, id: match?.id || '' });
   }
   return nextStore;
 }
@@ -4168,8 +4163,7 @@ export function upsertVendorInStore(vendor: AdminVendor): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { vendor };
-    sendShopDeltaWithRevision('upsert_vendor', payload);
+    sendShopDeltaWithRevision('upsert_vendor', { vendor });
   }
   return nextStore;
 }
@@ -4182,8 +4176,7 @@ export function deleteVendorInStore(code: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && clean) {
-    const payload = { code: clean };
-    sendShopDeltaWithRevision('delete_vendor', payload);
+    sendShopDeltaWithRevision('delete_vendor', { code: clean });
   }
   return nextStore;
 }
@@ -4199,8 +4192,7 @@ export function upsertTaxSlabInStore(slab: AdminTaxSlab): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken()) {
-    const payload = { taxSlab: slab };
-    sendShopDeltaWithRevision('upsert_tax_slab', payload);
+    sendShopDeltaWithRevision('upsert_tax_slab', { taxSlab: slab });
   }
   return nextStore;
 }
@@ -4212,21 +4204,19 @@ export function deleteTaxSlabInStore(id: string): AdminStoreData {
   saveAdminStore(nextStore);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
   if (getApiToken() && id) {
-    const payload = { id };
-    sendShopDeltaWithRevision('delete_tax_slab', payload);
+    sendShopDeltaWithRevision('delete_tax_slab', { id });
   }
   return nextStore;
 }
 
 function syncAccountingMastersToApi(store: AdminStoreData): void {
   if (!getApiToken()) return;
-  const payload = {
+  sendShopDeltaWithRevision('save_accounting_masters', {
     ledgerGroups: store.ledgerGroups || [],
     ledgers: store.ledgers || [],
     vouchers: store.vouchers || [],
     stockConversions: store.stockConversions || []
-  };
-  sendShopDeltaWithRevision('save_accounting_masters', payload);
+  });
 }
 
 export function upsertLedgerGroupInStore(group: AdminLedgerGroup): AdminStoreData {
@@ -4459,10 +4449,10 @@ export function saveShopBiometricConfig(params: {
   const nextShops = store.shops.map(s =>
     s.id === params.shopId
       ? {
-          ...s,
-          biometricDriver: params.biometricDriver,
-          biometricDeviceUrl: params.biometricDeviceUrl?.trim() || undefined
-        }
+        ...s,
+        biometricDriver: params.biometricDriver,
+        biometricDeviceUrl: params.biometricDeviceUrl?.trim() || undefined
+      }
       : s
   );
   const nextStore = { ...store, shops: nextShops };

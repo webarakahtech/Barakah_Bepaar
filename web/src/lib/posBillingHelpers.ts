@@ -1,4 +1,4 @@
-import type { CartItem, Invoice, Product } from '../types';
+import type { CartItem, Invoice, Product, TaxClassification } from '../types';
 import type { AdminProduct, AdminTaxSlab, RetailSchemeRule } from './shopStore';
 import {
   UomDefinitionLike,
@@ -50,15 +50,37 @@ export interface PosTaxBreakdownResult {
   taxSlabId: string;
   taxPercent: number;
   cessPercent: number;
+  cgstRate: number;
+  sgstRate: number;
+  cessRate: number;
+  taxRate: number;
+  taxClassification: TaxClassification;
   cgstAmount: number;
   sgstAmount: number;
   cessAmount: number;
   totalTaxAmount: number;
 }
 
+export function resolveTaxClassification(
+  slabName: string | undefined,
+  totalRatePct: number,
+  isGstEnabled: boolean,
+  explicit?: TaxClassification
+): TaxClassification {
+  if (!isGstEnabled) return 'NON_GST';
+  if (explicit) return explicit;
+  if (totalRatePct > 0.0001) return 'TAXABLE';
+  const lower = (slabName || '').toLowerCase();
+  if (lower.includes('non-gst') || lower.includes('non gst')) return 'NON_GST';
+  if (lower.includes('nil')) return 'NIL_RATED';
+  if (lower.includes('zero')) return 'ZERO_RATED';
+  return 'EXEMPT';
+}
+
 /**
  * P0-TAX-01: Transaction-time inclusive GST + Cess calculation from configured `taxSlabs`.
- * Never collapses unknown/deleted non-empty taxSlabId to silent 0% on a GST invoice.
+ * Rejects missing empty taxSlabId when `taxSlabs` are configured on a GST invoice,
+ * and rejects unknown/deleted non-empty taxSlabId values.
  */
 export function computePosTaxBreakdown(
   lineTotal: number,
@@ -73,6 +95,11 @@ export function computePosTaxBreakdown(
       taxSlabId: cleanId,
       taxPercent: 0,
       cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'NON_GST',
       cgstAmount: 0,
       sgstAmount: 0,
       cessAmount: 0,
@@ -80,11 +107,34 @@ export function computePosTaxBreakdown(
     };
   }
   if (!cleanId) {
+    if (taxSlabs && taxSlabs.length > 0) {
+      return {
+        valid: false,
+        error: 'Missing GST tax slab configuration on product. Assign a valid tax slab in Masters or switch to Non-GST billing.',
+        taxSlabId: '',
+        taxPercent: 0,
+        cessPercent: 0,
+        cgstRate: 0,
+        sgstRate: 0,
+        cessRate: 0,
+        taxRate: 0,
+        taxClassification: 'EXEMPT',
+        cgstAmount: 0,
+        sgstAmount: 0,
+        cessAmount: 0,
+        totalTaxAmount: 0
+      };
+    }
     return {
       valid: true,
       taxSlabId: '',
       taxPercent: 0,
       cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'EXEMPT',
       cgstAmount: 0,
       sgstAmount: 0,
       cessAmount: 0,
@@ -98,6 +148,8 @@ export function computePosTaxBreakdown(
   let sgst = 0;
   let cess = 0;
   let resolvedId = cleanId;
+  let slabName = matched?.name || '';
+  let explicitClass = matched?.taxClassification;
 
   if (matched) {
     resolvedId = matched.id;
@@ -105,22 +157,24 @@ export function computePosTaxBreakdown(
     sgst = Math.max(0, Number(matched.sgst) || 0);
     cess = Math.max(0, Number(matched.cess) || 0);
   } else {
-    const builtinStandards: Record<string, { cgst: number; sgst: number; cess: number }> = {
-      'TAX-0': { cgst: 0, sgst: 0, cess: 0 },
-      'T0': { cgst: 0, sgst: 0, cess: 0 },
-      'TAX-5': { cgst: 2.5, sgst: 2.5, cess: 0 },
-      'T1': { cgst: 2.5, sgst: 2.5, cess: 0 },
-      'TAX-12': { cgst: 6, sgst: 6, cess: 0 },
-      'T2': { cgst: 6, sgst: 6, cess: 0 },
-      'TAX-18': { cgst: 9, sgst: 9, cess: 0 },
-      'T4': { cgst: 9, sgst: 9, cess: 0 },
-      'TAX-28': { cgst: 14, sgst: 14, cess: 0 }
+    const builtinStandards: Record<string, { name: string; cgst: number; sgst: number; cess: number; cls: TaxClassification }> = {
+      'TAX-0': { name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0, cls: 'EXEMPT' },
+      'T0': { name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0, cls: 'EXEMPT' },
+      'TAX-5': { name: 'GST 5%', cgst: 2.5, sgst: 2.5, cess: 0, cls: 'TAXABLE' },
+      'T1': { name: 'GST 5%', cgst: 2.5, sgst: 2.5, cess: 0, cls: 'TAXABLE' },
+      'TAX-12': { name: 'GST 12%', cgst: 6, sgst: 6, cess: 0, cls: 'TAXABLE' },
+      'T2': { name: 'GST 12%', cgst: 6, sgst: 6, cess: 0, cls: 'TAXABLE' },
+      'TAX-18': { name: 'GST 18%', cgst: 9, sgst: 9, cess: 0, cls: 'TAXABLE' },
+      'T4': { name: 'GST 18%', cgst: 9, sgst: 9, cess: 0, cls: 'TAXABLE' },
+      'TAX-28': { name: 'GST 28%', cgst: 14, sgst: 14, cess: 0, cls: 'TAXABLE' }
     };
     const std = (!taxSlabs || taxSlabs.length === 0) ? builtinStandards[upper] : undefined;
     if (std) {
       cgst = std.cgst;
       sgst = std.sgst;
       cess = std.cess;
+      slabName = std.name;
+      explicitClass = std.cls;
     } else {
       return {
         valid: false,
@@ -128,6 +182,11 @@ export function computePosTaxBreakdown(
         taxSlabId: cleanId,
         taxPercent: 0,
         cessPercent: 0,
+        cgstRate: 0,
+        sgstRate: 0,
+        cessRate: 0,
+        taxRate: 0,
+        taxClassification: 'EXEMPT',
         cgstAmount: 0,
         sgstAmount: 0,
         cessAmount: 0,
@@ -138,7 +197,8 @@ export function computePosTaxBreakdown(
 
   const taxPercent = Number((cgst + sgst).toFixed(4));
   const cessPercent = Number(cess.toFixed(4));
-  const totalRatePct = taxPercent + cessPercent;
+  const totalRatePct = Number((taxPercent + cessPercent).toFixed(4));
+  const taxClassification = resolveTaxClassification(slabName, totalRatePct, true, explicitClass);
   const safeLine = Number.isFinite(lineTotal) && lineTotal > 0 ? lineTotal : 0;
   if (safeLine <= 0 || totalRatePct <= 0) {
     return {
@@ -146,6 +206,11 @@ export function computePosTaxBreakdown(
       taxSlabId: resolvedId,
       taxPercent,
       cessPercent,
+      cgstRate: Number(cgst.toFixed(4)),
+      sgstRate: Number(sgst.toFixed(4)),
+      cessRate: cessPercent,
+      taxRate: totalRatePct,
+      taxClassification,
       cgstAmount: 0,
       sgstAmount: 0,
       cessAmount: 0,
@@ -162,10 +227,110 @@ export function computePosTaxBreakdown(
     taxSlabId: resolvedId,
     taxPercent,
     cessPercent,
+    cgstRate: Number(cgst.toFixed(4)),
+    sgstRate: Number(sgst.toFixed(4)),
+    cessRate: cessPercent,
+    taxRate: totalRatePct,
+    taxClassification,
     cgstAmount,
     sgstAmount,
     cessAmount,
     totalTaxAmount: round2(cgstAmount + sgstAmount + cessAmount)
+  };
+}
+
+/**
+ * Apportions bill-level discounts and points redemption proportionally across cart items
+ * so line and bill CGST/SGST/Cess reflect the discounted transaction consideration (matching PHP).
+ */
+export function apportionPosInvoiceTax(
+  items: CartItem[],
+  discountAmount: number,
+  pointsRedeemed: number,
+  isGstEnabled = true
+): { items: CartItem[]; taxAmount: number; cessAmount: number } {
+  if (!isGstEnabled) {
+    return {
+      items: items.map(it => ({
+        ...it,
+        taxPercent: 0,
+        cgstRate: 0,
+        sgstRate: 0,
+        cessRate: 0,
+        taxRate: 0,
+        taxClassification: 'NON_GST',
+        taxAmount: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        cessPercent: 0,
+        cessAmount: 0
+      })),
+      taxAmount: 0,
+      cessAmount: 0
+    };
+  }
+
+  const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.lineValue) || 0), 0);
+  const totalDisc = Math.min(grossSum, Math.max(0, round2((discountAmount || 0) + (pointsRedeemed || 0))));
+  const ratio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+
+  let billTax = 0;
+  let billCess = 0;
+  const nextItems = items.map(it => {
+    const cgstRate = it.cgstRate ?? (it.taxPercent || 0) / 2;
+    const sgstRate = it.sgstRate ?? (it.taxPercent || 0) / 2;
+    const cessRate = it.cessRate ?? (it.cessPercent || 0);
+    const totalPct = cgstRate + sgstRate + cessRate;
+    const taxClassification = it.taxClassification ?? (totalPct > 0 ? 'TAXABLE' : 'EXEMPT');
+    if (totalDisc <= 0.005) {
+      const cgstAmt = it.cgstAmount ?? 0;
+      const sgstAmt = it.sgstAmount ?? 0;
+      const cessAmt = it.cessAmount ?? 0;
+      const lineTax = it.taxAmount || round2(cgstAmt + sgstAmt + cessAmt);
+      billTax += lineTax;
+      billCess += cessAmt;
+      return { ...it, cgstRate, sgstRate, cessRate, taxRate: Number(totalPct.toFixed(4)), taxClassification };
+    }
+    const netLine = round2(Math.max(0, Number(it.lineValue) || 0) * ratio);
+    if (netLine <= 0 || totalPct <= 0) {
+      return {
+        ...it,
+        cgstRate,
+        sgstRate,
+        cessRate,
+        taxRate: Number(totalPct.toFixed(4)),
+        taxClassification,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        cessAmount: 0,
+        taxAmount: 0
+      };
+    }
+    const taxable = netLine / (1 + totalPct / 100);
+    const cgstAmount = round2(taxable * (cgstRate / 100));
+    const sgstAmount = round2(taxable * (sgstRate / 100));
+    const cessAmount = round2(taxable * (cessRate / 100));
+    const totalTax = round2(cgstAmount + sgstAmount + cessAmount);
+    billTax += totalTax;
+    billCess += cessAmount;
+    return {
+      ...it,
+      cgstRate,
+      sgstRate,
+      cessRate,
+      taxRate: Number(totalPct.toFixed(4)),
+      taxClassification,
+      cgstAmount,
+      sgstAmount,
+      cessAmount,
+      taxAmount: totalTax
+    };
+  });
+
+  return {
+    items: nextItems,
+    taxAmount: round2(billTax),
+    cessAmount: round2(billCess)
   };
 }
 

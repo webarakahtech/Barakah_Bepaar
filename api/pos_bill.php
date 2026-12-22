@@ -18,20 +18,79 @@ if (empty($b['id']) || empty($b['billNo'])) {
     json_error('Invalid bill payload.', 400);
 }
 
+$operationId = extract_operation_id($b);
+$opStoreKey = resolve_authenticated_store_scope($auth);
+$fpBody = $b;
+unset($fpBody['operationId'], $fpBody['opId']);
+$fingerprint = compute_request_fingerprint('pos_bill', $fpBody);
+$opMutex = '';
+if ($operationId !== '') {
+    $opMutex = acquire_operation_mutex($pdo, "pos_bill:{$opStoreKey}:{$operationId}");
+}
+
 ensure_relational_stock_tables($pdo);
 $billWriteRes = ['storeRevision' => get_store_revision($pdo), 'unchangedRetry' => false, 'editCount' => 0];
+$replayed = null;
 $pdo->beginTransaction();
 try {
+    if ($operationId !== '') {
+        $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint);
+    }
+    if ($replayed !== null) {
+        $curRev = get_store_revision($pdo);
+        $pdo->commit();
+        release_operation_mutex($pdo, $opMutex);
+        $replayData = is_array($replayed['result'] ?? null) ? $replayed['result'] : [];
+        $replayData['idempotent'] = true;
+        $replayData['storeRevision'] = (int) ($replayData['storeRevision'] ?? $curRev);
+        json_ok($replayData, 201);
+    }
+
     $billWriteRes = upsert_pos_bill_record($pdo, $b, $auth);
+    $responsePayload = [
+        'billNo' => $b['billNo'],
+        'storeRevision' => (int) ($billWriteRes['storeRevision'] ?? 1),
+        'unchangedRetry' => !empty($billWriteRes['unchangedRetry']),
+        'editCount' => (int) ($billWriteRes['editCount'] ?? 0),
+    ];
+    if ($operationId !== '') {
+        record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint, (string) $b['id'], $responsePayload);
+    }
     $pdo->commit();
+} catch (DomainException $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    release_operation_mutex($pdo, $opMutex);
+    json_error($e->getMessage(), 409);
+} catch (PDOException $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    if ($operationId !== '' && (int) ($e->errorInfo[1] ?? 0) === 1062) {
+        try {
+            $existingReceipt = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint);
+            release_operation_mutex($pdo, $opMutex);
+            if ($existingReceipt !== null) {
+                $replayData = is_array($existingReceipt['result'] ?? null) ? $existingReceipt['result'] : ['billNo' => $b['billNo']];
+                $replayData['idempotent'] = true;
+                json_ok($replayData, 201);
+            }
+        } catch (DomainException $de) {
+            release_operation_mutex($pdo, $opMutex);
+            json_error($de->getMessage(), 409);
+        }
+    }
+    release_operation_mutex($pdo, $opMutex);
+    error_log('Barakah POS bill PDO error: ' . $e->getMessage());
+    json_error('Failed to commit POS bill.', 500);
 } catch (InvalidArgumentException $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
+    release_operation_mutex($pdo, $opMutex);
     json_error($e->getMessage(), 422);
 } catch (Throwable $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
+    release_operation_mutex($pdo, $opMutex);
     error_log('Barakah POS bill error: ' . $e->getMessage());
     json_error('Failed to commit POS bill.', 500);
 }
+release_operation_mutex($pdo, $opMutex);
 
 json_ok([
     'billNo' => $b['billNo'],
