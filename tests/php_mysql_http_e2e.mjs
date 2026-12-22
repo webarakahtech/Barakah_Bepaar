@@ -658,20 +658,22 @@ async function main() {
   assert.equal(staleStoreRes.status, 409, 'Stale full-store snapshot must be rejected with 409');
 
   // Unchanged invoice retry must NOT increment editCount
-  assert.equal((await api('/api/pos_bill.php', {
+  const unchangedRetryRes = await api('/api/pos_bill.php', {
     method: 'POST', token: shop1Token,
     body: {
       id: 'bill-edit-rev', billNo: 'SH1-EDIT-REV', shopId: 'shop-1', date: '2026-12-20', time: '10:08 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CASH',
+      itemsCount: 1, totalQty: 1, grossAmount: 185, discountAmount: 0, costTotal: 140, netAmount: 185, paidAmount: 185, pendingAmount: 0, paymentMode: 'CARD',
       isEdited: true, editCount: 99,
       editHistory: [
-        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v1' },
-        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'CASH', summary: 'Edit v2' }
+        { editedAt: '2026-12-20T10:09:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'UPI', newPayment: 'CARD', summary: 'Payment UPI -> CARD' },
+        { editedAt: '2026-12-20T10:08:00Z', editedBy: 'QASHOP1', previousNet: 185, newNet: 185, previousPayment: 'CASH', newPayment: 'UPI', summary: 'Payment CASH -> UPI' }
       ],
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 185, cost: 140, total: 185 }]
     }
-  })).status, 201);
+  });
+  assert.equal(unchangedRetryRes.status, 201);
+  assert.equal(unchangedRetryRes.json.unchangedRetry, true, 'Unchanged retry must report unchangedRetry=true');
   const storeAfterUnchangedRetry = (await api('/api/store.php', { token: adminToken })).json;
   const unchangedBill = storeAfterUnchangedRetry.store.bills.find(b => b.id === 'bill-edit-rev');
   assert.equal(Number(unchangedBill.editCount), 2, 'Unchanged invoice retry must NOT increment editCount');
