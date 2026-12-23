@@ -92,10 +92,15 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           let exemptZeroRated = 0;
           let nonGstSales = 0;
 
+          const itemsGrossSum = invoice.items.reduce((s, it) => s + (Number(it.lineValue) || 0), 0);
+          const totalBillDisc = Math.min(itemsGrossSum, Math.max(0, Number(invoice.discountAmount || 0) + Number(invoice.pointsRedeemed || 0)));
+          const discRatio = itemsGrossSum > 0.0001 ? Math.max(0, (itemsGrossSum - totalBillDisc) / itemsGrossSum) : 1;
+
           invoice.items.forEach(item => {
-            const lineVal = Number(item.lineValue) || 0;
+            const rawLineVal = Number(item.lineValue) || 0;
+            const adjLineVal = Number((rawLineVal * discRatio).toFixed(2));
             if (invoice.isEstimate || invoice.isGstBill === false || item.taxClassification === 'NON_GST') {
-              nonGstSales += lineVal;
+              nonGstSales += adjLineVal;
               return;
             }
             if (
@@ -110,9 +115,9 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 totalCgst += lCgst;
                 totalSgst += lSgst;
                 totalCess += lCess;
-                totalTaxable += Math.max(0, lineVal - lCgst - lSgst - lCess);
+                totalTaxable += Math.max(0, adjLineVal - lCgst - lSgst - lCess);
               } else {
-                exemptZeroRated += lineVal;
+                exemptZeroRated += adjLineVal;
               }
               return;
             }
@@ -122,13 +127,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             const cessPct = typeof item.cessRate === 'number' ? item.cessRate : (item.cessPercent || 0);
             const totalPct = cgstPct + sgstPct + cessPct;
             if (totalPct > 0) {
-              const taxable = lineVal / (1 + totalPct / 100);
+              const taxable = adjLineVal / (1 + totalPct / 100);
               totalTaxable += taxable;
               totalCgst += taxable * (cgstPct / 100);
               totalSgst += taxable * (sgstPct / 100);
               totalCess += taxable * (cessPct / 100);
             } else {
-              exemptZeroRated += lineVal;
+              exemptZeroRated += adjLineVal;
             }
           });
           const totalGstAmt = totalCgst + totalSgst + totalCess;

@@ -11,6 +11,7 @@ import {
   updateQueuedDeltaOpStatus
 } from './offlineSync';
 import {
+  UomDefinitionLike,
   addStock3,
   ALL_BASE_UNITS,
   fromMilliUnits,
@@ -25,6 +26,7 @@ import {
   sumShopStocks,
   toMilliUnits
 } from './uom';
+import { roundRate6 } from './posBillingHelpers';
 
 export interface ShopProfile {
   id: string;
@@ -292,11 +294,15 @@ export interface CustomerPaymentRecord {
   customerCode: string;
   customerName: string;
   customerPhone: string;
-  billNo: string; // specific bill number or 'FIFO / Account'
+  billNo: string; // specific bill number or comma-separated bill numbers
+  shopId?: string;
   amount: number;
   method: 'CASH' | 'UPI' | 'CARD';
   balanceAfter: number;
   note: string;
+  receiptPhase?: 'UPFRONT' | 'RECOVERY';
+  receivedBy?: string;
+  operationId?: string;
 }
 
 export interface AdminCategory {
@@ -328,6 +334,7 @@ export interface PosVoucherRecord {
   id: string;
   voucherNo: string;
   date: string;
+  shopId?: string;
   type: 'Payment' | 'Receipt' | 'Contra' | 'Journal';
   debitLedger: string;
   creditLedger: string;
@@ -1231,10 +1238,12 @@ function buildInitialSeedData(): AdminStoreData {
       customerName: 'Barakah Traders',
       customerPhone: '9840048123',
       billNo: 'SH1-0117',
+      shopId: 'shop-1',
       amount: 5000,
       method: 'UPI',
       balanceAfter: 3500,
-      note: 'Upfront partial settlement at billing'
+      note: 'Upfront partial settlement at billing',
+      receiptPhase: 'UPFRONT'
     },
     {
       id: 'cpay-2',
@@ -1244,10 +1253,12 @@ function buildInitialSeedData(): AdminStoreData {
       customerName: 'A.S VEGITABLE STORE',
       customerPhone: '9840123456',
       billNo: 'SH1-0114',
+      shopId: 'shop-1',
       amount: 9000,
       method: 'CASH',
       balanceAfter: 5000,
-      note: 'Partial payment against wholesale invoice'
+      note: 'Partial payment against wholesale invoice',
+      receiptPhase: 'RECOVERY'
     }
   ];
 
@@ -1624,9 +1635,9 @@ export function resolveShopSubMasterRate(
   const hqBase = getHqBaseRateForSubMaster(product, subMasterId);
   const custom = product.shopRates?.[shopId]?.[subMasterId];
   if (typeof custom === 'number' && !Number.isNaN(custom) && custom > 0) {
-    return Number(Math.max(hqBase, custom).toFixed(2));
+    return roundRate6(Math.max(hqBase, custom));
   }
-  return Number(hqBase.toFixed(2));
+  return roundRate6(hqBase);
 }
 
 export function validateShopRateOverride(
@@ -1826,25 +1837,30 @@ export function collectCustomerUdharPayment(
     method: 'CASH' | 'UPI' | 'CARD';
     specificBillNo?: string;
     note?: string;
+    shopId?: string;
+    paymentId?: string;
+    receivedBy?: string;
+    operationId?: string;
   }
 ): AdminStoreData {
-  let remainingPayment = Math.max(0, Number(params.amount || 0));
+  const remainingPayment = Math.max(0, Number(params.amount || 0));
   const cust = store.customers.find(c => c.code.toUpperCase() === params.customerCode.toUpperCase());
   if (!cust || remainingPayment <= 0) return store;
 
   let billSettleBudget = Math.min(remainingPayment, Math.max(0, cust.balance));
   const newBalance = Number(Math.max(0, cust.balance - remainingPayment).toFixed(2));
   const appliedBills: string[] = [];
+  const appliedBillShops = new Set<string>();
 
   // Settle either specific bill first, or FIFO across oldest pending bills
   const sortedBills = [...store.bills].sort((a, b) => a.date.localeCompare(b.date));
   const pendingBillUpdates: Record<string, { paidAmount: number; pendingAmount: number; status: AdminBill['status'] }> = {};
 
   if (params.specificBillNo) {
-    const target = sortedBills.find(b => b.billNo === params.specificBillNo && b.pendingAmount > 0);
+    const target = sortedBills.find(b => b.billNo === params.specificBillNo && b.pendingAmount > 0 && b.status !== 'Cancelled');
     if (target && billSettleBudget > 0) {
       const apply = Math.min(billSettleBudget, target.pendingAmount);
-      const nextPaid = target.paidAmount + apply;
+      const nextPaid = Number((target.paidAmount + apply).toFixed(2));
       const nextPending = Number(Math.max(0, target.netAmount - nextPaid).toFixed(2));
       pendingBillUpdates[target.id] = {
         paidAmount: nextPaid,
@@ -1852,6 +1868,7 @@ export function collectCustomerUdharPayment(
         status: nextPending === 0 ? 'Completed' : 'Credit Pending'
       };
       appliedBills.push(target.billNo);
+      if (target.shopId) appliedBillShops.add(target.shopId);
       billSettleBudget -= apply;
     }
   }
@@ -1863,7 +1880,7 @@ export function collectCustomerUdharPayment(
     if (b.pendingAmount <= 0 || b.status === 'Cancelled') continue;
 
     const apply = Math.min(billSettleBudget, b.pendingAmount);
-    const nextPaid = b.paidAmount + apply;
+    const nextPaid = Number((b.paidAmount + apply).toFixed(2));
     const nextPending = Number(Math.max(0, b.netAmount - nextPaid).toFixed(2));
     pendingBillUpdates[b.id] = {
       paidAmount: nextPaid,
@@ -1871,25 +1888,34 @@ export function collectCustomerUdharPayment(
       status: nextPending === 0 ? 'Completed' : 'Credit Pending'
     };
     appliedBills.push(b.billNo);
+    if (b.shopId) appliedBillShops.add(b.shopId);
     billSettleBudget -= apply;
   }
 
   const nextBills = store.bills.map(b => (pendingBillUpdates[b.id] ? { ...b, ...pendingBillUpdates[b.id] } : b));
   const nextCustomers = store.customers.map(c => (c.code.toUpperCase() === cust.code.toUpperCase() ? { ...c, balance: newBalance } : c));
 
+  const explicitShop = params.shopId?.trim() || '';
+  const inferredSingleShop = appliedBillShops.size === 1 ? Array.from(appliedBillShops)[0] : undefined;
+  const resolvedShopId = explicitShop || inferredSingleShop;
+
   const now = new Date();
   const paymentLog: CustomerPaymentRecord = {
-    id: (params as { paymentId?: string }).paymentId || `cpay-${Date.now()}`,
+    id: params.paymentId || `cpay-${Date.now()}`,
     date: todayStr(0),
     time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     customerCode: cust.code,
     customerName: cust.name,
     customerPhone: cust.phone1,
     billNo: appliedBills.length > 0 ? appliedBills.join(', ') : params.specificBillNo || 'Account Recovery',
+    ...(resolvedShopId ? { shopId: resolvedShopId } : {}),
     amount: Number(remainingPayment.toFixed(2)),
     method: params.method,
     balanceAfter: newBalance,
-    note: params.note || 'Udhar recovery payment'
+    note: params.note || 'Udhar recovery payment',
+    receiptPhase: 'RECOVERY',
+    ...(params.receivedBy ? { receivedBy: params.receivedBy } : {}),
+    ...(params.operationId ? { operationId: params.operationId } : {})
   };
 
   return {
@@ -1986,9 +2012,18 @@ export function getBillOriginalPaymentAttribution(b: AdminBill): {
 } {
   const net = Number(b.netAmount || 0);
   if (b.paymentMode === 'CREDIT') {
+    if (b.paymentBreakdown) {
+      const cash = Number(b.paymentBreakdown.cashAmount || 0);
+      const upi = Number(b.paymentBreakdown.upiAmount || 0);
+      const card = Number(b.paymentBreakdown.cardAmount || 0);
+      if (cash + upi + card > 0.009) {
+        const creditOriginated = Number(Math.max(0, net - cash - upi - card).toFixed(2));
+        return { cash, upi, card, creditOriginated, unattributedPaid: 0 };
+      }
+    }
     return { cash: 0, upi: 0, card: 0, creditOriginated: net, unattributedPaid: 0 };
   }
-  if (b.paymentMode === 'SPLIT') {
+  if (b.paymentMode === 'SPLIT' || (b.paymentBreakdown && (b.paymentMode === 'CASH' || b.paymentMode === 'UPI' || b.paymentMode === 'CARD'))) {
     if (b.paymentBreakdown) {
       const cash = Number(b.paymentBreakdown.cashAmount || 0);
       const upi = Number(b.paymentBreakdown.upiAmount || 0);
@@ -2012,30 +2047,80 @@ export function getBillOriginalPaymentAttribution(b: AdminBill): {
   return { cash: 0, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: net };
 }
 
+export function resolveCustomerPaymentShopId(
+  p: CustomerPaymentRecord,
+  billShopByNo: Map<string, string>
+): string | undefined {
+  if (p.shopId && p.shopId.trim() !== '') {
+    return p.shopId.trim();
+  }
+  if (!p.billNo || !p.billNo.trim()) {
+    return undefined;
+  }
+  const tokens = p.billNo
+    .split(',')
+    .map(t => t.trim().toUpperCase())
+    .filter(Boolean);
+  if (tokens.length === 0) return undefined;
+  const resolvedShops = new Set<string>();
+  for (const tok of tokens) {
+    const sid = billShopByNo.get(tok);
+    if (!sid) return undefined;
+    resolvedShops.add(sid);
+  }
+  return resolvedShops.size === 1 ? Array.from(resolvedShops)[0] : undefined;
+}
+
 export function summarizeUdharCollections(
   customerPayments: CustomerPaymentRecord[],
   bills: AdminBill[],
   dateFrom: string,
   dateTo: string,
   shopId: string = 'all'
-): { cash: number; upi: number; card: number; total: number; count: number } {
+): {
+  cash: number;
+  upi: number;
+  card: number;
+  total: number;
+  count: number;
+  recoveryTotal: number;
+  legacyUnphasedTotal: number;
+  upfrontExcludedTotal: number;
+  unscopedSkippedCount: number;
+} {
   const billShopByNo = new Map<string, string>();
   bills.forEach(b => {
-    if (b.billNo) billShopByNo.set(b.billNo.trim().toUpperCase(), b.shopId);
+    if (b.billNo && b.shopId) billShopByNo.set(b.billNo.trim().toUpperCase(), b.shopId);
   });
   let cash = 0;
   let upi = 0;
   let card = 0;
   let count = 0;
+  let recoveryTotal = 0;
+  let legacyUnphasedTotal = 0;
+  let upfrontExcludedTotal = 0;
+  let unscopedSkippedCount = 0;
+
   for (const p of customerPayments || []) {
     if (p.date < dateFrom || p.date > dateTo) continue;
-    if (shopId !== 'all') {
-      const matchedShop = p.billNo ? billShopByNo.get(p.billNo.trim().toUpperCase()) : undefined;
-      if (!matchedShop || matchedShop !== shopId) continue;
-    }
     const amt = Number(p.amount || 0);
     if (amt <= 0) continue;
+
+    const matchedShop = resolveCustomerPaymentShopId(p, billShopByNo);
+    if (shopId !== 'all' && matchedShop !== shopId) {
+      if (!matchedShop) unscopedSkippedCount += 1;
+      continue;
+    }
+
+    if (p.receiptPhase === 'UPFRONT') {
+      upfrontExcludedTotal += amt;
+      continue;
+    }
+
     count += 1;
+    if (p.receiptPhase === 'RECOVERY') recoveryTotal += amt;
+    else legacyUnphasedTotal += amt;
+
     if (p.method === 'CASH') cash += amt;
     else if (p.method === 'UPI') upi += amt;
     else if (p.method === 'CARD') card += amt;
@@ -2045,7 +2130,139 @@ export function summarizeUdharCollections(
     upi: Number(upi.toFixed(2)),
     card: Number(card.toFixed(2)),
     total: Number((cash + upi + card).toFixed(2)),
-    count
+    count,
+    recoveryTotal: Number(recoveryTotal.toFixed(2)),
+    legacyUnphasedTotal: Number(legacyUnphasedTotal.toFixed(2)),
+    upfrontExcludedTotal: Number(upfrontExcludedTotal.toFixed(2)),
+    unscopedSkippedCount
+  };
+}
+
+export interface UnifiedFinancialReconciliationSummary {
+  dateFrom: string;
+  dateTo: string;
+  shopId: string;
+  billCount: number;
+  grossSales: number;
+  discounts: number;
+  netSales: number;
+  cogs: number;
+  grossProfit: number;
+  expenses: number;
+  netProfit: number;
+  attribution: {
+    cash: number;
+    upi: number;
+    card: number;
+    creditOriginated: number;
+    unattributedPaid: number;
+  };
+  collections: ReturnType<typeof summarizeUdharCollections>;
+  outstandingReceivables: number;
+  customerBalanceTotal: number;
+  receivablesVariance: number;
+  unsettledCreditWithoutReceiptAmount: number;
+  unsettledCreditWithoutReceiptBills: string[];
+}
+
+export function computeUnifiedFinancialReconciliationSummary(
+  store: AdminStoreData,
+  dateFrom: string,
+  dateTo: string,
+  shopId: string = 'all'
+): UnifiedFinancialReconciliationSummary {
+  const activeBills = (store.bills || []).filter(
+    b =>
+      b.status !== 'Cancelled' &&
+      b.date >= dateFrom &&
+      b.date <= dateTo &&
+      (shopId === 'all' || b.shopId === shopId)
+  );
+  const billNoSet = new Set(activeBills.map(b => (b.billNo || '').trim().toUpperCase()).filter(Boolean));
+  const paymentsByBillNo = new Map<string, number>();
+  for (const cp of store.customerPayments || []) {
+    if (cp.receiptPhase === 'UPFRONT') continue;
+    const amt = Number(cp.amount || 0);
+    if (amt <= 0) continue;
+    for (const tok of (cp.billNo || '').split(',').map(t => t.trim().toUpperCase()).filter(Boolean)) {
+      if (billNoSet.has(tok)) {
+        paymentsByBillNo.set(tok, (paymentsByBillNo.get(tok) || 0) + amt);
+      }
+    }
+  }
+
+  let grossSales = 0;
+  let discounts = 0;
+  let netSales = 0;
+  let cogs = 0;
+  let outstandingReceivables = 0;
+  let unsettledCreditWithoutReceiptAmount = 0;
+  const unsettledCreditWithoutReceiptBills: string[] = [];
+  const attribution = { cash: 0, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: 0 };
+
+  for (const b of activeBills) {
+    grossSales += Number(b.grossAmount || b.netAmount || 0);
+    discounts += Number(b.discountAmount || 0);
+    netSales += Number(b.netAmount || 0);
+    cogs += Number(b.costTotal || 0);
+    outstandingReceivables += Number(b.pendingAmount || 0);
+    const attr = getBillOriginalPaymentAttribution(b);
+    attribution.cash += attr.cash;
+    attribution.upi += attr.upi;
+    attribution.card += attr.card;
+    attribution.creditOriginated += attr.creditOriginated;
+    attribution.unattributedPaid += attr.unattributedPaid;
+
+    const settledCredit = Math.max(0, Number((attr.creditOriginated - Number(b.pendingAmount || 0)).toFixed(2)));
+    if (settledCredit > 0.01) {
+      const linkedPaid = paymentsByBillNo.get((b.billNo || '').trim().toUpperCase()) || 0;
+      const missingReceiptAmt = Math.max(0, Number((settledCredit - linkedPaid).toFixed(2)));
+      if (missingReceiptAmt > 0.01) {
+        unsettledCreditWithoutReceiptAmount += missingReceiptAmt;
+        unsettledCreditWithoutReceiptBills.push(b.billNo);
+      }
+    }
+  }
+
+  const collections = summarizeUdharCollections(store.customerPayments || [], store.bills || [], dateFrom, dateTo, shopId);
+  const expenses = Number(
+    (store.expenses || [])
+      .filter(e => e.date >= dateFrom && e.date <= dateTo && (shopId === 'all' || e.shopId === shopId))
+      .reduce((s, e) => s + Number(e.amount || 0), 0)
+      .toFixed(2)
+  );
+  const cleanNetSales = Number(netSales.toFixed(2));
+  const cleanCogs = Number(cogs.toFixed(2));
+  const grossProfit = Number((cleanNetSales - cleanCogs).toFixed(2));
+  const netProfit = Number((grossProfit - expenses).toFixed(2));
+  const customerBalanceTotal = Number((store.customers || []).reduce((s, c) => s + Number(c.balance || 0), 0).toFixed(2));
+  const cleanOutstanding = Number(outstandingReceivables.toFixed(2));
+
+  return {
+    dateFrom,
+    dateTo,
+    shopId,
+    billCount: activeBills.length,
+    grossSales: Number(grossSales.toFixed(2)),
+    discounts: Number(discounts.toFixed(2)),
+    netSales: cleanNetSales,
+    cogs: cleanCogs,
+    grossProfit,
+    expenses,
+    netProfit,
+    attribution: {
+      cash: Number(attribution.cash.toFixed(2)),
+      upi: Number(attribution.upi.toFixed(2)),
+      card: Number(attribution.card.toFixed(2)),
+      creditOriginated: Number(attribution.creditOriginated.toFixed(2)),
+      unattributedPaid: Number(attribution.unattributedPaid.toFixed(2))
+    },
+    collections,
+    outstandingReceivables: cleanOutstanding,
+    customerBalanceTotal,
+    receivablesVariance: Number((customerBalanceTotal - cleanOutstanding).toFixed(2)),
+    unsettledCreditWithoutReceiptAmount: Number(unsettledCreditWithoutReceiptAmount.toFixed(2)),
+    unsettledCreditWithoutReceiptBills
   };
 }
 
@@ -2093,11 +2310,11 @@ export function computeDayEndCashReconciliation(
   }
   const collections = summarizeUdharCollections(store.customerPayments || [], store.bills || [], dateIso, dateIso, shopId);
   const todayCashUdhaarCollections = collections.cash;
+  const todayCashReturnsList = (store.salesReturns || []).filter(
+    r => r.date === dateIso && (shopId === 'all' || r.shopId === shopId)
+  );
   const todayCashRefunds = Number(
-    (store.salesReturns || [])
-      .filter(r => r.date === dateIso && (shopId === 'all' || !r.shopId || r.shopId === shopId))
-      .reduce((s, r) => s + Number(r.amount || 0), 0)
-      .toFixed(2)
+    todayCashReturnsList.reduce((s, r) => s + Number(r.amount || 0), 0).toFixed(2)
   );
   const todayExpenses = Number(
     (store.expenses || [])
@@ -2113,10 +2330,24 @@ export function computeDayEndCashReconciliation(
     .filter(d => d.date < dateIso && inScope(d))
     .sort((a, b) => b.date.localeCompare(a.date));
   const priorTally = priorLogs[0];
-  const unscopedLegacyCount = shopId === 'all' ? 0 : logs.filter(d => !d.shopId).length;
+  const unscopedLegacyCount = shopId === 'all'
+    ? 0
+    : logs.filter(d => !d.shopId).length + (store.salesReturns || []).filter(r => r.date === dateIso && !r.shopId).length;
 
   const openingBalance = priorTally ? Number(priorTally.closingNet || 0) : 0;
-  const todayPaidIn = todayTally ? Number(todayTally.paidIn || 0) : 0;
+  const voucherPaidIn = Number(
+    (store.vouchers || [])
+      .filter(
+        v =>
+          v.date === dateIso &&
+          v.type === 'Receipt' &&
+          v.voucherNo.startsWith('PIO-') &&
+          (shopId === 'all' || v.shopId === shopId)
+      )
+      .reduce((s, v) => s + Number(v.amount || 0), 0)
+      .toFixed(2)
+  );
+  const todayPaidIn = Number(((todayTally ? Number(todayTally.paidIn || 0) : 0) + voucherPaidIn).toFixed(2));
   const todayPaidOut = todayTally ? Number(todayTally.paidOut || 0) : 0;
   const expectedNetCash = Number(
     (
@@ -3082,7 +3313,7 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         tamilName: v.tamilLabel
           ? `${p.tamilName || p.name} (${v.tamilLabel})`
           : (p.tamilName || displayName),
-        mrp: v.mrp || Number((p.mrp * v.factorToBase).toFixed(2)),
+        mrp: v.mrp || roundRate6(p.mrp * v.factorToBase),
         rate: subShopRate,
         hqBaseRate: minPositiveSubRate(v),
         wholesaleRate: v.wholesaleRate ?? v.rate,
@@ -3570,6 +3801,8 @@ export function recordPosReceiptToStore(params: {
   amount: number;
   method: 'CASH' | 'UPI' | 'CARD';
   note?: string;
+  shopId?: string;
+  receivedBy?: string;
 }): void {
   const store = loadAdminStore();
   const cleanCode = params.customerCode.trim().toUpperCase();
@@ -3593,8 +3826,10 @@ export function recordPosReceiptToStore(params: {
     amount: params.amount,
     method: params.method,
     note: params.note || 'POS Receipt Entry',
-    ...({ paymentId } as Record<string, string>)
-  } as Parameters<typeof collectCustomerUdharPayment>[1]);
+    shopId: params.shopId,
+    receivedBy: params.receivedBy,
+    paymentId
+  });
   saveAdminStore(updated);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: updated }));
   const receiptPayload = {
@@ -3602,8 +3837,10 @@ export function recordPosReceiptToStore(params: {
     date: todayStr(0),
     time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     customerCode: cleanCode,
+    shopId: params.shopId,
     amount: params.amount,
     method: params.method,
+    receiptPhase: 'RECOVERY',
     note: params.note || 'POS Receipt Entry'
   };
   if (getApiToken()) {
@@ -4101,6 +4338,7 @@ export function upsertPaidInOutRecordToStore(params: {
       id: vchId,
       voucherNo: vchNo,
       date: params.date || todayStr(0),
+      ...(params.shopId ? { shopId: params.shopId } : { shopId: activeShopId }),
       type: 'Receipt',
       debitLedger: 'CASH-IN-HAND',
       creditLedger: params.partyName.trim(),

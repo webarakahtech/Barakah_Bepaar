@@ -219,10 +219,10 @@ export const App: React.FC = () => {
         return <RedeemPointsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'receipt_entry':
-        return <ReceiptPaymentScreen key="receipt_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="receipt" />;
+        return <ReceiptPaymentScreen key="receipt_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="receipt" shopId={currentUser?.shopId} />;
 
       case 'payment_entry':
-        return <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" />;
+        return <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" shopId={currentUser?.shopId} />;
 
       case 'stock_conversion':
         return <StockUtilityScreen key="stock_conversion" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="conversion" shopId={currentUser?.shopId} />;
@@ -294,7 +294,7 @@ export const App: React.FC = () => {
         return <RepairDatabaseScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'paid_in_out':
-        return <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} />;
+        return <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
 
       case 'supplier_master':
         return <SupplierMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;

@@ -59,7 +59,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const totalPendingUdhaar = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
   const vendorDuesTotal = store.vendors.reduce((s, v) => s + v.balanceDue, 0);
 
-  // Original payment attribution across active bills (REP-01)
+  // Original payment attribution across active bills (REP-01 / REP-03)
   const paymentMix = activeBills.reduce(
     (acc, b) => {
       const attr = getBillOriginalPaymentAttribution(b);
@@ -67,14 +67,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       acc.upi += attr.upi;
       acc.card += attr.card;
       acc.credit += attr.creditOriginated;
+      acc.unattributed += attr.unattributedPaid;
       return acc;
     },
-    { cash: 0, upi: 0, card: 0, credit: 0 }
+    { cash: 0, upi: 0, card: 0, credit: 0, unattributed: 0 }
   );
   const cashTotal = paymentMix.cash;
   const upiTotal = paymentMix.upi;
   const cardTotal = paymentMix.card;
   const creditTotal = paymentMix.credit;
+  const unattributedTotal = paymentMix.unattributed;
 
   // Top Selling Products (computed strictly from actual bills line items)
   const productRevenueMap = new Map<string, number>();
@@ -322,7 +324,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     value: Math.max(creditTotal, 0),
                     color: '#D97706',
                     amountText: formatINR(creditTotal)
-                  }
+                  },
+                  ...(unattributedTotal > 0
+                    ? [{
+                        label: isEnglish ? 'Unattributed Legacy' : 'பழைய பதிவு',
+                        value: unattributedTotal,
+                        color: '#94A3B8',
+                        amountText: formatINR(unattributedTotal)
+                      }]
+                    : [])
                 ]}
               />
             </div>

@@ -1387,6 +1387,145 @@ async function main() {
   });
   assert.equal(histTamper.status, 422, 'P0-TAX-01-R2-A Scenario A/C: client altering recorded historical CGST/SGST rate must be rejected 422');
 
+  // Phase 2 (v1.20.6): REP-02 / REP-03 / CON-01 PHP + MariaDB round-trip & concurrency checks
+  const denSh1Res = await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-den-sh1-1',
+      type: 'denomination',
+      data: { id: 'p2-denom-sh1', date: '2026-12-23', shopId: 'shop-1', cashier: 'QASHOP1', notesTotal: 1460, paidIn: 0, paidOut: 40, closingNet: 1460, note: 'SH1 Z-Tally' }
+    }
+  });
+  assert.equal(denSh1Res.status, 200, 'REP-02: Shop 1 denomination must persist');
+
+  const denSh2Res = await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop2Token,
+    body: {
+      operationId: 'p2-den-sh2-1',
+      type: 'denomination',
+      data: { id: 'p2-denom-sh2', date: '2026-12-23', shopId: 'shop-2', cashier: 'QASHOP2', notesTotal: 700, paidIn: 0, paidOut: 0, closingNet: 700, note: 'SH2 Z-Tally' }
+    }
+  });
+  assert.equal(denSh2Res.status, 200, 'REP-02: Shop 2 denomination must persist');
+
+  assert.equal((await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-den-neg',
+      type: 'denomination',
+      data: { id: 'p2-denom-neg', date: '2026-12-23', shopId: 'shop-1', cashier: 'QASHOP1', notesTotal: -50, paidIn: 0, paidOut: 0, closingNet: 0 }
+    }
+  })).status, 422, 'REP-02: Negative denomination amount must be rejected 422');
+
+  const sh1ScopedStore = (await api('/api/store.php', { token: shop1Token })).json.store;
+  const sh1Denoms = sh1ScopedStore.denominationLogs.filter(d => d.id === 'p2-denom-sh1' || d.id === 'p2-denom-sh2');
+  assert.equal(sh1Denoms.length, 1, 'REP-02: Non-admin store GET must strictly isolate denominationLogs by shopId');
+  assert.equal(sh1Denoms[0].id, 'p2-denom-sh1');
+  assert.equal(sh1Denoms[0].shopId, 'shop-1');
+
+  const adminStoreP2 = (await api('/api/store.php', { token: adminToken })).json.store;
+  const adminDen2 = adminStoreP2.denominationLogs.find(d => d.id === 'p2-denom-sh2');
+  assert.equal(adminDen2?.shopId, 'shop-2', 'REP-02: Admin store GET must preserve shop-2 on denomination_logs');
+
+  // REP-03 + CON-01: ₹220 credit sale -> ₹100 CASH + ₹120 UPI -> 0 outstanding + concurrent race
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-bill-220-op',
+      id: 'bill-p2-220', billNo: 'SH1-P2-220', shopId: 'shop-1', date: '2026-12-23', time: '10:00 AM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 220, discountAmount: 0, costTotal: 140, netAmount: 220, paidAmount: 0, pendingAmount: 220, paymentMode: 'CREDIT',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 220, cost: 140, total: 220 }]
+    }
+  })).status, 201, 'REP-03: ₹220 credit bill must persist');
+
+  const col100 = await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: adminToken,
+    body: {
+      customerCode: 'C900',
+      billUpdates: [{ id: 'bill-p2-220', paidAmount: 100, pendingAmount: 120, status: 'Credit Pending' }],
+      payment: { id: 'cpay-p2-100', date: '2026-12-23', time: '11:00 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-220', amount: 100, method: 'CASH' }
+    }
+  });
+  assert.equal(col100.status, 200, 'REP-03: First ₹100 cash collection must succeed');
+
+  // Stale edited bill overwriting ₹100 RECOVERY settlement back to paidAmount 0 must be rejected with 409 Conflict
+  const staleEditAfterRecovery = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-stale-edit-after-col',
+      id: 'bill-p2-220', billNo: 'SH1-P2-220', shopId: 'shop-1', date: '2026-12-23', time: '10:00 AM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1', isEdited: true,
+      itemsCount: 1, totalQty: 1, grossAmount: 220, discountAmount: 0, costTotal: 140, netAmount: 220, paidAmount: 0, pendingAmount: 220, paymentMode: 'CREDIT',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 220, cost: 140, total: 220 }]
+    }
+  });
+  assert.equal(staleEditAfterRecovery.status, 409, 'CON-01: Stale edited bill rewinding committed Udhaar recovery must fail 409 Conflict');
+
+  // Conflicting collect_udhar payload reusing cpay-p2-100 without operationId must fail 409 Conflict (never 500)
+  assert.equal((await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: adminToken,
+    body: {
+      customerCode: 'C900',
+      billUpdates: [{ id: 'bill-p2-220', paidAmount: 100, pendingAmount: 120, status: 'Credit Pending' }],
+      payment: { id: 'cpay-p2-100', date: '2026-12-23', time: '11:00 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-220', amount: 110, method: 'CASH' }
+    }
+  })).status, 409, 'CON-01: Conflicting collect_udhar payment ID reuse must return 409 Conflict');
+
+  const col120 = await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p2-col-120-op',
+      customerCode: 'C900',
+      billUpdates: [{ id: 'bill-p2-220', paidAmount: 220, pendingAmount: 0, status: 'Completed' }],
+      payment: { id: 'cpay-p2-120', date: '2026-12-23', time: '12:00 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-220', amount: 120, method: 'UPI' }
+    }
+  });
+  assert.equal(col120.status, 200, 'REP-03: Second ₹120 UPI collection must succeed');
+
+  const storeAfter220 = (await api('/api/store.php', { token: adminToken })).json.store;
+  const p2BillAfter = storeAfter220.bills.find(b => b.id === 'bill-p2-220');
+  assert.equal(p2BillAfter.pendingAmount, 0, 'REP-03: Outstanding after ₹100 + ₹120 collections must be 0');
+  assert.equal(p2BillAfter.paidAmount, 220);
+  const cpay100Row = storeAfter220.customerPayments.find(p => p.id === 'cpay-p2-100');
+  const cpay120Row = storeAfter220.customerPayments.find(p => p.id === 'cpay-p2-120');
+  assert.equal(cpay100Row?.shopId, 'shop-1', 'REP-02/03: Collection must infer single bill shop_id');
+  assert.equal(cpay100Row?.receiptPhase, 'RECOVERY', 'REP-03: Collection must persist RECOVERY phase');
+  assert.equal(cpay120Row?.shopId, 'shop-1');
+  assert.equal(cpay120Row?.receiptPhase, 'RECOVERY');
+
+  // CON-01: Concurrent collect_udhar (Admin) vs customer_receipt (Shop) must serialize and block overpayment
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-bill-con-race-op',
+      id: 'bill-p2-race', billNo: 'SH1-P2-RACE', shopId: 'shop-1', date: '2026-12-23', time: '01:00 PM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 190, discountAmount: 0, costTotal: 140, netAmount: 190, paidAmount: 0, pendingAmount: 190, paymentMode: 'CREDIT',
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 190, cost: 140, total: 190 }]
+    }
+  })).status, 201);
+  const [rCol, rRec] = await Promise.all([
+    api('/api/delta.php?action=collect_udhar', {
+      method: 'POST', token: adminToken,
+      body: { customerCode: 'C900', payment: { id: 'cpay-race-adm', date: '2026-12-23', time: '01:05 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-RACE', amount: 190, method: 'CASH' } }
+    }),
+    api('/api/delta.php?action=record_pos_event', {
+      method: 'POST', token: shop1Token,
+      body: {
+        type: 'customer_receipt',
+        data: { id: 'cpay-race-shp', date: '2026-12-23', time: '01:05 PM', customerCode: 'C900', billNo: 'SH1-P2-RACE', amount: 190, method: 'UPI' }
+      }
+    })
+  ]);
+  assert.deepEqual([rCol.status, rRec.status].sort(), [200, 422], 'CON-01: Concurrent collect_udhar and POS customer_receipt must never double-collect');
+
+  // CON-01: zero customer_receipt rejected 422; shop-1 branch customer_payments isolation on GET store.php
+  assert.equal((await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop1Token,
+    body: { type: 'customer_receipt', data: { id: 'cpay-zero', date: '2026-12-23', customerCode: 'C900', amount: 0, method: 'CASH' } }
+  })).status, 422, 'CON-01: Zero customer_receipt must be rejected 422');
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

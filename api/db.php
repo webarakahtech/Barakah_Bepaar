@@ -712,6 +712,32 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     if (!$isNewBill && empty($b['isEdited']) && (float) ($existingRow['paid_amount'] ?? 0) > $paidAmount + 0.01) {
         throw new InvalidArgumentException('Bill has newer payment settlements on server; refresh before retrying.');
     }
+    if (!$isNewBill && !empty($b['isEdited'])) {
+        $existingBillNo = trim((string) ($existingRow['bill_no'] ?? ''));
+        if ($existingBillNo !== '') {
+            $selRecSum = $pdo->prepare(
+                "SELECT COALESCE(SUM(amount), 0)
+                 FROM customer_payments
+                 WHERE TRIM(UPPER(bill_no)) = UPPER(?) AND receipt_phase = 'RECOVERY'
+                 FOR UPDATE"
+            );
+            $selRecSum->execute([$existingBillNo]);
+            $recoveredSum = round((float) $selRecSum->fetchColumn(), 2);
+            if ($recoveredSum > 0.009 && $paidAmount + 0.01 < $recoveredSum) {
+                throw new DomainException('Bill has newer Udhaar payment settlements on server; refresh before editing.');
+            }
+        }
+    }
+    if ($isNewBill && isset($b['roundOff'])) {
+        $roundOffVal = parse_supported_decimal($b['roundOff'], 'Invoice roundOff', 2, 1.00, true);
+        if (abs($roundOffVal) > 0.51) {
+            throw new InvalidArgumentException('Invoice roundOff must stay within nearest-rupee bounds (±₹0.50).');
+        }
+        $rawPreRound = round($netAmount - $roundOffVal, 2);
+        if ($rawPreRound > 0.0 && $rawPreRound < 1.0 && abs($roundOffVal) > 0.009) {
+            throw new InvalidArgumentException('Invoices below ₹1.00 must retain paise precision with zero roundOff.');
+        }
+    }
 
     $oldRestoreItems = [];
     $oldMeta = [];
@@ -1575,11 +1601,45 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_bill_metadata_table($pdo);
     ensure_sync_operation_receipts_table($pdo);
     ensure_tax_slab_classification_column($pdo);
+    ensure_financial_reconciliation_schema($pdo);
     // Seed initial store_revision row outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
     try {
         $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
     } catch (PDOException) {
         // Initial pre-schema bootstrap creates app_settings right after connecting.
+    }
+}
+
+function ensure_financial_reconciliation_schema(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    try {
+        $denomShop = $pdo->query("SHOW COLUMNS FROM denomination_logs LIKE 'shop_id'")->fetch();
+        if (!$denomShop) {
+            $pdo->exec('ALTER TABLE denomination_logs ADD COLUMN shop_id VARCHAR(64) NULL AFTER date, ADD INDEX ix_denomination_shop_date (shop_id, date)');
+        }
+        $cpayShop = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'shop_id'")->fetch();
+        if (!$cpayShop) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN shop_id VARCHAR(64) NULL AFTER bill_no, ADD INDEX ix_cpay_shop_date (shop_id, date)');
+        }
+        $cpayPhase = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'receipt_phase'")->fetch();
+        if (!$cpayPhase) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN receipt_phase VARCHAR(16) NULL AFTER note');
+        }
+        $cpayActor = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'received_by'")->fetch();
+        if (!$cpayActor) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN received_by VARCHAR(64) NULL AFTER receipt_phase');
+        }
+        $cpayOp = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'operation_id'")->fetch();
+        if (!$cpayOp) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN operation_id VARCHAR(64) NULL AFTER received_by');
+        }
+        $checked = true;
+    } catch (PDOException) {
+        // Initial schema creation applies database/schema.sql directly.
     }
 }
 

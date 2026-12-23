@@ -14,6 +14,7 @@ import {
   deleteVendorInStore,
   getAvailableBaseUnits,
   getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   computeDayEndCashReconciliation,
   getSharedCustomersForPos,
   getSharedProductsForPos,
@@ -1716,33 +1717,30 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({
   const today = localTodayStr();
   const shiftSummary = React.useMemo(() => {
     const st = loadAdminStore();
-    const inShop = (sid?: string) => !shopId || !sid || sid === shopId;
-    const todayBills = (st.bills || []).filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
-    let cashSales = 0;
-    let upiSales = 0;
-    let cardSales = 0;
-    todayBills.forEach(b => {
-      const t = getBillPaymentTotals(b);
-      cashSales += t.cash;
-      upiSales += t.upi;
-      cardSales += t.card;
-    });
-    const expenses = (st.expenses || [])
-      .filter(e => e.date === today && inShop(e.shopId))
-      .reduce((s, e) => s + (e.amount || 0), 0);
-    const returns = (st.salesReturns || [])
-      .filter(r => r.date === today && inShop(r.shopId))
-      .reduce((s, r) => s + (r.amount || 0), 0);
-    const expectedCash = Math.max(0, Number((cashSales - expenses - returns).toFixed(2)));
-    const variance = Number((total - expectedCash).toFixed(2));
-    return { cashSales, upiSales, cardSales, expenses, returns, expectedCash, variance, billCount: todayBills.length };
+    const rec = computeDayEndCashReconciliation(st, today, shopId || 'all');
+    const variance = Number((total - rec.expectedNetCash).toFixed(2));
+    return {
+      cashSales: rec.todayCashSales,
+      upiSales: rec.todayUpiSales,
+      cardSales: rec.todayCardSales,
+      expenses: rec.todayExpenses,
+      returns: rec.todayCashRefunds,
+      openingBalance: rec.openingBalance,
+      cashUdhaarCollections: rec.todayCashUdhaarCollections,
+      paidIn: rec.todayPaidIn,
+      paidOut: rec.todayPaidOut,
+      expectedCash: rec.expectedNetCash,
+      variance,
+      billCount: rec.todayBillCount
+    };
   }, [today, total, shopId]);
 
   const handleSave = useCallback(() => {
     recordPosDenominationToStore({
       cashier: cashierUsername || 'SHOP1',
+      shopId,
       notesTotal: total,
-      paidIn: 0,
+      paidIn: shiftSummary.paidIn,
       paidOut: shiftSummary.expenses,
       closingNet: total,
       note: `POS Shift Z-Report (Expected ₹${shiftSummary.expectedCash.toFixed(2)}, Variance ${shiftSummary.variance >= 0 ? '+' : ''}₹${shiftSummary.variance.toFixed(2)})`
@@ -1753,7 +1751,7 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({
         : 'பண மதிப்பு & ஷிப்ட் கணக்கு சேமிக்கப்பட்டது!',
       { title: isEnglish ? 'Shift Z-Report Saved' : 'சேமிக்கப்பட்டது', tone: 'success' }
     );
-  }, [isEnglish, total, shiftSummary]);
+  }, [isEnglish, total, shiftSummary, cashierUsername, shopId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1970,13 +1968,14 @@ const today = () => {
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 };
 
-export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, shopId }) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
 
   const hydrateRecordsFromStore = (): PaidInOutRecord[] => {
     const st = loadAdminStore();
     const out: PaidInOutRecord[] = [];
     for (const e of st.expenses || []) {
+      if (shopId && e.shopId !== shopId) continue;
       if (e.id.startsWith('exp-pio-') || e.category === 'Paid Out') {
         const m = e.title.match(/^Paid Out \(([^)]+)\):\s*(.*?)(?:\s+-\s+(.*))?$/);
         const code = e.id.startsWith('exp-pio-') ? e.id.replace('exp-pio-', '') : m?.[1] || e.id;
@@ -2054,11 +2053,12 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
       partyName: current.partyName,
       amount: amt,
       type: current.type,
-      info: current.info
+      info: current.info,
+      shopId
     });
     setCurrent(savedRec);
     void posAlert(isEnglish ? 'Saved & synced to Admin Ledger!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [current, records.length, isEnglish]);
+  }, [current, records.length, isEnglish, shopId]);
 
   const handleDelete = useCallback(async () => {
     if (!current.code) return;
@@ -2266,11 +2266,11 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
 export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, shopId }) => {
   const store = loadAdminStore();
   const today = localTodayStr(0);
-  const inShop = (sid?: string) => !shopId || !sid || sid === shopId;
+  const inShop = (sid?: string) => !shopId || sid === shopId;
   const activeShop = (shopId ? store.shops.find(s => s.id === shopId) : undefined) || store.shops[0];
   const todayBills = store.bills.filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
   const creditBills = todayBills.filter(b => b.paymentMode === 'CREDIT' || b.pendingAmount > 0);
-  const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillPaymentTotals(b).card > 0);
+  const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillOriginalPaymentAttribution(b).card > 0);
   const dayEnd = computeDayEndCashReconciliation(store, today, shopId || 'all');
   const cashSales = dayEnd.todayCashSales;
   const upiSales = dayEnd.todayUpiSales;
@@ -2337,9 +2337,19 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
 
         <div style={{ marginTop: 8, fontWeight: 'bold' }}>CASH RECONCILIATION</div>
         <div>--------------------------------------</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>{dayEnd.openingBalanceStatus === 'confirmed' ? `Opening (${dayEnd.openingBalanceDate})` : 'Opening Balance (Missing)'}</span>
+          <span>{dayEnd.openingBalance.toFixed(2)}</span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Udhaar (+)</span><span>{dayEnd.todayCashUdhaarCollections.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Paid In (+)</span><span>{dayEnd.todayPaidIn.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Returns (-)</span><span>{cashReturns.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Today Expenses (-)</span><span>{todayExpenses.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Paid Out (-)</span><span>{dayEnd.todayPaidOut.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}><span>Expected Cash in Till</span><span>{expectedNetCash.toFixed(2)}</span></div>
+        {dayEnd.unscopedLegacyCount > 0 && (
+          <div style={{ fontSize: 10 }}>Notice: {dayEnd.unscopedLegacyCount} unscoped legacy record(s) excluded from branch view.</div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Last Tally Counted</span><span>{cashOnHand.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', borderTop: '1px dashed #000', paddingTop: 2 }}>
           <span>{variance >= 0 ? 'Excess Amount' : 'Shortage Amount'}</span>

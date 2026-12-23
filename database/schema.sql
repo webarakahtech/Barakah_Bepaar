@@ -232,12 +232,17 @@ CREATE TABLE IF NOT EXISTS customer_payments (
   customer_name VARCHAR(160) NOT NULL,
   customer_phone VARCHAR(40) NOT NULL DEFAULT '',
   bill_no VARCHAR(160) NOT NULL DEFAULT '',
+  shop_id VARCHAR(64) NULL,
   amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   method VARCHAR(32) NOT NULL DEFAULT 'CASH',
   balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   note VARCHAR(255) NOT NULL DEFAULT '',
+  receipt_phase VARCHAR(16) NULL,
+  received_by VARCHAR(64) NULL,
+  operation_id VARCHAR(64) NULL,
   INDEX idx_cpay_customer (customer_code),
-  INDEX idx_cpay_date (date)
+  INDEX idx_cpay_date (date),
+  INDEX ix_cpay_shop_date (shop_id, date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS expenses (
@@ -286,12 +291,14 @@ CREATE TABLE IF NOT EXISTS shop_transfer_meta (
 CREATE TABLE IF NOT EXISTS denomination_logs (
   id VARCHAR(64) PRIMARY KEY,
   date VARCHAR(32) NOT NULL,
+  shop_id VARCHAR(64) NULL,
   cashier VARCHAR(64) NOT NULL,
   notes_total DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   paid_in DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   paid_out DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   closing_net DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-  note VARCHAR(255) NOT NULL DEFAULT ''
+  note VARCHAR(255) NOT NULL DEFAULT '',
+  INDEX ix_denomination_shop_date (shop_id, date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS shifts (

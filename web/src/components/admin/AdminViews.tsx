@@ -40,6 +40,7 @@ import {
   settleShopTransferCredit,
   getBillPaymentTotals,
   getBillOriginalPaymentAttribution,
+  computeUnifiedFinancialReconciliationSummary,
   isBillEditPendingReview,
   summarizeUdharCollections,
   computeDayEndCashReconciliation,
@@ -1087,14 +1088,16 @@ export const AdminOrdersView: React.FC<{
         amount: payAmt,
         method: 'CASH',
         specificBillNo: targetBill.billNo,
+        shopId: targetBill.shopId,
         note: `Settled from Orders (${targetBill.billNo})`
       });
-      const updatedCust = nextStore.customers.find(c => c.code === matchedCust.code);
+      const updatedCust = nextStore.customers.find(c => c.code.toUpperCase() === matchedCust.code.toUpperCase());
       const updatedBill = nextStore.bills.find(b => b.id === billId);
       const payment = (nextStore.customerPayments || [])[0];
       if (updatedCust && updatedBill && payment) {
         onDeltaUpdate(nextStore, 'collect_udhar', {
           customerCode: matchedCust.code,
+          shopId: targetBill.shopId,
           balance: updatedCust.balance,
           billUpdates: [{
             id: updatedBill.id,
@@ -1533,7 +1536,7 @@ export const AdminOrdersView: React.FC<{
               <div>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Wholesale Bills' : 'மொத்த விற்பனை பில்கள்'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800 }}>
-                  {store.bills.filter(b => b.saleType === 'Wholesale').length}
+                  {store.bills.filter(b => b.status !== 'Cancelled' && b.saleType === 'Wholesale').length}
                 </div>
               </div>
             </div>
@@ -1541,7 +1544,7 @@ export const AdminOrdersView: React.FC<{
               <div>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Pending Udhaar' : 'மொத்த நிலுவை உதார்'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--bb-status-amber)' }}>
-                  {formatINR(store.bills.reduce((s, b) => s + b.pendingAmount, 0))}
+                  {formatINR(store.bills.filter(b => b.status !== 'Cancelled').reduce((s, b) => s + b.pendingAmount, 0))}
                 </div>
               </div>
             </div>
@@ -2782,18 +2785,20 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     b => b.status !== 'Cancelled' && (selectedShopId === 'all' || b.shopId === selectedShopId)
   );
 
-  // ── KPI numbers ────────────────────────────────────────────────────────────
-  const grossSales = periodBills.reduce((s, b) => s + b.grossAmount, 0);
-  const discounts = periodBills.reduce((s, b) => s + b.discountAmount, 0);
-  const netSales = periodBills.reduce((s, b) => s + b.netAmount, 0);
-  const cogs = periodBills.reduce((s, b) => s + b.costTotal, 0);
-  const grossProfit = netSales - cogs;
-  const totalExpenses = store.expenses
-    .filter(e => e.date >= periodBounds.from && e.date <= periodBounds.to && (selectedShopId === 'all' || e.shopId === selectedShopId))
-    .reduce((s, e) => s + e.amount, 0);
-  const netProfit = grossProfit - totalExpenses;
+  // ── KPI & Unified Attribution (REP-03 / REP-04) ───────────────────────────
+  const unifiedSummary = useMemo(
+    () => computeUnifiedFinancialReconciliationSummary(store, periodBounds.from, periodBounds.to, selectedShopId),
+    [store, periodBounds, selectedShopId]
+  );
+  const grossSales = unifiedSummary.grossSales;
+  const discounts = unifiedSummary.discounts;
+  const netSales = unifiedSummary.netSales;
+  const cogs = unifiedSummary.cogs;
+  const grossProfit = unifiedSummary.grossProfit;
+  const totalExpenses = unifiedSummary.expenses;
+  const netProfit = unifiedSummary.netProfit;
   const marginPct = netSales > 0 ? ((netProfit / netSales) * 100).toFixed(1) : '0.0';
-  const totalOrders = periodBills.length;
+  const totalOrders = unifiedSummary.billCount;
   const avgOrderVal = totalOrders > 0 ? Math.round(netSales / totalOrders) : 0;
   const totalCustomers = new Set(
     periodBills
@@ -2804,35 +2809,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       })
   ).size;
 
-  // Original POS Sales Revenue Attribution (REP-01): Cash + UPI + Card + Credit Originated = netSales
-  const paymentAttribution = periodBills.reduce(
-    (acc, b) => {
-      const attr = getBillOriginalPaymentAttribution(b);
-      acc.cash += attr.cash;
-      acc.upi += attr.upi;
-      acc.card += attr.card;
-      acc.creditOriginated += attr.creditOriginated;
-      acc.unattributedPaid += attr.unattributedPaid;
-      return acc;
-    },
-    { cash: 0, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: 0 }
-  );
-  const cashCollected = Number(paymentAttribution.cash.toFixed(2));
-  const upiCollected = Number(paymentAttribution.upi.toFixed(2));
-  const cardCollected = Number(paymentAttribution.card.toFixed(2));
-  const creditOriginated = Number(paymentAttribution.creditOriginated.toFixed(2));
-  const unattributedPaid = Number(paymentAttribution.unattributedPaid.toFixed(2));
-  const outstandingReceivables = Number(
-    periodBills.reduce((s, b) => s + Number(b.pendingAmount || 0), 0).toFixed(2)
-  );
+  // Original POS Sales Revenue Attribution (REP-01 / REP-03): Cash + UPI + Card + Credit Originated = netSales
+  const cashCollected = unifiedSummary.attribution.cash;
+  const upiCollected = unifiedSummary.attribution.upi;
+  const cardCollected = unifiedSummary.attribution.card;
+  const creditOriginated = unifiedSummary.attribution.creditOriginated;
+  const unattributedPaid = unifiedSummary.attribution.unattributedPaid;
+  const outstandingReceivables = unifiedSummary.outstandingReceivables;
   const creditPending = outstandingReceivables;
-  const udharCollections = summarizeUdharCollections(
-    store.customerPayments || [],
-    store.bills || [],
-    periodBounds.from,
-    periodBounds.to,
-    selectedShopId
-  );
+  const udharCollections = unifiedSummary.collections;
 
   const parseHour24 = (timeStr: string): number => {
     const upper = (timeStr || '').toUpperCase();
@@ -2909,17 +2894,20 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     ? `M${sparkPts[0].x},${sparkH - 24} ` + sparkPts.map(p => `L${p.x},${p.y}`).join(' ') + ` L${sparkPts[sparkPts.length - 1].x},${sparkH - 24} Z`
     : '';
 
-  // ── Shop matrix ────────────────────────────────────────────────────────────
+  // ── Shop matrix (using original attribution consistently with Payments tab) ──
   const shopSummaryRows = store.shops.map(shop => {
-    const sBills = periodBills.filter(b => b.shopId === shop.id);
-    const sales = sBills.reduce((s, b) => s + b.netAmount, 0);
-    const cost = sBills.reduce((s, b) => s + b.costTotal, 0);
-    const exp = store.expenses.filter(e => e.shopId === shop.id && e.date >= periodBounds.from && e.date <= periodBounds.to).reduce((s, e) => s + e.amount, 0);
-    const profit = sales - cost - exp;
-    const cash = sBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-    const upi = sBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-    const credit = sBills.reduce((s, b) => s + b.pendingAmount, 0);
-    return { shop, billsCount: sBills.length, sales, profit, cash, upi, credit };
+    const sSummary = computeUnifiedFinancialReconciliationSummary(store, periodBounds.from, periodBounds.to, shop.id);
+    return {
+      shop,
+      billsCount: sSummary.billCount,
+      sales: sSummary.netSales,
+      profit: sSummary.netProfit,
+      cash: sSummary.attribution.cash,
+      upi: sSummary.attribution.upi,
+      card: sSummary.attribution.card,
+      credit: sSummary.attribution.creditOriginated,
+      pending: sSummary.outstandingReceivables
+    };
   });
 
   // ── Product analytics (real billed items) ───────────────────────────────────
@@ -3026,8 +3014,10 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
 
   const periodSalesReturns = useMemo(() =>
     (store.salesReturns || []).filter(sr =>
-      sr.date >= periodBounds.from && sr.date <= periodBounds.to
-    ), [store.salesReturns, periodBounds]);
+      sr.date >= periodBounds.from &&
+      sr.date <= periodBounds.to &&
+      (selectedShopId === 'all' || sr.shopId === selectedShopId)
+    ), [store.salesReturns, periodBounds, selectedShopId]);
 
   const buildGstr1Rows = () => buildGstr1ReconciliationRows(store, periodBills, periodSalesReturns);
 
@@ -3211,7 +3201,8 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                       <th>{isEnglish ? 'Net Sales' : 'நிகர விற்பனை'}</th>
                       <th>{isEnglish ? 'Cash' : 'பணம்'}</th>
                       <th>UPI</th>
-                      <th>{isEnglish ? 'Credit' : 'கடன்'}</th>
+                      <th>{isEnglish ? 'Card' : 'கார்டு'}</th>
+                      <th>{isEnglish ? 'Credit Orig.' : 'கடன் விற்பனை'}</th>
                       <th>{isEnglish ? 'Est. Profit' : 'மதிப்பிடப்பட்ட லாபம்'}</th>
                     </tr>
                   </thead>
@@ -3223,7 +3214,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                         <td style={{ fontWeight: 700 }}>{formatINR(r.sales)}</td>
                         <td>{formatINR(r.cash)}</td>
                         <td>{formatINR(r.upi)}</td>
-                        <td style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>{formatINR(r.credit)}</td>
+                        <td>{formatINR(r.card)}</td>
+                        <td style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>
+                          {formatINR(r.credit)}
+                          {Math.abs(r.credit - r.pending) > 0.01 && (
+                            <div style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>
+                              {isEnglish ? 'Pending:' : 'நிலுவை:'} {formatINR(r.pending)}
+                            </div>
+                          )}
+                        </td>
                         <td style={{ color: r.profit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)', fontWeight: 700 }}>{formatINR(r.profit)}</td>
                       </tr>
                     ))}
@@ -3260,8 +3259,19 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                   </div>
                 ))}
                 {(() => {
-                  const entries = getAllJournalEntries(store);
-                  const fin = computeFinancialStatements(store, entries);
+                  const scopedStore: AdminStoreData = {
+                    ...store,
+                    bills: periodBills,
+                    salesReturns: periodSalesReturns,
+                    expenses: (store.expenses || []).filter(
+                      e => e.date >= periodBounds.from && e.date <= periodBounds.to && (selectedShopId === 'all' || e.shopId === selectedShopId)
+                    ),
+                    purchases: (store.purchases || []).filter(
+                      p => p.date >= periodBounds.from && p.date <= periodBounds.to && (selectedShopId === 'all' || p.targetLocation === selectedShopId)
+                    )
+                  };
+                  const entries = getAllJournalEntries(scopedStore);
+                  const fin = computeFinancialStatements(scopedStore, entries);
                   return (
                     <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--bb-border-soft)', fontSize: 12 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -3552,6 +3562,16 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
                   Cash: <strong>{formatINR(udharCollections.cash)}</strong> · UPI: <strong>{formatINR(udharCollections.upi)}</strong> · Card: <strong>{formatINR(udharCollections.card)}</strong> · {isEnglish ? 'Total Collected' : 'மொத்த வசூல்'}: <strong>{formatINR(udharCollections.total)}</strong> ({udharCollections.count})
                 </div>
+                {(udharCollections.unscopedSkippedCount > 0 || unifiedSummary.unsettledCreditWithoutReceiptAmount > 0.01) && (
+                  <div style={{ fontSize: 11, color: 'var(--bb-status-amber)', marginTop: 4 }}>
+                    {udharCollections.unscopedSkippedCount > 0 && (
+                      <span>{udharCollections.unscopedSkippedCount} legacy/unscoped receipt(s) excluded from branch filter · </span>
+                    )}
+                    {unifiedSummary.unsettledCreditWithoutReceiptAmount > 0.01 && (
+                      <span>{formatINR(unifiedSummary.unsettledCreditWithoutReceiptAmount)} settled credit without linked receipt channel ({unifiedSummary.unsettledCreditWithoutReceiptBills.join(', ')})</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--bb-text-muted)', textTransform: 'uppercase' }}>

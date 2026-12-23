@@ -2,12 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AdminBill,
   AdminStoreData,
+  CustomerPaymentRecord,
   exportRowsToCSV,
   formatINR,
-  getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   loadAdminStore,
-  localTodayStr
+  localTodayStr,
+  resolveCustomerPaymentShopId
 } from '../lib/shopStore';
+import { formatPosUnitRate } from '../lib/posBillingHelpers';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getPermissionsForUser, UserLevel, UserPermissions } from '../lib/userStore';
 import '../styles/classicTheme.css';
@@ -375,7 +378,13 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
   }, [subId, viewMode]);
 
   const tableData: ReportTableData = useMemo(() => {
-    const inShop = (sid?: string) => shopFilter === 'ALL' || !sid || sid === shopFilter;
+    const inShop = (sid?: string) => shopFilter === 'ALL' || sid === shopFilter;
+    const billShopByNo = new Map<string, string>();
+    (store.bills || []).forEach(b => {
+      if (b.billNo && b.shopId) billShopByNo.set(b.billNo.trim().toUpperCase(), b.shopId);
+    });
+    const inPaymentShop = (cp: CustomerPaymentRecord) =>
+      shopFilter === 'ALL' || resolveCustomerPaymentShopId(cp, billShopByNo) === shopFilter;
     const activeBills: AdminBill[] = (store.bills || []).filter(
       b =>
         b.status !== 'Cancelled' &&
@@ -437,25 +446,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'daily_sales': {
-        headers = ['Date', 'Bills', 'Qty', 'Cash', 'UPI', 'Card', 'Credit Due', 'Net Sales'];
+        headers = ['Date', 'Bills', 'Qty', 'Cash', 'UPI', 'Card', 'Credit Orig.', 'Net Sales'];
         const byDate = new Map<string, { bills: number; qty: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = { ...getBillPaymentTotals(b) };
-          const accountedPaid = sp.cash + sp.upi + sp.card;
-          if ((b.paidAmount || 0) > accountedPaid + 0.01) {
-            const extraPaid = Number((b.paidAmount - accountedPaid).toFixed(2));
-            const matchingPay = (store.customerPayments || []).find(cp => cp.billNo === b.billNo);
-            if (matchingPay?.method === 'UPI') sp.upi += extraPaid;
-            else if (matchingPay?.method === 'CARD') sp.card += extraPaid;
-            else sp.cash += extraPaid;
-          }
+          const sp = getBillOriginalPaymentAttribution(b);
           const cur = byDate.get(b.date) || { bills: 0, qty: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.qty += b.totalQty || 0;
           cur.cash += sp.cash;
-          cur.upi += sp.upi;
+          cur.upi += sp.upi + sp.unattributedPaid;
           cur.card += sp.card;
-          cur.credit += sp.credit;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount || 0;
           byDate.set(b.date, cur);
         });
@@ -535,17 +536,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'userwise_sales': {
-        headers = ['User / Cashier', 'Bills', 'Qty', 'Cash', 'UPI / Card', 'Credit Due', 'Net Sales'];
+        headers = ['User / Cashier', 'Bills', 'Qty', 'Cash', 'UPI / Card', 'Credit Orig.', 'Net Sales'];
         const byUser = new Map<string, { bills: number; qty: number; cash: number; digital: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const u = b.cashier || 'CASHIER';
           const cur = byUser.get(u) || { bills: 0, qty: 0, cash: 0, digital: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.qty += b.totalQty || 0;
           cur.cash += sp.cash;
-          cur.digital += sp.upi + sp.card;
-          cur.credit += sp.credit;
+          cur.digital += sp.upi + sp.card + sp.unattributedPaid;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byUser.set(u, cur);
         });
@@ -556,16 +557,16 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'counterwise_sales': {
-        headers = ['Shop ID', 'Shop Name', 'Bills', 'Cash', 'UPI', 'Card', 'Credit', 'Total Sales'];
+        headers = ['Shop ID', 'Shop Name', 'Bills', 'Cash', 'UPI', 'Card', 'Credit Orig.', 'Total Sales'];
         const byShop = new Map<string, { id: string; name: string; bills: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const cur = byShop.get(b.shopId) || { id: b.shopId, name: b.shopName, bills: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.cash += sp.cash;
-          cur.upi += sp.upi;
+          cur.upi += sp.upi + sp.unattributedPaid;
           cur.card += sp.card;
-          cur.credit += sp.credit;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byShop.set(b.shopId, cur);
         });
@@ -580,17 +581,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         activeBills.forEach(b => {
           (b.items || []).forEach(it => {
             const hq = Number(it.hqBaseRate ?? it.rate);
-            const diff = Number((it.rate - hq).toFixed(2));
-            if (Math.abs(diff) > 0.009 || b.isEdited) {
+            const diff = Number((it.rate - hq).toFixed(4));
+            if (Math.abs(diff) > 0.0001 || b.isEdited) {
               rawRows.push([
                 b.date,
                 b.billNo,
                 b.shopName,
                 it.variantLabel ? `${it.name} (${it.variantLabel})` : it.name,
                 it.qty.toFixed(2),
-                hq.toFixed(2),
-                it.rate.toFixed(2),
-                diff >= 0 ? `+${diff.toFixed(2)}` : diff.toFixed(2),
+                formatPosUnitRate(hq),
+                formatPosUnitRate(it.rate),
+                diff >= 0 ? `+${formatPosUnitRate(diff)}` : `-${formatPosUnitRate(Math.abs(diff))}`,
                 b.lastEditedBy || b.cashier
               ]);
             }
@@ -639,7 +640,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
           cur.gross += b.grossAmount || b.netAmount;
           cur.disc += b.discountAmount || 0;
           cur.net += b.netAmount;
-          cur.cash += getBillPaymentTotals(b).cash;
+          cur.cash += getBillOriginalPaymentAttribution(b).cash;
           byU.set(u, cur);
         });
         rawRows = Array.from(byU.entries()).map(([u, v]) => [u, v.bills, v.items, v.gross.toFixed(2), v.disc.toFixed(2), v.net.toFixed(2), v.cash.toFixed(2)]);
@@ -668,17 +669,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'userwise_daily_sales': {
-        headers = ['Date', 'User / Cashier', 'Bills', 'Cash', 'UPI / Card', 'Credit', 'Net Sales'];
+        headers = ['Date', 'User / Cashier', 'Bills', 'Cash', 'UPI / Card', 'Credit Orig.', 'Net Sales'];
         const byUD = new Map<string, { date: string; user: string; bills: number; cash: number; digital: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const u = b.cashier || 'CASHIER';
           const k = `${b.date}::${u}`;
           const cur = byUD.get(k) || { date: b.date, user: u, bills: 0, cash: 0, digital: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.cash += sp.cash;
-          cur.digital += sp.upi + sp.card;
-          cur.credit += sp.credit;
+          cur.digital += sp.upi + sp.card + sp.unattributedPaid;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byUD.set(k, cur);
         });
@@ -689,18 +690,18 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'counterwise_userwise_sales': {
-        headers = ['Shop / Counter', 'User / Cashier', 'Bills', 'Cash', 'UPI', 'Card', 'Credit', 'Net Sales'];
+        headers = ['Shop / Counter', 'User / Cashier', 'Bills', 'Cash', 'UPI', 'Card', 'Credit Orig.', 'Net Sales'];
         const byCU = new Map<string, { shop: string; user: string; bills: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const u = b.cashier || 'CASHIER';
           const k = `${b.shopId}::${u}`;
           const cur = byCU.get(k) || { shop: b.shopName, user: u, bills: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.cash += sp.cash;
-          cur.upi += sp.upi;
+          cur.upi += sp.upi + sp.unattributedPaid;
           cur.card += sp.card;
-          cur.credit += sp.credit;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byCU.set(k, cur);
         });
@@ -761,7 +762,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         rawRows = activeBills
           .filter(b => b.paymentMode === 'CARD' || b.paymentMode === 'UPI' || b.paymentMode === 'SPLIT')
           .map(b => {
-            const sp = getBillPaymentTotals(b);
+            const sp = getBillOriginalPaymentAttribution(b);
             return [b.date, b.billNo, b.shopName, b.customerName, b.upiLabel || b.paymentMode, (sp.card + sp.upi).toFixed(2), b.netAmount.toFixed(2)];
           });
         break;
@@ -1172,8 +1173,14 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
 
       case 'day_book': {
         headers = ['Date', 'Type', 'Ref No', 'Particulars', 'Inflow (Cr)', 'Outflow (Dr)'];
-        activeBills.forEach(b => rawRows.push([b.date, 'SALES', b.billNo, `${b.shopName} — ${b.customerName}`, b.paidAmount.toFixed(2), '0.00']));
-        (store.customerPayments || []).filter(c => inRange(c.date) && !(c.note || '').toLowerCase().includes('at billing')).forEach(c => rawRows.push([c.date, 'RECEIPT', c.billNo, `${c.customerName} (${c.method})`, c.amount.toFixed(2), '0.00']));
+        activeBills.forEach(b => {
+          const attr = getBillOriginalPaymentAttribution(b);
+          const upfrontCollected = Number((attr.cash + attr.upi + attr.card + attr.unattributedPaid).toFixed(2));
+          if (upfrontCollected > 0) rawRows.push([b.date, 'SALES', b.billNo, `${b.shopName} — ${b.customerName}`, upfrontCollected.toFixed(2), '0.00']);
+        });
+        (store.customerPayments || [])
+          .filter(c => inRange(c.date) && inPaymentShop(c) && c.receiptPhase !== 'UPFRONT')
+          .forEach(c => rawRows.push([c.date, 'RECEIPT', c.billNo, `${c.customerName} (${c.method})`, c.amount.toFixed(2), '0.00']));
         (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).forEach(e => rawRows.push([e.date, 'EXPENSE', e.category, e.title, '0.00', e.amount.toFixed(2)]));
         (store.vendorPayments || []).filter(v => inRange(v.date)).forEach(v => rawRows.push([v.date, 'SUPPLIER PAY', v.method, v.vendorName, '0.00', v.amount.toFixed(2)]));
         rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
@@ -1183,12 +1190,14 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'cash_book': {
         headers = ['Date', 'Voucher / Bill', 'Particulars', 'Cash In (+)', 'Cash Out (-)'];
         activeBills.forEach(b => {
-          const cash = getBillPaymentTotals(b).cash;
+          const cash = getBillOriginalPaymentAttribution(b).cash;
           if (cash > 0) rawRows.push([b.date, b.billNo, `Cash Sale — ${b.customerName}`, cash.toFixed(2), '0.00']);
         });
-        (store.customerPayments || []).filter(c => inRange(c.date) && c.method === 'CASH').forEach(c => {
-          rawRows.push([c.date, c.billNo, `Udhar Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
-        });
+        (store.customerPayments || [])
+          .filter(c => inRange(c.date) && inPaymentShop(c) && c.method === 'CASH' && c.receiptPhase !== 'UPFRONT')
+          .forEach(c => {
+            rawRows.push([c.date, c.billNo, `Udhar Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
+          });
         (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).forEach(e => {
           rawRows.push([e.date, 'EXP', e.title, '0.00', e.amount.toFixed(2)]);
         });
@@ -1295,13 +1304,15 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'bank_book': {
         headers = ['Date', 'Ref No', 'Mode', 'Particulars', 'Bank In (+)', 'Bank Out (-)'];
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const digital = sp.upi + sp.card;
           if (digital > 0) rawRows.push([b.date, b.billNo, b.upiLabel || b.paymentMode, `${b.shopName} — ${b.customerName}`, digital.toFixed(2), '0.00']);
         });
-        (store.customerPayments || []).filter(c => inRange(c.date) && c.method !== 'CASH').forEach(c => {
-          rawRows.push([c.date, c.billNo, c.method, `Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
-        });
+        (store.customerPayments || [])
+          .filter(c => inRange(c.date) && inPaymentShop(c) && c.method !== 'CASH' && c.receiptPhase !== 'UPFRONT')
+          .forEach(c => {
+            rawRows.push([c.date, c.billNo, c.method, `Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
+          });
         (store.vendorPayments || []).filter(v => inRange(v.date) && v.method !== 'CASH').forEach(v => {
           rawRows.push([v.date, v.id.slice(-6), v.method, `Supplier Pay — ${v.vendorName}`, '0.00', v.amount.toFixed(2)]);
         });
@@ -1481,7 +1492,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         });
         const totalSales = activeBills.reduce((s, b) => s + b.netAmount, 0);
         const totalPurchases = (store.purchases || []).filter(p => inRange(p.date)).reduce((s, p) => s + p.totalAmount, 0);
-        const totalExp = (store.expenses || []).filter(e => inRange(e.date)).reduce((s, e) => s + e.amount, 0);
+        const totalExp = (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).reduce((s, e) => s + e.amount, 0);
         rawRows.push(['SYS-S', 'SALES ACCOUNT (PERIOD)', 'INCOME', '0.00', totalSales.toFixed(2)]);
         rawRows.push(['SYS-P', 'PURCHASE ACCOUNT (PERIOD)', 'EXPENSES', totalPurchases.toFixed(2), '0.00']);
         rawRows.push(['SYS-E', 'OPERATING EXPENSES (PERIOD)', 'EXPENSES', totalExp.toFixed(2), '0.00']);

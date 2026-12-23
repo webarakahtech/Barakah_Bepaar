@@ -3,7 +3,7 @@ import {
   AdminStoreData,
   CostCenterRecord,
   FiJournalEntry,
-  getBillPaymentTotals
+  getBillOriginalPaymentAttribution
 } from './shopStore';
 
 export type GlAccountType = 'Asset' | 'Liability' | 'Revenue' | 'Expense';
@@ -239,19 +239,25 @@ export function getAllJournalEntries(store: AdminStoreData): FiJournalEntry[] {
   }
 
   // 4. SD: Bills (POS + B2B Invoices -> Revenue + Output GST + COGS / Goods Issue)
+  const cancelledBillNos = new Set(
+    (store.bills || [])
+      .filter(b => b.status === 'Cancelled')
+      .map(b => (b.billNo || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
   for (const b of store.bills) {
     if (b.status === 'Cancelled' || b.netAmount <= 0) continue;
     const { cc, pc } = resolveShopCostCenter(store, b.shopId);
     const revAcc = b.saleType === 'Wholesale' ? '4010' : '4000';
     const taxAmt = computeBillTaxAmount(store, b);
     const revNet = round2(b.netAmount - taxAmt);
-    const split = getBillPaymentTotals(b);
+    const split = getBillOriginalPaymentAttribution(b);
 
-    // Split bill receipt legs proportionally across Revenue & Output GST
+    // Split bill receipt legs based on immutable POS origination (Cash + UPI + Card + Credit Originated)
     const legs: { code: string; amt: number }[] = [
       { code: '1000', amt: round2(split.cash) },
-      { code: '1010', amt: round2(split.upi + split.card) },
-      { code: '1300', amt: round2(b.pendingAmount) }
+      { code: '1010', amt: round2(split.upi + split.card + split.unattributedPaid) },
+      { code: '1300', amt: round2(split.creditOriginated) }
     ].filter(l => l.amt > 0);
 
     if (legs.length === 0) {
@@ -333,10 +339,12 @@ export function getAllJournalEntries(store: AdminStoreData): FiJournalEntry[] {
     }
   }
 
-  // 5. SD: Customer Udhaar Collections
+  // 5. SD: Customer Udhaar Collections (exclude upfront billing receipts to avoid double counting)
   for (const cp of store.customerPayments || []) {
+    if (cp.receiptPhase === 'UPFRONT') continue;
     const amt = round2(cp.amount);
     if (amt <= 0) continue;
+    const { cc, pc } = resolveShopCostCenter(store, cp.shopId);
     const drAcc = cp.method === 'CASH' ? '1000' : '1010';
     auto.push({
       id: `auto-sd-cpay-${cp.id}`,
@@ -350,15 +358,17 @@ export function getAllJournalEntries(store: AdminStoreData): FiJournalEntry[] {
       creditAccountCode: '1300',
       creditAccountName: getGlAccountName('1300'),
       amount: amt,
-      costCenterCode: 'CC-HQ-ADM',
-      profitCenterCode: 'PC-HQ',
+      costCenterCode: cc,
+      profitCenterCode: pc,
       narration: `Udhaar received from ${cp.customerName} (${cp.method})`,
       isAuto: true
     });
   }
 
-  // 6. SD: Sales Returns
+  // 6. SD: Sales Returns (skip returns whose original invoice is already excluded as Cancelled)
   for (const sr of store.salesReturns || []) {
+    const origNo = (sr.originalBillNo || '').trim().toUpperCase();
+    if (origNo && cancelledBillNos.has(origNo)) continue;
     const amt = round2(sr.amount);
     if (amt <= 0) continue;
     const { cc, pc } = resolveShopCostCenter(store, sr.shopId);

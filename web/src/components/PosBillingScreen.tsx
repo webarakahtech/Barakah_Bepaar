@@ -1372,9 +1372,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     const surchargePct = finalPayment.mode === 'CARD' ? (finalPayment.cardSurchargePercent || 0) : 0;
-    const surchargeAdd = surchargePct > 0 ? Number(((totalNetAmt * surchargePct) / 100).toFixed(2)) : 0;
+    const preSurchargeSettlement = computeInvoiceNetRoundOff(totalNetAmt);
+    const surchargeAdd = surchargePct > 0 ? round2((preSurchargeSettlement.netAmount * surchargePct) / 100) : 0;
     const isWalkIn = activeCustomer.code.toUpperCase() === 'F1';
-    const finalSettlement = computeInvoiceNetRoundOff(totalNetAmt + surchargeAdd);
+    const finalSettlement = computeInvoiceNetRoundOff(preSurchargeSettlement.netAmount + surchargeAdd);
     const roundedNet = finalSettlement.netAmount;
     if (isWalkIn && (finalPayment.mode === 'CREDIT' || finalPayment.paidAmount + 0.01 < roundedNet)) {
       void posAlert(
@@ -3610,7 +3611,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 const raw = e.target.value;
                 setSummaryPaidAmt(raw);
                 const paid = parseFloat(raw) || 0;
-                setChangeReturnedAmt(Math.max(0, paid - totalNetAmt).toFixed(2));
+                const payableTarget = computeInvoiceNetRoundOff(totalNetAmt).netAmount;
+                setChangeReturnedAmt(Math.max(0, paid - payableTarget).toFixed(2));
               }}
             />
           </div>
