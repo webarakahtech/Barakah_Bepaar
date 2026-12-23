@@ -5,6 +5,7 @@ import { useNetworkStatus } from '../lib/offlineSync';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import { getPermissionsForUser, UserLevel } from '../lib/userStore';
 import { ErrorBoundary } from './ErrorBoundary';
+import { RejectedSyncDialog } from './RejectedSyncDialog';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
 
@@ -71,6 +72,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
   const [openReportSub, setOpenReportSub] = useState<string | null>(null);
   const [flyoutTopByKey, setFlyoutTopByKey] = useState<Record<string, number>>({});
   const [appExited, setAppExited] = useState(false);
+  const [rejectedDialogOpen, setRejectedDialogOpen] = useState(false);
   const { isOnline, isSyncing, authRequired, outboxUnreadable, pendingCount, rejectedCount, outcomeUnknownCount, statusKind, syncNow } = useNetworkStatus();
   const perms = getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel);
   const isAdmin = currentUser?.role === 'Administrator';
@@ -479,7 +481,13 @@ export const MdiShell: React.FC<MdiShellProps> = ({
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, paddingRight: 8 }}>
           <button
             type="button"
-            onClick={() => { void syncNow(); }}
+            onClick={() => {
+              if (rejectedCount > 0) {
+                setRejectedDialogOpen(true);
+              } else {
+                void syncNow();
+              }
+            }}
             title={
               outboxUnreadable
                 ? 'Sync queue quarantine error — inspect local storage before clearing'
@@ -560,6 +568,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {children}
         </ErrorBoundary>
       </div>
+      <RejectedSyncDialog
+        open={rejectedDialogOpen}
+        onClose={() => setRejectedDialogOpen(false)}
+        isEnglish={isEnglish}
+        isAdmin={isAdmin}
+      />
     </div>
   );
 };

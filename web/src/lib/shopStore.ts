@@ -2357,6 +2357,18 @@ export function recordPosInvoiceToAdminStore(
     const cleanedName = rawName.replace(new RegExp(`\\s*\\[${escapedUnit}\\]$`), '');
     const unitTag = it.unit && it.unit !== prod?.unit ? ` [${it.unit}]` : '';
     const rawFloor = it.hqBaseRate ?? it.product.hqBaseRate ?? prod?.rate ?? it.rate;
+    const isLegacyUnattributedLine =
+      !it.taxSlabId &&
+      it.cgstRate === undefined &&
+      it.sgstRate === undefined &&
+      it.cessRate === undefined &&
+      it.taxRate === undefined &&
+      !it.taxClassification &&
+      it.cgstAmount === undefined &&
+      it.sgstAmount === undefined &&
+      (it.taxPercent || 0) === 0 &&
+      (it.cessPercent || 0) === 0 &&
+      (it.cessAmount || 0) === 0;
     return {
       productId: prod?.id || baseProdId,
       shopId,
@@ -2369,17 +2381,21 @@ export function recordPosInvoiceToAdminStore(
       hqBaseRate: Number((Math.max(0, rawFloor) * 1).toFixed(6)),
       ...(it.promoNote ? { promoNote: it.promoNote } : {}),
       ...(it.product.hsnCode || prod?.hsnCode ? { hsnCode: it.product.hsnCode || prod?.hsnCode } : {}),
-      ...(it.taxSlabId || it.product.taxSlabId ? { taxSlabId: it.taxSlabId || it.product.taxSlabId } : {}),
-      taxPercent: it.taxPercent,
-      ...(typeof it.cgstRate === 'number' ? { cgstRate: it.cgstRate } : {}),
-      ...(typeof it.sgstRate === 'number' ? { sgstRate: it.sgstRate } : {}),
-      ...(typeof it.cessRate === 'number' ? { cessRate: it.cessRate } : {}),
-      ...(typeof it.taxRate === 'number' ? { taxRate: it.taxRate } : {}),
-      ...(it.taxClassification ? { taxClassification: it.taxClassification } : {}),
-      cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
-      sgstAmount: it.sgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
-      cessPercent: it.cessPercent ?? 0,
-      cessAmount: it.cessAmount ?? 0,
+      ...(!isLegacyUnattributedLine
+        ? {
+            ...(it.taxSlabId || it.product.taxSlabId ? { taxSlabId: it.taxSlabId || it.product.taxSlabId } : {}),
+            taxPercent: it.taxPercent,
+            ...(typeof it.cgstRate === 'number' ? { cgstRate: it.cgstRate } : {}),
+            ...(typeof it.sgstRate === 'number' ? { sgstRate: it.sgstRate } : {}),
+            ...(typeof it.cessRate === 'number' ? { cessRate: it.cessRate } : {}),
+            ...(typeof it.taxRate === 'number' ? { taxRate: it.taxRate } : {}),
+            ...(it.taxClassification ? { taxClassification: it.taxClassification } : {}),
+            cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
+            sgstAmount: it.sgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
+            cessPercent: it.cessPercent ?? 0,
+            cessAmount: it.cessAmount ?? 0
+          }
+        : {}),
       code: it.product.code,
       name: it.product.variantLabel
         ? cleanedName
@@ -2530,8 +2546,12 @@ export function recordPosInvoiceToAdminStore(
     discountAmount: inv.discountAmount,
     deliveryCharge: inv.deliveryCharge,
     miscAmount: inv.miscAmount,
-    taxAmount: inv.taxAmount,
-    cessAmount: inv.cessAmount ?? 0,
+    ...(inv.taxClassification !== 'UNRESOLVED'
+      ? {
+          taxAmount: inv.taxAmount,
+          cessAmount: inv.cessAmount ?? 0
+        }
+      : {}),
     pointsRedeemed: inv.pointsRedeemed,
     isGstBill: inv.isGstBill,
     ...(inv.taxClassification ? { taxClassification: inv.taxClassification } : {}),

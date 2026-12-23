@@ -664,6 +664,7 @@ export async function dismissRejectedDeltaOp(
   expected?: { generation?: number; payloadHash?: string; reason?: string }
 ): Promise<boolean> {
   let authorizedOk = true;
+  let matched = false;
   const res = await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
     const target = existing.find(op =>
@@ -677,6 +678,7 @@ export async function dismissRejectedDeltaOp(
       authorizedOk = false;
       return null;
     }
+    matched = true;
     const nextOps = existing.map(op =>
       op.operationId === target.operationId &&
       (op.generation || 0) === (target.generation || 0) &&
@@ -695,14 +697,15 @@ export async function dismissRejectedDeltaOp(
     );
     return { ...current, deltaOps: nextOps };
   });
-  return authorizedOk && res.ok;
+  return matched && authorizedOk && res.ok;
 }
 
 export async function retryQueuedDeltaOp(
   operationId: string,
   expected?: { generation?: number; payloadHash?: string }
 ): Promise<boolean> {
-  return (await mutateOutboxLockedAsync(current => {
+  let matched = false;
+  const res = await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
     const target = existing.find(op =>
       op.operationId === operationId &&
@@ -710,6 +713,7 @@ export async function retryQueuedDeltaOp(
       (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
     );
     if (!target) return null;
+    matched = true;
     const nextOps = existing.map(op =>
       op.operationId === target.operationId &&
       (op.generation || 0) === (target.generation || 0) &&
@@ -724,7 +728,8 @@ export async function retryQueuedDeltaOp(
         : op
     );
     return { ...current, deltaOps: nextOps };
-  })).ok;
+  });
+  return matched && res.ok;
 }
 
 export function getLastSyncTime(): string | null {
@@ -788,6 +793,7 @@ export async function dismissRejectedBill(
   opts?: { reason?: string }
 ): Promise<boolean> {
   let authorizedOk = true;
+  let matched = false;
   const res = await mutateOutboxLockedAsync(current => {
     const existing = current.rejectedBills || [];
     const unresolved = existing.filter(r => (r.opStatus || 'rejected') === 'rejected');
@@ -809,6 +815,7 @@ export async function dismissRejectedBill(
       authorizedOk = false;
       return null;
     }
+    matched = true;
     const nextRejected = existing.map(r =>
       (r.opStatus || 'rejected') === 'rejected' &&
       (r.operationId || '') === (target!.operationId || '') &&
@@ -831,7 +838,7 @@ export async function dismissRejectedBill(
       rejectedBills: nextRejected
     };
   });
-  return authorizedOk && res.ok;
+  return matched && authorizedOk && res.ok;
 }
 
 export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
@@ -1044,7 +1051,12 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       const snapshotOps = [...(readOutbox().deltaOps || [])];
       const nowMs = Date.now();
       for (const op of snapshotOps) {
-        if (op.status === 'rejected') {
+        if (
+          op.status === 'rejected' ||
+          op.status === 'dismissed' ||
+          op.status === 'resolved' ||
+          op.status === 'superseded'
+        ) {
           continue;
         }
         if (!isOwnedByCurrentSession(op)) {
@@ -1167,7 +1179,11 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
 
       // 2. Push pendingAdminStore only if NO unresolved deltaOps remain, has original expectedRevision, and owned by current session
       const afterDelta = readOutbox();
-      if (afterDelta.pendingAdminStore && (afterDelta.deltaOps || []).length === 0 && !authRequiredState) {
+      const hasUnresolvedDeltaOps = (afterDelta.deltaOps || []).some(op => {
+        const st = op.status || 'pending';
+        return st === 'pending' || st === 'rejected' || st === 'outcome_unknown';
+      });
+      if (afterDelta.pendingAdminStore && !hasUnresolvedDeltaOps && !authRequiredState) {
         const curId = getApiSessionIdentity();
         const ownerMismatch = Boolean(
           afterDelta.pendingAdminStoreOwner &&
@@ -1441,8 +1457,14 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
         }
       }
 
-      // 4. Pull latest Cloud catalog only if NO unresolved Admin changes remain AND snapshot is monotonic
-      if (!hasPendingAdminSync() && getPendingOutboxCount() === 0 && !authRequiredState) {
+      // 4. Pull latest Cloud catalog only if NO unresolved Admin/Bill changes or rejected evidence remain AND snapshot is monotonic
+      if (
+        !hasPendingAdminSync() &&
+        getPendingOutboxCount() === 0 &&
+        getRejectedOutboxCount() === 0 &&
+        getOutcomeUnknownCount() === 0 &&
+        !authRequiredState
+      ) {
         try {
           const revBeforeCatalog = getPersistedStoreRevision();
           const catRes = await fetchCatalogFromApi();
@@ -1451,7 +1473,11 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
             incomingRevision: catRes?.storeRevision,
             requestEpoch: 0,
             currentEpoch: getPersistedStoreRevision() !== revBeforeCatalog ? 1 : 0,
-            hasPendingLocalMutations: hasPendingAdminSync() || getPendingOutboxCount() > 0
+            hasPendingLocalMutations:
+              hasPendingAdminSync() ||
+              getPendingOutboxCount() > 0 ||
+              getRejectedOutboxCount() > 0 ||
+              getOutcomeUnknownCount() > 0
           });
           if (acceptCatalog && catRes?.catalog && catRes.catalog.shops.length > 0) {
             const current = loadAdminStore();

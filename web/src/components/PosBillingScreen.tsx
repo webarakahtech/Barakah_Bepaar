@@ -1388,6 +1388,40 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     const adminStoreForSave = loadAdminStore();
     const adminAllForSave = adminStoreForSave.products;
+    const origHasAnyUnattributed = Boolean(
+      editingOriginalInv &&
+      editingOriginalInv.items.some(
+        oi =>
+          !oi.taxSlabId &&
+          oi.cgstRate === undefined &&
+          oi.sgstRate === undefined &&
+          oi.cessRate === undefined &&
+          oi.taxRate === undefined &&
+          !oi.taxClassification &&
+          oi.cgstAmount === undefined &&
+          oi.sgstAmount === undefined
+      )
+    );
+    if (origHasAnyUnattributed && editingOriginalInv) {
+      const taxAffectingHeaderChanged =
+        cartItems.length !== editingOriginalInv.items.length ||
+        Math.abs(billDiscNum - (editingOriginalInv.discountAmount || 0)) > 0.01 ||
+        Math.abs(redeemedPtsNum - (editingOriginalInv.pointsRedeemed || 0)) > 0.01 ||
+        isGstEnabled !== (editingOriginalInv.isGstBill !== false);
+      const anyLineModified = cartItems.some((ci, i) => {
+        const oi = editingOriginalInv.items[i];
+        return !oi || oi.product.id !== ci.product.id || Math.abs(ci.quantity - oi.quantity) > 0.0001 || Math.abs(ci.rate - oi.rate) > 0.005;
+      });
+      if (taxAffectingHeaderChanged || anyLineModified) {
+        void posAlert(
+          isEnglishOnly
+            ? 'This legacy invoice lacks historical tax metadata; tax-affecting changes (items, quantity, rate, discount, or GST mode) are blocked pending explicit review.'
+            : 'இந்த பழைய பில்லில் வரி வரலாறு இல்லை; வரி சார்ந்த மாற்றங்கள் அனுமதிக்கப்படாது.',
+          { title: isEnglishOnly ? 'Historical Tax Review Required' : 'வரி மதிப்பாய்வு தேவை', tone: 'warning' }
+        );
+        return;
+      }
+    }
     for (const item of cartItems) {
       const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
       const baseUnit = masterProd?.unit || item.product.unit;

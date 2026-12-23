@@ -22,6 +22,7 @@ import {
   PanelLeftOpen
 } from 'lucide-react';
 import barakahIcon from '../../assets/barakah-icon.png';
+import { RejectedSyncDialog } from '../RejectedSyncDialog';
 import {
   AdminStoreData,
   AdminProduct,
@@ -126,6 +127,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<AdminConfirmRequest | null>(null);
   const [dispatchSlip, setDispatchSlip] = useState<DispatchSlipData | null>(null);
+  const [rejectedDialogOpen, setRejectedDialogOpen] = useState(false);
   const {
     isOnline,
     isSyncing,
@@ -813,7 +815,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
             {/* Phase 01I: Accurate Sync Status Pill */}
             <button
-              onClick={() => { void syncNow(); }}
+              onClick={() => {
+                if (rejectedCount > 0) {
+                  setRejectedDialogOpen(true);
+                } else {
+                  void syncNow();
+                }
+              }}
               className={`bb-btn-outline ${
                 statusKind === 'synced'
                   ? 'bb-sync-pill--online'
@@ -1050,6 +1058,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       />
       <AdminConfirmModal request={confirmReq} onCancel={() => setConfirmReq(null)} />
       <DispatchSlipModal slip={dispatchSlip} onClose={() => setDispatchSlip(null)} />
+      <RejectedSyncDialog
+        open={rejectedDialogOpen}
+        onClose={() => setRejectedDialogOpen(false)}
+        isEnglish={isEnglish}
+        isAdmin={currentUser?.role === 'Administrator'}
+      />
     </div>
   );
 };

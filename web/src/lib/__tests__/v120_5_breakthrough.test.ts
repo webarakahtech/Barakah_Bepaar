@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   dismissRejectedBill,
+  dismissRejectedDeltaOp,
+  enqueueAdminDeltaOp,
   enqueueBillForSync,
   getPendingOutboxCount,
   getRejectedBills,
   getRejectedOutboxCount,
   hasPendingAdminSync,
   readOutboxSafe,
+  retryQueuedDeltaOp,
   retryRejectedBill,
   setPersistedStoreRevision,
   syncOfflineData
@@ -23,6 +26,7 @@ import {
   getSharedInvoicesForPos,
   hydrateAdminStoreDefaults,
   loadAdminStore,
+  recordPosInvoiceToAdminStore,
   saveAdminStore,
   type AdminBill
 } from '../shopStore';
@@ -352,7 +356,19 @@ describe('v120.5 Final Engineering Breakthrough Suite', () => {
     expect(hasPendingAdminSync() || getRejectedOutboxCount() > 0).toBe(true);
     expect(getPendingOutboxCount()).toBe(0);
 
-    // 8. Explicit authorized dismissal -> unauthorized caller fails closed; authorized caller dismisses ONLY selected operation
+    // 7b. syncOfflineData after re-login MUST NOT pull & overwrite catalog while rejectedBills remain unresolved!
+    setApiToken('tok-admin');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator', shopId: 'shop-1' });
+    const catalogSpy = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, storeRevision: 99, catalog: { ...store, bills: [] } })
+    }));
+    vi.stubGlobal('fetch', catalogSpy);
+    await syncOfflineData();
+    expect(catalogSpy).not.toHaveBeenCalled();
+
+    // 8. Explicit authorized dismissal -> unauthorized caller fails closed; missing/ambiguous fails false; authorized caller dismisses ONLY selected operation
     setApiToken(null);
     const unauthDismiss = await dismissRejectedBill({
       operationId: invBRejs[0].operationId!,
@@ -364,6 +380,13 @@ describe('v120.5 Final Engineering Breakthrough Suite', () => {
 
     setApiToken('tok-admin');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator', shopId: 'shop-1' });
+    // Ambiguous string bill.id when 2 rejections share 'inv-B' MUST return false!
+    expect(await dismissRejectedBill('inv-B')).toBe(false);
+    // Non-existent operation MUST return false!
+    expect(await dismissRejectedBill('op-nonexistent-999')).toBe(false);
+    expect(await dismissRejectedDeltaOp('op-nonexistent-999')).toBe(false);
+    expect(await retryQueuedDeltaOp('op-nonexistent-999')).toBe(false);
+
     const authDismiss = await dismissRejectedBill({
       operationId: invBRejs[0].operationId!,
       generation: invBRejs[0].generation!,
@@ -377,6 +400,17 @@ describe('v120.5 Final Engineering Breakthrough Suite', () => {
       r => r.operationId === invBRejs[0].operationId
     ) as unknown as Record<string, unknown> | undefined;
     expect(dismissedRec?.opStatus).toBe('dismissed');
+
+    // 9. Rejected deltaOp dismissal MUST transition to 'dismissed' and NEVER be re-dispatched by syncOfflineData()
+    const rejOpEnq = await enqueueAdminDeltaOp('upsert_category', { category: { id: 'c-bad', code: 'BAD', name: 'Bad' } }, { status: 'rejected', lastError: 'Bad 422', lastHttpStatus: 422 });
+    expect(await dismissRejectedDeltaOp(rejOpEnq.operationId, { generation: rejOpEnq.generation, payloadHash: rejOpEnq.payloadHash, reason: 'Cancelled' })).toBe(true);
+    const deltaFetchSpy = vi.fn(async (_input: string) => ({ ok: true, status: 200, text: async () => JSON.stringify({ ok: true, syncedBillIds: [], storeRevision: 13 }) }));
+    vi.stubGlobal('fetch', deltaFetchSpy);
+    await syncOfflineData();
+    const sentDeltaCalls = deltaFetchSpy.mock.calls.filter(c => String(c[0]).includes('upsert_category'));
+    expect(sentDeltaCalls).toHaveLength(0);
+    const opStored = (readOutboxSafe().outbox.deltaOps || []).find(op => op.operationId === rejOpEnq.operationId);
+    expect(opStored?.status).toBe('dismissed');
   });
 
   it('P0-TAX-01-R2-A: distinguishes complete historical snapshots from legacy unattributed invoices without fabricating EXEMPT or zero amounts', () => {
@@ -416,6 +450,19 @@ describe('v120.5 Final Engineering Breakthrough Suite', () => {
 
     // Empty slab remains rejected on GST new billing
     expect(computePosTaxBreakdown(100, '', store.taxSlabs, true).valid).toBe(false);
+
+    // Frontend save path (recordPosInvoiceToAdminStore) MUST NOT inject zero tax fields onto legacy unattributed bills!
+    const savedLeg = recordPosInvoiceToAdminStore(
+      { ...loaded, taxClassification: 'UNRESOLVED' },
+      'SHOP1',
+      'shop-1',
+      'leg-no-tax-1'
+    );
+    expect(savedLeg.taxAmount).toBeUndefined();
+    expect(savedLeg.items?.[0]?.cgstAmount).toBeUndefined();
+    expect(savedLeg.items?.[0]?.sgstAmount).toBeUndefined();
+    expect(savedLeg.items?.[0]?.taxPercent).toBeUndefined();
+    expect(savedLeg.items?.[0]?.taxClassification).toBeUndefined();
   });
 
   it('TAX-CLASS-01-B: mandatory synthetic mixed-invoice fixture reconciles identically across bill summary, HSN summary, same-HSN buckets, discounts/rounding, cancellations, returns, and UNRESOLVED legacy items', () => {
@@ -562,5 +609,25 @@ describe('v120.5 Final Engineering Breakthrough Suite', () => {
     const discWithRet = buildGstr1ReconciliationRows(mutatedStore, [discBill], [{ billNo: 'SH1-DISC-RET', amount: 10 }]);
     expect(discWithRet.billRows[0].invoiceValue).toBe(19);
     expect(Number(discWithRet.hsnRows.reduce((s, h) => s + h.total, 0).toFixed(2))).toBe(19);
+
+    // Invoices with roundOff & deliveryCharge reconcile: bucketPreTax + tax + otherCharges + roundOff === invoiceValue, and HSN totals match items net total
+    const roundBill = makeBill('bill-round-1', 120, {
+      billNo: 'SH1-RND-1',
+      grossAmount: 100.3,
+      deliveryCharge: 20,
+      roundOff: -0.3,
+      netAmount: 120,
+      isGstBill: true,
+      taxClassification: 'EXEMPT',
+      items: [
+        { productId: 'p1', code: '1', name: 'Exempt Item', hsnCode: '5001', qty: 1, rate: 100.3, cost: 80, total: 100.3, taxSlabId: 'tax-0', cgstRate: 0, sgstRate: 0, cessRate: 0, cgstAmount: 0, sgstAmount: 0, taxClassification: 'EXEMPT' }
+      ]
+    });
+    const rRec = buildGstr1ReconciliationRows(mutatedStore, [roundBill]);
+    const rb = rRec.billRows[0];
+    expect(
+      Number((rb.taxableValue + rb.exemptValue + rb.nilRatedValue + rb.zeroRatedValue + rb.nonGstValue + rb.unresolvedValue + rb.cgst + rb.sgst + rb.cess + rb.otherCharges + rb.roundOff).toFixed(2))
+    ).toBe(rb.invoiceValue);
+    expect(Number(rRec.hsnRows.reduce((s, h) => s + h.total, 0).toFixed(2))).toBe(100.3);
   });
 });

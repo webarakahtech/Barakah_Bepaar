@@ -113,6 +113,8 @@ export interface Gstr1BillReconciliationRow {
   cgst: number;
   sgst: number;
   cess: number;
+  otherCharges: number;
+  roundOff: number;
   invoiceValue: number;
 }
 
@@ -160,7 +162,15 @@ export function buildGstr1ReconciliationRows(
   const activeBills = (periodBills || []).filter(b => b.status !== 'Cancelled');
 
   const billRows: Gstr1BillReconciliationRow[] = activeBills.map(b => {
+    const items = b.items || [];
     const returnedAmt = returnsByBillNo.get((b.billNo || '').trim().toUpperCase()) || 0;
+    const origOtherCharges = round2(Math.max(0, Number(b.deliveryCharge || 0) + Number(b.miscAmount || 0)));
+    const origRoundOff = round2(Number(b.roundOff || 0));
+    const origItemsTaxAndBase = round2(
+      items.length > 0
+        ? Math.max(0, items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0) - ((b.discountAmount || 0) + (b.pointsRedeemed || 0)))
+        : Math.max(0, Number(b.netAmount || 0) - origOtherCharges - origRoundOff)
+    );
     const netBillBase = round2(Math.max(0, Number(b.netAmount || 0) - returnedAmt));
     const returnScale =
       b.netAmount > 0.0001 && returnedAmt > 0
@@ -168,6 +178,12 @@ export function buildGstr1ReconciliationRows(
         : returnedAmt > 0
           ? 0
           : 1;
+    const otherCharges = round2(origOtherCharges * returnScale);
+    const billRoundOff = round2(
+      returnScale === 1
+        ? origRoundOff
+        : Math.max(-999999, netBillBase - round2(origItemsTaxAndBase * returnScale) - otherCharges)
+    );
 
     let taxable = 0;
     let exemptValue = 0;
@@ -180,7 +196,6 @@ export function buildGstr1ReconciliationRows(
     let cess = 0;
     let hasUnresolved = false;
     const seenClasses = new Set<TaxClassification>();
-    const items = b.items || [];
 
     const addHsnBucket = (
       hsnKey: string,
@@ -401,6 +416,8 @@ export function buildGstr1ReconciliationRows(
       cgst: round2(cgst),
       sgst: round2(sgst),
       cess: round2(cess),
+      otherCharges,
+      roundOff: billRoundOff,
       invoiceValue: round2(netBillBase)
     };
   });
@@ -418,17 +435,17 @@ export function buildGstr1ExportData(
   const csvHeaders = [
     'Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status',
     'Taxable Value', 'Exempt Value', 'Nil Rated Value', 'Zero Rated Value', 'Non-GST Value', 'Unresolved Value',
-    'CGST', 'SGST', 'CESS', 'Total Value'
+    'CGST', 'SGST', 'CESS', 'Other Charges', 'Round Off', 'Total Value'
   ];
   const csvRows: (string | number)[][] = [
     ...billRows.map(r => [
       r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus,
       r.taxableValue, r.exemptValue, r.nilRatedValue, r.zeroRatedValue, r.nonGstValue, r.unresolvedValue,
-      r.cgst, r.sgst, r.cess, r.invoiceValue
+      r.cgst, r.sgst, r.cess, r.otherCharges, r.roundOff, r.invoiceValue
     ]),
     [
       '---', 'HSN SUMMARY', '---', '---', 'Category (Class @ Rate%)', 'Qty',
-      'Taxable Value', 'Exempt', 'Nil', 'Zero', 'Non-GST', 'Unresolved', 'CGST', 'SGST', 'CESS', 'Total'
+      'Taxable Value', 'Exempt', 'Nil', 'Zero', 'Non-GST', 'Unresolved', 'CGST', 'SGST', 'CESS', 'Other', 'RoundOff', 'Total'
     ],
     ...hsnRows.map(h => [
       'HSN',
@@ -446,6 +463,8 @@ export function buildGstr1ExportData(
       Number(h.cgst.toFixed(2)),
       Number(h.sgst.toFixed(2)),
       Number(h.cess.toFixed(2)),
+      0,
+      0,
       Number(h.total.toFixed(2))
     ])
   ];

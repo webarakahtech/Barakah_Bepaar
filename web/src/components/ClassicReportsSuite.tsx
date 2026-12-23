@@ -1222,7 +1222,8 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
               typeof it.cgstRate === 'number' ||
-              typeof it.sgstRate === 'number';
+              typeof it.sgstRate === 'number' ||
+              Boolean(it.taxClassification && it.taxClassification !== 'UNCLASSIFIED');
             if (!hasRecorded) {
               const cur = byGst.get('Unattributed (Legacy)') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
               cur.taxable += adjTotal;
@@ -1358,7 +1359,8 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
               typeof it.cgstRate === 'number' ||
-              typeof it.sgstRate === 'number';
+              typeof it.sgstRate === 'number' ||
+              Boolean(it.taxClassification && it.taxClassification !== 'UNCLASSIFIED');
             if (!hasRecorded) {
               rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Unattributed', adjTotal.toFixed(2), '0.00', '0.00', '0.00', adjTotal.toFixed(2)]);
               return;
@@ -1423,7 +1425,8 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
               typeof it.cgstRate === 'number' ||
-              typeof it.sgstRate === 'number';
+              typeof it.sgstRate === 'number' ||
+              Boolean(it.taxClassification && it.taxClassification !== 'UNCLASSIFIED');
             const label = b.isGstBill === false || it.taxClassification === 'NON_GST'
               ? 'Non-GST'
               : !hasRecorded || (!it.taxClassification && Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0))) <= 0)
