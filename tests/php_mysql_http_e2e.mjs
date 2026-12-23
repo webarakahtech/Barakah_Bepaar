@@ -1417,13 +1417,17 @@ async function main() {
     }
   })).status, 422, 'REP-02: Negative denomination amount must be rejected 422');
 
-  const sh1ScopedStore = (await api('/api/store.php', { token: shop1Token })).json.store;
+  const sh1StoreRes = await api('/api/store.php', { token: shop1Token });
+  assert.equal(sh1StoreRes.status, 200);
+  const sh1ScopedStore = sh1StoreRes.json.store;
   const sh1Denoms = sh1ScopedStore.denominationLogs.filter(d => d.id === 'p2-denom-sh1' || d.id === 'p2-denom-sh2');
   assert.equal(sh1Denoms.length, 1, 'REP-02: Non-admin store GET must strictly isolate denominationLogs by shopId');
   assert.equal(sh1Denoms[0].id, 'p2-denom-sh1');
   assert.equal(sh1Denoms[0].shopId, 'shop-1');
 
-  const adminStoreP2 = (await api('/api/store.php', { token: adminToken })).json.store;
+  const adminP2Res = await api('/api/store.php', { token: freshAdminToken });
+  assert.equal(adminP2Res.status, 200);
+  const adminStoreP2 = adminP2Res.json.store;
   const adminDen2 = adminStoreP2.denominationLogs.find(d => d.id === 'p2-denom-sh2');
   assert.equal(adminDen2?.shopId, 'shop-2', 'REP-02: Admin store GET must preserve shop-2 on denomination_logs');
 
@@ -1440,7 +1444,7 @@ async function main() {
   })).status, 201, 'REP-03: ₹220 credit bill must persist');
 
   const col100 = await api('/api/delta.php?action=collect_udhar', {
-    method: 'POST', token: adminToken,
+    method: 'POST', token: freshAdminToken,
     body: {
       customerCode: 'C900',
       billUpdates: [{ id: 'bill-p2-220', paidAmount: 100, pendingAmount: 120, status: 'Credit Pending' }],
@@ -1464,7 +1468,7 @@ async function main() {
 
   // Conflicting collect_udhar payload reusing cpay-p2-100 without operationId must fail 409 Conflict (never 500)
   assert.equal((await api('/api/delta.php?action=collect_udhar', {
-    method: 'POST', token: adminToken,
+    method: 'POST', token: freshAdminToken,
     body: {
       customerCode: 'C900',
       billUpdates: [{ id: 'bill-p2-220', paidAmount: 100, pendingAmount: 120, status: 'Credit Pending' }],
@@ -1473,7 +1477,7 @@ async function main() {
   })).status, 409, 'CON-01: Conflicting collect_udhar payment ID reuse must return 409 Conflict');
 
   const col120 = await api('/api/delta.php?action=collect_udhar', {
-    method: 'POST', token: adminToken,
+    method: 'POST', token: freshAdminToken,
     body: {
       operationId: 'p2-col-120-op',
       customerCode: 'C900',
@@ -1483,7 +1487,7 @@ async function main() {
   });
   assert.equal(col120.status, 200, 'REP-03: Second ₹120 UPI collection must succeed');
 
-  const storeAfter220 = (await api('/api/store.php', { token: adminToken })).json.store;
+  const storeAfter220 = (await api('/api/store.php', { token: freshAdminToken })).json.store;
   const p2BillAfter = storeAfter220.bills.find(b => b.id === 'bill-p2-220');
   assert.equal(p2BillAfter.pendingAmount, 0, 'REP-03: Outstanding after ₹100 + ₹120 collections must be 0');
   assert.equal(p2BillAfter.paidAmount, 220);
@@ -1507,7 +1511,7 @@ async function main() {
   })).status, 201);
   const [rCol, rRec] = await Promise.all([
     api('/api/delta.php?action=collect_udhar', {
-      method: 'POST', token: adminToken,
+      method: 'POST', token: freshAdminToken,
       body: { customerCode: 'C900', payment: { id: 'cpay-race-adm', date: '2026-12-23', time: '01:05 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-RACE', amount: 190, method: 'CASH' } }
     }),
     api('/api/delta.php?action=record_pos_event', {
@@ -1539,7 +1543,7 @@ async function main() {
     }
   })).status, 201);
   assert.equal((await api('/api/delta.php?action=collect_udhar', {
-    method: 'POST', token: adminToken,
+    method: 'POST', token: freshAdminToken,
     body: {
       operationId: 'p2-upf-col-100',
       customerCode: 'C900',
@@ -1561,7 +1565,7 @@ async function main() {
 
   const [dupPayA, dupPayB] = await Promise.all([
     api('/api/delta.php?action=collect_udhar', {
-      method: 'POST', token: adminToken,
+      method: 'POST', token: freshAdminToken,
       body: {
         operationId: 'p2-dup-id-op-a',
         customerCode: 'C900',
