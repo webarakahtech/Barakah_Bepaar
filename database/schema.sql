@@ -242,7 +242,8 @@ CREATE TABLE IF NOT EXISTS customer_payments (
   operation_id VARCHAR(64) NULL,
   INDEX idx_cpay_customer (customer_code),
   INDEX idx_cpay_date (date),
-  INDEX ix_cpay_shop_date (shop_id, date)
+  INDEX ix_cpay_shop_date (shop_id, date),
+  INDEX idx_cpay_bill_no (bill_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS expenses (

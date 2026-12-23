@@ -3268,7 +3268,22 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                     ),
                     purchases: (store.purchases || []).filter(
                       p => p.date >= periodBounds.from && p.date <= periodBounds.to && (selectedShopId === 'all' || p.targetLocation === selectedShopId)
-                    )
+                    ),
+                    customerPayments: (store.customerPayments || []).filter(
+                      cp => cp.date >= periodBounds.from && cp.date <= periodBounds.to && (selectedShopId === 'all' || cp.shopId === selectedShopId)
+                    ),
+                    vendorPayments: selectedShopId === 'all'
+                      ? (store.vendorPayments || []).filter(vp => vp.date >= periodBounds.from && vp.date <= periodBounds.to)
+                      : [],
+                    purchaseReturns: selectedShopId === 'all'
+                      ? (store.purchaseReturns || []).filter(pr => pr.date >= periodBounds.from && pr.date <= periodBounds.to)
+                      : [],
+                    shopTransfers: (store.shopTransfers || []).filter(
+                      st => st.date >= periodBounds.from && st.date <= periodBounds.to && (selectedShopId === 'all' || st.fromShopId === selectedShopId || st.toShopId === selectedShopId)
+                    ),
+                    staffAdvances: selectedShopId === 'all'
+                      ? (store.staffAdvances || []).filter(sa => sa.date >= periodBounds.from && sa.date <= periodBounds.to)
+                      : []
                   };
                   const entries = getAllJournalEntries(scopedStore);
                   const fin = computeFinancialStatements(scopedStore, entries);

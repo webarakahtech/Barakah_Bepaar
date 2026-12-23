@@ -599,6 +599,14 @@ if ($method === 'POST' && $action === 'record_pos_event') {
         if ($pdo->inTransaction()) $pdo->rollBack();
         release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            json_error('Duplicate record ID conflict detected; refresh before retrying.', 409);
+        }
+        error_log('Barakah POS event PDO error: ' . $e->getMessage());
+        json_error('Failed to record POS event.', 500);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         release_operation_mutex($pdo, $opMutex);
@@ -1330,6 +1338,14 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         if ($pdo->inTransaction()) $pdo->rollBack();
         release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            json_error("Udhar payment ID '{$payId}' already exists with a conflicting transaction.", 409);
+        }
+        error_log('Barakah collect Udhar PDO error: ' . $e->getMessage());
+        json_error('Failed to collect Udhar payment.', 500);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         release_operation_mutex($pdo, $opMutex);

@@ -760,7 +760,10 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'sodexho_statement': {
         headers = ['Date', 'Bill No', 'Shop', 'Customer', 'Mode / Slot', 'Digital / Voucher Amt', 'Net Bill'];
         rawRows = activeBills
-          .filter(b => b.paymentMode === 'CARD' || b.paymentMode === 'UPI' || b.paymentMode === 'SPLIT')
+          .filter(b => {
+            const sp = getBillOriginalPaymentAttribution(b);
+            return sp.upi + sp.card > 0;
+          })
           .map(b => {
             const sp = getBillOriginalPaymentAttribution(b);
             return [b.date, b.billNo, b.shopName, b.customerName, b.upiLabel || b.paymentMode, (sp.card + sp.upi).toFixed(2), b.netAmount.toFixed(2)];
@@ -1491,7 +1494,9 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
           rawRows.push([l.code, l.name, l.groupName, isDr ? Number(l.openingValue || 0).toFixed(2) : '0.00', !isDr ? Number(l.openingValue || 0).toFixed(2) : '0.00']);
         });
         const totalSales = activeBills.reduce((s, b) => s + b.netAmount, 0);
-        const totalPurchases = (store.purchases || []).filter(p => inRange(p.date)).reduce((s, p) => s + p.totalAmount, 0);
+        const totalPurchases = (store.purchases || [])
+          .filter(p => inRange(p.date) && (shopFilter === 'ALL' || p.targetLocation === shopFilter))
+          .reduce((s, p) => s + p.totalAmount, 0);
         const totalExp = (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).reduce((s, e) => s + e.amount, 0);
         rawRows.push(['SYS-S', 'SALES ACCOUNT (PERIOD)', 'INCOME', '0.00', totalSales.toFixed(2)]);
         rawRows.push(['SYS-P', 'PURCHASE ACCOUNT (PERIOD)', 'EXPENSES', totalPurchases.toFixed(2), '0.00']);

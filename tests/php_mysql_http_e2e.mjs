@@ -1520,11 +1520,64 @@ async function main() {
   ]);
   assert.deepEqual([rCol.status, rRec.status].sort(), [200, 422], 'CON-01: Concurrent collect_udhar and POS customer_receipt must never double-collect');
 
-  // CON-01: zero customer_receipt rejected 422; shop-1 branch customer_payments isolation on GET store.php
+  // CON-01: zero customer_receipt rejected 422; concurrent duplicate payment.id with distinct opId must return [200, 409] (never 500)
   assert.equal((await api('/api/delta.php?action=record_pos_event', {
     method: 'POST', token: shop1Token,
     body: { type: 'customer_receipt', data: { id: 'cpay-zero', date: '2026-12-23', customerCode: 'C900', amount: 0, method: 'CASH' } }
   })).status, 422, 'CON-01: Zero customer_receipt must be rejected 422');
+
+  // Upfront partial (200) + recovery (100) on 500 bill -> stale edited bill sending paidAmount:200 must reject 409 Conflict
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-bill-upfront-rec-op',
+      id: 'bill-p2-upf', billNo: 'SH1-P2-UPF', shopId: 'shop-1', date: '2026-12-23', time: '02:00 PM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 500, discountAmount: 0, costTotal: 300, netAmount: 500, paidAmount: 200, pendingAmount: 300,
+      paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: 0, upiAmount: 200, cardAmount: 0, creditAmount: 300 },
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 500, cost: 300, total: 500 }]
+    }
+  })).status, 201);
+  assert.equal((await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'p2-upf-col-100',
+      customerCode: 'C900',
+      billUpdates: [{ id: 'bill-p2-upf', paidAmount: 300, pendingAmount: 200, status: 'Credit Pending' }],
+      payment: { id: 'cpay-p2-upf-100', date: '2026-12-23', time: '02:05 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-UPF', amount: 100, method: 'CASH' }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'p2-upf-stale-edit-rewinds',
+      id: 'bill-p2-upf', billNo: 'SH1-P2-UPF', shopId: 'shop-1', date: '2026-12-23', time: '02:00 PM',
+      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1', isEdited: true,
+      itemsCount: 1, totalQty: 1, grossAmount: 500, discountAmount: 0, costTotal: 300, netAmount: 500, paidAmount: 200, pendingAmount: 300,
+      paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: 0, upiAmount: 200, cardAmount: 0, creditAmount: 300 },
+      items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 500, cost: 300, total: 500 }]
+    }
+  })).status, 409, 'CON-01: Stale edit on upfront+recovery bill rewinding paidAmount 300->200 must reject 409');
+
+  const [dupPayA, dupPayB] = await Promise.all([
+    api('/api/delta.php?action=collect_udhar', {
+      method: 'POST', token: adminToken,
+      body: {
+        operationId: 'p2-dup-id-op-a',
+        customerCode: 'C900',
+        payment: { id: 'cpay-dup-pk-race', date: '2026-12-23', time: '02:10 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-UPF', amount: 50, method: 'CASH' }
+      }
+    }),
+    api('/api/delta.php?action=record_pos_event', {
+      method: 'POST', token: shop1Token,
+      body: {
+        operationId: 'p2-dup-id-op-b',
+        type: 'customer_receipt',
+        data: { id: 'cpay-dup-pk-race', date: '2026-12-23', time: '02:10 PM', customerCode: 'C900', billNo: 'SH1-P2-UPF', amount: 50, method: 'UPI' }
+      }
+    })
+  ]);
+  assert.deepEqual([dupPayA.status, dupPayB.status].sort(), [200, 409], 'CON-01: Concurrent duplicate payment.id with distinct opId must return [200, 409], never 500');
 
   console.log(JSON.stringify({
     ok: true,

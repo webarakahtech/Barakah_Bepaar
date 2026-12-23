@@ -6,7 +6,7 @@ import {
   DEFAULT_UPI_ACCOUNTS,
   UpiAccountConfig,
   formatINR,
-  getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   hydrateAdminStoreDefaults,
   loadAdminStore,
   localTodayStr,
@@ -678,10 +678,11 @@ export const CalendarScreen: React.FC<CalendarScreenProps> = ({ onClose, isEngli
   const logsByDate = useMemo(() => {
     const map = new Map<string, number>();
     for (const l of store.denominationLogs || []) {
+      if (shopId && l.shopId !== shopId) continue;
       map.set(l.date, (map.get(l.date) || 0) + 1);
     }
     return map;
-  }, [store.denominationLogs]);
+  }, [store.denominationLogs, shopId]);
 
   const firstDayOfWeek = new Date(viewYear, viewMonth, 1).getDay();
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -697,12 +698,12 @@ export const CalendarScreen: React.FC<CalendarScreenProps> = ({ onClose, isEngli
   const cancelledCount = selectedBills.length - activeDayBills.length;
   const daySummary = activeDayBills.reduce(
     (acc, b) => {
-      const split = getBillPaymentTotals(b);
+      const split = getBillOriginalPaymentAttribution(b);
       acc.net += b.netAmount || 0;
       acc.cash += split.cash;
-      acc.upi += split.upi;
+      acc.upi += split.upi + split.unattributedPaid;
       acc.card += split.card;
-      acc.credit += split.credit;
+      acc.credit += split.creditOriginated;
       return acc;
     },
     { net: 0, cash: 0, upi: 0, card: 0, credit: 0 }

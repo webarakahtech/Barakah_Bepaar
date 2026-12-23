@@ -368,4 +368,26 @@ describe('v1.20.6 Phase 2 Financial Reconciliation Regression Suite', () => {
     expect(sum220.customerBalanceTotal).toBe(0);
     expect(sum220.unsettledCreditWithoutReceiptAmount).toBe(0);
   });
+
+  it('REP-02 / FIN-01: DD/MM/YYYY Paid-In vouchers flow into Day-End expected cash per branch & Card surcharge avoids double-rounding', () => {
+    saveAdminStore(makeBaseStore());
+    const afterPaidIn = upsertPaidInOutRecordToStore({
+      code: 'PI-DMY',
+      date: '23/12/2026',
+      partyName: 'Counter Float',
+      amount: 350,
+      type: 'PAID IN',
+      shopId: 'shop-2'
+    });
+    const sh2DayEnd = computeDayEndCashReconciliation(afterPaidIn, '2026-12-23', 'shop-2');
+    const sh1DayEnd = computeDayEndCashReconciliation(afterPaidIn, '2026-12-23', 'shop-1');
+    expect(sh2DayEnd.todayPaidIn).toBe(350);
+    expect(sh2DayEnd.expectedNetCash).toBe(350);
+    expect(sh1DayEnd.todayPaidIn).toBe(0);
+
+    // FIN-01 single-boundary Card surcharge rounding: 100.30 + (100 * 2.5% = 2.50) = 102.80 -> 103 (+0.20 roundOff)
+    const preRound = computeInvoiceNetRoundOff(100.30).netAmount;
+    const surcharge = Number(((preRound * 2.5) / 100).toFixed(2));
+    expect(computeInvoiceNetRoundOff(100.30 + surcharge)).toEqual({ netAmount: 103, roundOff: 0.2 });
+  });
 });

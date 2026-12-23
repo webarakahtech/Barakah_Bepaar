@@ -2178,15 +2178,27 @@ export function computeUnifiedFinancialReconciliationSummary(
       b.date <= dateTo &&
       (shopId === 'all' || b.shopId === shopId)
   );
-  const billNoSet = new Set(activeBills.map(b => (b.billNo || '').trim().toUpperCase()).filter(Boolean));
+  const billByNo = new Map(activeBills.map(b => [(b.billNo || '').trim().toUpperCase(), b]));
   const paymentsByBillNo = new Map<string, number>();
   for (const cp of store.customerPayments || []) {
     if (cp.receiptPhase === 'UPFRONT') continue;
-    const amt = Number(cp.amount || 0);
-    if (amt <= 0) continue;
-    for (const tok of (cp.billNo || '').split(',').map(t => t.trim().toUpperCase()).filter(Boolean)) {
-      if (billNoSet.has(tok)) {
-        paymentsByBillNo.set(tok, (paymentsByBillNo.get(tok) || 0) + amt);
+    let remainingCp = Number(cp.amount || 0);
+    if (remainingCp <= 0) continue;
+    const toks = (cp.billNo || '').split(',').map(t => t.trim().toUpperCase()).filter(Boolean);
+    const matchingToks = toks.filter(tok => billByNo.has(tok));
+    if (matchingToks.length === 1) {
+      const tok = matchingToks[0];
+      paymentsByBillNo.set(tok, (paymentsByBillNo.get(tok) || 0) + remainingCp);
+    } else if (matchingToks.length > 1) {
+      for (const tok of matchingToks) {
+        if (remainingCp <= 0.001) break;
+        const matchedBill = billByNo.get(tok);
+        const cap = matchedBill
+          ? Math.max(0, getBillOriginalPaymentAttribution(matchedBill).creditOriginated - (paymentsByBillNo.get(tok) || 0))
+          : remainingCp;
+        const alloc = Math.min(remainingCp, cap > 0 ? cap : remainingCp);
+        paymentsByBillNo.set(tok, (paymentsByBillNo.get(tok) || 0) + alloc);
+        remainingCp = Number((remainingCp - alloc).toFixed(2));
       }
     }
   }
@@ -2237,6 +2249,15 @@ export function computeUnifiedFinancialReconciliationSummary(
   const netProfit = Number((grossProfit - expenses).toFixed(2));
   const customerBalanceTotal = Number((store.customers || []).reduce((s, c) => s + Number(c.balance || 0), 0).toFixed(2));
   const cleanOutstanding = Number(outstandingReceivables.toFixed(2));
+  const allTimeScopedOutstanding = Number(
+    (store.bills || [])
+      .filter(b => b.status !== 'Cancelled' && (shopId === 'all' || b.shopId === shopId))
+      .reduce((s, b) => s + Number(b.pendingAmount || 0), 0)
+      .toFixed(2)
+  );
+  const receivablesVariance = shopId === 'all'
+    ? Number((customerBalanceTotal - allTimeScopedOutstanding).toFixed(2))
+    : 0;
 
   return {
     dateFrom,
@@ -2260,7 +2281,7 @@ export function computeUnifiedFinancialReconciliationSummary(
     collections,
     outstandingReceivables: cleanOutstanding,
     customerBalanceTotal,
-    receivablesVariance: Number((customerBalanceTotal - cleanOutstanding).toFixed(2)),
+    receivablesVariance,
     unsettledCreditWithoutReceiptAmount: Number(unsettledCreditWithoutReceiptAmount.toFixed(2)),
     unsettledCreditWithoutReceiptBills
   };
@@ -2335,11 +2356,20 @@ export function computeDayEndCashReconciliation(
     : logs.filter(d => !d.shopId).length + (store.salesReturns || []).filter(r => r.date === dateIso && !r.shopId).length;
 
   const openingBalance = priorTally ? Number(priorTally.closingNet || 0) : 0;
+  const normalizeVchDateIso = (raw?: string): string => {
+    const t = (raw || '').trim();
+    const dmy = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (dmy) {
+      const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+      return `${yr}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    }
+    return t.slice(0, 10);
+  };
   const voucherPaidIn = Number(
     (store.vouchers || [])
       .filter(
         v =>
-          v.date === dateIso &&
+          normalizeVchDateIso(v.date) === dateIso &&
           v.type === 'Receipt' &&
           v.voucherNo.startsWith('PIO-') &&
           (shopId === 'all' || v.shopId === shopId)
@@ -2386,15 +2416,11 @@ export function computeDayEndCashReconciliation(
 
 export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string {
   const today = todayStr(0);
+  const dayEnd = computeDayEndCashReconciliation(store, today, 'all');
   const activeBills = store.bills.filter(b => b.status !== 'Cancelled');
   const todayBills = activeBills.filter(b => b.date === today);
-  const todaySales = todayBills.reduce((s, b) => s + b.netAmount, 0);
   const todayProfit = todayBills.reduce((s, b) => s + (b.netAmount - b.costTotal), 0);
-  const cashSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-  const upiSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-  const cardSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const creditPending = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
-  const todayExp = store.expenses.filter(e => e.date === today).reduce((s, e) => s + e.amount, 0);
   const lowCount = store.products.filter(p => p.currentStock > 0 && p.currentStock <= p.lowStockThreshold).length;
   const outCount = store.products.filter(p => p.currentStock <= 0).length;
 
@@ -2403,14 +2429,16 @@ export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string 
     `Date: ${new Date().toLocaleDateString('en-IN')}`,
     `Active Shops: ${store.shops.filter(s => s.status === 'Active').length} / ${MAX_STANDARD_SHOPS}`,
     ``,
-    `*Today Sales:* ${formatINR(todaySales)} (${todayBills.length} bills)`,
+    `*Today Sales:* ${formatINR(dayEnd.todayTotalSales)} (${dayEnd.todayBillCount} bills)`,
     `*Today Gross Profit:* ${formatINR(todayProfit)}`,
-    `*Today Expenses:* ${formatINR(todayExp)}`,
+    `*Today Expenses:* ${formatINR(dayEnd.todayExpenses)}`,
     ``,
-    `*Collections Split:*`,
-    `- Cash: ${formatINR(cashSum)}`,
-    `- UPI: ${formatINR(upiSum)}`,
-    `- Card: ${formatINR(cardSum)}`,
+    `*Original Sales Mix:*`,
+    `- Cash Sales: ${formatINR(dayEnd.todayCashSales)}`,
+    `- Cash Udhaar Recovery: ${formatINR(dayEnd.todayCashUdhaarCollections)}`,
+    `- UPI Sales: ${formatINR(dayEnd.todayUpiSales)}`,
+    `- Card Sales: ${formatINR(dayEnd.todayCardSales)}`,
+    `- Credit Originated: ${formatINR(dayEnd.todayCreditOriginated)}`,
     `*Total Pending Udhaar:* ${formatINR(creditPending)}`,
     ``,
     `*Stock Alerts:* ${lowCount} Low Stock | ${outCount} Out of Stock`,
@@ -4334,10 +4362,15 @@ export function upsertPaidInOutRecordToStore(params: {
       sendPosEventWithRevision('expense', exp as unknown as Record<string, unknown>);
     }
   } else {
+    const rawDate = (params.date || '').trim();
+    const dmyMatch = rawDate.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    const isoDate = dmyMatch
+      ? `${dmyMatch[3].length === 2 ? `20${dmyMatch[3]}` : dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`
+      : (rawDate ? rawDate.slice(0, 10) : todayStr(0));
     const vch: PosVoucherRecord = {
       id: vchId,
       voucherNo: vchNo,
-      date: params.date || todayStr(0),
+      date: isoDate,
       ...(params.shopId ? { shopId: params.shopId } : { shopId: activeShopId }),
       type: 'Receipt',
       debitLedger: 'CASH-IN-HAND',

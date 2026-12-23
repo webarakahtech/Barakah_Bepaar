@@ -714,16 +714,22 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     }
     if (!$isNewBill && !empty($b['isEdited'])) {
         $existingBillNo = trim((string) ($existingRow['bill_no'] ?? ''));
-        if ($existingBillNo !== '') {
+        $oldServerPaid = round((float) ($existingRow['paid_amount'] ?? 0), 2);
+        if ($existingBillNo !== '' && $oldServerPaid > 0.009) {
             $selRecSum = $pdo->prepare(
                 "SELECT COALESCE(SUM(amount), 0)
                  FROM customer_payments
-                 WHERE TRIM(UPPER(bill_no)) = UPPER(?) AND receipt_phase = 'RECOVERY'
+                 WHERE receipt_phase = 'RECOVERY'
+                   AND (
+                     TRIM(UPPER(bill_no)) = UPPER(?)
+                     OR FIND_IN_SET(UPPER(?), REPLACE(REPLACE(UPPER(bill_no), ', ', ','), ' ,', ',')) > 0
+                   )
                  FOR UPDATE"
             );
-            $selRecSum->execute([$existingBillNo]);
+            $selRecSum->execute([$existingBillNo, $existingBillNo]);
             $recoveredSum = round((float) $selRecSum->fetchColumn(), 2);
-            if ($recoveredSum > 0.009 && $paidAmount + 0.01 < $recoveredSum) {
+            $minExpectedPaid = round(min($netAmount, $oldServerPaid), 2);
+            if ($recoveredSum > 0.009 && ($paidAmount + 0.01) < $minExpectedPaid) {
                 throw new DomainException('Bill has newer Udhaar payment settlements on server; refresh before editing.');
             }
         }
@@ -1636,6 +1642,10 @@ function ensure_financial_reconciliation_schema(PDO $pdo): void
         $cpayOp = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'operation_id'")->fetch();
         if (!$cpayOp) {
             $pdo->exec('ALTER TABLE customer_payments ADD COLUMN operation_id VARCHAR(64) NULL AFTER received_by');
+        }
+        $cpayBillIdx = $pdo->query("SHOW INDEX FROM customer_payments WHERE Key_name = 'idx_cpay_bill_no'")->fetch();
+        if (!$cpayBillIdx) {
+            $pdo->exec('ALTER TABLE customer_payments ADD INDEX idx_cpay_bill_no (bill_no)');
         }
         $checked = true;
     } catch (PDOException) {

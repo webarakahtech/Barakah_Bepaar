@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PaymentDetails, PosPaymentMode, UpiSlotId } from '../types';
 import { getConfiguredUpiAccounts, UpiAccountConfig } from '../lib/shopStore';
+import { computeInvoiceNetRoundOff, round2 } from '../lib/posBillingHelpers';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
@@ -8,6 +9,7 @@ interface PaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   netAmount: number;
+  rawNetAmount?: number;
   onConfirmPayment: (payment: PaymentDetails) => void;
   initialPayment?: PaymentDetails | null;
   upiAccounts?: UpiAccountConfig[];
@@ -18,6 +20,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   isOpen,
   onClose,
   netAmount,
+  rawNetAmount,
   onConfirmPayment,
   initialPayment,
   upiAccounts,
@@ -78,8 +81,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const selectedUpiCfg = accounts.find(a => a.id === upiSlot) || accounts[0];
   const totalCoupons = Object.entries(coupons).reduce((sum, [d, count]) => sum + (Number(d) * (count || 0)), 0);
   const surchargePercent = parseFloat(cardSurcharge) || 0;
-  const surchargeAmt = (netAmount * surchargePercent) / 100;
-  const cardTotal = netAmount + surchargeAmt;
+  const surchargeAmt = surchargePercent > 0 ? round2((netAmount * surchargePercent) / 100) : 0;
+  const cardBaseForRound = rawNetAmount !== undefined ? rawNetAmount : netAmount;
+  const cardTotal = surchargePercent > 0
+    ? computeInvoiceNetRoundOff(cardBaseForRound + surchargeAmt).netAmount
+    : netAmount;
   const splitCashNum = Math.max(0, parseFloat(splitCash) || 0);
   const splitUpiNum = Math.max(0, parseFloat(splitUpi) || 0);
   const splitCardNum = Math.max(0, parseFloat(splitCard) || 0);

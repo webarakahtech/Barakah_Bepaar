@@ -1990,11 +1990,12 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
       }
     }
     for (const v of st.vouchers || []) {
+      if (shopId && v.shopId !== shopId) continue;
       if (v.id.startsWith('vch-pio-')) {
         const code = v.id.replace('vch-pio-', '');
         out.push({
           code,
-          date: v.date,
+          date: v.date.includes('-') ? v.date.split('-').reverse().join('/') : v.date,
           partyName: v.creditLedger,
           amount: Number(v.amount || 0).toFixed(2),
           type: 'PAID IN',
@@ -2319,7 +2320,7 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
           cardBills.map(b => (
             <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span>{b.billNo} {b.customerName.slice(0, 14)}</span>
-              <span>{getBillPaymentTotals(b).card.toFixed(2)}</span>
+              <span>{getBillOriginalPaymentAttribution(b).card.toFixed(2)}</span>
             </div>
           ))
         )}
