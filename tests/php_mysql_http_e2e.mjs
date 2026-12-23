@@ -1437,7 +1437,7 @@ async function main() {
     body: {
       operationId: 'p2-bill-220-op',
       id: 'bill-p2-220', billNo: 'SH1-P2-220', shopId: 'shop-1', date: '2026-12-23', time: '10:00 AM',
-      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      customerCode: 'C902', customerName: 'QA Credit P2', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 1, grossAmount: 220, discountAmount: 0, costTotal: 140, netAmount: 220, paidAmount: 0, pendingAmount: 220, paymentMode: 'CREDIT',
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 220, cost: 140, total: 220 }]
     }
@@ -1446,9 +1446,9 @@ async function main() {
   const col100 = await api('/api/delta.php?action=collect_udhar', {
     method: 'POST', token: freshAdminToken,
     body: {
-      customerCode: 'C900',
+      customerCode: 'C902',
       billUpdates: [{ id: 'bill-p2-220', paidAmount: 100, pendingAmount: 120, status: 'Credit Pending' }],
-      payment: { id: 'cpay-p2-100', date: '2026-12-23', time: '11:00 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-220', amount: 100, method: 'CASH' }
+      payment: { id: 'cpay-p2-100', date: '2026-12-23', time: '11:00 AM', customerCode: 'C902', customerName: 'QA Credit P2', billNo: 'SH1-P2-220', amount: 100, method: 'CASH' }
     }
   });
   assert.equal(col100.status, 200, 'REP-03: First ₹100 cash collection must succeed');
@@ -1459,7 +1459,7 @@ async function main() {
     body: {
       operationId: 'p2-stale-edit-after-col',
       id: 'bill-p2-220', billNo: 'SH1-P2-220', shopId: 'shop-1', date: '2026-12-23', time: '10:00 AM',
-      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1', isEdited: true,
+      customerCode: 'C902', customerName: 'QA Credit P2', cashier: 'QASHOP1', isEdited: true,
       itemsCount: 1, totalQty: 1, grossAmount: 220, discountAmount: 0, costTotal: 140, netAmount: 220, paidAmount: 0, pendingAmount: 220, paymentMode: 'CREDIT',
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 220, cost: 140, total: 220 }]
     }
@@ -1470,9 +1470,9 @@ async function main() {
   assert.equal((await api('/api/delta.php?action=collect_udhar', {
     method: 'POST', token: freshAdminToken,
     body: {
-      customerCode: 'C900',
+      customerCode: 'C902',
       billUpdates: [{ id: 'bill-p2-220', paidAmount: 100, pendingAmount: 120, status: 'Credit Pending' }],
-      payment: { id: 'cpay-p2-100', date: '2026-12-23', time: '11:00 AM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-220', amount: 110, method: 'CASH' }
+      payment: { id: 'cpay-p2-100', date: '2026-12-23', time: '11:00 AM', customerCode: 'C902', customerName: 'QA Credit P2', billNo: 'SH1-P2-220', amount: 110, method: 'CASH' }
     }
   })).status, 409, 'CON-01: Conflicting collect_udhar payment ID reuse must return 409 Conflict');
 
@@ -1480,9 +1480,9 @@ async function main() {
     method: 'POST', token: freshAdminToken,
     body: {
       operationId: 'p2-col-120-op',
-      customerCode: 'C900',
+      customerCode: 'C902',
       billUpdates: [{ id: 'bill-p2-220', paidAmount: 220, pendingAmount: 0, status: 'Completed' }],
-      payment: { id: 'cpay-p2-120', date: '2026-12-23', time: '12:00 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-220', amount: 120, method: 'UPI' }
+      payment: { id: 'cpay-p2-120', date: '2026-12-23', time: '12:00 PM', customerCode: 'C902', customerName: 'QA Credit P2', billNo: 'SH1-P2-220', amount: 120, method: 'UPI' }
     }
   });
   assert.equal(col120.status, 200, 'REP-03: Second ₹120 UPI collection must succeed');
@@ -1504,7 +1504,7 @@ async function main() {
     body: {
       operationId: 'p2-bill-con-race-op',
       id: 'bill-p2-race', billNo: 'SH1-P2-RACE', shopId: 'shop-1', date: '2026-12-23', time: '01:00 PM',
-      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      customerCode: 'C903', customerName: 'QA Credit Race', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 1, grossAmount: 190, discountAmount: 0, costTotal: 140, netAmount: 190, paidAmount: 0, pendingAmount: 190, paymentMode: 'CREDIT',
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 190, cost: 140, total: 190 }]
     }
@@ -1512,13 +1512,13 @@ async function main() {
   const [rCol, rRec] = await Promise.all([
     api('/api/delta.php?action=collect_udhar', {
       method: 'POST', token: freshAdminToken,
-      body: { customerCode: 'C900', payment: { id: 'cpay-race-adm', date: '2026-12-23', time: '01:05 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-RACE', amount: 190, method: 'CASH' } }
+      body: { customerCode: 'C903', payment: { id: 'cpay-race-adm', date: '2026-12-23', time: '01:05 PM', customerCode: 'C903', customerName: 'QA Credit Race', billNo: 'SH1-P2-RACE', amount: 190, method: 'CASH' } }
     }),
     api('/api/delta.php?action=record_pos_event', {
       method: 'POST', token: shop1Token,
       body: {
         type: 'customer_receipt',
-        data: { id: 'cpay-race-shp', date: '2026-12-23', time: '01:05 PM', customerCode: 'C900', billNo: 'SH1-P2-RACE', amount: 190, method: 'UPI' }
+        data: { id: 'cpay-race-shp', date: '2026-12-23', time: '01:05 PM', customerCode: 'C903', billNo: 'SH1-P2-RACE', amount: 190, method: 'UPI' }
       }
     })
   ]);
@@ -1527,7 +1527,7 @@ async function main() {
   // CON-01: zero customer_receipt rejected 422; concurrent duplicate payment.id with distinct opId must return [200, 409] (never 500)
   assert.equal((await api('/api/delta.php?action=record_pos_event', {
     method: 'POST', token: shop1Token,
-    body: { type: 'customer_receipt', data: { id: 'cpay-zero', date: '2026-12-23', customerCode: 'C900', amount: 0, method: 'CASH' } }
+    body: { type: 'customer_receipt', data: { id: 'cpay-zero', date: '2026-12-23', customerCode: 'C903', amount: 0, method: 'CASH' } }
   })).status, 422, 'CON-01: Zero customer_receipt must be rejected 422');
 
   // Upfront partial (200) + recovery (100) on 500 bill -> stale edited bill sending paidAmount:200 must reject 409 Conflict
@@ -1536,7 +1536,7 @@ async function main() {
     body: {
       operationId: 'p2-bill-upfront-rec-op',
       id: 'bill-p2-upf', billNo: 'SH1-P2-UPF', shopId: 'shop-1', date: '2026-12-23', time: '02:00 PM',
-      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1',
+      customerCode: 'C904', customerName: 'QA Credit Upfront', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 1, grossAmount: 500, discountAmount: 0, costTotal: 300, netAmount: 500, paidAmount: 200, pendingAmount: 300,
       paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: 0, upiAmount: 200, cardAmount: 0, creditAmount: 300 },
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 500, cost: 300, total: 500 }]
@@ -1546,9 +1546,9 @@ async function main() {
     method: 'POST', token: freshAdminToken,
     body: {
       operationId: 'p2-upf-col-100',
-      customerCode: 'C900',
+      customerCode: 'C904',
       billUpdates: [{ id: 'bill-p2-upf', paidAmount: 300, pendingAmount: 200, status: 'Credit Pending' }],
-      payment: { id: 'cpay-p2-upf-100', date: '2026-12-23', time: '02:05 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-UPF', amount: 100, method: 'CASH' }
+      payment: { id: 'cpay-p2-upf-100', date: '2026-12-23', time: '02:05 PM', customerCode: 'C904', customerName: 'QA Credit Upfront', billNo: 'SH1-P2-UPF', amount: 100, method: 'CASH' }
     }
   })).status, 200);
   assert.equal((await api('/api/pos_bill.php', {
@@ -1556,7 +1556,7 @@ async function main() {
     body: {
       operationId: 'p2-upf-stale-edit-rewinds',
       id: 'bill-p2-upf', billNo: 'SH1-P2-UPF', shopId: 'shop-1', date: '2026-12-23', time: '02:00 PM',
-      customerCode: 'C900', customerName: 'QA Credit', cashier: 'QASHOP1', isEdited: true,
+      customerCode: 'C904', customerName: 'QA Credit Upfront', cashier: 'QASHOP1', isEdited: true,
       itemsCount: 1, totalQty: 1, grossAmount: 500, discountAmount: 0, costTotal: 300, netAmount: 500, paidAmount: 200, pendingAmount: 300,
       paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: 0, upiAmount: 200, cardAmount: 0, creditAmount: 300 },
       items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 500, cost: 300, total: 500 }]
@@ -1568,8 +1568,8 @@ async function main() {
       method: 'POST', token: freshAdminToken,
       body: {
         operationId: 'p2-dup-id-op-a',
-        customerCode: 'C900',
-        payment: { id: 'cpay-dup-pk-race', date: '2026-12-23', time: '02:10 PM', customerCode: 'C900', customerName: 'QA Credit', billNo: 'SH1-P2-UPF', amount: 50, method: 'CASH' }
+        customerCode: 'C904',
+        payment: { id: 'cpay-dup-pk-race', date: '2026-12-23', time: '02:10 PM', customerCode: 'C904', customerName: 'QA Credit Upfront', billNo: 'SH1-P2-UPF', amount: 50, method: 'CASH' }
       }
     }),
     api('/api/delta.php?action=record_pos_event', {
@@ -1577,7 +1577,7 @@ async function main() {
       body: {
         operationId: 'p2-dup-id-op-b',
         type: 'customer_receipt',
-        data: { id: 'cpay-dup-pk-race', date: '2026-12-23', time: '02:10 PM', customerCode: 'C900', billNo: 'SH1-P2-UPF', amount: 50, method: 'UPI' }
+        data: { id: 'cpay-dup-pk-race', date: '2026-12-23', time: '02:10 PM', customerCode: 'C904', billNo: 'SH1-P2-UPF', amount: 50, method: 'UPI' }
       }
     })
   ]);
