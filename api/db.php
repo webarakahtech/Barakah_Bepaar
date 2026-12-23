@@ -735,7 +735,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
     }
     if ($isNewBill && isset($b['roundOff'])) {
-        $roundOffVal = parse_supported_decimal($b['roundOff'], 'Invoice roundOff', 2, 1.00, true);
+        if (!is_numeric($b['roundOff']) || !is_finite((float) $b['roundOff'])) {
+            throw new InvalidArgumentException('Invoice roundOff must be a valid finite number.');
+        }
+        $roundOffVal = round((float) $b['roundOff'], 2);
+        if (abs($roundOffVal - (float) $b['roundOff']) > 0.0001) {
+            throw new InvalidArgumentException('Invoice roundOff supports at most 2 decimal places.');
+        }
         if (abs($roundOffVal) > 0.51) {
             throw new InvalidArgumentException('Invoice roundOff must stay within nearest-rupee bounds (±₹0.50).');
         }
