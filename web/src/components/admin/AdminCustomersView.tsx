@@ -156,11 +156,15 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       return;
     }
 
+    const targetBillShop = collectBillNo
+      ? store.bills.find(b => b.billNo === collectBillNo)?.shopId
+      : undefined;
     const updated = collectCustomerUdharPayment(store, {
       customerCode: collectCust.code,
       amount: amt,
       method: collectMethod,
-      specificBillNo: collectBillNo || undefined
+      specificBillNo: collectBillNo || undefined,
+      shopId: targetBillShop
     });
     if (onDeltaUpdate) {
       const updatedCust = updated.customers.find(c => c.code === collectCust.code);
@@ -173,6 +177,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       const latestPayment = updated.customerPayments?.[0];
       onDeltaUpdate(updated, 'collect_udhar', {
         customerCode: collectCust.code,
+        shopId: latestPayment?.shopId || targetBillShop,
         balance: updatedCust?.balance ?? 0,
         billUpdates: changedBills,
         payment: latestPayment
@@ -273,9 +278,9 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
   const handleCreateCreditBill = (e: React.FormEvent) => {
     e.preventDefault();
     const cust = store.customers.find(c => c.code === udharCustCode);
-    const total = Math.round(Number(udharBillTotal) || 0);
-    const paid = Math.min(total, Math.max(0, Math.round(Number(udharPaidNow) || 0)));
-    const due = Math.max(0, total - paid);
+    const total = Number(Math.max(0, Number(udharBillTotal) || 0).toFixed(2));
+    const paid = Number(Math.min(total, Math.max(0, Number(udharPaidNow) || 0)).toFixed(2));
+    const due = Number(Math.max(0, total - paid).toFixed(2));
 
     if (!cust || !cust.phone1.trim()) {
       onNotify?.({
@@ -294,7 +299,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       return;
     }
 
-    const commitUdharBill = () => {
+    const commitUdharBill = async () => {
       const nextSeq = 119 + store.bills.length;
       const now = new Date();
       const newBill: AdminBill = {
@@ -317,7 +322,17 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         netAmount: total,
         paidAmount: paid,
         pendingAmount: due,
-        paymentMode: paid > 0 ? udharPayMethod : 'CREDIT',
+        paymentMode: paid > 0 ? 'SPLIT' : 'CREDIT',
+        ...(paid > 0
+          ? {
+              paymentBreakdown: {
+                cashAmount: udharPayMethod === 'CASH' ? paid : 0,
+                upiAmount: udharPayMethod === 'UPI' ? paid : 0,
+                cardAmount: 0,
+                creditAmount: due
+              }
+            }
+          : {}),
         status: 'Credit Pending',
         saleType: cust.customerType || 'Retail'
       };
@@ -345,10 +360,12 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
                 customerName: cust.name,
                 customerPhone: cust.phone1,
                 billNo: newBill.billNo,
+                shopId: newBill.shopId,
                 amount: paid,
                 method: udharPayMethod,
                 balanceAfter: cust.balance + due,
-                note: 'Upfront partial payment on Udhar bill'
+                note: 'Upfront partial payment on Udhar bill',
+                receiptPhase: 'UPFRONT' as const
               },
               ...paymentsLog
             ]
@@ -366,12 +383,34 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           void commitPosBillToApi(newBill)
             .then(res => setPersistedStoreRevision(res?.storeRevision))
-            .catch(() => enqueueBillForSync(newBill));
+            .catch(async () => {
+              const queued = await enqueueBillForSync(newBill);
+              if (!queued) {
+                onNotify?.({
+                  type: 'error',
+                  title: `Queue Blocked (${newBill.billNo})`,
+                  message: 'Safe cross-tab Web Locks unavailable; bill was not queued offline.'
+                });
+              }
+            });
         } else {
-          enqueueBillForSync(newBill);
+          const queued = await enqueueBillForSync(newBill);
+          if (!queued) {
+            onNotify?.({
+              type: 'error',
+              title: `Queue Blocked (${newBill.billNo})`,
+              message: 'Safe cross-tab Web Locks unavailable; bill was not queued offline.'
+            });
+            return;
+          }
         }
       } else {
-        onUpdateStore(nextStore);
+        onNotify?.({
+          type: 'error',
+          title: 'Authorization Required',
+          message: 'Please sign in to record a credit bill.'
+        });
+        return;
       }
       setNewUdharOpen(false);
       onNotify?.({

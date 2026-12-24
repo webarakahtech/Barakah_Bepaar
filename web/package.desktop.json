@@ -1,7 +1,7 @@
 {
   "name": "barakah-bepaar-retail",
   "private": true,
-  "version": "1.20.5",
+  "version": "1.20.6",
   "description": "Barakah Bepaar - Retail Management Software [GST Version]",
   "main": "electron/main.cjs",
   "type": "module",

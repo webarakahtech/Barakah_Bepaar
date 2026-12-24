@@ -5,6 +5,7 @@ import { useNetworkStatus } from '../lib/offlineSync';
 import { posAlert, posConfirm } from '../lib/posDialog';
 import { getPermissionsForUser, UserLevel } from '../lib/userStore';
 import { ErrorBoundary } from './ErrorBoundary';
+import { RejectedSyncDialog } from './RejectedSyncDialog';
 import barakahIcon from '../assets/barakah-icon.png';
 import '../styles/classicTheme.css';
 
@@ -71,7 +72,8 @@ export const MdiShell: React.FC<MdiShellProps> = ({
   const [openReportSub, setOpenReportSub] = useState<string | null>(null);
   const [flyoutTopByKey, setFlyoutTopByKey] = useState<Record<string, number>>({});
   const [appExited, setAppExited] = useState(false);
-  const { isOnline, isSyncing, pendingCount, syncNow } = useNetworkStatus();
+  const [rejectedDialogOpen, setRejectedDialogOpen] = useState(false);
+  const { isOnline, isSyncing, authRequired, outboxUnreadable, pendingCount, rejectedCount, outcomeUnknownCount, statusKind, syncNow } = useNetworkStatus();
   const perms = getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel);
   const isAdmin = currentUser?.role === 'Administrator';
 
@@ -479,11 +481,25 @@ export const MdiShell: React.FC<MdiShellProps> = ({
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6, paddingRight: 8 }}>
           <button
             type="button"
-            onClick={() => { void syncNow(); }}
+            onClick={() => {
+              if (rejectedCount > 0) {
+                setRejectedDialogOpen(true);
+              } else {
+                void syncNow();
+              }
+            }}
             title={
-              isOnline
-                ? (pendingCount > 0 ? `${pendingCount} bill(s) pending cloud sync — click to sync now` : 'Online & Synced')
-                : 'Offline Mode — bills are saved locally and auto-sync when internet returns'
+              outboxUnreadable
+                ? 'Sync queue quarantine error — inspect local storage before clearing'
+                : authRequired
+                  ? 'Authentication expired — sign in again to resume cloud sync'
+                  : rejectedCount > 0
+                    ? `${rejectedCount} rejected operation(s) preserved in queue — review before retrying`
+                    : outcomeUnknownCount > 0
+                      ? `${outcomeUnknownCount} operation(s) awaiting receipt verification`
+                      : isOnline
+                        ? (pendingCount > 0 ? `${pendingCount} bill(s) pending cloud sync — click to sync now` : 'Online & Synced')
+                        : 'Offline Mode — bills are saved locally and auto-sync when internet returns'
             }
             style={{
               display: 'inline-flex',
@@ -492,8 +508,18 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               padding: '2px 8px',
               borderRadius: 999,
               border: '1px solid #94A3B8',
-              background: isOnline ? (pendingCount > 0 ? '#FEF3C7' : '#DCFCE7') : '#FEE2E2',
-              color: isOnline ? (pendingCount > 0 ? '#92400E' : '#166534') : '#991B1B',
+              background:
+                statusKind === 'rejected' || statusKind === 'storage_error' || statusKind === 'offline'
+                  ? '#FEE2E2'
+                  : statusKind === 'pending' || statusKind === 'outcome_unknown' || statusKind === 'auth_required'
+                    ? '#FEF3C7'
+                    : '#DCFCE7',
+              color:
+                statusKind === 'rejected' || statusKind === 'storage_error' || statusKind === 'offline'
+                  ? '#991B1B'
+                  : statusKind === 'pending' || statusKind === 'outcome_unknown' || statusKind === 'auth_required'
+                    ? '#92400E'
+                    : '#166534',
               fontSize: 11,
               fontWeight: 700,
               cursor: 'pointer'
@@ -503,15 +529,28 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               width: 7,
               height: 7,
               borderRadius: '50%',
-              background: isOnline ? (pendingCount > 0 ? '#D97706' : '#16A34A') : '#DC2626'
+              background:
+                statusKind === 'rejected' || statusKind === 'storage_error' || statusKind === 'offline'
+                  ? '#DC2626'
+                  : statusKind === 'pending' || statusKind === 'outcome_unknown' || statusKind === 'auth_required'
+                    ? '#D97706'
+                    : '#16A34A'
             }} />
             {isSyncing
               ? (isEnglish ? 'Syncing...' : 'ஒத்திசைக்கிறது...')
-              : !isOnline
-                ? (isEnglish ? `Offline (${pendingCount} queued)` : `ஆஃப்லைன் (${pendingCount})`)
-                : pendingCount > 0
-                  ? (isEnglish ? `Pending Sync (${pendingCount})` : `ஒத்திசைவு நிலுவை (${pendingCount})`)
-                  : (isEnglish ? 'Online · Synced' : 'ஆன்லைன் · ஒத்திசைவு')}
+              : outboxUnreadable
+                ? (isEnglish ? 'Sync Storage Error' : 'சேமிப்புப் பிழை')
+                : authRequired
+                  ? (isEnglish ? 'Auth Required' : 'உள்நுழைவு தேவை')
+                  : rejectedCount > 0
+                    ? (isEnglish ? `Rejected (${rejectedCount})` : `நிராகரிக்கப்பட்டது (${rejectedCount})`)
+                    : outcomeUnknownCount > 0
+                      ? (isEnglish ? `Verify Sync (${outcomeUnknownCount})` : `சரிபார்க்கவும் (${outcomeUnknownCount})`)
+                      : !isOnline
+                        ? (isEnglish ? `Offline (${pendingCount} queued)` : `ஆஃப்லைன் (${pendingCount})`)
+                        : pendingCount > 0
+                          ? (isEnglish ? `Pending Sync (${pendingCount})` : `ஒத்திசைவு நிலுவை (${pendingCount})`)
+                          : (isEnglish ? 'Online · Synced' : 'ஆன்லைன் · ஒத்திசைவு')}
           </button>
         </div>
       </div>
@@ -529,6 +568,12 @@ export const MdiShell: React.FC<MdiShellProps> = ({
           {children}
         </ErrorBoundary>
       </div>
+      <RejectedSyncDialog
+        open={rejectedDialogOpen}
+        onClose={() => setRejectedDialogOpen(false)}
+        isEnglish={isEnglish}
+        isAdmin={isAdmin}
+      />
     </div>
   );
 };

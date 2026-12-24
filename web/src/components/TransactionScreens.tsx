@@ -19,6 +19,7 @@ import {
   upsertPosVoucherToStore
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { computePosTaxBreakdown } from '../lib/posBillingHelpers';
 import { validatePosSellingAndBaseQty } from '../lib/uom';
 import { posAlert, posConfirm, posPrompt } from '../lib/posDialog';
 import '../styles/classicTheme.css';
@@ -271,12 +272,24 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
       });
       return;
     }
+    const taxStore = loadAdminStore();
+    const masterProd = taxStore.products.find(p => p.id === (prod.baseProductId || prod.id));
+    const taxRes = computePosTaxBreakdown(prod.rate, prod.taxSlabId || masterProd?.taxSlabId, taxStore.taxSlabs, true);
+    if (!taxRes.valid) {
+      void posAlert(taxRes.error || 'Missing or invalid GST tax slab on product.', {
+        title: isEnglish ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு',
+        tone: 'warning'
+      });
+      return;
+    }
+    const taxP = taxRes.taxRate;
+    const taxAmt = taxRes.totalTaxAmount;
     setRows(prev => [...prev, {
       productId: prod.baseProductId || prod.id,
       factorToBase: prod.factorToBase || 1,
       unit: prod.unit,
       code: prod.code, name: prod.name, rate: prod.rate, qty: 1,
-      mrp: prod.mrp, tamil: prod.tamilName, tax: 0, taxP: 5, val: prod.rate
+      mrp: prod.mrp, tamil: prod.tamilName, tax: taxAmt, taxP, val: prod.rate
     }]);
     setBarcode('');
   };
@@ -459,9 +472,13 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                               const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
                                 const prod = prods.find(p => p.id === it.productId || p.code === it.code);
                                 const variant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
-                                const taxP = Number(it.taxPercent ?? 5);
+                                const taxP = b.isGstBill === false
+                                  ? 0
+                                  : Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)));
                                 const val = it.rate * it.qty;
-                                const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
+                                const tax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
+                                  ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + (it.cessAmount || 0)).toFixed(2))
+                                  : (taxP > 0 ? val - val / (1 + taxP / 100) : 0);
                                 return {
                                   productId: prod?.id || it.productId,
                                   factorToBase: it.factorToBase ?? variant?.factorToBase ?? 1,
@@ -525,9 +542,13 @@ export const SalesReturnScreen: React.FC<ScreenProps> = ({ onClose, isEnglish, s
                           const loadedRows: SalesReturnRow[] = (b.items || []).map(it => {
                             const prod = prods.find(p => p.id === it.productId || p.code === it.code);
                             const variant = it.variantId ? prod?.variants?.find(v => v.id === it.variantId) : undefined;
-                            const taxP = Number(it.taxPercent ?? 5);
+                            const taxP = b.isGstBill === false
+                              ? 0
+                              : Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)));
                             const val = it.rate * it.qty;
-                            const tax = taxP > 0 ? val - val / (1 + taxP / 100) : 0;
+                            const tax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
+                              ? Number(((it.cgstAmount || 0) + (it.sgstAmount || 0) + (it.cessAmount || 0)).toFixed(2))
+                              : (taxP > 0 ? val - val / (1 + taxP / 100) : 0);
                             return {
                               productId: prod?.id || it.productId,
                               factorToBase: (it.baseQtyDeducted && it.qty > 0)
@@ -1826,7 +1847,7 @@ export const RedeemPointsScreen: React.FC<ScreenProps> = ({ onClose, isEnglish }
 /* ============================================================================
    3. RECEIPT & PAYMENT INFORMATION (Slides 43 & 45 / image44 & image46)
    ============================================================================ */
-export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'payment' }> = ({ onClose, isEnglish, mode }) => {
+export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'payment' }> = ({ onClose, isEnglish, mode, shopId }) => {
   const isRec = mode === 'receipt';
   const [tab, setTab] = useState<'details' | 'list'>('details');
   const [storeTick, setStoreTick] = useState(0);
@@ -1905,6 +1926,7 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
         customerCode: partyCode.trim().toUpperCase(),
         amount: numAmt,
         method: payMode === 'CARD' ? 'CARD' : payMode === 'UPI' || payMode === 'BANK' ? 'UPI' : 'CASH',
+        shopId,
         note: `${docNo}${chequeNo ? ` · Ref:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
       });
     } else {
@@ -1919,7 +1941,7 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
     }
     window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount: numAmt });
     void posAlert(isEnglish ? `${docNo} saved & synced!` : `${docNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [amount, partyCode, partyName, isRec, payMode, docNo, chequeNo, infoNote, mode, isEnglish]);
+  }, [amount, partyCode, partyName, isRec, payMode, docNo, chequeNo, infoNote, mode, isEnglish, shopId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2282,10 +2304,20 @@ export const StockUtilityScreen: React.FC<ScreenProps & { mode: 'conversion' | '
 /* ============================================================================
    5. REPORTS SCREEN (Slides 53-72 / image61.jpeg)
    ============================================================================ */
-export const ReportsScreen: React.FC<ScreenProps & { reportType: string }> = ({ onClose, isEnglish, reportType }) => {
+export const ReportsScreen: React.FC<ScreenProps & { reportType: string; currentUser?: { role?: string; shopId?: string } }> = ({ onClose, isEnglish, reportType, shopId, currentUser }) => {
   const [fromDate, setFromDate] = useState(() => new Date().toLocaleDateString('en-GB'));
   const [toDate, setToDate] = useState(() => new Date().toLocaleDateString('en-GB'));
   const [selectedIdx, setSelectedIdx] = useState(0);
+
+  const normalizeIsoDate = (raw: string): string => {
+    const t = raw.trim();
+    const dmy = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (dmy) {
+      const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+      return `${yr}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    }
+    return t.slice(0, 10);
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2313,10 +2345,19 @@ export const ReportsScreen: React.FC<ScreenProps & { reportType: string }> = ({ 
 
   const title = titles[reportType] || titles.sales_reports;
   const store = loadAdminStore();
+  const activeBranchScope = shopId || (currentUser?.role !== 'Administrator' ? currentUser?.shopId : undefined);
+  const fromIso = normalizeIsoDate(fromDate);
+  const toIso = normalizeIsoDate(toDate);
   const reportRows: { id: string; code: string; name: string; qty: number; rate: number; amount: number }[] = (() => {
     if (reportType === 'sales_reports' || reportType === 'profit_reports') {
       return store.bills
-        .filter(b => b.status !== 'Cancelled')
+        .filter(
+          b =>
+            b.status !== 'Cancelled' &&
+            (!fromIso || b.date >= fromIso) &&
+            (!toIso || b.date <= toIso) &&
+            (!activeBranchScope || b.shopId === activeBranchScope)
+        )
         .map(b => ({
           id: b.id,
           code: b.billNo,

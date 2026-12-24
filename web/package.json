@@ -1,7 +1,7 @@
 {
   "name": "barakah-bepaar-retail",
   "private": true,
-  "version": "1.20.5",
+  "version": "1.20.6",
   "description": "Barakah Bepaar - Smart Retail & Wholesale Management Software [Web + PHP/MySQL]",
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "test": "vitest run",
     "verify:version": "node scripts/verify-version-sync.mjs",
     "verify:nav": "node scripts/verify-keyboard-nav.mjs",
+    "verify:prod": "node ../scripts/build-prod-artifact.mjs --out ../.prod-pkg-verify",
     "build": "node scripts/verify-version-sync.mjs && node scripts/verify-keyboard-nav.mjs && tsc && vite build",
     "preview": "vite preview"
   },

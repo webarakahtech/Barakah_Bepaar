@@ -343,15 +343,36 @@ $cntRatio = get_unit_factor_ratio_php('Bottle', 'Box', 12.0, $customWeightUnits)
 assert_true($cntRatio['num'] === 1.0 && $cntRatio['den'] === 12.0, 'Custom count unit splitting from Box converts at 1/pack');
 
 $taxSlabsMap = [
-    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0],
+    'TAX-0' => ['id' => 'TAX-0', 'name' => 'Exempt 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'taxClassification' => 'EXEMPT'],
+    'TAX-NIL' => ['id' => 'TAX-NIL', 'name' => 'Unrelated Display Label', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'taxClassification' => 'NIL_RATED'],
+    'TAX-ZERO' => ['id' => 'TAX-ZERO', 'name' => 'Custom 0%', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0, 'taxClassification' => 'ZERO_RATED'],
+    'TAX-CESS-40' => ['id' => 'TAX-CESS-40', 'name' => 'GST 28% + 12% Cess', 'cgst' => 14.0, 'sgst' => 14.0, 'cess' => 12.0, 'taxClassification' => 'TAXABLE'],
+    'TAX-NO-CLASS' => ['id' => 'TAX-NO-CLASS', 'name' => 'Nil Rated Without Column', 'cgst' => 0.0, 'sgst' => 0.0, 'cess' => 0.0],
 ];
 $unknownTaxRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, true);
 assert_true($unknownTaxRes['valid'] === false, 'Unknown/deleted GST tax slab must be rejected on GST bills');
+$deletedStdRes = resolve_pos_tax_slab_php('TAX-5', $taxSlabsMap, true);
+assert_true($deletedStdRes['valid'] === false, 'Deleted standard slab missing from configured tax_slabs must be rejected on GST bills');
+$missingEmptyRes = resolve_pos_tax_slab_php('', $taxSlabsMap, true);
+assert_true($missingEmptyRes['valid'] === false, 'Missing empty taxSlabId must be rejected on GST bills when tax_slabs are configured');
+assert_true(resolve_pos_tax_slab_php('', [], true)['valid'] === false, 'Empty taxSlabId must be rejected even when tax_slabs catalog is empty');
+assert_true(resolve_pos_tax_slab_php('TAX-5', [], true)['valid'] === false, 'Predefined fallback TAX-5 must be rejected when tax_slabs catalog is empty');
+assert_true(resolve_pos_tax_slab_php('TAX-NO-CLASS', $taxSlabsMap, true)['valid'] === false, '0% slab missing explicit taxClassification must be rejected (never inferred from name)');
+assert_true(resolve_tax_classification_php('Nil Label', 0.0, true) === null, 'Invalid display-name string is rejected rather than inferred');
+assert_true(resolve_pos_tax_slab_php('TAX-NIL', $taxSlabsMap, true)['taxClassification'] === 'NIL_RATED', 'Persisted NIL_RATED classification honored regardless of slab name');
+assert_true(resolve_pos_tax_slab_php('TAX-ZERO', $taxSlabsMap, true)['taxClassification'] === 'ZERO_RATED', 'Persisted ZERO_RATED classification honored regardless of slab name');
+assert_true(compute_bill_summary_tax_classification_php([['taxClassification' => 'TAXABLE'], ['taxClassification' => 'EXEMPT']], true) === 'MIXED', 'Mixed-classification bill summary must be MIXED');
 $nonGstRes = resolve_pos_tax_slab_php('DELETED-SLAB-99', $taxSlabsMap, false);
-assert_true($nonGstRes['valid'] === true && $nonGstRes['totalPct'] === 0.0, 'Non-GST bill skips GST tax calculation cleanly');
+assert_true($nonGstRes['valid'] === true && $nonGstRes['totalPct'] === 0.0 && $nonGstRes['taxClassification'] === 'NON_GST', 'Non-GST bill skips GST tax calculation with NON_GST classification');
+assert_true(resolve_tax_classification_php('NIL_RATED', 0.0, true) === 'NIL_RATED', 'Explicit NIL_RATED classification preserved');
+assert_true(resolve_tax_classification_php('ZERO_RATED', 0.0, true) === 'ZERO_RATED', 'Explicit ZERO_RATED classification preserved');
 $cessSlabRes = resolve_pos_tax_slab_php('TAX-CESS-40', $taxSlabsMap, true);
 $cessCalc = compute_inclusive_line_tax_php(140.0, $cessSlabRes);
 assert_true($cessCalc['cgstAmount'] === 14.0 && $cessCalc['sgstAmount'] === 14.0 && $cessCalc['cessAmount'] === 12.0, 'Inclusive CGST+SGST+Cess breakdown must be exact');
+$discAppRes = apportion_bill_discount_and_tax_php([
+    ['total' => 105.0, 'cgstRate' => 2.5, 'sgstRate' => 2.5, 'cessRate' => 0.0, 'taxClassification' => 'TAXABLE'],
+], 5.0, 0.0, true);
+assert_true($discAppRes['taxAmount'] === 4.76 && $discAppRes['items'][0]['cgstAmount'] === 2.38 && $discAppRes['items'][0]['sgstAmount'] === 2.38, 'Bill discount apportionment must compute GST on net ₹100 (₹4.76)');
 
 $canonBase = canonicalize_pos_bill_snapshot(
     ['customerCode' => 'F1', 'customerName' => 'CASH', 'netAmount' => 15, 'paidAmount' => 15, 'pendingAmount' => 0, 'paymentMode' => 'CASH', 'grossAmount' => 15, 'discountAmount' => 0],
@@ -393,4 +414,14 @@ assert_true(
     'Prepended [v2, v1] equal-total edit must preserve newest-first [rev 2, rev 1] without duplicating v1'
 );
 
-echo "All PHP stock_rules tests passed (76 assertions).\n";
+// P0-TAX-01-R2-A & TAX-CLASS-01-A rules checks
+assert_true(compute_bill_summary_tax_classification_php([], true) === 'UNRESOLVED', 'Empty GST items summary must be UNRESOLVED, never EXEMPT');
+assert_true(compute_bill_summary_tax_classification_php([['total' => 100]], true) === 'UNRESOLVED', 'Missing item classification on GST invoice must be UNRESOLVED, never EXEMPT');
+assert_true(compute_bill_summary_tax_classification_php([['taxClassification' => 'TAXABLE'], ['total' => 50]], true) === 'UNRESOLVED', 'Mixed invoice containing unattributed item must be UNRESOLVED');
+$legacyApportion = apportion_bill_discount_and_tax_php([['total' => 100, 'qty' => 1, 'rate' => 100]], 0.0, 0.0, true);
+assert_true(!array_key_exists('taxClassification', $legacyApportion['items'][0]) && !array_key_exists('cgstAmount', $legacyApportion['items'][0]), 'apportion_bill_discount_and_tax_php must never fabricate EXEMPT or zero tax components onto unattributed legacy item');
+assert_true(normalize_stored_tax_classification_php('UNCLASSIFIED', 0.0) === 'UNCLASSIFIED', 'Stored 0% slab accepts UNCLASSIFIED awaiting review');
+assert_true(normalize_stored_tax_classification_php('REQUIRES_REVIEW', 0.0) === 'UNCLASSIFIED', 'REQUIRES_REVIEW normalizes to UNCLASSIFIED for stored slabs');
+assert_true(normalize_explicit_tax_classification_php('UNCLASSIFIED', 0.0) === null, 'Strict POS/upsert explicit classification rejects UNCLASSIFIED');
+
+echo "All PHP stock_rules tests passed (82 assertions).\n";

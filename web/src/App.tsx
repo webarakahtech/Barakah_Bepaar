@@ -4,7 +4,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
-import { getPendingOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
+import { getOutcomeUnknownCount, getPendingOutboxCount, getPersistedStoreRevision, getRejectedOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
 import { savePermissionsForUser } from './lib/userStore';
 import './styles/classicTheme.css';
@@ -219,10 +219,10 @@ export const App: React.FC = () => {
         return <RedeemPointsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'receipt_entry':
-        return <ReceiptPaymentScreen key="receipt_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="receipt" />;
+        return <ReceiptPaymentScreen key="receipt_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="receipt" shopId={currentUser?.shopId} />;
 
       case 'payment_entry':
-        return <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" />;
+        return <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" shopId={currentUser?.shopId} />;
 
       case 'stock_conversion':
         return <StockUtilityScreen key="stock_conversion" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="conversion" shopId={currentUser?.shopId} />;
@@ -294,7 +294,7 @@ export const App: React.FC = () => {
         return <RepairDatabaseScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'paid_in_out':
-        return <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} />;
+        return <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
 
       case 'supplier_master':
         return <SupplierMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
@@ -340,27 +340,43 @@ export const App: React.FC = () => {
     let cancelled = false;
     fetchMeApi()
       .then((me) => {
-        if (cancelled) return;
+        if (cancelled) return undefined;
         if (me.permissions) {
           savePermissionsForUser(me.user.username, me.permissions);
         }
-        return syncOfflineData().then(() => fetchStoreFromApi());
+        return syncOfflineData().then(() => {
+          const revBeforeFetch = getPersistedStoreRevision();
+          return fetchStoreFromApi().then((storeRes) => ({ storeRes, revBeforeFetch }));
+        });
       })
-      .then((storeRes) => {
+      .then((pack) => {
+        if (!pack || cancelled) return;
+        const { storeRes, revBeforeFetch } = pack;
         if (
-          !cancelled &&
           storeRes &&
           !storeRes.empty &&
           storeRes.store &&
           !hasPendingAdminSync() &&
-          getPendingOutboxCount() === 0
+          getPendingOutboxCount() === 0 &&
+          getRejectedOutboxCount() === 0 &&
+          getOutcomeUnknownCount() === 0
         ) {
-          if (typeof storeRes.storeRevision === 'number') {
-            setPersistedStoreRevision(storeRes.storeRevision);
+          const latestRev = getPersistedStoreRevision();
+          const revAdvancedDuringFetch = revBeforeFetch !== null && latestRev !== null && latestRev > revBeforeFetch;
+          const incomingOld =
+            typeof storeRes.storeRevision === 'number' &&
+            latestRev !== null &&
+            Math.floor(storeRes.storeRevision) < latestRev;
+          if (revAdvancedDuringFetch || incomingOld) {
+            return;
           }
           const hydrated = hydrateAdminStoreDefaults(storeRes.store);
-          saveAdminStore(hydrated);
-          window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
+          if (saveAdminStore(hydrated)) {
+            if (typeof storeRes.storeRevision === 'number') {
+              setPersistedStoreRevision(storeRes.storeRevision);
+            }
+            window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
+          }
         }
       })
       .catch((err) => {

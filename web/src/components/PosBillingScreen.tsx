@@ -19,6 +19,7 @@ import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
+  apportionPosInvoiceTax,
   checkCumulativeCartMasterStock,
   computeInclusiveTaxAmount,
   computeInvoiceNetRoundOff,
@@ -32,6 +33,7 @@ import {
   formatPosUnitRate,
   formatStrictStockBlockMessage,
   isRateBelowFloor,
+  resolveInvoiceBillTaxClassification,
   resolvePosRateAndFloorForTier,
   round2,
   roundRate6,
@@ -325,28 +327,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   const getTaxPercentFromSlab = (taxSlabId?: string): number => {
     const cleanId = (taxSlabId || '').trim();
-    if (cleanId) {
-      const configuredSlabs = loadAdminStore().taxSlabs || [];
-      const matched = configuredSlabs.find(t => t.id.toUpperCase() === cleanId.toUpperCase());
-      if (matched) {
-        return Number(((matched.cgst || 0) + (matched.sgst || 0) + (matched.cess || 0)).toFixed(2));
-      }
+    if (!cleanId) return 0;
+    const configuredSlabs = loadAdminStore().taxSlabs || [];
+    const matched = configuredSlabs.find(t => t.id.trim().toUpperCase() === cleanId.toUpperCase());
+    if (matched) {
+      return Number(((matched.cgst || 0) + (matched.sgst || 0) + (matched.cess || 0)).toFixed(2));
     }
-    switch (cleanId.toUpperCase()) {
-      case 'T4':
-      case 'TAX-18':
-        return 18;
-      case 'T2':
-      case 'TAX-12':
-        return 12;
-      case 'T1':
-      case 'TAX-5':
-        return 5;
-      case 'TAX-28':
-        return 28;
-      default:
-        return 0;
-    }
+    return 0;
   };
 
   // Select a product from autocomplete
@@ -362,7 +349,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryQty(q);
     setEntryUnit(prod.variantId ? '__variant__' : prod.unit);
     setEntryValue(computePosLineTotal(parseFloat(q), r).toFixed(2));
-    setEntryGst(String(getTaxPercentFromSlab(prod.taxSlabId)));
+    const adminSel = loadAdminStore();
+    const selMaster = adminSel.products.find(p => p.id === (prod.baseProductId || prod.id));
+    const selVariantSlab = prod.variantId ? selMaster?.variants?.find(v => v.id === prod.variantId)?.taxSlabId : undefined;
+    setEntryGst(String(getTaxPercentFromSlab(selVariantSlab || prod.taxSlabId || selMaster?.taxSlabId)));
     const slabs = getProductSlabs(prod);
     setEntryPRate(formatPosUnitRate(slabs[slabs.length - 1].prate));
     setIsAutoCompleteOpen(false);
@@ -565,17 +555,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       );
       return;
     }
-    const useOverride = isGstEnabled && gstOverride !== undefined && Math.abs(gstOverride - (taxRes.taxPercent + taxRes.cessPercent)) > 0.01;
-    const taxP = !isGstEnabled ? 0 : (useOverride ? gstOverride : taxRes.taxPercent);
-    const taxAmt = !isGstEnabled
-      ? 0
-      : useOverride
-      ? (gstOverride > 0 ? computeInclusiveTaxAmount(lineVal, gstOverride) : 0)
-      : taxRes.totalTaxAmount;
-    const cgstAmt = !isGstEnabled ? 0 : (useOverride ? round2(taxAmt / 2) : taxRes.cgstAmount);
-    const sgstAmt = !isGstEnabled ? 0 : (useOverride ? round2(taxAmt - cgstAmt) : taxRes.sgstAmount);
-    const cessAmt = !isGstEnabled ? 0 : (useOverride ? 0 : taxRes.cessAmount);
-    const cessPct = !isGstEnabled ? 0 : (useOverride ? 0 : taxRes.cessPercent);
+    const taxP = !isGstEnabled ? 0 : taxRes.taxPercent;
+    const taxAmt = !isGstEnabled ? 0 : taxRes.totalTaxAmount;
+    const cgstAmt = !isGstEnabled ? 0 : taxRes.cgstAmount;
+    const sgstAmt = !isGstEnabled ? 0 : taxRes.sgstAmount;
+    const cessAmt = !isGstEnabled ? 0 : taxRes.cessAmount;
+    const cessPct = !isGstEnabled ? 0 : taxRes.cessPercent;
 
     const newItem: CartItem = {
       serialNo: cartItems.length + 1,
@@ -590,6 +575,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       mrp: mrpVal,
       taxSlabId: taxRes.taxSlabId || undefined,
       taxPercent: taxP,
+      cgstRate: !isGstEnabled ? 0 : taxRes.cgstRate,
+      sgstRate: !isGstEnabled ? 0 : taxRes.sgstRate,
+      cessRate: !isGstEnabled ? 0 : taxRes.cessRate,
+      taxRate: !isGstEnabled ? 0 : taxRes.taxRate,
+      taxClassification: taxRes.taxClassification,
       taxAmount: taxAmt,
       cgstAmount: cgstAmt,
       sgstAmount: sgstAmt,
@@ -734,15 +724,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const q = parsedQ;
     const parsedR = parseFloat(entryRate);
     const r = Number.isFinite(parsedR) ? parsedR : selectedProduct.rate;
-    const parsedGst = parseFloat(entryGst);
-    const taxP = !isGstEnabled ? 0 : (Number.isFinite(parsedGst) ? parsedGst : getTaxPercentFromSlab(selectedProduct.taxSlabId));
     addProductLineToCart(
       selectedProduct,
       q,
       r,
       entryUnit || selectedProduct.unit,
-      parseFloat(entryMrp) || selectedProduct.mrp,
-      taxP
+      parseFloat(entryMrp) || selectedProduct.mrp
     );
   };
 
@@ -855,18 +842,75 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           : { lineVal: computePosLineTotal(nextQty, nextRate), promoNote: item.promoNote };
         const lineVal = offerRes.lineVal;
         const adminTaxStore = loadAdminStore();
-        const slabIdForItem = item.taxSlabId || item.product.taxSlabId || masterProd?.taxSlabId || '';
-        const taxRes = computePosTaxBreakdown(lineVal, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
-        const taxP = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.taxPercent : item.taxPercent);
-        const taxAmt = !isGstEnabled
-          ? 0
-          : taxRes.valid
-          ? taxRes.totalTaxAmount
-          : (taxP > 0 ? computeInclusiveTaxAmount(lineVal, taxP) : 0);
-        const cgstAmt = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.cgstAmount : round2(taxAmt / 2));
-        const sgstAmt = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.sgstAmount : round2(taxAmt - cgstAmt));
-        const cessAmt = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.cessAmount : 0);
-        const cessPct = !isGstEnabled ? 0 : (taxRes.valid ? taxRes.cessPercent : (item.cessPercent || 0));
+        const origMatchedItem = editingOriginalInv?.items.find(
+          oi => oi.product.id === item.product.id && (oi.unit || '') === (item.unit || '')
+        );
+        const isOrigItemUnattributed = Boolean(
+          origMatchedItem &&
+          !origMatchedItem.taxSlabId &&
+          origMatchedItem.cgstRate === undefined &&
+          origMatchedItem.sgstRate === undefined &&
+          origMatchedItem.cessRate === undefined &&
+          origMatchedItem.taxRate === undefined &&
+          !origMatchedItem.taxClassification &&
+          origMatchedItem.cgstAmount === undefined &&
+          origMatchedItem.sgstAmount === undefined
+        );
+        if (isOrigItemUnattributed && (field === 'quantity' || field === 'rate')) {
+          void posAlert(
+            isEnglishOnly
+              ? 'This legacy invoice lacks recorded historical tax metadata; tax-affecting edits require explicit review.'
+              : 'இந்த பழைய பில்லில் வரி வரலாறு இல்லை; அளவு/விலை மாற்றம் மதிப்பாய்வு தேவை.',
+            { title: isEnglishOnly ? 'Historical Tax Metadata Missing' : 'வரி வரலாறு இல்லை', tone: 'warning' }
+          );
+          return item;
+        }
+        const hasHistoricalRates = Boolean(
+          origMatchedItem &&
+          (typeof item.cgstRate === 'number' || typeof item.sgstRate === 'number')
+        );
+        let taxRes: ReturnType<typeof computePosTaxBreakdown>;
+        if (hasHistoricalRates) {
+          const hCg = Math.max(0, Number(item.cgstRate || 0));
+          const hSg = Math.max(0, Number(item.sgstRate || 0));
+          const hCe = Math.max(0, Number(item.cessRate || 0));
+          const hTot = Number((hCg + hSg + hCe).toFixed(4));
+          const taxable = hTot > 0 ? lineVal / (1 + hTot / 100) : lineVal;
+          const hCgAmt = isGstEnabled && hTot > 0 ? round2(taxable * (hCg / 100)) : 0;
+          const hSgAmt = isGstEnabled && hTot > 0 ? round2(taxable * (hSg / 100)) : 0;
+          const hCeAmt = isGstEnabled && hTot > 0 ? round2(taxable * (hCe / 100)) : 0;
+          taxRes = {
+            valid: true,
+            taxSlabId: item.taxSlabId || origMatchedItem?.taxSlabId || '',
+            taxPercent: isGstEnabled ? Number((hCg + hSg).toFixed(4)) : 0,
+            cessPercent: isGstEnabled ? hCe : 0,
+            cgstRate: isGstEnabled ? hCg : 0,
+            sgstRate: isGstEnabled ? hSg : 0,
+            cessRate: isGstEnabled ? hCe : 0,
+            taxRate: isGstEnabled ? hTot : 0,
+            taxClassification: !isGstEnabled ? 'NON_GST' : (item.taxClassification || (hTot > 0 ? 'TAXABLE' : 'UNCLASSIFIED')),
+            cgstAmount: hCgAmt,
+            sgstAmount: hSgAmt,
+            cessAmount: hCeAmt,
+            totalTaxAmount: round2(hCgAmt + hSgAmt + hCeAmt)
+          };
+        } else {
+          const slabIdForItem = item.taxSlabId || item.product.taxSlabId || masterProd?.taxSlabId || '';
+          taxRes = computePosTaxBreakdown(lineVal, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
+          if (!taxRes.valid) {
+            void posAlert(
+              taxRes.error || (isEnglishOnly ? 'Invalid GST tax slab on cart item.' : 'தவறான GST வரிப் பிரிவு.'),
+              { title: isEnglishOnly ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு', tone: 'warning' }
+            );
+            return item;
+          }
+        }
+        const taxP = !isGstEnabled ? 0 : taxRes.taxPercent;
+        const taxAmt = !isGstEnabled ? 0 : taxRes.totalTaxAmount;
+        const cgstAmt = !isGstEnabled ? 0 : taxRes.cgstAmount;
+        const sgstAmt = !isGstEnabled ? 0 : taxRes.sgstAmount;
+        const cessAmt = !isGstEnabled ? 0 : taxRes.cessAmount;
+        const cessPct = !isGstEnabled ? 0 : taxRes.cessPercent;
         return {
           ...item,
           quantity: nextQty,
@@ -878,6 +922,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           lineValue: lineVal,
           taxSlabId: taxRes.taxSlabId || item.taxSlabId,
           taxPercent: taxP,
+          cgstRate: !isGstEnabled ? 0 : taxRes.cgstRate,
+          sgstRate: !isGstEnabled ? 0 : taxRes.sgstRate,
+          cessRate: !isGstEnabled ? 0 : taxRes.cessRate,
+          taxRate: !isGstEnabled ? 0 : taxRes.taxRate,
+          taxClassification: taxRes.taxClassification,
           taxAmount: taxAmt,
           cgstAmount: cgstAmt,
           sgstAmount: sgstAmt,
@@ -1323,7 +1372,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     const surchargePct = finalPayment.mode === 'CARD' ? (finalPayment.cardSurchargePercent || 0) : 0;
-    const surchargeAdd = surchargePct > 0 ? Number(((totalNetAmt * surchargePct) / 100).toFixed(2)) : 0;
+    const preSurchargeSettlement = computeInvoiceNetRoundOff(totalNetAmt);
+    const surchargeAdd = surchargePct > 0 ? round2((preSurchargeSettlement.netAmount * surchargePct) / 100) : 0;
     const isWalkIn = activeCustomer.code.toUpperCase() === 'F1';
     const finalSettlement = computeInvoiceNetRoundOff(totalNetAmt + surchargeAdd);
     const roundedNet = finalSettlement.netAmount;
@@ -1337,7 +1387,42 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       return;
     }
 
-    const adminAllForSave = loadAdminStore().products;
+    const adminStoreForSave = loadAdminStore();
+    const adminAllForSave = adminStoreForSave.products;
+    const origHasAnyUnattributed = Boolean(
+      editingOriginalInv &&
+      editingOriginalInv.items.some(
+        oi =>
+          !oi.taxSlabId &&
+          oi.cgstRate === undefined &&
+          oi.sgstRate === undefined &&
+          oi.cessRate === undefined &&
+          oi.taxRate === undefined &&
+          !oi.taxClassification &&
+          oi.cgstAmount === undefined &&
+          oi.sgstAmount === undefined
+      )
+    );
+    if (origHasAnyUnattributed && editingOriginalInv) {
+      const taxAffectingHeaderChanged =
+        cartItems.length !== editingOriginalInv.items.length ||
+        Math.abs(billDiscNum - (editingOriginalInv.discountAmount || 0)) > 0.01 ||
+        Math.abs(redeemedPtsNum - (editingOriginalInv.pointsRedeemed || 0)) > 0.01 ||
+        isGstEnabled !== (editingOriginalInv.isGstBill !== false);
+      const anyLineModified = cartItems.some((ci, i) => {
+        const oi = editingOriginalInv.items[i];
+        return !oi || oi.product.id !== ci.product.id || Math.abs(ci.quantity - oi.quantity) > 0.0001 || Math.abs(ci.rate - oi.rate) > 0.005;
+      });
+      if (taxAffectingHeaderChanged || anyLineModified) {
+        void posAlert(
+          isEnglishOnly
+            ? 'This legacy invoice lacks historical tax metadata; tax-affecting changes (items, quantity, rate, discount, or GST mode) are blocked pending explicit review.'
+            : 'இந்த பழைய பில்லில் வரி வரலாறு இல்லை; வரி சார்ந்த மாற்றங்கள் அனுமதிக்கப்படாது.',
+          { title: isEnglishOnly ? 'Historical Tax Review Required' : 'வரி மதிப்பாய்வு தேவை', tone: 'warning' }
+        );
+        return;
+      }
+    }
     for (const item of cartItems) {
       const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
       const baseUnit = masterProd?.unit || item.product.unit;
@@ -1349,7 +1434,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         baseUnit,
         boxSize,
         isPackVariant ? (item.product.factorToBase || 1) : undefined,
-        loadAdminStore().baseUnits,
+        adminStoreForSave.baseUnits,
         masterProd?.baseUnitId
       );
       if (!qCheck.ok) {
@@ -1359,12 +1444,61 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         );
         return;
       }
+      if (isGstEnabled) {
+        const origItem = editingOriginalInv?.items.find(
+          oi => oi.product.id === item.product.id && (oi.unit || '') === (item.unit || '')
+        );
+        const origHasRates = Boolean(
+          origItem && (typeof origItem.cgstRate === 'number' || typeof origItem.sgstRate === 'number') && origItem.taxClassification
+        );
+        const origUnattributed = Boolean(
+          origItem &&
+          !origItem.taxSlabId &&
+          origItem.cgstRate === undefined &&
+          origItem.sgstRate === undefined &&
+          origItem.cessRate === undefined &&
+          origItem.taxRate === undefined &&
+          !origItem.taxClassification &&
+          origItem.cgstAmount === undefined &&
+          origItem.sgstAmount === undefined
+        );
+        if (origUnattributed) {
+          const itemTaxChanged =
+            Math.abs(item.quantity - origItem!.quantity) > 0.0001 ||
+            Math.abs(item.rate - origItem!.rate) > 0.005 ||
+            Math.abs(billDiscNum - (editingOriginalInv?.discountAmount || 0)) > 0.01 ||
+            Math.abs(redeemedPtsNum - (editingOriginalInv?.pointsRedeemed || 0)) > 0.01;
+          if (itemTaxChanged) {
+            void posAlert(
+              `${item.product.name}: ${isEnglishOnly ? 'Legacy invoice lacks historical tax metadata; tax-affecting edits require explicit review.' : 'பழைய பில் வரி வரலாறு இல்லை; மதிப்பாய்வு தேவை.'}`,
+              { title: isEnglishOnly ? 'Historical Tax Review Required' : 'வரி மதிப்பாய்வு தேவை', tone: 'warning' }
+            );
+            return;
+          }
+        } else if (!origHasRates) {
+          const subMaster = masterProd?.variants?.find(v => v.id === item.product.variantId);
+          const authoritativeSlabId = subMaster?.taxSlabId || masterProd?.taxSlabId || item.taxSlabId;
+          const taxCheck = computePosTaxBreakdown(
+            item.lineValue,
+            authoritativeSlabId,
+            adminStoreForSave.taxSlabs,
+            true
+          );
+          if (!taxCheck.valid) {
+            void posAlert(
+              `${item.product.name}: ${taxCheck.error || 'Missing or invalid GST tax slab configuration.'}`,
+              { title: isEnglishOnly ? 'Invalid GST Tax Configuration' : 'தவறான GST வரி அமைப்பு', tone: 'warning' }
+            );
+            return;
+          }
+        }
+      }
     }
 
     setIsSaveConfirmOpen(false);
     const isEdit = Boolean(editingBillId);
     const combinedMisc = Number((miscNum + otherNum + surchargeAdd).toFixed(2));
-    const totalCessSum = round2(cartItems.reduce((s, it) => s + (it.cessAmount || 0), 0));
+    const apportionedForSave = apportionPosInvoiceTax(cartItems, billDiscNum, redeemedPtsNum, isGstEnabled);
     const newInv: Invoice = {
       id: editingBillId || `inv-${Date.now()}`,
       invoiceNo: invoiceNo,
@@ -1372,17 +1506,20 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       time: currentTime,
       customer: activeCustomer,
       rateType,
-      items: cartItems,
-      itemsCount: cartItems.length,
+      items: apportionedForSave.items,
+      itemsCount: apportionedForSave.items.length,
       grossAmount: totalGrossAmt,
       pointsRedeemed: redeemedPtsNum,
-      taxAmount: totalTaxAmt,
-      cessAmount: totalCessSum,
+      taxAmount: apportionedForSave.taxAmount,
+      cessAmount: apportionedForSave.cessAmount,
       additionalCess: 0,
       discountAmount: billDiscNum,
       deliveryCharge: deliveryNum,
       miscAmount: combinedMisc,
       isGstBill: isGstEnabled,
+      taxClassification: editingOriginalInv?.items.some(
+        oi => !oi.taxSlabId && oi.cgstRate === undefined && oi.sgstRate === undefined && !oi.taxClassification && oi.cgstAmount === undefined && oi.sgstAmount === undefined
+      ) ? 'UNRESOLVED' : resolveInvoiceBillTaxClassification(apportionedForSave.items, isGstEnabled),
       roundOff: finalSettlement.roundOff,
       netAmount: roundedNet,
       payment: finalPayment,
@@ -1497,26 +1634,55 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setCartItems(prev => {
       if (prev.length === 0) return prev;
       let anyChanged = false;
+      let invalidMsg: string | null = null;
       const next = prev.map(it => {
+        const origItem = editingOriginalInv?.items.find(
+          oi => oi.product.id === it.product.id && (oi.unit || '') === (it.unit || '')
+        );
+        const origUnattributed = Boolean(
+          origItem &&
+          !origItem.taxSlabId &&
+          origItem.cgstRate === undefined &&
+          origItem.sgstRate === undefined &&
+          !origItem.taxClassification &&
+          origItem.cgstAmount === undefined &&
+          origItem.sgstAmount === undefined
+        );
+        if (origUnattributed) {
+          return it;
+        }
+        if (origItem && (typeof origItem.cgstRate === 'number' || typeof origItem.sgstRate === 'number')) {
+          return it;
+        }
         const masterProd = adminTaxStore.products.find(p => p.id === (it.product.baseProductId || it.product.id));
         const slabIdForItem = it.taxSlabId || it.product.taxSlabId || masterProd?.taxSlabId || '';
         const taxRes = computePosTaxBreakdown(it.lineValue, slabIdForItem, adminTaxStore.taxSlabs, isGstEnabled);
-        const nextPct = isGstEnabled ? (taxRes.valid ? taxRes.taxPercent : getTaxPercentFromSlab(it.product.taxSlabId)) : 0;
-        const nextAmt = isGstEnabled ? (taxRes.valid ? taxRes.totalTaxAmount : (nextPct > 0 ? computeInclusiveTaxAmount(it.lineValue, nextPct) : 0)) : 0;
-        const nextCgst = isGstEnabled ? (taxRes.valid ? taxRes.cgstAmount : round2(nextAmt / 2)) : 0;
-        const nextSgst = isGstEnabled ? (taxRes.valid ? taxRes.sgstAmount : round2(nextAmt - nextCgst)) : 0;
-        const nextCess = isGstEnabled && taxRes.valid ? taxRes.cessAmount : 0;
-        const nextCessPct = isGstEnabled && taxRes.valid ? taxRes.cessPercent : 0;
+        if (!taxRes.valid) {
+          invalidMsg = taxRes.error || 'Unknown or deleted GST tax slab on cart item.';
+          return it;
+        }
+        const nextPct = isGstEnabled ? taxRes.taxPercent : 0;
+        const nextAmt = isGstEnabled ? taxRes.totalTaxAmount : 0;
+        const nextCgst = isGstEnabled ? taxRes.cgstAmount : 0;
+        const nextSgst = isGstEnabled ? taxRes.sgstAmount : 0;
+        const nextCess = isGstEnabled ? taxRes.cessAmount : 0;
+        const nextCessPct = isGstEnabled ? taxRes.cessPercent : 0;
         if (
           Math.abs(nextPct - it.taxPercent) > 0.001 ||
           Math.abs(nextAmt - it.taxAmount) > 0.005 ||
-          Math.abs(nextCess - (it.cessAmount || 0)) > 0.005
+          Math.abs(nextCess - (it.cessAmount || 0)) > 0.005 ||
+          it.taxClassification !== taxRes.taxClassification
         ) {
           anyChanged = true;
           return {
             ...it,
             taxSlabId: taxRes.taxSlabId || it.taxSlabId,
             taxPercent: nextPct,
+            cgstRate: isGstEnabled ? taxRes.cgstRate : 0,
+            sgstRate: isGstEnabled ? taxRes.sgstRate : 0,
+            cessRate: isGstEnabled ? taxRes.cessRate : 0,
+            taxRate: isGstEnabled ? taxRes.taxRate : 0,
+            taxClassification: taxRes.taxClassification,
             taxAmount: nextAmt,
             cgstAmount: nextCgst,
             sgstAmount: nextSgst,
@@ -1526,6 +1692,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         }
         return it;
       });
+      if (invalidMsg) {
+        void posAlert(invalidMsg, {
+          title: isEnglishOnly ? 'Invalid GST Configuration' : 'தவறான GST அமைப்பு',
+          tone: 'warning'
+        });
+      }
       return anyChanged ? next : prev;
     });
   }, [isGstEnabled]);
@@ -1563,7 +1735,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const otherNum = parseFloat(otherAmt) || 0;
   const rawNetTotal = Math.max(0, totalGrossAmt - billDiscNum - redeemedPtsNum + deliveryNum + miscNum + otherNum);
   const totalNetAmt = round2(rawNetTotal);
-  const totalTaxAmt = round2(cartItems.reduce((sum, item) => sum + item.taxAmount, 0));
+  const apportionedFooterTax = apportionPosInvoiceTax(cartItems, billDiscNum, redeemedPtsNum, isGstEnabled);
+  const totalTaxAmt = apportionedFooterTax.taxAmount;
+  const totalCessAmt = apportionedFooterTax.cessAmount;
   const netSettlement = computeInvoiceNetRoundOff(totalNetAmt);
 
   // Computed filtered lists for Sales List (Images 3 & 4) and Inline Search Customer (Image 2)
@@ -1694,31 +1868,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           setIsHoldListOpen(false);
         } else if (isSaveConfirmOpen) {
           e.preventDefault();
-          const adminAllForSave = loadAdminStore().products;
-    for (const item of cartItems) {
-      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
-      const baseUnit = masterProd?.unit || item.product.unit;
-      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
-      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
-      const qCheck = validatePosSellingAndBaseQty(
-        item.quantity,
-        item.unit || baseUnit,
-        baseUnit,
-        boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined,
-        loadAdminStore().baseUnits,
-        masterProd?.baseUnitId
-      );
-      if (!qCheck.ok) {
-        void posAlert(
-          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
-          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
-        );
-        return;
-      }
-    }
-
-    setIsSaveConfirmOpen(false);
+          setIsSaveConfirmOpen(false);
         } else if (!isHoldConfirmOpen && !isPaymentModalOpen && !isReceiptModalOpen) {
           e.preventDefault();
           handleClosePos();
@@ -3386,7 +3536,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
           <div className="pos-summary-cell">
             <span className="pos-summary-label" style={{ color: '#CC0000' }}>CESS</span>
-            <input type="text" data-nav-order="240" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value="0.00" />
+            <input type="text" data-nav-order="240" readOnly className="win-input-classic" style={{ width: '100%', height: 21, fontSize: 11.5, fontWeight: 'bold' }} value={totalCessAmt.toFixed(2)} />
           </div>
 
           <div className="pos-summary-cell">
@@ -3461,7 +3611,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 const raw = e.target.value;
                 setSummaryPaidAmt(raw);
                 const paid = parseFloat(raw) || 0;
-                setChangeReturnedAmt(Math.max(0, paid - totalNetAmt).toFixed(2));
+                const payableTarget = computeInvoiceNetRoundOff(totalNetAmt).netAmount;
+                setChangeReturnedAmt(Math.max(0, paid - payableTarget).toFixed(2));
               }}
             />
           </div>
@@ -3909,31 +4060,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       fontWeight: 'bold'
                     }}
                     onClick={() => {
-                      const adminAllForSave = loadAdminStore().products;
-    for (const item of cartItems) {
-      const masterProd = adminAllForSave.find(p => p.id === (item.product.baseProductId || item.product.id));
-      const baseUnit = masterProd?.unit || item.product.unit;
-      const boxSize = masterProd?.boxSize || item.product.boxSize || 1;
-      const isPackVariant = Boolean(item.product.variantId && item.unit === (item.product.variantLabel || item.product.unit));
-      const qCheck = validatePosSellingAndBaseQty(
-        item.quantity,
-        item.unit || baseUnit,
-        baseUnit,
-        boxSize,
-        isPackVariant ? (item.product.factorToBase || 1) : undefined,
-        loadAdminStore().baseUnits,
-        masterProd?.baseUnitId
-      );
-      if (!qCheck.ok) {
-        void posAlert(
-          qCheck.error || (isEnglishOnly ? 'Invalid cart item quantity.' : 'தவறான கார்ட் அளவு.'),
-          { title: isEnglishOnly ? 'Invalid Quantity' : 'தவறான அளவு', tone: 'warning' }
-        );
-        return;
-      }
-    }
-
-    setIsSaveConfirmOpen(false);
+                      setIsSaveConfirmOpen(false);
                       barcodeRef.current?.focus();
                     }}
                   >
@@ -4002,6 +4129,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
         netAmount={netSettlement.netAmount}
+        rawNetAmount={totalNetAmt}
         initialPayment={editingOriginalInv?.payment || null}
         upiAccounts={upiAccounts}
         isEnglish={isEnglishOnly}

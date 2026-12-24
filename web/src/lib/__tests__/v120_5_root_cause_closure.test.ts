@@ -59,6 +59,34 @@ describe('v1.20.5 Root-Cause Closure Regression Suite', () => {
   });
 
   it('SYNC-01E/F: detects malformed rejectedBills without wiping raw storage and pauses exhausted outcome_unknown ops from automatic POST replay', async () => {
+    const heldLocks = new Set<string>();
+    const queues = new Map<string, Promise<void>>();
+    const locks = {
+      request<T>(
+        name: string,
+        optsOrCb: { mode?: string; ifAvailable?: boolean } | ((lock: unknown) => Promise<T> | T),
+        maybeCb?: (lock: unknown) => Promise<T> | T
+      ): Promise<T> {
+        const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!;
+        const opts = typeof optsOrCb === 'function' ? {} : optsOrCb;
+        if (opts.ifAvailable && heldLocks.has(name)) return Promise.resolve(cb(null));
+        const prev = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>(r => { release = r; });
+        queues.set(name, gate);
+        return prev.then(async () => {
+          heldLocks.add(name);
+          try {
+            return await cb({ name });
+          } finally {
+            heldLocks.delete(name);
+            release();
+          }
+        });
+      }
+    };
+    vi.stubGlobal('navigator', { onLine: true, locks });
+
     const rawCorrupt = JSON.stringify({
       bills: [],
       rejectedBills: [{ bill: null, error: 'bad' }],
@@ -68,17 +96,16 @@ describe('v1.20.5 Root-Cause Closure Regression Suite', () => {
     const read = readOutboxSafe();
     expect(read.unreadable).toBe(true);
 
-    dismissRejectedBill('any-id');
+    await dismissRejectedBill('any-id');
     expect(localStorage.getItem('barakah_sync_outbox_v1')).toBe(rawCorrupt);
 
     // Exhausted outcome_unknown op must check receipt ONLY and NOT re-POST automatically
     localStorage.removeItem('barakah_sync_outbox_v1');
-    vi.stubGlobal('navigator', { onLine: true });
     setApiToken('tok-admin');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
 
-    enqueueAdminDeltaOp('confirm_grn', { poId: 'po-1', grnId: 'grn-1' }, { operationId: 'op-exhausted-1' });
-    updateQueuedDeltaOpStatus('op-exhausted-1', 'outcome_unknown', {
+    await enqueueAdminDeltaOp('confirm_grn', { poId: 'po-1', grnId: 'grn-1' }, { operationId: 'op-exhausted-1' });
+    await updateQueuedDeltaOpStatus('op-exhausted-1', 'outcome_unknown', {
       attempts: 5,
       lastHttpStatus: 503,
       lastError: 'Paused after 5 attempts'
@@ -106,16 +133,13 @@ describe('v1.20.5 Root-Cause Closure Regression Suite', () => {
     expect(postCalls).toEqual([]);
     expect(readOutboxSafe().outbox.deltaOps?.[0]?.status).toBe('outcome_unknown');
 
-    // Storage-lease fallback when Web Locks API is absent skips concurrent tab overlap safely
-    localStorage.setItem(
-      'barakah_outbox_sync_lease_v1',
-      JSON.stringify({ owner: 'other-tab-id', token: 'other-tok', expiresAt: Date.now() + 30_000 })
-    );
-    updateQueuedDeltaOpStatus('op-exhausted-1', 'pending', { attempts: 0 });
+    // Exclusive Web Lock contention skips overlapping sync safely without double-sending
+    heldLocks.add('barakah_outbox_sync_lock');
+    await updateQueuedDeltaOpStatus('op-exhausted-1', 'pending', { attempts: 0 });
     const skippedRes = await syncOfflineData();
     expect(skippedRes.synced).toBe(0);
     expect(postCalls).toEqual([]);
-    localStorage.removeItem('barakah_outbox_sync_lease_v1');
+    heldLocks.delete('barakah_outbox_sync_lock');
   });
 
   it('P0-UOM-01: computePosUnitChangeQuote, getSharedProductsForPos, summarizePosCartQuantities, and getCompatibleUnits honor renamed & weighted baseUnits', () => {

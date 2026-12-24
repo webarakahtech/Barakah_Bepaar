@@ -26,8 +26,9 @@ if ($method === 'GET') {
     try {
     $shopCount = (int) $pdo->query('SELECT COUNT(*) FROM shops')->fetchColumn();
     if ($shopCount === 0) {
+        $emptyRev = get_store_revision($pdo);
         $pdo->exec('COMMIT');
-        json_ok(['empty' => true, 'store' => null]);
+        json_ok(['empty' => true, 'storeRevision' => $emptyRev, 'store' => null]);
     }
 
     $settingsRows = $pdo->query('SELECT setting_key, setting_value FROM app_settings')->fetchAll();
@@ -214,19 +215,34 @@ if ($method === 'GET') {
         'reason' => $r['reason'],
     ], $pdo->query('SELECT * FROM sales_returns ORDER BY date DESC')->fetchAll());
 
-    $customerPayments = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'time' => $r['time'],
-        'customerCode' => $r['customer_code'],
-        'customerName' => $r['customer_name'],
-        'customerPhone' => $r['customer_phone'],
-        'billNo' => $r['bill_no'],
-        'amount' => (float) $r['amount'],
-        'method' => $r['method'],
-        'balanceAfter' => (float) $r['balance_after'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM customer_payments ORDER BY date DESC')->fetchAll());
+    $customerPayments = array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'date' => $r['date'],
+            'time' => $r['time'],
+            'customerCode' => $r['customer_code'],
+            'customerName' => $r['customer_name'],
+            'customerPhone' => $r['customer_phone'],
+            'billNo' => $r['bill_no'],
+            'amount' => (float) $r['amount'],
+            'method' => $r['method'],
+            'balanceAfter' => (float) $r['balance_after'],
+            'note' => $r['note'],
+        ];
+        if (!empty($r['shop_id'])) {
+            $row['shopId'] = (string) $r['shop_id'];
+        }
+        if (!empty($r['receipt_phase'])) {
+            $row['receiptPhase'] = (string) $r['receipt_phase'];
+        }
+        if (!empty($r['received_by'])) {
+            $row['receivedBy'] = (string) $r['received_by'];
+        }
+        if (!empty($r['operation_id'])) {
+            $row['operationId'] = (string) $r['operation_id'];
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM customer_payments ORDER BY date DESC')->fetchAll());
 
     $categories = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -242,6 +258,7 @@ if ($method === 'GET') {
         'cgst' => (float) $r['cgst'],
         'sgst' => (float) $r['sgst'],
         'cess' => (float) $r['cess'],
+        'taxClassification' => (string) ($r['tax_classification'] ?? (((float) $r['cgst'] + (float) $r['sgst'] + (float) $r['cess']) > 0 ? 'TAXABLE' : '')),
     ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
 
     $purchaseReturns = array_map(static fn(array $r) => [
@@ -269,16 +286,22 @@ if ($method === 'GET') {
         'note' => $r['note'],
     ], $pdo->query('SELECT * FROM vendor_payments ORDER BY date DESC')->fetchAll());
 
-    $denominationLogs = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'cashier' => $r['cashier'],
-        'notesTotal' => (float) $r['notes_total'],
-        'paidIn' => (float) $r['paid_in'],
-        'paidOut' => (float) $r['paid_out'],
-        'closingNet' => (float) $r['closing_net'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
+    $denominationLogs = array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'date' => $r['date'],
+            'cashier' => $r['cashier'],
+            'notesTotal' => (float) $r['notes_total'],
+            'paidIn' => (float) $r['paid_in'],
+            'paidOut' => (float) $r['paid_out'],
+            'closingNet' => (float) $r['closing_net'],
+            'note' => $r['note'],
+        ];
+        if (!empty($r['shop_id'])) {
+            $row['shopId'] = (string) $r['shop_id'];
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
     $shifts = fetch_all_shifts($pdo);
     $staff = fetch_all_staff_with_biometrics($pdo, false);
@@ -299,6 +322,8 @@ if ($method === 'GET') {
         $bills = array_values(array_filter($bills, static fn($b) => ($b['shopId'] ?? '') === $branchShopId));
         $salesReturns = array_values(array_filter($salesReturns, static fn($r) => ($r['shopId'] ?? '') === $branchShopId));
         $expenses = array_values(array_filter($expenses, static fn($e) => ($e['shopId'] ?? '') === $branchShopId));
+        $customerPayments = array_values(array_filter($customerPayments, static fn($cp) => ($cp['shopId'] ?? '') === $branchShopId));
+        $denominationLogs = array_values(array_filter($denominationLogs, static fn($d) => ($d['shopId'] ?? '') === $branchShopId));
         $attendanceLogs = array_values(array_filter($attendanceLogs, static fn($a) => ($a['shopId'] ?? '') === $branchShopId));
         $staff = array_values(array_filter(array_map(static function ($st) {
             $st['basePay'] = 0.0;
@@ -383,12 +408,12 @@ if ($method === 'POST') {
 
     $pdo->beginTransaction();
     try {
-        $currentRevision = get_store_revision($pdo, true);
-        $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops FOR UPDATE')->fetchColumn();
-        if ($existingShops > 0 && $auth['level'] !== 'Administrator') {
+        if ($auth['level'] !== 'Administrator') {
             $pdo->rollBack();
             json_error('Only Administrator can perform full store sync.', 403);
         }
+        $currentRevision = get_store_revision($pdo, true);
+        $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops FOR UPDATE')->fetchColumn();
         if ($existingShops > 0 && ($expectedRevision === null || $expectedRevision !== $currentRevision)) {
             $pdo->rollBack();
             $expLabel = $expectedRevision === null ? 'missing' : (string) $expectedRevision;
@@ -467,9 +492,17 @@ if ($method === 'POST') {
         }
 
         // Tax Slabs
-        $stmtTax = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)');
+        $stmtTax = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess, tax_classification) VALUES (?, ?, ?, ?, ?, ?)');
         foreach ($store['taxSlabs'] ?? [] as $t) {
-            $stmtTax->execute([$t['id'], $t['name'], $t['cgst'] ?? 0, $t['sgst'] ?? 0, $t['cess'] ?? 0]);
+            $tCg = round(max(0.0, (float) ($t['cgst'] ?? 0)), 2);
+            $tSg = round(max(0.0, (float) ($t['sgst'] ?? 0)), 2);
+            $tCe = round(max(0.0, (float) ($t['cess'] ?? 0)), 2);
+            $tTotal = $tCg + $tSg + $tCe;
+            $tCls = normalize_stored_tax_classification_php(isset($t['taxClassification']) ? (string) $t['taxClassification'] : null, $tTotal);
+            if ($tCls === null) {
+                throw new InvalidArgumentException(sprintf("Tax slab '%s' has an invalid taxClassification.", (string) ($t['id'] ?? 'unknown')));
+            }
+            $stmtTax->execute([$t['id'], $t['name'], $tCg, $tSg, $tCe, $tCls]);
         }
 
         // Products
@@ -547,10 +580,24 @@ if ($method === 'POST') {
             unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory'], $b['lastEditedAt'], $b['lastEditedBy']);
             if ($billIdKey !== '' && isset($existingBillMetaMap[$billIdKey]) && is_array($existingBillMetaMap[$billIdKey])) {
                 $prevBm = $existingBillMetaMap[$billIdKey];
-                foreach (['isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory'] as $protectedField) {
+                foreach (['isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy', 'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory', 'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount'] as $protectedField) {
                     if (array_key_exists($protectedField, $prevBm)) {
                         $b[$protectedField] = $prevBm[$protectedField];
                     }
+                }
+                if (is_array($prevBm['itemsExtra'] ?? null) && is_array($b['items'] ?? null)) {
+                    $taxExtraKeys = ['taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'taxClassification', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount'];
+                    foreach ($b['items'] as $itemI => &$bIt) {
+                        if (!is_array($bIt)) continue;
+                        $prevExtra = $prevBm['itemsExtra'][$itemI] ?? null;
+                        foreach ($taxExtraKeys as $tk) {
+                            unset($bIt[$tk]);
+                            if (is_array($prevExtra) && array_key_exists($tk, $prevExtra)) {
+                                $bIt[$tk] = $prevExtra[$tk];
+                            }
+                        }
+                    }
+                    unset($bIt);
                 }
             } else {
                 $b['isEdited'] = false;
@@ -619,14 +666,20 @@ if ($method === 'POST') {
 
         // Customer Payments
         $stmtCP = $pdo->prepare(
-            'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, shop_id, amount, method, balance_after, note, receipt_phase, received_by, operation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['customerPayments'] ?? [] as $cp) {
+            $cpShop = isset($cp['shopId']) && trim((string) $cp['shopId']) !== '' ? trim((string) $cp['shopId']) : null;
+            $cpPhaseRaw = strtoupper(trim((string) ($cp['receiptPhase'] ?? '')));
+            $cpPhase = in_array($cpPhaseRaw, ['UPFRONT', 'RECOVERY'], true) ? $cpPhaseRaw : null;
+            $cpBy = isset($cp['receivedBy']) && trim((string) $cp['receivedBy']) !== '' ? trim((string) $cp['receivedBy']) : null;
+            $cpOp = isset($cp['operationId']) && trim((string) $cp['operationId']) !== '' ? trim((string) $cp['operationId']) : null;
             $stmtCP->execute([
                 $cp['id'], $cp['date'], $cp['time'], $cp['customerCode'], $cp['customerName'],
-                $cp['customerPhone'] ?? '', $cp['billNo'] ?? '', $cp['amount'] ?? 0,
+                $cp['customerPhone'] ?? '', $cp['billNo'] ?? '', $cpShop, $cp['amount'] ?? 0,
                 $cp['method'] ?? 'CASH', $cp['balanceAfter'] ?? 0, $cp['note'] ?? '',
+                $cpPhase, $cpBy, $cpOp,
             ]);
         }
 
@@ -656,12 +709,13 @@ if ($method === 'POST') {
 
         // Denomination Logs
         $stmtDen = $pdo->prepare(
-            'INSERT INTO denomination_logs (id, date, cashier, notes_total, paid_in, paid_out, closing_net, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO denomination_logs (id, date, shop_id, cashier, notes_total, paid_in, paid_out, closing_net, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['denominationLogs'] ?? [] as $d) {
+            $denShop = isset($d['shopId']) && trim((string) $d['shopId']) !== '' ? trim((string) $d['shopId']) : null;
             $stmtDen->execute([
-                $d['id'], $d['date'], $d['cashier'], $d['notesTotal'] ?? 0,
+                $d['id'], $d['date'], $denShop, $d['cashier'], $d['notesTotal'] ?? 0,
                 $d['paidIn'] ?? 0, $d['paidOut'] ?? 0, $d['closingNet'] ?? 0, $d['note'] ?? '',
             ]);
         }

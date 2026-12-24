@@ -197,7 +197,12 @@ export async function commitPosBillToApi(bill: AdminBill): Promise<{
 
 export async function syncBatchToApi(payload: {
   bills: AdminBill[];
-}): Promise<{ syncedBillIds: string[]; storeRevision?: number; serverTime: string }> {
+}): Promise<{
+  syncedBillIds: string[];
+  syncedOperations?: Array<{ id: string; operationId?: string; generation?: number; payloadHash?: string }>;
+  storeRevision?: number;
+  serverTime: string;
+}> {
   return apiRequest('/api/sync.php', {
     method: 'POST',
     body: JSON.stringify(payload)
@@ -472,11 +477,12 @@ export async function sendAdminDeltaToApi(
 
 export async function recordPosEventToApi(
   type: 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  operationId?: string
 ): Promise<AdminDeltaApiResponse> {
   return apiRequest<AdminDeltaApiResponse>('/api/delta.php?action=record_pos_event', {
     method: 'POST',
-    body: JSON.stringify({ type, data })
+    body: JSON.stringify(operationId ? { type, data, operationId } : { type, data })
   });
 }
 

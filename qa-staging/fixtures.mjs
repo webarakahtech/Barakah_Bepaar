@@ -52,8 +52,8 @@ export function buildQaFixtures() {
   ];
 
   const taxSlabs = [
-    { id: 'T0', name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0 },
-    { id: 'T1', name: 'GST 5% (2.5% + 2.5%)', cgst: 2.5, sgst: 2.5, cess: 0 }
+    { id: 'T0', name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0, taxClassification: 'EXEMPT' },
+    { id: 'T1', name: 'GST 5% (2.5% + 2.5%)', cgst: 2.5, sgst: 2.5, cess: 0, taxClassification: 'TAXABLE' }
   ];
 
   const products = [

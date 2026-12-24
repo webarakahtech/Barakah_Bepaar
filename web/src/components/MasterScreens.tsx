@@ -1,4 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
+import type { TaxClassification } from '../types';
 import {
   AdminLedgerAccount,
   AdminLedgerGroup,
@@ -13,6 +14,7 @@ import {
   deleteVendorInStore,
   getAvailableBaseUnits,
   getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   computeDayEndCashReconciliation,
   getSharedCustomersForPos,
   getSharedProductsForPos,
@@ -333,7 +335,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         isWeighingMachine: Boolean(p.isWeighingMachine),
         supplier: p.supplier,
         extraBarcodes: p.extraBarcodes,
-        taxSlabId: p.taxSlabId || 'TAX-5',
+        taxSlabId: p.taxSlabId || '',
         hsnCode: p.hsnCode,
         barcode: p.barcode,
         currentStock: roundStock3(p.shopStocks?.[shopId || currentStore.shops[0]?.id || 'shop-1'] ?? p.currentStock ?? 0)
@@ -359,7 +361,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     unit: 'Nos',
     isDecimal: false,
     isWeighingMachine: false,
-    taxSlabId: 'TAX-5',
+    taxSlabId: '',
     barcode: '',
     currentStock: 0
   };
@@ -367,8 +369,8 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
   const initPrate = initialAdminProd?.purchasePrice ?? (prod.wholesaleRate || prod.rate);
   const initProfitPct = initPrate > 0 ? (((prod.rate - initPrate) / initPrate) * 100).toFixed(2) : '0.00';
 
-  const [taxSlabId, setTaxSlabId] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || 'TAX-5');
-  const [purchaseTax, setPurchaseTax] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || 'TAX-5');
+  const [taxSlabId, setTaxSlabId] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || '');
+  const [purchaseTax, setPurchaseTax] = useState<string>(prod.taxSlabId || availableTaxSlabs[0]?.id || '');
   const [prodCode, setProdCode] = useState(prod.code);
   const [prodName, setProdName] = useState(() => formatUnifiedProductName(prod.name, prod.tamilName));
   const [category, setCategory] = useState(initialAdminProd?.category || availableCategories[0] || 'Groceries');
@@ -431,8 +433,8 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
     setProdCode(p.code);
     setProdName(formatUnifiedProductName(p.name, p.tamilName));
     if (ap?.category) setCategory(ap.category);
-    setTaxSlabId(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || 'TAX-5');
-    setPurchaseTax(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || 'TAX-5');
+    setTaxSlabId(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || '');
+    setPurchaseTax(ap?.taxSlabId || p.taxSlabId || st.taxSlabs?.[0]?.id || '');
     setUnit(p.unit);
     const stockVal = ap?.centralStock ?? p.currentStock;
     setOpeningStock(String(stockVal));
@@ -544,7 +546,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         rate: rateNum,
         wholesaleRate: wrateNum,
         barcode: primaryBarcode,
-        taxSlabId: taxSlabId || existing.taxSlabId || 'TAX-5',
+        taxSlabId: taxSlabId || existing.taxSlabId || '',
         lowStockThreshold: Number(reorderLevel) || existing.lowStockThreshold || 10,
         centralStock: stockNum,
         hsnCode: hsnCode.trim() || undefined,
@@ -573,7 +575,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         centralStock: stockNum,
         shopStocks: {},
         barcode: primaryBarcode,
-        taxSlabId: taxSlabId || 'TAX-5',
+        taxSlabId: taxSlabId || '',
         hsnCode: hsnCode.trim() || undefined,
         isDecimal: isDec,
         isRateAlter,
@@ -1715,33 +1717,30 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({
   const today = localTodayStr();
   const shiftSummary = React.useMemo(() => {
     const st = loadAdminStore();
-    const inShop = (sid?: string) => !shopId || !sid || sid === shopId;
-    const todayBills = (st.bills || []).filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
-    let cashSales = 0;
-    let upiSales = 0;
-    let cardSales = 0;
-    todayBills.forEach(b => {
-      const t = getBillPaymentTotals(b);
-      cashSales += t.cash;
-      upiSales += t.upi;
-      cardSales += t.card;
-    });
-    const expenses = (st.expenses || [])
-      .filter(e => e.date === today && inShop(e.shopId))
-      .reduce((s, e) => s + (e.amount || 0), 0);
-    const returns = (st.salesReturns || [])
-      .filter(r => r.date === today && inShop(r.shopId))
-      .reduce((s, r) => s + (r.amount || 0), 0);
-    const expectedCash = Math.max(0, Number((cashSales - expenses - returns).toFixed(2)));
-    const variance = Number((total - expectedCash).toFixed(2));
-    return { cashSales, upiSales, cardSales, expenses, returns, expectedCash, variance, billCount: todayBills.length };
+    const rec = computeDayEndCashReconciliation(st, today, shopId || 'all');
+    const variance = Number((total - rec.expectedNetCash).toFixed(2));
+    return {
+      cashSales: rec.todayCashSales,
+      upiSales: rec.todayUpiSales,
+      cardSales: rec.todayCardSales,
+      expenses: rec.todayExpenses,
+      returns: rec.todayCashRefunds,
+      openingBalance: rec.openingBalance,
+      cashUdhaarCollections: rec.todayCashUdhaarCollections,
+      paidIn: rec.todayPaidIn,
+      paidOut: rec.todayPaidOut,
+      expectedCash: rec.expectedNetCash,
+      variance,
+      billCount: rec.todayBillCount
+    };
   }, [today, total, shopId]);
 
   const handleSave = useCallback(() => {
     recordPosDenominationToStore({
       cashier: cashierUsername || 'SHOP1',
+      shopId,
       notesTotal: total,
-      paidIn: 0,
+      paidIn: shiftSummary.paidIn,
       paidOut: shiftSummary.expenses,
       closingNet: total,
       note: `POS Shift Z-Report (Expected ₹${shiftSummary.expectedCash.toFixed(2)}, Variance ${shiftSummary.variance >= 0 ? '+' : ''}₹${shiftSummary.variance.toFixed(2)})`
@@ -1752,7 +1751,7 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({
         : 'பண மதிப்பு & ஷிப்ட் கணக்கு சேமிக்கப்பட்டது!',
       { title: isEnglish ? 'Shift Z-Report Saved' : 'சேமிக்கப்பட்டது', tone: 'success' }
     );
-  }, [isEnglish, total, shiftSummary]);
+  }, [isEnglish, total, shiftSummary, cashierUsername, shopId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1969,13 +1968,14 @@ const today = () => {
   return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
 };
 
-export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish }) => {
+export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, shopId }) => {
   const [tab, setTab] = useState<'info' | 'list'>('info');
 
   const hydrateRecordsFromStore = (): PaidInOutRecord[] => {
     const st = loadAdminStore();
     const out: PaidInOutRecord[] = [];
     for (const e of st.expenses || []) {
+      if (shopId && e.shopId !== shopId) continue;
       if (e.id.startsWith('exp-pio-') || e.category === 'Paid Out') {
         const m = e.title.match(/^Paid Out \(([^)]+)\):\s*(.*?)(?:\s+-\s+(.*))?$/);
         const code = e.id.startsWith('exp-pio-') ? e.id.replace('exp-pio-', '') : m?.[1] || e.id;
@@ -1990,11 +1990,12 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
       }
     }
     for (const v of st.vouchers || []) {
+      if (shopId && v.shopId !== shopId) continue;
       if (v.id.startsWith('vch-pio-')) {
         const code = v.id.replace('vch-pio-', '');
         out.push({
           code,
-          date: v.date,
+          date: v.date.includes('-') ? v.date.split('-').reverse().join('/') : v.date,
           partyName: v.creditLedger,
           amount: Number(v.amount || 0).toFixed(2),
           type: 'PAID IN',
@@ -2053,11 +2054,12 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
       partyName: current.partyName,
       amount: amt,
       type: current.type,
-      info: current.info
+      info: current.info,
+      shopId
     });
     setCurrent(savedRec);
     void posAlert(isEnglish ? 'Saved & synced to Admin Ledger!' : 'சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
-  }, [current, records.length, isEnglish]);
+  }, [current, records.length, isEnglish, shopId]);
 
   const handleDelete = useCallback(async () => {
     if (!current.code) return;
@@ -2265,11 +2267,11 @@ export const PaidInOutScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglis
 export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEnglish, shopId }) => {
   const store = loadAdminStore();
   const today = localTodayStr(0);
-  const inShop = (sid?: string) => !shopId || !sid || sid === shopId;
+  const inShop = (sid?: string) => !shopId || sid === shopId;
   const activeShop = (shopId ? store.shops.find(s => s.id === shopId) : undefined) || store.shops[0];
   const todayBills = store.bills.filter(b => b.status !== 'Cancelled' && b.date === today && inShop(b.shopId));
   const creditBills = todayBills.filter(b => b.paymentMode === 'CREDIT' || b.pendingAmount > 0);
-  const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillPaymentTotals(b).card > 0);
+  const cardBills = todayBills.filter(b => b.paymentMode === 'CARD' || getBillOriginalPaymentAttribution(b).card > 0);
   const dayEnd = computeDayEndCashReconciliation(store, today, shopId || 'all');
   const cashSales = dayEnd.todayCashSales;
   const upiSales = dayEnd.todayUpiSales;
@@ -2318,7 +2320,7 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
           cardBills.map(b => (
             <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span>{b.billNo} {b.customerName.slice(0, 14)}</span>
-              <span>{getBillPaymentTotals(b).card.toFixed(2)}</span>
+              <span>{getBillOriginalPaymentAttribution(b).card.toFixed(2)}</span>
             </div>
           ))
         )}
@@ -2336,9 +2338,19 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
 
         <div style={{ marginTop: 8, fontWeight: 'bold' }}>CASH RECONCILIATION</div>
         <div>--------------------------------------</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>{dayEnd.openingBalanceStatus === 'confirmed' ? `Opening (${dayEnd.openingBalanceDate})` : 'Opening Balance (Missing)'}</span>
+          <span>{dayEnd.openingBalance.toFixed(2)}</span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Udhaar (+)</span><span>{dayEnd.todayCashUdhaarCollections.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Paid In (+)</span><span>{dayEnd.todayPaidIn.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Returns (-)</span><span>{cashReturns.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Today Expenses (-)</span><span>{todayExpenses.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Paid Out (-)</span><span>{dayEnd.todayPaidOut.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold' }}><span>Expected Cash in Till</span><span>{expectedNetCash.toFixed(2)}</span></div>
+        {dayEnd.unscopedLegacyCount > 0 && (
+          <div style={{ fontSize: 10 }}>Notice: {dayEnd.unscopedLegacyCount} unscoped legacy record(s) excluded from branch view.</div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Last Tally Counted</span><span>{cashOnHand.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 'bold', borderTop: '1px dashed #000', paddingTop: 2 }}>
           <span>{variance >= 0 ? 'Excess Amount' : 'Shortage Amount'}</span>
@@ -2974,11 +2986,15 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
   const ledgerGroups = currentStore.ledgerGroups || DEFAULT_LEDGER_GROUPS;
 
   // Tax Slab fields
-  const [taxId, setTaxId] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.id || 'TAX-5'));
-  const [taxName, setTaxName] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.name || 'GST 5% (2.5% + 2.5%)'));
-  const [cgst, setCgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cgst ?? 2.5));
-  const [sgst, setSgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.sgst ?? 2.5));
+  const [taxId, setTaxId] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.id || ''));
+  const [taxName, setTaxName] = useState<string>(() => (loadAdminStore().taxSlabs?.[0]?.name || ''));
+  const [cgst, setCgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cgst ?? 0));
+  const [sgst, setSgst] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.sgst ?? 0));
   const [cess, setCess] = useState<string>(() => String(loadAdminStore().taxSlabs?.[0]?.cess ?? 0));
+  const [taxClassification, setTaxClassification] = useState<TaxClassification>(() =>
+    loadAdminStore().taxSlabs?.[0]?.taxClassification ||
+    (((loadAdminStore().taxSlabs?.[0]?.cgst ?? 0) + (loadAdminStore().taxSlabs?.[0]?.sgst ?? 0)) > 0 ? 'TAXABLE' : 'UNCLASSIFIED')
+  );
 
   // Group Master fields
   const [grpCode, setGrpCode] = useState<string>(() => (loadAdminStore().ledgerGroups?.[0]?.code || 'G1'));
@@ -2989,9 +3005,10 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
     if (isTax) {
       setTaxId(`TAX-${Date.now().toString().slice(-4)}`);
       setTaxName('');
-      setCgst('2.5');
-      setSgst('2.5');
+      setCgst('0');
+      setSgst('0');
       setCess('0');
+      setTaxClassification('EXEMPT');
     } else {
       setGrpCode(`G${ledgerGroups.length + 1}`);
       setGrpName('');
@@ -3006,12 +3023,24 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
         void posAlert(isEnglish ? 'Enter Tax ID and Slab Name.' : 'வரி குறியீடு மற்றும் பெயரை உள்ளிடவும்.', { title: isEnglish ? 'Tax Validation' : 'சரிபார்ப்பு', tone: 'warning' });
         return;
       }
+      const cVal = parseFloat(cgst) || 0;
+      const sVal = parseFloat(sgst) || 0;
+      const ceVal = parseFloat(cess) || 0;
+      const totalRate = cVal + sVal + ceVal;
+      if (totalRate <= 0.0001 && (taxClassification === 'TAXABLE' || taxClassification === 'UNCLASSIFIED')) {
+        void posAlert(isEnglish ? 'Select an explicit zero-rate classification (EXEMPT, NIL_RATED, ZERO_RATED, or NON_GST).' : 'வரி வகையை தேர்ந்தெடுக்கவும்.', { title: isEnglish ? 'Classification Required' : 'வரி வகை தேவை', tone: 'warning' });
+        return;
+      }
+      const resolvedCls: TaxClassification = totalRate > 0.0001
+        ? 'TAXABLE'
+        : taxClassification;
       upsertTaxSlabInStore({
         id: taxId.trim().toUpperCase(),
         name: taxName.trim(),
-        cgst: parseFloat(cgst) || 0,
-        sgst: parseFloat(sgst) || 0,
-        cess: parseFloat(cess) || 0
+        cgst: cVal,
+        sgst: sVal,
+        cess: ceVal,
+        taxClassification: resolvedCls
       });
       void posAlert(isEnglish ? 'GST Tax slab saved & synced!' : 'வரி விவரம் சேமிக்கப்பட்டது!', { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });
     } else {
@@ -3121,6 +3150,23 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                       Total: {((parseFloat(cgst) || 0) + (parseFloat(sgst) || 0) + (parseFloat(cess) || 0)).toFixed(1)}%
                     </span>
                   </div>
+                  <label style={{ fontWeight: 'bold', color: '#000080', textAlign: 'right' }}>Classification</label>
+                  {((parseFloat(cgst) || 0) + (parseFloat(sgst) || 0) + (parseFloat(cess) || 0)) > 0 ? (
+                    <span style={{ fontWeight: 'bold', color: '#1F4E63' }}>TAXABLE</span>
+                  ) : (
+                    <select
+                      className="win-input-classic"
+                      style={{ width: 170, fontWeight: 'bold' }}
+                      value={taxClassification === 'TAXABLE' ? 'UNCLASSIFIED' : taxClassification}
+                      onChange={e => setTaxClassification(e.target.value as TaxClassification)}
+                    >
+                      <option value="UNCLASSIFIED">— Requires Review —</option>
+                      <option value="EXEMPT">EXEMPT</option>
+                      <option value="NIL_RATED">NIL_RATED</option>
+                      <option value="ZERO_RATED">ZERO_RATED</option>
+                      <option value="NON_GST">NON_GST</option>
+                    </select>
+                  )}
                 </div>
               </div>
             ) : (
@@ -3148,6 +3194,7 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                     <tr>
                       <th style={{ width: 85 }}>ID</th>
                       <th>GST Slab Name</th>
+                      <th style={{ width: 95 }}>Class</th>
                       <th style={{ width: 65, textAlign: 'right' }}>CGST%</th>
                       <th style={{ width: 65, textAlign: 'right' }}>SGST%</th>
                       <th style={{ width: 65, textAlign: 'right' }}>Cess%</th>
@@ -3165,11 +3212,13 @@ export const GenericMasterUtilityScreen: React.FC<MasterScreenProps & { moduleId
                           setCgst(String(t.cgst));
                           setSgst(String(t.sgst));
                           setCess(String(t.cess));
+                          setTaxClassification(t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNCLASSIFIED'));
                           setTab('info');
                         }}
                       >
                         <td><b>{t.id}</b></td>
                         <td style={{ fontWeight: 'bold' }}>{t.name}</td>
+                        <td>{t.taxClassification || ((t.cgst + t.sgst + t.cess) > 0 ? 'TAXABLE' : 'UNCLASSIFIED')}</td>
                         <td style={{ textAlign: 'right' }}>{t.cgst}</td>
                         <td style={{ textAlign: 'right' }}>{t.sgst}</td>
                         <td style={{ textAlign: 'right' }}>{t.cess}</td>

@@ -16,7 +16,7 @@ if ($method === 'GET' && $action === 'poll_live') {
     }
 
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $pdo->exec('START TRANSACTION READ ONLY');
+    $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     try {
     $liveRevision = get_store_revision($pdo);
     $billItemsRaw = $pdo->query('SELECT * FROM bill_items ORDER BY id ASC')->fetchAll();
@@ -147,30 +147,51 @@ if ($method === 'GET' && $action === 'poll_live') {
         'reason' => $r['reason'],
     ], $pdo->query('SELECT * FROM sales_returns ORDER BY date DESC')->fetchAll());
 
-    $customerPayments = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'time' => $r['time'],
-        'customerCode' => $r['customer_code'],
-        'customerName' => $r['customer_name'],
-        'customerPhone' => $r['customer_phone'],
-        'billNo' => $r['bill_no'],
-        'amount' => (float) $r['amount'],
-        'method' => $r['method'],
-        'balanceAfter' => (float) $r['balance_after'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM customer_payments ORDER BY date DESC')->fetchAll());
+    $customerPayments = array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'date' => $r['date'],
+            'time' => $r['time'],
+            'customerCode' => $r['customer_code'],
+            'customerName' => $r['customer_name'],
+            'customerPhone' => $r['customer_phone'],
+            'billNo' => $r['bill_no'],
+            'amount' => (float) $r['amount'],
+            'method' => $r['method'],
+            'balanceAfter' => (float) $r['balance_after'],
+            'note' => $r['note'],
+        ];
+        if (!empty($r['shop_id'])) {
+            $row['shopId'] = (string) $r['shop_id'];
+        }
+        if (!empty($r['receipt_phase'])) {
+            $row['receiptPhase'] = (string) $r['receipt_phase'];
+        }
+        if (!empty($r['received_by'])) {
+            $row['receivedBy'] = (string) $r['received_by'];
+        }
+        if (!empty($r['operation_id'])) {
+            $row['operationId'] = (string) $r['operation_id'];
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM customer_payments ORDER BY date DESC')->fetchAll());
 
-    $denominationLogs = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'cashier' => $r['cashier'],
-        'notesTotal' => (float) $r['notes_total'],
-        'paidIn' => (float) $r['paid_in'],
-        'paidOut' => (float) $r['paid_out'],
-        'closingNet' => (float) $r['closing_net'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
+    $denominationLogs = array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'date' => $r['date'],
+            'cashier' => $r['cashier'],
+            'notesTotal' => (float) $r['notes_total'],
+            'paidIn' => (float) $r['paid_in'],
+            'paidOut' => (float) $r['paid_out'],
+            'closingNet' => (float) $r['closing_net'],
+            'note' => $r['note'],
+        ];
+        if (!empty($r['shop_id'])) {
+            $row['shopId'] = (string) $r['shop_id'];
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
     $vendors = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -228,6 +249,7 @@ if ($method === 'GET' && $action === 'poll_live') {
         'cgst' => (float) $r['cgst'],
         'sgst' => (float) $r['sgst'],
         'cess' => (float) $r['cess'],
+        'taxClassification' => (string) ($r['tax_classification'] ?? (((float) $r['cgst'] + (float) $r['sgst'] + (float) $r['cess']) > 0 ? 'TAXABLE' : '')),
     ], $pdo->query('SELECT * FROM tax_slabs')->fetchAll());
 
     $purchaseReturns = array_map(static fn(array $r) => [
@@ -341,8 +363,28 @@ if ($method === 'POST' && $action === 'record_pos_event') {
     }
 
     ensure_relational_stock_tables($pdo);
+    $rawEventOpId = extract_operation_id($body);
+    $eventIdHint = trim((string) ($data['id'] ?? ''));
+    $operationId = $rawEventOpId !== '' ? $rawEventOpId : ($eventIdHint !== '' ? substr($type . ':' . $eventIdHint, 0, 64) : '');
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpBody = $body;
+    unset($fpBody['operationId'], $fpBody['opId']);
+    $fingerprint = compute_request_fingerprint('record_pos_event:' . $type, $fpBody);
+    $opMutex = $operationId !== '' ? acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}") : '';
     $pdo->beginTransaction();
     try {
+        if ($operationId !== '') {
+            $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'record_pos_event', $fingerprint);
+            if ($replayed !== null) {
+                $curRev = get_store_revision($pdo);
+                $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
+                $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['recorded' => $type];
+                $replayRes['idempotent'] = true;
+                $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+                json_ok($replayRes);
+            }
+        }
         if ($type === 'sales_return') {
             $retId = (string) ($data['id'] ?? ('sr-' . time()));
             $selRetExists = $pdo->prepare('SELECT id FROM sales_returns WHERE id = ? LIMIT 1 FOR UPDATE');
@@ -416,100 +458,162 @@ if ($method === 'POST' && $action === 'record_pos_event') {
                 }
             }
         } elseif ($type === 'expense') {
+            $expId = trim((string) ($data['id'] ?? ('exp-' . time())));
+            if ($expId === '') {
+                throw new InvalidArgumentException('Expense ID is required.');
+            }
+            $expAmt = parse_supported_decimal($data['amount'] ?? 0, 'Expense amount', 2, 9999999999.99, false);
             $stmt = $pdo->prepare(
                 'INSERT INTO expenses (id, date, title, category, shop_id, amount)
                  VALUES (?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), title = VALUES(title)'
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), title = VALUES(title), shop_id = VALUES(shop_id)'
             );
             $stmt->execute([
-                (string) ($data['id'] ?? ('exp-' . time())),
+                $expId,
                 (string) ($data['date'] ?? date('Y-m-d')),
                 (string) ($data['title'] ?? 'POS Expense'),
                 (string) ($data['category'] ?? 'POS'),
                 $shopId,
-                (float) ($data['amount'] ?? 0),
+                $expAmt,
             ]);
         } elseif ($type === 'denomination') {
+            $denId = trim((string) ($data['id'] ?? ('denom-' . time())));
+            if ($denId === '') {
+                throw new InvalidArgumentException('Denomination ID is required.');
+            }
+            $notesTotal = parse_supported_decimal($data['notesTotal'] ?? 0, 'Notes total', 2, 9999999999.99, true);
+            $paidIn = parse_supported_decimal($data['paidIn'] ?? 0, 'Paid in', 2, 9999999999.99, true);
+            $paidOut = parse_supported_decimal($data['paidOut'] ?? 0, 'Paid out', 2, 9999999999.99, true);
+            $closingNet = parse_supported_decimal($data['closingNet'] ?? 0, 'Closing net cash', 2, 9999999999.99, true);
+            $denShopId = trim($shopId);
+            if ($denShopId === '') {
+                throw new InvalidArgumentException('Shop ID is required for cash denomination tally.');
+            }
             $stmt = $pdo->prepare(
-                'INSERT INTO denomination_logs (id, date, cashier, notes_total, paid_in, paid_out, closing_net, note)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE notes_total = VALUES(notes_total), closing_net = VALUES(closing_net)'
+                'INSERT INTO denomination_logs (id, date, shop_id, cashier, notes_total, paid_in, paid_out, closing_net, note)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE notes_total = VALUES(notes_total), closing_net = VALUES(closing_net), shop_id = VALUES(shop_id)'
             );
             $stmt->execute([
-                (string) ($data['id'] ?? ('denom-' . time())),
+                $denId,
                 (string) ($data['date'] ?? date('Y-m-d')),
+                $denShopId,
                 (string) ($data['cashier'] ?? $auth['username']),
-                (float) ($data['notesTotal'] ?? 0),
-                (float) ($data['paidIn'] ?? 0),
-                (float) ($data['paidOut'] ?? 0),
-                (float) ($data['closingNet'] ?? 0),
+                $notesTotal,
+                $paidIn,
+                $paidOut,
+                $closingNet,
                 (string) ($data['note'] ?? ''),
             ]);
         } elseif ($type === 'customer_receipt') {
             $custCode = strtoupper(trim((string) ($data['customerCode'] ?? '')));
-            $amt = max(0.0, (float) ($data['amount'] ?? 0));
-            $payId = (string) ($data['id'] ?? ('cpay-' . time()));
-            if ($custCode !== '' && $amt > 0) {
-                $selPay = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
-                $selPay->execute([$payId]);
-                $alreadyRecorded = (bool) $selPay->fetchColumn();
-
-                $sel = $pdo->prepare('SELECT balance, name, phone1 FROM customers WHERE UPPER(code) = ? FOR UPDATE');
-                $sel->execute([$custCode]);
-                $cust = $sel->fetch();
-                $curBal = $cust ? (float) $cust['balance'] : 0.0;
-                $newBal = $alreadyRecorded ? $curBal : max(0.0, round($curBal - $amt, 2));
-                if ($cust && !$alreadyRecorded) {
-                    $pdo->prepare('UPDATE customers SET balance = ? WHERE UPPER(code) = ?')->execute([$newBal, $custCode]);
-                    // Settle unpaid bills FIFO for this customer so bill pending_amount stays in sync with balance
-                    $remToSettle = $amt;
-                    $selBills = $pdo->prepare('SELECT id, paid_amount, pending_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 ORDER BY date ASC, id ASC FOR UPDATE');
-                    $selBills->execute([$custCode]);
-                    $updBillStmt = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
-                    foreach ($selBills->fetchAll() as $ub) {
-                        if ($remToSettle <= 0.009) break;
-                        $pend = (float) $ub['pending_amount'];
-                        $apply = min($pend, $remToSettle);
-                        $nextPend = max(0.0, round($pend - $apply, 2));
-                        $nextPaid = round((float) $ub['paid_amount'] + $apply, 2);
-                        $updBillStmt->execute([$nextPaid, $nextPend, $nextPend <= 0.01 ? 'Completed' : 'Credit Pending', $ub['id']]);
-                        $remToSettle = max(0.0, round($remToSettle - $apply, 2));
-                    }
-                }
-                $ins = $pdo->prepare(
-                    'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE note = VALUES(note)'
-                );
-                $ins->execute([
-                    $payId,
-                    (string) ($data['date'] ?? date('Y-m-d')),
-                    (string) ($data['time'] ?? date('h:i A')),
-                    $custCode,
-                    (string) ($cust['name'] ?? ($data['customerName'] ?? $custCode)),
-                    (string) ($cust['phone1'] ?? ''),
-                    (string) ($data['billNo'] ?? 'POS Receipt'),
-                    $amt,
-                    (string) ($data['method'] ?? 'CASH'),
-                    $newBal,
-                    (string) ($data['note'] ?? 'POS Receipt Entry'),
-                ]);
+            if ($custCode === '' || $custCode === 'F1') {
+                throw new InvalidArgumentException('Valid customer code is required for Udhar receipt.');
             }
+            $amt = parse_supported_decimal($data['amount'] ?? 0, 'Receipt amount', 2, 9999999999.99, false);
+            $payId = trim((string) ($data['id'] ?? ('cpay-' . time())));
+            if ($payId === '') {
+                throw new InvalidArgumentException('Receipt payment ID is required.');
+            }
+            $phaseRaw = strtoupper(trim((string) ($data['receiptPhase'] ?? 'RECOVERY')));
+            $receiptPhase = in_array($phaseRaw, ['UPFRONT', 'RECOVERY'], true) ? $phaseRaw : 'RECOVERY';
+
+            $sel = $pdo->prepare('SELECT code, balance, name, phone1 FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
+            $sel->execute([$custCode]);
+            $cust = $sel->fetch();
+            if (!$cust) {
+                throw new InvalidArgumentException("Customer '{$custCode}' not found.");
+            }
+
+            $selPay = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
+            $selPay->execute([$payId]);
+            $alreadyRecorded = (bool) $selPay->fetchColumn();
+            if ($alreadyRecorded) {
+                throw new DomainException("Duplicate receipt ID '{$payId}' detected.");
+            }
+
+            $curBal = round((float) ($cust['balance'] ?? 0), 2);
+            if ($amt > $curBal + 0.01) {
+                throw new InvalidArgumentException(sprintf('Receipt amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', $amt, $curBal));
+            }
+            $newBal = max(0.0, round($curBal - $amt, 2));
+            $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$newBal, (string) $cust['code']]);
+
+            // Settle unpaid bills FIFO for this customer so bill pending_amount stays in sync with balance
+            $remToSettle = $amt;
+            $selBills = $pdo->prepare('SELECT id, paid_amount, pending_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 AND status <> \'Cancelled\' ORDER BY date ASC, id ASC FOR UPDATE');
+            $selBills->execute([$custCode]);
+            $updBillStmt = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
+            foreach ($selBills->fetchAll() as $ub) {
+                if ($remToSettle <= 0.009) break;
+                $pend = round((float) $ub['pending_amount'], 2);
+                $apply = min($pend, $remToSettle);
+                $nextPend = max(0.0, round($pend - $apply, 2));
+                $nextPaid = round((float) $ub['paid_amount'] + $apply, 2);
+                $updBillStmt->execute([$nextPaid, $nextPend, $nextPend <= 0.009 ? 'Completed' : 'Credit Pending', $ub['id']]);
+                $remToSettle = max(0.0, round($remToSettle - $apply, 2));
+            }
+
+            $methodClean = strtoupper(trim((string) ($data['method'] ?? 'CASH')));
+            if (!in_array($methodClean, ['CASH', 'UPI', 'CARD'], true)) {
+                $methodClean = 'CASH';
+            }
+            $ins = $pdo->prepare(
+                'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, shop_id, amount, method, balance_after, note, receipt_phase, received_by, operation_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            $ins->execute([
+                $payId,
+                (string) ($data['date'] ?? date('Y-m-d')),
+                (string) ($data['time'] ?? date('h:i A')),
+                (string) $cust['code'],
+                (string) ($cust['name'] ?? ($data['customerName'] ?? $custCode)),
+                (string) ($cust['phone1'] ?? ''),
+                (string) ($data['billNo'] ?? 'POS Receipt'),
+                $shopId !== '' ? $shopId : null,
+                $amt,
+                $methodClean,
+                $newBal,
+                (string) ($data['note'] ?? 'POS Receipt Entry'),
+                $receiptPhase,
+                (string) $auth['username'],
+                $operationId !== '' ? $operationId : null,
+            ]);
         } else {
             if ($pdo->inTransaction()) $pdo->rollBack();
+            release_operation_mutex($pdo, $opMutex);
             json_error('Unknown POS event type.', 400);
         }
 
         $rev = bump_store_revision($pdo);
+        $entityId = (string) ($data['id'] ?? ($type . '-' . $opStoreKey));
+        if ($operationId !== '') {
+            record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'record_pos_event', $fingerprint, $entityId, ['recorded' => $type, 'storeRevision' => $rev]);
+        }
         $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            json_error('Duplicate record ID conflict detected; refresh before retrying.', 409);
+        }
+        error_log('Barakah POS event PDO error: ' . $e->getMessage());
+        json_error('Failed to record POS event.', 500);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         error_log('Barakah POS event error: ' . $e->getMessage());
         json_error('Failed to record POS event.', 500);
     }
+    release_operation_mutex($pdo, $opMutex);
 
     json_ok(['recorded' => $type, 'storeRevision' => $rev]);
 }
@@ -519,178 +623,8 @@ if ($method === 'POST' && $action === 'allocate_stock') {
         json_error('Administrator permission required', 403);
     }
     $body = read_json_body();
-    $productId = (string) ($body['productId'] ?? '');
-    $allocList = $body['allocations'] ?? (isset($body['allocation']) && is_array($body['allocation']) ? [$body['allocation']] : []);
-    if ($productId === '' || !is_array($allocList) || empty($allocList)) {
-        json_error('Invalid allocation payload.', 400);
-    }
-
-    $opStoreScope = resolve_authenticated_store_scope($auth);
-    $opId = extract_operation_id($body);
-    $opFingerprint = $opId !== '' ? compute_request_fingerprint('allocate_stock', $body) : '';
-    ensure_relational_stock_tables($pdo);
-    ensure_sync_operation_receipts_table($pdo);
-    $opMutex = $opId !== '' ? acquire_operation_mutex($pdo, "{$opStoreScope}::{$opId}") : '';
-    try {
-        $pdo->beginTransaction();
-        if ($opId !== '') {
-            $existingReceipt = check_sync_operation_receipt($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint);
-            if ($existingReceipt !== null) {
-                $pdo->commit();
-                release_operation_mutex($pdo, $opMutex);
-                $opMutex = '';
-                json_ok(array_merge(['action' => 'allocate_stock', 'idempotent' => true, 'operationId' => $opId, 'receipt' => $existingReceipt], $existingReceipt['result']));
-            }
-        }
-        $shopsById = [];
-        foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
-            $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
-        }
-        $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit FROM products WHERE id = ? FOR UPDATE');
-        $selProd->execute([$productId]);
-        $prodRow = $selProd->fetch();
-        if (!$prodRow) {
-            $pdo->rollBack();
-            json_error('Product not found.', 404);
-        }
-
-        $centralMilli = to_milli((float) $prodRow['central_stock']);
-        $selExistingAlloc = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
-        $pendingAllocs = [];
-        $seenAllocIds = [];
-        $totalAllocMilli = 0;
-        foreach ($allocList as $alloc) {
-            if (!is_array($alloc)) continue;
-            $targetSid = trim((string) ($alloc['toShopId'] ?? ''));
-            validate_allocation_target_shop($shopsById, $targetSid);
-            if (array_key_exists('id', $alloc) && trim((string) $alloc['id']) === '') {
-                throw new InvalidArgumentException('Allocation reference ID cannot be empty.');
-            }
-            $allocId = trim((string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999))));
-            if (isset($seenAllocIds[$allocId])) {
-                continue; // Deduplicate identical IDs within a single batch so HQ stock is never double-deducted
-            }
-            $seenAllocIds[$allocId] = true;
-            $selExistingAlloc->execute([$allocId]);
-            if ($selExistingAlloc->fetchColumn()) {
-                continue; // Idempotent retry guard: already committed previously
-            }
-            $qMilli = parse_supported_stock_milli($alloc['qty'] ?? 0, 'Allocation quantity', false);
-            $totalAllocMilli += $qMilli;
-            if ($totalAllocMilli > MAX_SCHEMA_STOCK_MILLI) {
-                throw new InvalidArgumentException('Total allocation exceeds the supported limit (max 999,999,999.999).');
-            }
-            $pendingAllocs[] = ['id' => $allocId, 'toShopId' => $targetSid, 'alloc' => $alloc, 'qMilli' => $qMilli];
-        }
-        if (empty($pendingAllocs)) {
-            $curRev = get_store_revision($pdo);
-            $pdo->commit();
-            release_operation_mutex($pdo, $opMutex);
-            $opMutex = '';
-            json_ok(['action' => 'allocate_stock', 'idempotent' => true, 'storeRevision' => $curRev]);
-        }
-        if ($totalAllocMilli > $centralMilli) {
-            throw new InvalidArgumentException(
-                sprintf('Allocation (%.3f) exceeds available HQ stock (%.3f).', from_milli($totalAllocMilli), from_milli($centralMilli))
-            );
-        }
-
-        $shopStocks = json_decode((string) ($prodRow['shop_stocks_json'] ?? '{}'), true);
-        if (!is_array($shopStocks)) {
-            $shopStocks = [];
-        }
-
-        $ins = $pdo->prepare(
-            'INSERT INTO stock_allocations (id, date, from_location, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE qty = VALUES(qty), note = VALUES(note)'
-        );
-        $appliedAllocMilli = 0;
-        foreach ($pendingAllocs as $item) {
-            $allocId = $item['id'];
-            $toShopId = $item['toShopId'];
-            $alloc = $item['alloc'];
-            $allocQty = from_milli($item['qMilli']);
-            $appliedAllocMilli += $item['qMilli'];
-
-            $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
-            $selBal->execute([$toShopId, $productId]);
-            $balRow = $selBal->fetch();
-            $prevShop = $balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$toShopId] ?? 0);
-            $nextShopMilli = to_milli($prevShop) + to_milli($allocQty);
-            if ($nextShopMilli > MAX_SCHEMA_STOCK_MILLI) {
-                throw new InvalidArgumentException(sprintf('Destination stock for %s exceeds supported limit (max 999,999,999.999).', $toShopId));
-            }
-            $nextShop = from_milli($nextShopMilli);
-            $shopStocks[$toShopId] = $nextShop;
-            sync_relational_shop_balance($pdo, $toShopId, $productId, $nextShop);
-
-            $ins->execute([
-                $allocId,
-                (string) ($alloc['date'] ?? date('Y-m-d')),
-                (string) ($alloc['fromLocation'] ?? 'HQ Warehouse'),
-                $toShopId,
-                (string) ($alloc['toShopName'] ?? ''),
-                $productId,
-                (string) ($alloc['productName'] ?? ''),
-                $allocQty,
-                (string) ($alloc['unitLabel'] ?? $prodRow['unit']),
-                (string) ($alloc['note'] ?? ''),
-            ]);
-            record_stock_movement($pdo, 'ALLOCATE', $productId, 'HQ', $toShopId, $allocQty, $allocId, (string) $auth['username'], (string) ($alloc['note'] ?? 'HQ Allocation'));
-        }
-
-        $nextCentral = from_milli(max(0, $centralMilli - $appliedAllocMilli));
-        $nextAllShop = sum_shop_stocks($shopStocks);
-        $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?')
-            ->execute([$nextCentral, $nextAllShop, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $productId]);
-
-        $rev = bump_store_revision($pdo);
-        $receiptResult = ['productId' => $productId, 'centralStock' => $nextCentral, 'currentStock' => $nextAllShop, 'storeRevision' => $rev];
-        if ($opId !== '') {
-            record_sync_operation_receipt($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint, $productId, $receiptResult);
-        }
-        $pdo->commit();
-    } catch (DomainException $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
-        release_operation_mutex($pdo, $opMutex);
-        $opMutex = '';
-        json_error($e->getMessage(), 409);
-    } catch (InvalidArgumentException $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
-        release_operation_mutex($pdo, $opMutex);
-        $opMutex = '';
-        json_error($e->getMessage(), 422);
-    } catch (PDOException $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
-        if ($opId !== '' && (int) ($e->errorInfo[1] ?? 0) === 1062) {
-            try {
-                $wonReceipt = read_sync_operation_receipt_readonly($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint);
-                if ($wonReceipt !== null) {
-                    release_operation_mutex($pdo, $opMutex);
-                    $opMutex = '';
-                    json_ok(array_merge(['action' => 'allocate_stock', 'idempotent' => true, 'operationId' => $opId, 'receipt' => $wonReceipt], $wonReceipt['result']));
-                }
-            } catch (DomainException $de) {
-                release_operation_mutex($pdo, $opMutex);
-                $opMutex = '';
-                json_error($de->getMessage(), 409);
-            }
-        }
-        release_operation_mutex($pdo, $opMutex);
-        $opMutex = '';
-        error_log('Barakah allocate stock PDO error: ' . $e->getMessage());
-        json_error('Failed to allocate stock.', 500);
-    } catch (Throwable $e) {
-        if ($pdo->inTransaction()) $pdo->rollBack();
-        release_operation_mutex($pdo, $opMutex);
-        $opMutex = '';
-        error_log('Barakah allocate stock error: ' . $e->getMessage());
-        json_error('Failed to allocate stock.', 500);
-    } finally {
-        release_operation_mutex($pdo, $opMutex);
-    }
-    json_ok(array_merge(['action' => 'allocate_stock', 'operationId' => $opId ?: null], $receiptResult));
+    $result = allocate_stock_transaction($pdo, $auth, $body);
+    json_ok($result);
 }
 
 if ($method === 'POST' && $action === 'return_to_hq') {
@@ -727,7 +661,10 @@ if ($method === 'POST' && $action === 'return_to_hq') {
                 json_ok(['action' => 'return_to_hq', 'idempotent' => true, 'storeRevision' => $curRev]);
             }
         } else {
-            $retId = 'ret-hq-' . time() . '-' . random_int(100, 999);
+            $opIdForRet = extract_operation_id($body);
+            $retId = $opIdForRet !== ''
+                ? ('ret-' . substr(hash('sha256', $opIdForRet), 0, 24))
+                : ('ret-hq-' . time() . '-' . random_int(100, 999));
         }
 
         $selShop = $pdo->prepare('SELECT id FROM shops WHERE id = ? LIMIT 1');
@@ -854,7 +791,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
             }
         }
         $selExistingProd = $pdo->prepare(
-            'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE'
+            'SELECT id, code, name, purchase_price, mrp, rate, wholesale_rate, branch_rate, central_stock, extra_rates_json, shop_stocks_json, tax_slab_id FROM products WHERE id = ? LIMIT 1 FOR UPDATE'
         );
         $selExistingProd->execute([(string) $p['id']]);
         $existingProdRow = $selExistingProd->fetch() ?: null;
@@ -880,6 +817,9 @@ if ($method === 'POST' && $action === 'upsert_product') {
                 shop_stocks_json = VALUES(shop_stocks_json), barcode = VALUES(barcode),
                 tax_slab_id = VALUES(tax_slab_id), last_sold_days_ago = VALUES(last_sold_days_ago)'
         );
+        $resolvedTaxSlabId = array_key_exists('taxSlabId', $p)
+            ? ($p['taxSlabId'] ?: null)
+            : ($existingProdRow ? ($existingProdRow['tax_slab_id'] ?? null) : null);
         $stmt->execute([
             (string) $p['id'], (string) ($p['code'] ?? ''), (string) ($p['name'] ?? ''), (string) ($p['tamilName'] ?? ''),
             (string) ($p['category'] ?? 'Groceries'), (string) ($p['unit'] ?? 'Nos'), $cleanBoxSize,
@@ -888,7 +828,7 @@ if ($method === 'POST' && $action === 'upsert_product') {
             encode_product_meta($p),
             $allShopStock, $cleanLowThresh, $cleanCentralQty,
             json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-            (string) ($p['barcode'] ?? ''), $p['taxSlabId'] ?? null, (int) ($p['lastSoldDaysAgo'] ?? 0),
+            (string) ($p['barcode'] ?? ''), $resolvedTaxSlabId, (int) ($p['lastSoldDaysAgo'] ?? 0),
         ]);
         foreach ($shopStocks as $sid => $sqty) {
             sync_relational_shop_balance($pdo, (string) $sid, (string) $p['id'], (float) $sqty);
@@ -1246,41 +1186,79 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         json_error('Payment ID is required for idempotent Udhar collection.', 422);
     }
 
+    $rawUdharOpId = extract_operation_id($body);
+    $operationId = $rawUdharOpId !== '' ? $rawUdharOpId : substr('udhar:' . $payId, 0, 64);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpPayload = $body;
+    unset($fpPayload['operationId'], $fpPayload['opId']);
+    $fingerprint = compute_request_fingerprint('collect_udhar', $fpPayload);
+    $opMutex = acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}");
+
     $pdo->beginTransaction();
     try {
+        $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'collect_udhar', $fingerprint);
+        if ($replayed !== null) {
+            $curRev = get_store_revision($pdo);
+            $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
+            $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'collect_udhar'];
+            $replayRes['idempotent'] = true;
+            $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+            json_ok($replayRes);
+        }
         $amt = parse_supported_decimal($payment['amount'] ?? 0, 'Payment amount', 2, 9999999999.99, false);
 
         $selExistingUdhar = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
         $selExistingUdhar->execute([$payId]);
         if ($selExistingUdhar->fetchColumn()) {
-            $curRev = get_store_revision($pdo);
-            $pdo->commit();
-            json_ok(['action' => 'collect_udhar', 'duplicate' => true, 'storeRevision' => $curRev]);
+            throw new DomainException("Udhar payment ID '{$payId}' already exists with a different request.");
         }
 
         $selCust = $pdo->prepare('SELECT code, balance, name, phone1 FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
         $selCust->execute([$custCode]);
         $custRow = $selCust->fetch();
-        if (!$custRow) {
+        $isWalkInBillSettlement = (!$custRow && $custCode === 'F1' && (!empty($billUpdates) || !empty($body['billId'])));
+        if (!$custRow && !$isWalkInBillSettlement) {
             throw new InvalidArgumentException("Customer '{$custCode}' not found.");
         }
-        $currentBalance = round((float) ($custRow['balance'] ?? 0), 2);
-        if ($amt > $currentBalance + 0.01) {
-            throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', $amt, $currentBalance));
+        if ($custRow) {
+            $currentBalance = round((float) ($custRow['balance'] ?? 0), 2);
+            if ($amt > $currentBalance + 0.01) {
+                throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', $amt, $currentBalance));
+            }
+            $newBalance = max(0.0, round($currentBalance - $amt, 2));
+            $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$newBalance, (string) $custRow['code']]);
+        } else {
+            $newBalance = 0.0;
         }
-        $newBalance = max(0.0, round($currentBalance - $amt, 2));
-
-        $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$newBalance, (string) $custRow['code']]);
 
         // Server-authoritative FIFO settlement across locked customer bills (honoring targeted bill order when supplied)
-        $selCustBills = $pdo->prepare('SELECT id, paid_amount, pending_amount, net_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 ORDER BY date ASC, id ASC FOR UPDATE');
-        $selCustBills->execute([$custCode]);
-        $openBills = $selCustBills->fetchAll();
+        $singleBillId = trim((string) ($body['billId'] ?? ''));
+        if ($isWalkInBillSettlement) {
+            $targetBillId = $singleBillId !== '' ? $singleBillId : trim((string) ($billUpdates[0]['id'] ?? ''));
+            $selCustBills = $pdo->prepare('SELECT id, shop_id, paid_amount, pending_amount, net_amount FROM bills WHERE id = ? AND pending_amount > 0 AND status <> \'Cancelled\' LIMIT 1 FOR UPDATE');
+            $selCustBills->execute([$targetBillId]);
+            $openBills = $selCustBills->fetchAll();
+            if (empty($openBills)) {
+                throw new InvalidArgumentException('No pending walk-in bill found to settle.');
+            }
+            $walkInPend = round((float) ($openBills[0]['pending_amount'] ?? 0), 2);
+            if ($amt > $walkInPend + 0.01) {
+                throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds pending bill amount ₹%.2f.', $amt, $walkInPend));
+            }
+        } else {
+            $selCustBills = $pdo->prepare('SELECT id, shop_id, paid_amount, pending_amount, net_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 AND status <> \'Cancelled\' ORDER BY date ASC, id ASC FOR UPDATE');
+            $selCustBills->execute([$custCode]);
+            $openBills = $selCustBills->fetchAll();
+        }
         $openMap = [];
         foreach ($openBills as $ob) {
             $openMap[(string) $ob['id']] = $ob;
         }
         $orderedIds = [];
+        if ($singleBillId !== '' && isset($openMap[$singleBillId])) {
+            $orderedIds[] = $singleBillId;
+        }
         foreach ($billUpdates as $bu) {
             if (is_array($bu) && !empty($bu['id'])) {
                 $bid = (string) $bu['id'];
@@ -1296,6 +1274,7 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         }
 
         $remainingToAllocate = $amt;
+        $settledBillShops = [];
         $updBill = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
         foreach ($orderedIds as $bid) {
             if ($remainingToAllocate <= 0.0001) {
@@ -1311,39 +1290,69 @@ if ($method === 'POST' && $action === 'collect_udhar') {
             $nextPend = max(0.0, round($pend - $apply, 2));
             $nextStatus = $nextPend <= 0.009 ? 'Completed' : 'Credit Pending';
             $updBill->execute([$nextPaid, $nextPend, $nextStatus, $bid]);
+            if (!empty($row['shop_id'])) {
+                $settledBillShops[(string) $row['shop_id']] = true;
+            }
             $remainingToAllocate = round($remainingToAllocate - $apply, 2);
         }
+
+        $explicitShop = trim((string) ($payment['shopId'] ?? ($body['shopId'] ?? '')));
+        $payShopId = $explicitShop !== ''
+            ? $explicitShop
+            : (count($settledBillShops) === 1 ? (string) array_key_first($settledBillShops) : null);
+        $phaseRaw = strtoupper(trim((string) ($payment['receiptPhase'] ?? 'RECOVERY')));
+        $receiptPhase = in_array($phaseRaw, ['UPFRONT', 'RECOVERY'], true) ? $phaseRaw : 'RECOVERY';
 
         $methodClean = strtoupper(trim((string) ($payment['method'] ?? 'CASH')));
         if (!in_array($methodClean, ['CASH', 'UPI', 'CARD'], true)) {
             $methodClean = 'CASH';
         }
         $pdo->prepare(
-            'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, amount, method, balance_after, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO customer_payments (id, date, time, customer_code, customer_name, customer_phone, bill_no, shop_id, amount, method, balance_after, note, receipt_phase, received_by, operation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
             $payId,
             (string) ($payment['date'] ?? date('Y-m-d')),
             (string) ($payment['time'] ?? ''),
-            (string) $custRow['code'],
+            (string) ($custRow['code'] ?? $custCode),
             (string) ($payment['customerName'] ?? ($custRow['name'] ?? $custCode)),
             (string) ($payment['customerPhone'] ?? ($custRow['phone1'] ?? '')),
             (string) ($payment['billNo'] ?? ''),
+            $payShopId,
             $amt,
             $methodClean,
             $newBalance,
             (string) ($payment['note'] ?? ''),
+            $receiptPhase,
+            (string) $auth['username'],
+            $operationId,
         ]);
         $rev = bump_store_revision($pdo);
+        record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'collect_udhar', $fingerprint, $payId, ['action' => 'collect_udhar', 'storeRevision' => $rev]);
         $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            json_error("Udhar payment ID '{$payId}' already exists with a conflicting transaction.", 409);
+        }
+        error_log('Barakah collect Udhar PDO error: ' . $e->getMessage());
+        json_error('Failed to collect Udhar payment.', 500);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         error_log('Barakah collect Udhar error: ' . $e->getMessage());
         json_error('Failed to collect Udhar payment.', 500);
     }
+    release_operation_mutex($pdo, $opMutex);
     json_ok(['action' => 'collect_udhar', 'storeRevision' => $rev]);
 }
 
@@ -1384,8 +1393,27 @@ if ($method === 'POST' && $action === 'shop_transfer') {
         ? $tr['items']
         : [['productId' => $tr['productId'] ?? '', 'qty' => $tr['qty'] ?? 0, 'receivedQty' => $tr['qty'] ?? 0]];
 
+    $operationId = extract_operation_id($body);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpPayload = $body;
+    unset($fpPayload['operationId'], $fpPayload['opId']);
+    $fingerprint = compute_request_fingerprint('shop_transfer', $fpPayload);
+    $opMutex = $operationId !== '' ? acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}") : '';
+
     $pdo->beginTransaction();
     try {
+        if ($operationId !== '') {
+            $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'shop_transfer', $fingerprint);
+            if ($replayed !== null) {
+                $curRev = get_store_revision($pdo);
+                $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
+                $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'shop_transfer'];
+                $replayRes['idempotent'] = true;
+                $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+                json_ok($replayRes);
+            }
+        }
         $shopsById = [];
         foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
             $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
@@ -1403,10 +1431,12 @@ if ($method === 'POST' && $action === 'shop_transfer') {
                 $userShop = (string) ($auth['shopId'] ?? '');
                 if ($op === 'dispatch' && $dbFrom !== $userShop) {
                     $pdo->rollBack();
+                    release_operation_mutex($pdo, $opMutex);
                     json_error('Cannot modify another shop transfer.', 403);
                 }
                 if ($op === 'receive' && $dbTo !== $userShop) {
                     $pdo->rollBack();
+                    release_operation_mutex($pdo, $opMutex);
                     json_error('Cannot receive transfer destined to another shop.', 403);
                 }
             }
@@ -1414,11 +1444,13 @@ if ($method === 'POST' && $action === 'shop_transfer') {
             if ($op === 'receive' && $dbStatus === 'Received') {
                 $curRev = get_store_revision($pdo);
                 $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
                 json_ok(['action' => 'shop_transfer', 'idempotent' => true, 'storeRevision' => $curRev]);
             }
             if ($op === 'dispatch' && ($dbStatus === 'Dispatched' || $dbStatus === 'Received')) {
                 $curRev = get_store_revision($pdo);
                 $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
                 json_ok(['action' => 'shop_transfer', 'idempotent' => true, 'storeRevision' => $curRev]);
             }
         }
@@ -1518,15 +1550,25 @@ if ($method === 'POST' && $action === 'shop_transfer') {
         ]);
         save_shop_transfer_meta($pdo, $tr);
         $rev = bump_store_revision($pdo);
+        if ($operationId !== '') {
+            record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'shop_transfer', $fingerprint, $transferId, ['action' => 'shop_transfer', 'storeRevision' => $rev]);
+        }
         $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         error_log('Barakah shop transfer error: ' . $e->getMessage());
         json_error('Failed to save shop transfer.', 500);
     }
+    release_operation_mutex($pdo, $opMutex);
     json_ok(['action' => 'shop_transfer', 'storeRevision' => $rev]);
 }
 
@@ -1541,22 +1583,53 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
 
     ensure_bill_metadata_table($pdo);
     ensure_relational_stock_tables($pdo);
+    $rawCancelOpId = extract_operation_id($body);
+    $operationId = $rawCancelOpId !== '' ? $rawCancelOpId : substr('cancel:' . $billId, 0, 64);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpCancel = $body;
+    unset($fpCancel['operationId'], $fpCancel['opId']);
+    $fingerprint = compute_request_fingerprint('cancel_return_bill', $fpCancel);
+    $opMutex = acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}");
+
     $pdo->beginTransaction();
     try {
+        $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'cancel_return_bill', $fingerprint);
+        if ($replayed !== null) {
+            $curRev = get_store_revision($pdo);
+            $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
+            $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'cancel_return_bill'];
+            $replayRes['idempotent'] = true;
+            $replayRes['alreadyCancelled'] = true;
+            $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+            json_ok($replayRes);
+        }
+
+        // Canonical lock hierarchy: lock customer row BEFORE bill row (matches upsert_pos_bill_record & collect_udhar)
+        $selPreCust = $pdo->prepare('SELECT customer_code FROM bills WHERE id = ? LIMIT 1');
+        $selPreCust->execute([$billId]);
+        $preCustCode = strtoupper(trim((string) ($selPreCust->fetchColumn() ?: '')));
+        if ($preCustCode !== '' && $preCustCode !== 'F1') {
+            $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE')->execute([$preCustCode]);
+        }
+
         $selBill = $pdo->prepare('SELECT status, shop_id, customer_code, net_amount, pending_amount FROM bills WHERE id = ? LIMIT 1 FOR UPDATE');
         $selBill->execute([$billId]);
         $existingBill = $selBill->fetch();
         if (!$existingBill) {
             $pdo->rollBack();
+            release_operation_mutex($pdo, $opMutex);
             json_error('Original bill not found for return.', 404);
         }
         if (strtolower((string) ($existingBill['status'] ?? '')) === 'cancelled') {
             $curRev = get_store_revision($pdo);
             $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
             json_ok(['action' => 'cancel_return_bill', 'alreadyCancelled' => true, 'storeRevision' => $curRev]);
         }
         if ($auth['level'] !== 'Administrator' && (string) ($existingBill['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
             $pdo->rollBack();
+            release_operation_mutex($pdo, $opMutex);
             json_error('Cannot return bill belonging to another shop.', 403);
         }
 
@@ -1565,6 +1638,7 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
         if ($selExistingRet->fetchColumn()) {
             $curRev = get_store_revision($pdo);
             $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
             json_ok(['action' => 'cancel_return_bill', 'alreadyCancelled' => true, 'storeRevision' => $curRev]);
         }
 
@@ -1638,7 +1712,9 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
         $billCustCode = strtoupper(trim((string) ($existingBill['customer_code'] ?? '')));
         $billPending = max(0.0, (float) ($existingBill['pending_amount'] ?? 0));
         if ($billCustCode !== '' && $billCustCode !== 'F1' && $billPending > 0.0) {
-            $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE')->execute([$billCustCode]);
+            if ($billCustCode !== $preCustCode) {
+                $pdo->prepare('SELECT code FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE')->execute([$billCustCode]);
+            }
             $pdo->prepare('UPDATE customers SET balance = GREATEST(0, balance - ?) WHERE UPPER(code) = ?')->execute([
                 $billPending,
                 $billCustCode,
@@ -1656,15 +1732,23 @@ if ($method === 'POST' && $action === 'cancel_return_bill') {
             (string) ($ret['reason'] ?? ''),
         ]);
         $rev = bump_store_revision($pdo);
+        record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'cancel_return_bill', $fingerprint, $billId, ['action' => 'cancel_return_bill', 'storeRevision' => $rev]);
         $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         error_log('Barakah sales return error: ' . $e->getMessage());
         json_error('Failed to process sales return.', 500);
     }
+    release_operation_mutex($pdo, $opMutex);
     json_ok(['action' => 'cancel_return_bill', 'storeRevision' => $rev]);
 }
 
@@ -2316,18 +2400,37 @@ if ($method === 'POST' && $action === 'upsert_tax_slab') {
     if (!is_array($slab) || empty($slab['id']) || empty($slab['name'])) {
         json_error('Invalid GST tax slab payload.', 400);
     }
+    try {
+        $cgstVal = parse_supported_decimal($slab['cgst'] ?? 0, 'CGST %', 2, 100.0, true);
+        $sgstVal = parse_supported_decimal($slab['sgst'] ?? 0, 'SGST %', 2, 100.0, true);
+        $cessVal = parse_supported_decimal($slab['cess'] ?? 0, 'Cess %', 2, 100.0, true);
+    } catch (InvalidArgumentException $e) {
+        json_error($e->getMessage(), 422);
+    }
+    $totalPct = round($cgstVal + $sgstVal + $cessVal, 4);
+    $rawCls = isset($slab['taxClassification']) ? trim((string) $slab['taxClassification']) : '';
+    $resolvedCls = normalize_explicit_tax_classification_php($rawCls, $totalPct);
+    if ($resolvedCls === null) {
+        json_error(
+            $totalPct > 0.0001
+                ? 'Non-zero tax slabs must have taxClassification TAXABLE.'
+                : 'Zero-rate tax slabs require explicit taxClassification (EXEMPT, NIL_RATED, ZERO_RATED, or NON_GST).',
+            422
+        );
+    }
     $pdo->beginTransaction();
     try {
         $pdo->prepare(
-            'INSERT INTO tax_slabs (id, name, cgst, sgst, cess)
-             VALUES (?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE name = VALUES(name), cgst = VALUES(cgst), sgst = VALUES(sgst), cess = VALUES(cess)'
+            'INSERT INTO tax_slabs (id, name, cgst, sgst, cess, tax_classification)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE name = VALUES(name), cgst = VALUES(cgst), sgst = VALUES(sgst), cess = VALUES(cess), tax_classification = VALUES(tax_classification)'
         )->execute([
             (string) $slab['id'],
             (string) $slab['name'],
-            (float) ($slab['cgst'] ?? 0),
-            (float) ($slab['sgst'] ?? 0),
-            (float) ($slab['cess'] ?? 0),
+            $cgstVal,
+            $sgstVal,
+            $cessVal,
+            $resolvedCls,
         ]);
         $rev = bump_store_revision($pdo);
         $pdo->commit();
@@ -2336,7 +2439,7 @@ if ($method === 'POST' && $action === 'upsert_tax_slab') {
         error_log('Barakah upsert_tax_slab error: ' . $e->getMessage());
         json_error('Failed to save tax slab.', 500);
     }
-    json_ok(['action' => 'upsert_tax_slab', 'storeRevision' => $rev]);
+    json_ok(['action' => 'upsert_tax_slab', 'taxClassification' => $resolvedCls, 'storeRevision' => $rev]);
 }
 
 if ($method === 'POST' && $action === 'delete_tax_slab') {

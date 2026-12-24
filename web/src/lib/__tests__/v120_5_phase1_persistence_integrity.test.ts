@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   acknowledgeQueuedDeltaOp,
   clearPendingAdminSync,
@@ -44,10 +44,35 @@ function createMemoryStorage(): Storage {
   };
 }
 
+function createMemoryWebLocks() {
+  const queues = new Map<string, Promise<void>>();
+  return {
+    request<T>(
+      name: string,
+      optsOrCb: { mode?: string; ifAvailable?: boolean } | ((lock: unknown) => Promise<T> | T),
+      maybeCb?: (lock: unknown) => Promise<T> | T
+    ): Promise<T> {
+      const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!;
+      const prev = queues.get(name) ?? Promise.resolve();
+      let release!: () => void;
+      const gate = new Promise<void>(r => { release = r; });
+      queues.set(name, gate);
+      return prev.then(async () => {
+        try {
+          return await cb({ name });
+        } finally {
+          release();
+        }
+      });
+    }
+  };
+}
+
 describe('Phase 01 (v1.20.5) Persistence, Outbox & Session Integrity', () => {
   beforeEach(() => {
     (globalThis as Record<string, unknown>).localStorage = createMemoryStorage();
     (globalThis as Record<string, unknown>).sessionStorage = createMemoryStorage();
+    vi.stubGlobal('navigator', { onLine: true, locks: createMemoryWebLocks() });
   });
 
   it('isolates auth tokens in sessionStorage and clears legacy localStorage token', () => {
@@ -61,13 +86,13 @@ describe('Phase 01 (v1.20.5) Persistence, Outbox & Session Integrity', () => {
     expect(getApiSessionIdentity()?.username).toBe('ADMIN');
   });
 
-  it('never reports corrupted/unreadable outbox as empty and blocks hydration overwrite', () => {
+  it('never reports corrupted/unreadable outbox as empty and blocks hydration overwrite', async () => {
     localStorage.setItem('barakah_sync_outbox_v1', '{not-valid-json');
     const read = readOutboxSafe();
     expect(read.unreadable).toBe(true);
     expect(hasPendingAdminSync()).toBe(true);
 
-    const enq = enqueueAdminDeltaOp('upsert_vendor', { vendor: { id: 'v1' } });
+    const enq = await enqueueAdminDeltaOp('upsert_vendor', { vendor: { id: 'v1' } });
     expect(enq.ok).toBe(false);
     expect(deriveSyncStatusKind({
       isOnline: true,
@@ -80,31 +105,31 @@ describe('Phase 01 (v1.20.5) Persistence, Outbox & Session Integrity', () => {
     })).toBe('storage_error');
   });
 
-  it('preserves deltaOps when full-store pending flag clears and removes only acknowledged opId', () => {
+  it('preserves deltaOps when full-store pending flag clears and removes only acknowledged opId', async () => {
     setApiToken('tok-1');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
 
-    const op1 = enqueueAdminDeltaOp('upsert_product', { product: { id: 'p1' } }, { operationId: 'op-p1' });
-    const op2 = enqueueAdminDeltaOp('upsert_vendor', { vendor: { id: 'v1' } }, { operationId: 'op-v1' });
+    const op1 = await enqueueAdminDeltaOp('upsert_product', { product: { id: 'p1' } }, { operationId: 'op-p1' });
+    const op2 = await enqueueAdminDeltaOp('upsert_vendor', { vendor: { id: 'v1' } }, { operationId: 'op-v1' });
     expect(op1.ok && op2.ok).toBe(true);
     expect(getPendingOutboxCount()).toBe(2);
 
-    clearPendingAdminSync();
+    await clearPendingAdminSync();
     expect(getPendingOutboxCount()).toBe(2);
 
-    acknowledgeQueuedDeltaOp('op-p1');
+    await acknowledgeQueuedDeltaOp('op-p1');
     expect(getPendingOutboxCount()).toBe(1);
     expect(readOutboxSafe().outbox.deltaOps?.[0]?.operationId).toBe('op-v1');
   });
 
-  it('retains rejected and outcome_unknown ops visibly without deleting them', () => {
+  it('retains rejected and outcome_unknown ops visibly without deleting them', async () => {
     setApiToken('tok-1');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
-    enqueueAdminDeltaOp('confirm_grn', { poId: 'po-1' }, { operationId: 'op-grn-1' });
-    enqueueAdminDeltaOp('allocate_stock', { productId: 'p-1' }, { operationId: 'op-alloc-1' });
+    await enqueueAdminDeltaOp('confirm_grn', { poId: 'po-1' }, { operationId: 'op-grn-1' });
+    await enqueueAdminDeltaOp('allocate_stock', { productId: 'p-1' }, { operationId: 'op-alloc-1' });
 
-    updateQueuedDeltaOpStatus('op-grn-1', 'rejected', { lastHttpStatus: 422, lastError: 'Over-receipt' });
-    updateQueuedDeltaOpStatus('op-alloc-1', 'outcome_unknown', { lastHttpStatus: 503, lastError: 'Timeout' });
+    await updateQueuedDeltaOpStatus('op-grn-1', 'rejected', { lastHttpStatus: 422, lastError: 'Over-receipt' });
+    await updateQueuedDeltaOpStatus('op-alloc-1', 'outcome_unknown', { lastHttpStatus: 503, lastError: 'Timeout' });
 
     expect(getRejectedOutboxCount()).toBe(1);
     expect(getOutcomeUnknownCount()).toBe(1);
@@ -137,7 +162,7 @@ describe('Phase 01 (v1.20.5) Persistence, Outbox & Session Integrity', () => {
     })).toBe('auth_required');
   });
 
-  it('detects malformed nested queue entries and preserves snapshot expectedRevision', () => {
+  it('detects malformed nested queue entries and preserves snapshot expectedRevision', async () => {
     localStorage.setItem('barakah_sync_outbox_v1', JSON.stringify({
       bills: [],
       deltaOps: [{ operationId: 'op-bad', action: '', data: 'not-an-object' }]
@@ -148,9 +173,9 @@ describe('Phase 01 (v1.20.5) Persistence, Outbox & Session Integrity', () => {
     localStorage.removeItem('barakah_sync_outbox_v1');
     setApiToken('tok-admin');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
-    expect(enqueueAdminStoreSync(7)).toBe(true);
+    expect(await enqueueAdminStoreSync(7)).toBe(true);
     // Subsequent call must preserve original base revision 7
-    expect(enqueueAdminStoreSync(99)).toBe(true);
+    expect(await enqueueAdminStoreSync(99)).toBe(true);
     expect(readOutboxSafe().outbox.pendingAdminStoreRevision).toBe(7);
   });
 

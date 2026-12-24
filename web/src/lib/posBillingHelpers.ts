@@ -1,5 +1,5 @@
-import type { CartItem, Invoice, Product } from '../types';
-import type { AdminProduct, AdminTaxSlab, RetailSchemeRule } from './shopStore';
+import type { CartItem, Invoice, InvoiceTaxClassification, Product, TaxClassification } from '../types';
+import type { AdminBill, AdminProduct, AdminStoreData, AdminTaxSlab, RetailSchemeRule } from './shopStore';
 import {
   UomDefinitionLike,
   decodeScaleBarcode,
@@ -50,15 +50,457 @@ export interface PosTaxBreakdownResult {
   taxSlabId: string;
   taxPercent: number;
   cessPercent: number;
+  cgstRate: number;
+  sgstRate: number;
+  cessRate: number;
+  taxRate: number;
+  taxClassification: TaxClassification;
   cgstAmount: number;
   sgstAmount: number;
   cessAmount: number;
   totalTaxAmount: number;
 }
 
+export function resolveTaxClassification(
+  totalRatePct: number,
+  isGstEnabled: boolean,
+  explicit?: TaxClassification
+): TaxClassification {
+  if (!isGstEnabled) return 'NON_GST';
+  if (totalRatePct > 0.0001) {
+    if (explicit && explicit !== 'TAXABLE') {
+      throw new Error(`Invalid tax classification '${explicit}' for non-zero tax rate ${totalRatePct}%.`);
+    }
+    return 'TAXABLE';
+  }
+  if (explicit === 'EXEMPT' || explicit === 'NIL_RATED' || explicit === 'ZERO_RATED' || explicit === 'NON_GST') {
+    return explicit;
+  }
+  throw new Error('Zero-rate GST tax slab requires an explicit persisted taxClassification (EXEMPT, NIL_RATED, ZERO_RATED, or NON_GST).');
+}
+
+export function resolveInvoiceBillTaxClassification(
+  items: Array<{ taxClassification?: TaxClassification }>,
+  isGstEnabled: boolean
+): InvoiceTaxClassification {
+  if (!isGstEnabled) return 'NON_GST';
+  if (!items || items.length === 0) return 'UNRESOLVED';
+  const distinct = new Set<TaxClassification>();
+  for (const it of items) {
+    if (!it.taxClassification || it.taxClassification === 'UNCLASSIFIED') {
+      return 'UNRESOLVED';
+    }
+    distinct.add(it.taxClassification);
+  }
+  if (distinct.size > 1) return 'MIXED';
+  if (distinct.size === 1) return Array.from(distinct)[0];
+  return 'UNRESOLVED';
+}
+
+export interface Gstr1BillReconciliationRow {
+  supplyType: string;
+  billNo: string;
+  date: string;
+  shopGstin: string;
+  customerName: string;
+  taxStatus: 'VALID' | 'MIXED' | 'EXEMPT' | 'NIL_RATED' | 'ZERO_RATED' | 'NON_GST' | 'UNRESOLVED' | 'MISSING_SLAB';
+  taxableValue: number;
+  exemptValue: number;
+  nilRatedValue: number;
+  zeroRatedValue: number;
+  nonGstValue: number;
+  unresolvedValue: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  otherCharges: number;
+  roundOff: number;
+  invoiceValue: number;
+}
+
+export interface Gstr1HsnReconciliationRow {
+  hsn: string;
+  desc: string;
+  taxClassification: InvoiceTaxClassification;
+  ratePct: number;
+  qty: number;
+  taxable: number;
+  exempt: number;
+  nilRated: number;
+  zeroRated: number;
+  nonGst: number;
+  unresolved: number;
+  cgst: number;
+  sgst: number;
+  cess: number;
+  total: number;
+}
+
 /**
- * P0-TAX-01: Transaction-time inclusive GST + Cess calculation from configured `taxSlabs`.
- * Never collapses unknown/deleted non-empty taxSlabId to silent 0% on a GST invoice.
+ * TAX-CLASS-01 / TAX-CLASS-01-B: Transaction-time GSTR-1 reconciliation separating
+ * TAXABLE, EXEMPT, NIL_RATED, ZERO_RATED, NON_GST, MIXED, and UNRESOLVED supplies
+ * across both invoice summary and HSN summary without substituting live catalog settings.
+ */
+export function buildGstr1ReconciliationRows(
+  store: Pick<AdminStoreData, 'products' | 'shops' | 'company'>,
+  periodBills: AdminBill[],
+  salesReturns: Array<{ billNo?: string; originalBillNo?: string; amount?: number }> = []
+): { billRows: Gstr1BillReconciliationRow[]; hsnRows: Gstr1HsnReconciliationRow[] } {
+  const prodMap = new Map(store.products.map(p => [p.id, p]));
+  const hsnMap = new Map<string, Gstr1HsnReconciliationRow>();
+
+  // Aggregate partial/standalone sales returns keyed by invoice number (net of full cancellations)
+  const returnsByBillNo = new Map<string, number>();
+  for (const ret of salesReturns || []) {
+    const ref = (ret.originalBillNo || ret.billNo || '').trim().toUpperCase();
+    const amt = Math.max(0, Number(ret.amount) || 0);
+    if (ref && amt > 0) {
+      returnsByBillNo.set(ref, round2((returnsByBillNo.get(ref) || 0) + amt));
+    }
+  }
+
+  const activeBills = (periodBills || []).filter(b => b.status !== 'Cancelled');
+
+  const billRows: Gstr1BillReconciliationRow[] = activeBills.map(b => {
+    const items = b.items || [];
+    const returnedAmt = returnsByBillNo.get((b.billNo || '').trim().toUpperCase()) || 0;
+    const origOtherCharges = round2(Math.max(0, Number(b.deliveryCharge || 0) + Number(b.miscAmount || 0)));
+    const origRoundOff = round2(Number(b.roundOff || 0));
+    const origItemsTaxAndBase = round2(
+      items.length > 0
+        ? Math.max(0, items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0) - ((b.discountAmount || 0) + (b.pointsRedeemed || 0)))
+        : Math.max(0, Number(b.netAmount || 0) - origOtherCharges - origRoundOff)
+    );
+    const netBillBase = round2(Math.max(0, Number(b.netAmount || 0) - returnedAmt));
+    const returnScale =
+      b.netAmount > 0.0001 && returnedAmt > 0
+        ? Math.max(0, netBillBase / b.netAmount)
+        : returnedAmt > 0
+          ? 0
+          : 1;
+    const otherCharges = round2(origOtherCharges * returnScale);
+    const billRoundOff = round2(
+      returnScale === 1
+        ? origRoundOff
+        : Math.max(-999999, netBillBase - round2(origItemsTaxAndBase * returnScale) - otherCharges)
+    );
+
+    let taxable = 0;
+    let exemptValue = 0;
+    let nilRatedValue = 0;
+    let zeroRatedValue = 0;
+    let nonGstValue = 0;
+    let unresolvedValue = 0;
+    let cgst = 0;
+    let sgst = 0;
+    let cess = 0;
+    let hasUnresolved = false;
+    const seenClasses = new Set<TaxClassification>();
+
+    const addHsnBucket = (
+      hsnKey: string,
+      desc: string,
+      cls: InvoiceTaxClassification,
+      ratePct: number,
+      qty: number,
+      baseAmt: number,
+      lCgst: number,
+      lSgst: number,
+      lCess: number,
+      lineGrossAfterTax: number
+    ) => {
+      const bucketKey = `${hsnKey}::${cls}::${ratePct.toFixed(4)}`;
+      const hCur: Gstr1HsnReconciliationRow = hsnMap.get(bucketKey) || {
+        hsn: hsnKey,
+        desc,
+        taxClassification: cls,
+        ratePct,
+        qty: 0,
+        taxable: 0,
+        exempt: 0,
+        nilRated: 0,
+        zeroRated: 0,
+        nonGst: 0,
+        unresolved: 0,
+        cgst: 0,
+        sgst: 0,
+        cess: 0,
+        total: 0
+      };
+      hCur.qty = round2(hCur.qty + qty);
+      if (cls === 'TAXABLE') hCur.taxable = round2(hCur.taxable + baseAmt);
+      else if (cls === 'EXEMPT') hCur.exempt = round2(hCur.exempt + baseAmt);
+      else if (cls === 'NIL_RATED') hCur.nilRated = round2(hCur.nilRated + baseAmt);
+      else if (cls === 'ZERO_RATED') hCur.zeroRated = round2(hCur.zeroRated + baseAmt);
+      else if (cls === 'NON_GST') hCur.nonGst = round2(hCur.nonGst + baseAmt);
+      else hCur.unresolved = round2(hCur.unresolved + baseAmt);
+      hCur.cgst = round2(hCur.cgst + lCgst);
+      hCur.sgst = round2(hCur.sgst + lSgst);
+      hCur.cess = round2(hCur.cess + lCess);
+      hCur.total = round2(hCur.total + lineGrossAfterTax);
+      hsnMap.set(bucketKey, hCur);
+    };
+
+    if (b.isGstBill === false) {
+      if (items.length > 0) {
+        const grossItemsSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+        const totalDisc = Math.min(grossItemsSum, Math.max(0, (b.discountAmount || 0) + (b.pointsRedeemed || 0)));
+        const discNumerator = Math.max(0, grossItemsSum - totalDisc);
+        const scaledBillTarget = round2(discNumerator * returnScale);
+        let allocated = 0;
+        let allocatedScaled = 0;
+        items.forEach((it, idx) => {
+          const prod = prodMap.get(it.productId);
+          const lineTotal = Number(it.total) || 0;
+          const rawNet =
+            idx === items.length - 1 && (b.discountAmount || b.pointsRedeemed)
+              ? round2(Math.max(0, discNumerator - allocated))
+              : grossItemsSum > 0.0001 && (b.discountAmount || b.pointsRedeemed)
+                ? round2((lineTotal * discNumerator) / grossItemsSum)
+                : round2(lineTotal);
+          allocated = round2(allocated + rawNet);
+          const scaledNet =
+            returnScale === 1
+              ? rawNet
+              : idx === items.length - 1
+                ? round2(Math.max(0, scaledBillTarget - allocatedScaled))
+                : round2(rawNet * returnScale);
+          allocatedScaled = round2(allocatedScaled + scaledNet);
+          const hsnKey = (it.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+          nonGstValue = round2(nonGstValue + scaledNet);
+          seenClasses.add('NON_GST');
+          addHsnBucket(hsnKey, prod?.category || 'Supermarket', 'NON_GST', 0, (Number(it.qty) || 0) * returnScale, scaledNet, 0, 0, 0, scaledNet);
+        });
+      } else {
+        nonGstValue = netBillBase;
+        seenClasses.add('NON_GST');
+      }
+    } else if (items.length > 0) {
+      const grossItemsSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+      const totalDisc = Math.min(grossItemsSum, Math.max(0, (b.discountAmount || 0) + (b.pointsRedeemed || 0)));
+      const discNumerator = Math.max(0, grossItemsSum - totalDisc);
+      const scaledBillTarget = round2(discNumerator * returnScale);
+      let allocated = 0;
+      let allocatedScaled = 0;
+
+      items.forEach((it, idx) => {
+        const prod = prodMap.get(it.productId);
+        const lineTotal = Number(it.total) || 0;
+        const rawNetItemTotal =
+          idx === items.length - 1 && (b.discountAmount || b.pointsRedeemed)
+            ? round2(Math.max(0, discNumerator - allocated))
+            : grossItemsSum > 0.0001 && (b.discountAmount || b.pointsRedeemed)
+              ? round2((lineTotal * discNumerator) / grossItemsSum)
+              : round2(lineTotal);
+        allocated = round2(allocated + rawNetItemTotal);
+        const netItemTotal =
+          returnScale === 1
+            ? rawNetItemTotal
+            : idx === items.length - 1
+              ? round2(Math.max(0, scaledBillTarget - allocatedScaled))
+              : round2(rawNetItemTotal * returnScale);
+        allocatedScaled = round2(allocatedScaled + netItemTotal);
+        const qtyScaled = (Number(it.qty) || 0) * returnScale;
+        const hsnKey = (it.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
+        const desc = prod?.category || 'Supermarket';
+
+        if (it.taxClassification === 'NON_GST') {
+          nonGstValue = round2(nonGstValue + netItemTotal);
+          seenClasses.add('NON_GST');
+          addHsnBucket(hsnKey, desc, 'NON_GST', 0, qtyScaled, netItemTotal, 0, 0, 0, netItemTotal);
+          return;
+        }
+
+        const hasAmounts =
+          typeof it.cgstAmount === 'number' ||
+          typeof it.sgstAmount === 'number' ||
+          typeof it.cessAmount === 'number';
+        const hasRates =
+          typeof it.cgstRate === 'number' ||
+          typeof it.sgstRate === 'number' ||
+          typeof it.cessRate === 'number' ||
+          typeof it.taxPercent === 'number';
+
+        if ((!hasAmounts && !hasRates && !it.taxClassification) || it.taxClassification === 'UNCLASSIFIED') {
+          hasUnresolved = true;
+          unresolvedValue = round2(unresolvedValue + netItemTotal);
+          addHsnBucket(hsnKey, desc, 'UNRESOLVED', 0, qtyScaled, netItemTotal, 0, 0, 0, netItemTotal);
+          return;
+        }
+
+        const cPct = typeof it.cgstRate === 'number' ? it.cgstRate : Number(it.taxPercent || 0) / 2;
+        const sPct = typeof it.sgstRate === 'number' ? it.sgstRate : Number(it.taxPercent || 0) / 2;
+        const cePct = typeof it.cessRate === 'number' ? it.cessRate : Number(it.cessPercent || 0);
+        const pct = round2(cPct + sPct + cePct);
+
+        const lCgst = hasAmounts
+          ? round2(Number(it.cgstAmount || 0) * returnScale)
+          : pct > 0
+            ? round2((netItemTotal / (1 + pct / 100)) * (cPct / 100))
+            : 0;
+        const lSgst = hasAmounts
+          ? round2(Number(it.sgstAmount || 0) * returnScale)
+          : pct > 0
+            ? round2((netItemTotal / (1 + pct / 100)) * (sPct / 100))
+            : 0;
+        const lCess = hasAmounts
+          ? round2(Number(it.cessAmount || 0) * returnScale)
+          : pct > 0
+            ? round2((netItemTotal / (1 + pct / 100)) * (cePct / 100))
+            : 0;
+
+        const taxSum = round2(lCgst + lSgst + lCess);
+        const lineBase = Math.max(0, round2(netItemTotal - taxSum));
+
+        // Never infer EXEMPT when 0% item has no persisted taxClassification
+        if (!it.taxClassification && taxSum <= 0 && pct <= 0) {
+          hasUnresolved = true;
+          unresolvedValue = round2(unresolvedValue + lineBase);
+          addHsnBucket(hsnKey, desc, 'UNRESOLVED', 0, qtyScaled, lineBase, 0, 0, 0, netItemTotal);
+          return;
+        }
+
+        const cls: TaxClassification = it.taxClassification || 'TAXABLE';
+        seenClasses.add(cls);
+
+        if (cls === 'NIL_RATED') {
+          nilRatedValue = round2(nilRatedValue + lineBase);
+        } else if (cls === 'ZERO_RATED') {
+          zeroRatedValue = round2(zeroRatedValue + lineBase);
+        } else if (cls === 'EXEMPT') {
+          exemptValue = round2(exemptValue + lineBase);
+        } else {
+          taxable = round2(taxable + lineBase);
+          cgst = round2(cgst + lCgst);
+          sgst = round2(sgst + lSgst);
+          cess = round2(cess + lCess);
+        }
+
+        addHsnBucket(hsnKey, desc, cls, pct, qtyScaled, lineBase, lCgst, lSgst, lCess, netItemTotal);
+      });
+    } else {
+      hasUnresolved = true;
+      unresolvedValue = netBillBase;
+    }
+
+    const taxStatus: Gstr1BillReconciliationRow['taxStatus'] =
+      b.isGstBill === false
+        ? 'NON_GST'
+        : hasUnresolved
+          ? 'UNRESOLVED'
+          : seenClasses.size > 1
+            ? 'MIXED'
+            : seenClasses.has('NIL_RATED')
+              ? 'NIL_RATED'
+              : seenClasses.has('ZERO_RATED')
+                ? 'ZERO_RATED'
+                : seenClasses.has('EXEMPT')
+                  ? 'EXEMPT'
+                  : seenClasses.has('NON_GST')
+                    ? 'NON_GST'
+                    : 'VALID';
+
+    return {
+      supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
+      billNo: b.billNo,
+      date: b.date,
+      shopGstin: store.shops.find(s => s.id === b.shopId)?.gstin || store.company?.gstin || '',
+      customerName: b.customerName,
+      taxStatus,
+      taxableValue: round2(taxable),
+      exemptValue: round2(exemptValue),
+      nilRatedValue: round2(nilRatedValue),
+      zeroRatedValue: round2(zeroRatedValue),
+      nonGstValue: round2(nonGstValue),
+      unresolvedValue: round2(unresolvedValue),
+      cgst: round2(cgst),
+      sgst: round2(sgst),
+      cess: round2(cess),
+      otherCharges,
+      roundOff: billRoundOff,
+      invoiceValue: round2(netBillBase)
+    };
+  });
+
+  return { billRows, hsnRows: Array.from(hsnMap.values()) };
+}
+
+export function buildGstr1ExportData(
+  store: Pick<AdminStoreData, 'products' | 'shops' | 'company'>,
+  periodBills: AdminBill[],
+  fromDate: string,
+  salesReturns: Array<{ billNo?: string; originalBillNo?: string; amount?: number }> = []
+) {
+  const { billRows, hsnRows } = buildGstr1ReconciliationRows(store, periodBills, salesReturns);
+  const csvHeaders = [
+    'Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status',
+    'Taxable Value', 'Exempt Value', 'Nil Rated Value', 'Zero Rated Value', 'Non-GST Value', 'Unresolved Value',
+    'CGST', 'SGST', 'CESS', 'Other Charges', 'Round Off', 'Total Value'
+  ];
+  const csvRows: (string | number)[][] = [
+    ...billRows.map(r => [
+      r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus,
+      r.taxableValue, r.exemptValue, r.nilRatedValue, r.zeroRatedValue, r.nonGstValue, r.unresolvedValue,
+      r.cgst, r.sgst, r.cess, r.otherCharges, r.roundOff, r.invoiceValue
+    ]),
+    [
+      '---', 'HSN SUMMARY', '---', '---', 'Category (Class @ Rate%)', 'Qty',
+      'Taxable Value', 'Exempt', 'Nil', 'Zero', 'Non-GST', 'Unresolved', 'CGST', 'SGST', 'CESS', 'Other', 'RoundOff', 'Total'
+    ],
+    ...hsnRows.map(h => [
+      'HSN',
+      h.hsn,
+      fromDate,
+      '',
+      `${h.desc} (${h.taxClassification} @ ${h.ratePct}%)`,
+      Number(h.qty.toFixed(2)),
+      Number(h.taxable.toFixed(2)),
+      Number(h.exempt.toFixed(2)),
+      Number(h.nilRated.toFixed(2)),
+      Number(h.zeroRated.toFixed(2)),
+      Number(h.nonGst.toFixed(2)),
+      Number(h.unresolved.toFixed(2)),
+      Number(h.cgst.toFixed(2)),
+      Number(h.sgst.toFixed(2)),
+      Number(h.cess.toFixed(2)),
+      0,
+      0,
+      Number(h.total.toFixed(2))
+    ])
+  ];
+
+  const jsonPayload = {
+    gstin: store.company?.gstin || store.shops[0]?.gstin || '',
+    fp: fromDate.slice(5, 7) + fromDate.slice(0, 4),
+    generatedAt: new Date().toISOString(),
+    b2b: billRows.filter(r => r.supplyType.startsWith('B2B')),
+    b2cs: billRows.filter(r => r.supplyType.startsWith('B2C')),
+    hsn: hsnRows.map(h => ({
+      hsn_sc: h.hsn,
+      desc: h.desc,
+      classification: h.taxClassification,
+      rt: h.ratePct,
+      qty: Number(h.qty.toFixed(2)),
+      txval: Number(h.taxable.toFixed(2)),
+      expt_amt: Number(h.exempt.toFixed(2)),
+      nil_amt: Number(h.nilRated.toFixed(2)),
+      zero_amt: Number(h.zeroRated.toFixed(2)),
+      ngsup_amt: Number(h.nonGst.toFixed(2)),
+      unresolved_amt: Number(h.unresolved.toFixed(2)),
+      camt: Number(h.cgst.toFixed(2)),
+      samt: Number(h.sgst.toFixed(2)),
+      csamt: Number(h.cess.toFixed(2)),
+      val: Number(h.total.toFixed(2))
+    }))
+  };
+
+  return { billRows, hsnRows, csvHeaders, csvRows, jsonPayload };
+}
+
+/**
+ * P0-TAX-01 / P0-TAX-01-R1 / TAX-CLASS-01: Transaction-time inclusive GST + Cess calculation
+ * strictly from configured `taxSlabs`. Rejects missing/empty `taxSlabId`, empty catalog,
+ * unknown/deleted slabs, and missing explicit `taxClassification` (no predefined fallbacks).
  */
 export function computePosTaxBreakdown(
   lineTotal: number,
@@ -73,6 +515,11 @@ export function computePosTaxBreakdown(
       taxSlabId: cleanId,
       taxPercent: 0,
       cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'NON_GST',
       cgstAmount: 0,
       sgstAmount: 0,
       cessAmount: 0,
@@ -81,10 +528,34 @@ export function computePosTaxBreakdown(
   }
   if (!cleanId) {
     return {
-      valid: true,
+      valid: false,
+      error: 'Missing GST tax slab configuration on product. Assign a valid tax slab in Masters or switch to Non-GST billing.',
       taxSlabId: '',
       taxPercent: 0,
       cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'EXEMPT',
+      cgstAmount: 0,
+      sgstAmount: 0,
+      cessAmount: 0,
+      totalTaxAmount: 0
+    };
+  }
+  if (!taxSlabs || taxSlabs.length === 0) {
+    return {
+      valid: false,
+      error: `GST tax slab catalog is empty; configured slab '${cleanId}' cannot be verified for GST billing.`,
+      taxSlabId: cleanId,
+      taxPercent: 0,
+      cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'EXEMPT',
       cgstAmount: 0,
       sgstAmount: 0,
       cessAmount: 0,
@@ -93,52 +564,56 @@ export function computePosTaxBreakdown(
   }
 
   const upper = cleanId.toUpperCase();
-  const matched = (taxSlabs || []).find(s => s.id.trim().toUpperCase() === upper);
-  let cgst = 0;
-  let sgst = 0;
-  let cess = 0;
-  let resolvedId = cleanId;
-
-  if (matched) {
-    resolvedId = matched.id;
-    cgst = Math.max(0, Number(matched.cgst) || 0);
-    sgst = Math.max(0, Number(matched.sgst) || 0);
-    cess = Math.max(0, Number(matched.cess) || 0);
-  } else {
-    const builtinStandards: Record<string, { cgst: number; sgst: number; cess: number }> = {
-      'TAX-0': { cgst: 0, sgst: 0, cess: 0 },
-      'T0': { cgst: 0, sgst: 0, cess: 0 },
-      'TAX-5': { cgst: 2.5, sgst: 2.5, cess: 0 },
-      'T1': { cgst: 2.5, sgst: 2.5, cess: 0 },
-      'TAX-12': { cgst: 6, sgst: 6, cess: 0 },
-      'T2': { cgst: 6, sgst: 6, cess: 0 },
-      'TAX-18': { cgst: 9, sgst: 9, cess: 0 },
-      'T4': { cgst: 9, sgst: 9, cess: 0 },
-      'TAX-28': { cgst: 14, sgst: 14, cess: 0 }
+  const matched = taxSlabs.find(s => s.id.trim().toUpperCase() === upper);
+  if (!matched) {
+    return {
+      valid: false,
+      error: `Unknown or deleted GST tax slab '${cleanId}' cannot be billed on a GST invoice. Update the product tax slab in Masters first.`,
+      taxSlabId: cleanId,
+      taxPercent: 0,
+      cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'EXEMPT',
+      cgstAmount: 0,
+      sgstAmount: 0,
+      cessAmount: 0,
+      totalTaxAmount: 0
     };
-    const std = (!taxSlabs || taxSlabs.length === 0) ? builtinStandards[upper] : undefined;
-    if (std) {
-      cgst = std.cgst;
-      sgst = std.sgst;
-      cess = std.cess;
-    } else {
-      return {
-        valid: false,
-        error: `Unknown or deleted GST tax slab '${cleanId}' cannot be billed on a GST invoice. Update the product tax slab in Masters first.`,
-        taxSlabId: cleanId,
-        taxPercent: 0,
-        cessPercent: 0,
-        cgstAmount: 0,
-        sgstAmount: 0,
-        cessAmount: 0,
-        totalTaxAmount: 0
-      };
-    }
   }
 
+  const resolvedId = matched.id;
+  const cgst = Math.max(0, Number(matched.cgst) || 0);
+  const sgst = Math.max(0, Number(matched.sgst) || 0);
+  const cess = Math.max(0, Number(matched.cess) || 0);
   const taxPercent = Number((cgst + sgst).toFixed(4));
   const cessPercent = Number(cess.toFixed(4));
-  const totalRatePct = taxPercent + cessPercent;
+  const totalRatePct = Number((taxPercent + cessPercent).toFixed(4));
+
+  let taxClassification: TaxClassification;
+  try {
+    taxClassification = resolveTaxClassification(totalRatePct, true, matched.taxClassification);
+  } catch (err) {
+    return {
+      valid: false,
+      error: err instanceof Error ? err.message : `Tax slab '${resolvedId}' lacks an explicit tax classification.`,
+      taxSlabId: resolvedId,
+      taxPercent: 0,
+      cessPercent: 0,
+      cgstRate: 0,
+      sgstRate: 0,
+      cessRate: 0,
+      taxRate: 0,
+      taxClassification: 'EXEMPT',
+      cgstAmount: 0,
+      sgstAmount: 0,
+      cessAmount: 0,
+      totalTaxAmount: 0
+    };
+  }
+
   const safeLine = Number.isFinite(lineTotal) && lineTotal > 0 ? lineTotal : 0;
   if (safeLine <= 0 || totalRatePct <= 0) {
     return {
@@ -146,6 +621,11 @@ export function computePosTaxBreakdown(
       taxSlabId: resolvedId,
       taxPercent,
       cessPercent,
+      cgstRate: Number(cgst.toFixed(4)),
+      sgstRate: Number(sgst.toFixed(4)),
+      cessRate: cessPercent,
+      taxRate: totalRatePct,
+      taxClassification,
       cgstAmount: 0,
       sgstAmount: 0,
       cessAmount: 0,
@@ -162,10 +642,127 @@ export function computePosTaxBreakdown(
     taxSlabId: resolvedId,
     taxPercent,
     cessPercent,
+    cgstRate: Number(cgst.toFixed(4)),
+    sgstRate: Number(sgst.toFixed(4)),
+    cessRate: cessPercent,
+    taxRate: totalRatePct,
+    taxClassification,
     cgstAmount,
     sgstAmount,
     cessAmount,
     totalTaxAmount: round2(cgstAmount + sgstAmount + cessAmount)
+  };
+}
+
+/**
+ * Apportions bill-level discounts and points redemption proportionally across cart items
+ * so line and bill CGST/SGST/Cess reflect the discounted transaction consideration (matching PHP).
+ */
+export function apportionPosInvoiceTax(
+  items: CartItem[],
+  discountAmount: number,
+  pointsRedeemed: number,
+  isGstEnabled = true
+): { items: CartItem[]; taxAmount: number; cessAmount: number } {
+  if (!isGstEnabled) {
+    return {
+      items: items.map(it => ({
+        ...it,
+        taxPercent: 0,
+        cgstRate: 0,
+        sgstRate: 0,
+        cessRate: 0,
+        taxRate: 0,
+        taxClassification: 'NON_GST',
+        taxAmount: 0,
+        cgstAmount: 0,
+        sgstAmount: 0,
+        cessPercent: 0,
+        cessAmount: 0
+      })),
+      taxAmount: 0,
+      cessAmount: 0
+    };
+  }
+
+  const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.lineValue) || 0), 0);
+  const totalDisc = Math.min(grossSum, Math.max(0, round2((discountAmount || 0) + (pointsRedeemed || 0))));
+  const ratio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+
+  let billTax = 0;
+  let billCess = 0;
+  const nextItems = items.map(it => {
+    const cgstRate = it.cgstRate ?? (it.taxPercent || 0) / 2;
+    const sgstRate = it.sgstRate ?? (it.taxPercent || 0) / 2;
+    const cessRate = it.cessRate ?? (it.cessPercent || 0);
+    const totalPct = cgstRate + sgstRate + cessRate;
+    const hasRatesOrCls =
+      Boolean(it.taxClassification) ||
+      typeof it.cgstRate === 'number' ||
+      typeof it.sgstRate === 'number' ||
+      typeof it.taxPercent === 'number' ||
+      typeof it.cgstAmount === 'number' ||
+      typeof it.sgstAmount === 'number';
+    const taxClassification = it.taxClassification ?? (totalPct > 0 ? 'TAXABLE' : undefined);
+    if (!hasRatesOrCls) {
+      return it;
+    }
+    if (totalDisc <= 0.005) {
+      const cgstAmt = it.cgstAmount ?? 0;
+      const sgstAmt = it.sgstAmount ?? 0;
+      const cessAmt = it.cessAmount ?? 0;
+      const lineTax = it.taxAmount || round2(cgstAmt + sgstAmt + cessAmt);
+      billTax += lineTax;
+      billCess += cessAmt;
+      return {
+        ...it,
+        cgstRate,
+        sgstRate,
+        cessRate,
+        taxRate: Number(totalPct.toFixed(4)),
+        ...(taxClassification ? { taxClassification } : {})
+      };
+    }
+    const netLine = round2(Math.max(0, Number(it.lineValue) || 0) * ratio);
+    if (netLine <= 0 || totalPct <= 0) {
+      return {
+        ...it,
+        cgstRate,
+        sgstRate,
+        cessRate,
+        taxRate: Number(totalPct.toFixed(4)),
+        ...(taxClassification ? { taxClassification } : {}),
+        cgstAmount: 0,
+        sgstAmount: 0,
+        cessAmount: 0,
+        taxAmount: 0
+      };
+    }
+    const taxable = netLine / (1 + totalPct / 100);
+    const cgstAmount = round2(taxable * (cgstRate / 100));
+    const sgstAmount = round2(taxable * (sgstRate / 100));
+    const cessAmount = round2(taxable * (cessRate / 100));
+    const totalTax = round2(cgstAmount + sgstAmount + cessAmount);
+    billTax += totalTax;
+    billCess += cessAmount;
+    return {
+      ...it,
+      cgstRate,
+      sgstRate,
+      cessRate,
+      taxRate: Number(totalPct.toFixed(4)),
+      taxClassification,
+      cgstAmount,
+      sgstAmount,
+      cessAmount,
+      taxAmount: totalTax
+    };
+  });
+
+  return {
+    items: nextItems,
+    taxAmount: round2(billTax),
+    cessAmount: round2(billCess)
   };
 }
 

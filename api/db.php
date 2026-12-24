@@ -474,7 +474,7 @@ function extract_bill_meta_payload(array $b): array
             continue;
         }
         $extra = [];
-        foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+        foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'taxClassification', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
             if (array_key_exists($k, $it) && $it[$k] !== null && $it[$k] !== '') {
                 $extra[$k] = $it[$k];
             }
@@ -484,7 +484,7 @@ function extract_bill_meta_payload(array $b): array
 
     $meta = ['itemsExtra' => $itemsExtra];
     foreach ([
-        'isGstBill', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
+        'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
         'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff',
         'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy',
         'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory',
@@ -512,7 +512,7 @@ function save_bill_metadata(PDO $pdo, array $b): void
 function merge_bill_metadata(array $bill, array $meta): array
 {
     foreach ([
-        'isGstBill', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
+        'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
         'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff',
         'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy',
         'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory',
@@ -525,7 +525,7 @@ function merge_bill_metadata(array $bill, array $meta): array
         foreach ($bill['items'] as $idx => &$item) {
             $extra = $meta['itemsExtra'][$idx] ?? null;
             if (is_array($extra)) {
-                foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
+                foreach (['baseProductId', 'variantId', 'variantLabel', 'unit', 'baseQtyDeducted', 'baseQty', 'milliUnits', 'factorToBase', 'stockMode', 'hsnCode', 'taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'taxClassification', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'shopId', 'hqBaseRate', 'promoNote', 'rate', 'cost'] as $k) {
                     if (array_key_exists($k, $extra)) {
                         $item[$k] = $extra[$k];
                     }
@@ -712,6 +712,44 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     if (!$isNewBill && empty($b['isEdited']) && (float) ($existingRow['paid_amount'] ?? 0) > $paidAmount + 0.01) {
         throw new InvalidArgumentException('Bill has newer payment settlements on server; refresh before retrying.');
     }
+    if (!$isNewBill && !empty($b['isEdited'])) {
+        $existingBillNo = trim((string) ($existingRow['bill_no'] ?? ''));
+        $oldServerPaid = round((float) ($existingRow['paid_amount'] ?? 0), 2);
+        if ($existingBillNo !== '' && $oldServerPaid > 0.009) {
+            $selRecSum = $pdo->prepare(
+                "SELECT COALESCE(SUM(amount), 0)
+                 FROM customer_payments
+                 WHERE receipt_phase = 'RECOVERY'
+                   AND (
+                     TRIM(UPPER(bill_no)) = UPPER(?)
+                     OR FIND_IN_SET(UPPER(?), REPLACE(REPLACE(UPPER(bill_no), ', ', ','), ' ,', ',')) > 0
+                   )
+                 FOR UPDATE"
+            );
+            $selRecSum->execute([$existingBillNo, $existingBillNo]);
+            $recoveredSum = round((float) $selRecSum->fetchColumn(), 2);
+            $minExpectedPaid = round(min($netAmount, $oldServerPaid), 2);
+            if ($recoveredSum > 0.009 && ($paidAmount + 0.01) < $minExpectedPaid) {
+                throw new DomainException('Bill has newer Udhaar payment settlements on server; refresh before editing.');
+            }
+        }
+    }
+    if ($isNewBill && isset($b['roundOff'])) {
+        if (!is_numeric($b['roundOff']) || !is_finite((float) $b['roundOff'])) {
+            throw new InvalidArgumentException('Invoice roundOff must be a valid finite number.');
+        }
+        $roundOffVal = round((float) $b['roundOff'], 2);
+        if (abs($roundOffVal - (float) $b['roundOff']) > 0.0001) {
+            throw new InvalidArgumentException('Invoice roundOff supports at most 2 decimal places.');
+        }
+        if (abs($roundOffVal) > 0.51) {
+            throw new InvalidArgumentException('Invoice roundOff must stay within nearest-rupee bounds (±₹0.50).');
+        }
+        $rawPreRound = round($netAmount - $roundOffVal, 2);
+        if ($rawPreRound > 0.0 && $rawPreRound < 1.0 && abs($roundOffVal) > 0.009) {
+            throw new InvalidArgumentException('Invoices below ₹1.00 must retain paise precision with zero roundOff.');
+        }
+    }
 
     $oldRestoreItems = [];
     $oldMeta = [];
@@ -760,7 +798,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
 
     // Load configured tax slabs for P0-TAX-01 strict validation & inclusive tax snapshot persistence
     $taxSlabsById = [];
-    foreach ($pdo->query('SELECT id, name, cgst, sgst, cess FROM tax_slabs')->fetchAll() as $ts) {
+    foreach ($pdo->query('SELECT id, name, cgst, sgst, cess, tax_classification FROM tax_slabs')->fetchAll() as $ts) {
         $tid = strtoupper(trim((string) ($ts['id'] ?? '')));
         if ($tid !== '') {
             $cgst = (float) ($ts['cgst'] ?? 0);
@@ -773,6 +811,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 'cgst' => $cgst,
                 'sgst' => $sgst,
                 'cess' => $cess,
+                'taxClassification' => (string) ($ts['tax_classification'] ?? ''),
             ];
         }
     }
@@ -785,7 +824,49 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     $computedBillTaxTotal = 0.0;
     $computedBillCessTotal = 0.0;
 
-    foreach ($cleanItems as &$it) {
+    $oldBillHasUnattributedItems = false;
+    if (!$isNewBill) {
+        if (empty($oldRestoreItems)) {
+            $oldBillHasUnattributedItems = !isset($oldMeta['taxClassification']) && !isset($oldMeta['taxAmount']);
+        } else {
+            foreach ($oldRestoreItems as $ori) {
+                if (!is_array($ori)) continue;
+                $oriSlab = trim((string) ($ori['taxSlabId'] ?? ''));
+                $oriCls = strtoupper(trim((string) ($ori['taxClassification'] ?? '')));
+                $oriHasRates = isset($ori['cgstRate']) || isset($ori['sgstRate']) || isset($ori['cessRate']) || isset($ori['taxRate']) || isset($ori['taxPercent']);
+                $oriHasAmts = isset($ori['cgstAmount']) || isset($ori['sgstAmount']) || isset($ori['cessAmount']);
+                if ($oriSlab === '' && $oriCls === '' && !$oriHasRates && !$oriHasAmts) {
+                    $oldBillHasUnattributedItems = true;
+                    break;
+                }
+            }
+        }
+        if ($oldBillHasUnattributedItems) {
+            $oldDisc = round((float) ($existingRow['discount_amount'] ?? 0), 2);
+            $oldPts = round((float) ($oldMeta['pointsRedeemed'] ?? 0), 2);
+            $oldIsGst = array_key_exists('isGstBill', $oldMeta) ? (bool) $oldMeta['isGstBill'] : $isGstBill;
+            $taxAffectingHeaderChange =
+                count($cleanItems) !== count($oldRestoreItems) ||
+                abs($discountAmount - $oldDisc) > 0.01 ||
+                abs((float) ($b['pointsRedeemed'] ?? 0) - $oldPts) > 0.01 ||
+                ($isGstBill !== $oldIsGst);
+            if ($taxAffectingHeaderChange) {
+                throw new InvalidArgumentException('Legacy invoice lacks recorded historical tax metadata; tax-affecting edits require explicit review.');
+            }
+            if (array_key_exists('taxAmount', $b) && $b['taxAmount'] !== null && abs((float) $b['taxAmount']) > 0.009) {
+                throw new InvalidArgumentException('Cannot invent tax amount on legacy invoice without historical tax metadata.');
+            }
+            if (array_key_exists('cessAmount', $b) && $b['cessAmount'] !== null && abs((float) $b['cessAmount']) > 0.009) {
+                throw new InvalidArgumentException('Cannot invent cess amount on legacy invoice without historical tax metadata.');
+            }
+            $incomingHeaderCls = strtoupper(trim((string) ($b['taxClassification'] ?? '')));
+            if ($incomingHeaderCls !== '' && $incomingHeaderCls !== 'UNRESOLVED') {
+                throw new InvalidArgumentException('Cannot invent historical tax classification on legacy invoice without tax metadata.');
+            }
+        }
+    }
+
+    foreach ($cleanItems as $itemIdx => &$it) {
         $masterProdId = resolve_bill_item_master_id($it);
         if ($masterProdId === '') {
             continue;
@@ -828,41 +909,210 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $it['unit'] = $sellingUnit;
         $it['baseQtyDeducted'] = $lineBaseQty;
 
-        // P0-TAX-01: Validate tax slab & persist transaction-time tax breakdown on the item
-        $preserveHistoricalNoSlab = !$isNewBill
-            && !array_key_exists('taxSlabId', $it)
-            && (isset($it['taxPercent']) || isset($it['cgstAmount']) || isset($it['sgstAmount']));
-        if ($preserveHistoricalNoSlab) {
-            $cgstAmt = round(max(0.0, (float) ($it['cgstAmount'] ?? 0)), 2);
-            $sgstAmt = round(max(0.0, (float) ($it['sgstAmount'] ?? 0)), 2);
-            $cessAmt = round(max(0.0, (float) ($it['cessAmount'] ?? 0)), 2);
+        // P0-TAX-01 / P0-TAX-01-R2 / P0-TAX-01-R2-A / TAX-CLASS-01:
+        // Resolve authoritative product/variant slab server-side, reject unauthorized client slab overrides
+        // and invented historical tax fields, and distinguish trustworthy snapshots from unattributed legacy bills.
+        $matchedOldItem = null;
+        if (!$isNewBill) {
+            $normSubId = trim($subId) === '' ? '__base__' : trim($subId);
+            $candOld = $oldRestoreItems[$itemIdx] ?? null;
+            $candSub0 = is_array($candOld) ? (trim((string) ($candOld['variantId'] ?? '')) ?: '__base__') : '';
+            if (is_array($candOld) && resolve_bill_item_master_id($candOld) === $masterProdId && $candSub0 === $normSubId) {
+                $matchedOldItem = $candOld;
+            } else {
+                foreach ($oldRestoreItems as $cand) {
+                    if (!is_array($cand)) continue;
+                    $candSub = trim((string) ($cand['variantId'] ?? '')) ?: '__base__';
+                    if (resolve_bill_item_master_id($cand) === $masterProdId && $candSub === $normSubId) {
+                        $matchedOldItem = $cand;
+                        break;
+                    }
+                }
+            }
+        }
+
+        $authVariantSlab = ($subVariant !== null) ? trim((string) ($subVariant['taxSlabId'] ?? '')) : '';
+        $authProdSlab = trim((string) ($pRow['tax_slab_id'] ?? ''));
+        $authoritativeSlabId = $authVariantSlab !== '' ? $authVariantSlab : $authProdSlab;
+        $clientSlabId = array_key_exists('taxSlabId', $it) ? trim((string) $it['taxSlabId']) : '';
+        $oldItemSlabId = is_array($matchedOldItem) ? trim((string) ($matchedOldItem['taxSlabId'] ?? '')) : '';
+
+        $oldHasTaxRates = is_array($matchedOldItem) && (
+            isset($matchedOldItem['cgstRate']) ||
+            isset($matchedOldItem['sgstRate']) ||
+            isset($matchedOldItem['cessRate']) ||
+            isset($matchedOldItem['taxRate']) ||
+            isset($matchedOldItem['taxPercent'])
+        );
+        $oldHasTaxAmounts = is_array($matchedOldItem) && (
+            isset($matchedOldItem['cgstAmount']) ||
+            isset($matchedOldItem['sgstAmount']) ||
+            isset($matchedOldItem['cessAmount'])
+        );
+        $oldItemCls = is_array($matchedOldItem) ? strtoupper(trim((string) ($matchedOldItem['taxClassification'] ?? ''))) : '';
+        $oldHasNoTaxMeta = !$isNewBill && is_array($matchedOldItem) && !$oldHasTaxRates && !$oldHasTaxAmounts && $oldItemSlabId === '' && $oldItemCls === '';
+
+        if ($oldHasNoTaxMeta) {
+            // Scenario C: Reject any client-invented tax metadata on legacy unattributed invoices
+            $inventedFields = ['taxSlabId', 'taxPercent', 'cgstRate', 'sgstRate', 'cessRate', 'taxRate', 'cgstAmount', 'sgstAmount', 'cessPercent', 'cessAmount', 'taxClassification'];
+            foreach ($inventedFields as $tk) {
+                if (!array_key_exists($tk, $it) || $it[$tk] === null) continue;
+                if (is_string($it[$tk]) && trim($it[$tk]) === '') continue;
+                if ($tk === 'taxClassification' && strtoupper(trim((string) $it[$tk])) === 'UNRESOLVED') continue;
+                throw new InvalidArgumentException(sprintf(
+                    "Legacy invoice item '%s' lacks historical tax metadata; client-submitted '%s' cannot become historical tax evidence.",
+                    (string) ($it['name'] ?? $masterProdId),
+                    $tk
+                ));
+            }
+            // Scenario B vs D: Allow payment/non-tax-affecting edits cleanly; block tax-affecting qty/rate/total edits
+            $actualTotalForCheck = isset($it['total']) ? (float) $it['total'] : round(((float) ($it['rate'] ?? 0)) * $soldQty, 2);
+            $oldQtyCheck = (float) ($matchedOldItem['qty'] ?? 0);
+            $oldRateCheck = (float) ($matchedOldItem['rate'] ?? 0);
+            $oldTotalCheck = (float) ($matchedOldItem['total'] ?? 0);
+            if (
+                abs($soldQty - $oldQtyCheck) > 0.0001 ||
+                abs($soldRate - $oldRateCheck) > 0.005 ||
+                abs($actualTotalForCheck - $oldTotalCheck) > 0.01
+            ) {
+                throw new InvalidArgumentException(sprintf(
+                    "Legacy invoice item '%s' lacks recorded tax metadata; tax-affecting edit requires explicit review.",
+                    (string) ($it['name'] ?? $masterProdId)
+                ));
+            }
+            // Keep historical totals intact without fabricating EXEMPT or zero tax components
+            $it['total'] = $actualTotalForCheck;
+            foreach ($inventedFields as $tk) {
+                unset($it[$tk]);
+            }
+        } elseif ($isGstBill && $clientSlabId !== '') {
+            $matchesAuth = ($authoritativeSlabId !== '' && strtoupper($clientSlabId) === strtoupper($authoritativeSlabId));
+            $matchesHist = (!$isNewBill && $oldItemSlabId !== '' && strtoupper($clientSlabId) === strtoupper($oldItemSlabId));
+            if (!$matchesAuth && !$matchesHist) {
+                throw new InvalidArgumentException(sprintf(
+                    "Unauthorized client tax slab override '%s' does not match configured product/variant tax slab '%s'.",
+                    $clientSlabId,
+                    $authoritativeSlabId !== '' ? $authoritativeSlabId : 'UNASSIGNED'
+                ));
+            }
+        }
+
+        if ($oldHasNoTaxMeta) {
+            // Already validated above as non-tax-affecting legacy item; leave tax keys unset
+        } elseif (!$isNewBill && $matchedOldItem !== null && ($oldHasTaxRates || $oldHasTaxAmounts || $oldItemSlabId !== '')) {
+            $actualTotalForTax = (float) ($it['total'] ?? round(((float) ($it['rate'] ?? 0)) * $soldQty, 2));
+            $it['total'] = $actualTotalForTax;
             if (!$isGstBill) {
                 $it['taxPercent'] = 0.0;
+                $it['cgstRate'] = 0.0;
+                $it['sgstRate'] = 0.0;
+                $it['cessRate'] = 0.0;
+                $it['taxRate'] = 0.0;
                 $it['cgstAmount'] = 0.0;
                 $it['sgstAmount'] = 0.0;
                 $it['cessPercent'] = 0.0;
                 $it['cessAmount'] = 0.0;
+                $it['taxClassification'] = 'NON_GST';
+            } elseif (!$oldHasTaxRates && $oldItemSlabId !== '') {
+                $histSlabRes = resolve_pos_tax_slab_php($oldItemSlabId, $taxSlabsById, $isGstBill);
+                if (empty($histSlabRes['valid'])) {
+                    throw new InvalidArgumentException((string) ($histSlabRes['error'] ?? "Historical slab '{$oldItemSlabId}' could not be verified."));
+                }
+                $lineTax = compute_inclusive_line_tax_php($actualTotalForTax, $histSlabRes);
+                $it['taxSlabId'] = $histSlabRes['slabId'];
+                $cRate = round((float) ($histSlabRes['cgst'] ?? 0), 4);
+                $sRate = round((float) ($histSlabRes['sgst'] ?? 0), 4);
+                $ceRate = round((float) ($histSlabRes['cess'] ?? 0), 4);
+                $it['cgstRate'] = $cRate;
+                $it['sgstRate'] = $sRate;
+                $it['cessRate'] = $ceRate;
+                $it['taxRate'] = round($cRate + $sRate + $ceRate, 4);
+                $it['taxPercent'] = round($cRate + $sRate, 4);
+                $it['cessPercent'] = $ceRate;
+                $it['taxClassification'] = (string) ($histSlabRes['taxClassification'] ?? '');
+                $it['cgstAmount'] = $lineTax['cgstAmount'];
+                $it['sgstAmount'] = $lineTax['sgstAmount'];
+                $it['cessAmount'] = $lineTax['cessAmount'];
+                $computedBillTaxTotal += $lineTax['totalTax'];
+                $computedBillCessTotal += $lineTax['cessAmount'];
             } else {
-                $computedBillTaxTotal += ($cgstAmt + $sgstAmt + $cessAmt);
-                $computedBillCessTotal += $cessAmt;
+                $cRate = round((float) ($matchedOldItem['cgstRate'] ?? (((float) ($matchedOldItem['taxPercent'] ?? 0)) / 2.0)), 4);
+                $sRate = round((float) ($matchedOldItem['sgstRate'] ?? (((float) ($matchedOldItem['taxPercent'] ?? 0)) / 2.0)), 4);
+                $ceRate = round((float) ($matchedOldItem['cessRate'] ?? ($matchedOldItem['cessPercent'] ?? 0)), 4);
+                $tRate = round($cRate + $sRate + $ceRate, 4);
+                // Reject client attempts to alter recorded historical rates/classification
+                if (isset($it['cgstRate']) && is_numeric($it['cgstRate']) && abs((float) $it['cgstRate'] - $cRate) > 0.02) {
+                    throw new InvalidArgumentException('Client cannot alter recorded historical CGST rate on invoice item.');
+                }
+                if (isset($it['sgstRate']) && is_numeric($it['sgstRate']) && abs((float) $it['sgstRate'] - $sRate) > 0.02) {
+                    throw new InvalidArgumentException('Client cannot alter recorded historical SGST rate on invoice item.');
+                }
+                if (isset($it['taxClassification']) && trim((string) $it['taxClassification']) !== '' && $oldItemCls !== '' && strtoupper(trim((string) $it['taxClassification'])) !== $oldItemCls) {
+                    throw new InvalidArgumentException('Client cannot alter recorded historical taxClassification on invoice item.');
+                }
+                if ($oldItemSlabId !== '') {
+                    $it['taxSlabId'] = $oldItemSlabId;
+                }
+                $it['cgstRate'] = $cRate;
+                $it['sgstRate'] = $sRate;
+                $it['cessRate'] = $ceRate;
+                $it['taxRate'] = $tRate;
+                $it['taxPercent'] = round($cRate + $sRate, 4);
+                $it['cessPercent'] = $ceRate;
+                $resolvedHistCls = $oldItemCls !== '' ? $oldItemCls : ($tRate > 0 ? 'TAXABLE' : '');
+                if ($resolvedHistCls !== '') {
+                    $it['taxClassification'] = $resolvedHistCls;
+                } else {
+                    unset($it['taxClassification']);
+                }
+                $lineTax = compute_inclusive_line_tax_php($actualTotalForTax, [
+                    'cgst' => $cRate,
+                    'sgst' => $sRate,
+                    'cess' => $ceRate,
+                    'totalPct' => $tRate,
+                    'taxClassification' => $resolvedHistCls,
+                ]);
+                $it['cgstAmount'] = $lineTax['cgstAmount'];
+                $it['sgstAmount'] = $lineTax['sgstAmount'];
+                $it['cessAmount'] = $lineTax['cessAmount'];
+                $computedBillTaxTotal += $lineTax['totalTax'];
+                $computedBillCessTotal += $lineTax['cessAmount'];
             }
         } else {
-            $candidateSlabId = array_key_exists('taxSlabId', $it)
-                ? trim((string) $it['taxSlabId'])
-                : trim((string) ($pRow['tax_slab_id'] ?? ''));
-            $slabRes = resolve_pos_tax_slab_php($candidateSlabId, $taxSlabsById, $isGstBill);
+            $slabRes = resolve_pos_tax_slab_php($authoritativeSlabId, $taxSlabsById, $isGstBill);
             if (empty($slabRes['valid'])) {
                 throw new InvalidArgumentException((string) ($slabRes['error'] ?? 'Invalid GST tax slab on invoice item.'));
             }
+            $cRate = round((float) ($slabRes['cgst'] ?? 0), 4);
+            $sRate = round((float) ($slabRes['sgst'] ?? 0), 4);
+            $ceRate = round((float) ($slabRes['cess'] ?? 0), 4);
+            $authCls = (string) ($slabRes['taxClassification'] ?? '');
+            if ($isGstBill) {
+                if (isset($it['cgstRate']) && is_numeric($it['cgstRate']) && abs((float) $it['cgstRate'] - $cRate) > 0.02) {
+                    throw new InvalidArgumentException('Client-submitted CGST rate does not match authoritative tax slab.');
+                }
+                if (isset($it['sgstRate']) && is_numeric($it['sgstRate']) && abs((float) $it['sgstRate'] - $sRate) > 0.02) {
+                    throw new InvalidArgumentException('Client-submitted SGST rate does not match authoritative tax slab.');
+                }
+                if (isset($it['taxClassification']) && trim((string) $it['taxClassification']) !== '' && $authCls !== '' && strtoupper(trim((string) $it['taxClassification'])) !== $authCls) {
+                    throw new InvalidArgumentException('Client-submitted taxClassification does not match authoritative tax slab.');
+                }
+            }
             $actualTotalForTax = (float) ($it['total'] ?? round(((float) ($it['rate'] ?? 0)) * $soldQty, 2));
+            $it['total'] = $actualTotalForTax;
             $lineTax = compute_inclusive_line_tax_php($actualTotalForTax, $slabRes);
             if ($slabRes['slabId'] !== '') {
                 $it['taxSlabId'] = $slabRes['slabId'];
             }
-            $it['taxPercent'] = round((float) ($slabRes['cgst'] ?? 0) + (float) ($slabRes['sgst'] ?? 0), 4);
+            $it['cgstRate'] = $cRate;
+            $it['sgstRate'] = $sRate;
+            $it['cessRate'] = $ceRate;
+            $it['taxRate'] = round($cRate + $sRate + $ceRate, 4);
+            $it['taxClassification'] = $authCls;
+            $it['taxPercent'] = round($cRate + $sRate, 4);
             $it['cgstAmount'] = $lineTax['cgstAmount'];
             $it['sgstAmount'] = $lineTax['sgstAmount'];
-            $it['cessPercent'] = round((float) ($slabRes['cess'] ?? 0), 4);
+            $it['cessPercent'] = $ceRate;
             $it['cessAmount'] = $lineTax['cessAmount'];
             $computedBillTaxTotal += $lineTax['totalTax'];
             $computedBillCessTotal += $lineTax['cessAmount'];
@@ -912,9 +1162,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     }
     unset($it);
 
-    $b['items'] = $cleanItems;
-    $b['taxAmount'] = $isGstBill ? round($computedBillTaxTotal, 2) : 0.0;
-    $b['cessAmount'] = $isGstBill ? round($computedBillCessTotal, 2) : 0.0;
+    $pointsRedeemed = max(0.0, (float) ($b['pointsRedeemed'] ?? 0.0));
+    $apportionRes = apportion_bill_discount_and_tax_php($cleanItems, $discountAmount, $pointsRedeemed, $isGstBill);
+    $b['items'] = $apportionRes['items'];
+    $cleanItems = $apportionRes['items'];
+    $b['taxAmount'] = $isGstBill ? $apportionRes['taxAmount'] : 0.0;
+    $b['cessAmount'] = $isGstBill ? $apportionRes['cessAmount'] : 0.0;
+    $b['taxClassification'] = compute_bill_summary_tax_classification_php($cleanItems, $isGstBill);
 
     // P0-APP-01: Reconcile server-authoritative revision & detect unchanged retries before mutating stock
     $revDecision = null;
@@ -1358,6 +1612,78 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_shop_transfer_meta_table($pdo);
     ensure_bill_metadata_table($pdo);
     ensure_sync_operation_receipts_table($pdo);
+    ensure_tax_slab_classification_column($pdo);
+    ensure_financial_reconciliation_schema($pdo);
+    // Seed initial store_revision row outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
+    try {
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
+    } catch (PDOException) {
+        // Initial pre-schema bootstrap creates app_settings right after connecting.
+    }
+}
+
+function ensure_financial_reconciliation_schema(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    try {
+        $denomShop = $pdo->query("SHOW COLUMNS FROM denomination_logs LIKE 'shop_id'")->fetch();
+        if (!$denomShop) {
+            $pdo->exec('ALTER TABLE denomination_logs ADD COLUMN shop_id VARCHAR(64) NULL AFTER date, ADD INDEX ix_denomination_shop_date (shop_id, date)');
+        }
+        $cpayShop = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'shop_id'")->fetch();
+        if (!$cpayShop) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN shop_id VARCHAR(64) NULL AFTER bill_no, ADD INDEX ix_cpay_shop_date (shop_id, date)');
+        }
+        $cpayPhase = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'receipt_phase'")->fetch();
+        if (!$cpayPhase) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN receipt_phase VARCHAR(16) NULL AFTER note');
+        }
+        $cpayActor = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'received_by'")->fetch();
+        if (!$cpayActor) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN received_by VARCHAR(64) NULL AFTER receipt_phase');
+        }
+        $cpayOp = $pdo->query("SHOW COLUMNS FROM customer_payments LIKE 'operation_id'")->fetch();
+        if (!$cpayOp) {
+            $pdo->exec('ALTER TABLE customer_payments ADD COLUMN operation_id VARCHAR(64) NULL AFTER received_by');
+        }
+        $cpayBillIdx = $pdo->query("SHOW INDEX FROM customer_payments WHERE Key_name = 'idx_cpay_bill_no'")->fetch();
+        if (!$cpayBillIdx) {
+            $pdo->exec('ALTER TABLE customer_payments ADD INDEX idx_cpay_bill_no (bill_no)');
+        }
+        $checked = true;
+    } catch (PDOException) {
+        // Initial schema creation applies database/schema.sql directly.
+    }
+}
+
+function ensure_tax_slab_classification_column(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    try {
+        $col = $pdo->query("SHOW COLUMNS FROM tax_slabs LIKE 'tax_classification'")->fetch();
+        if (!$col) {
+            $pdo->exec("ALTER TABLE tax_slabs ADD COLUMN tax_classification VARCHAR(24) NOT NULL DEFAULT 'UNCLASSIFIED' AFTER cess");
+            $pdo->exec(
+                "UPDATE tax_slabs
+                 SET tax_classification = CASE
+                   WHEN (cgst + sgst + cess) > 0 THEN 'TAXABLE'
+                   ELSE 'UNCLASSIFIED'
+                 END
+                 WHERE tax_classification IS NULL
+                    OR TRIM(tax_classification) = ''
+                    OR UPPER(TRIM(tax_classification)) IN ('UNCLASSIFIED', 'REQUIRES_REVIEW')"
+            );
+        }
+        $checked = true;
+    } catch (PDOException) {
+        // Pre-schema bootstrap creates tax_slabs cleanly from database/schema.sql.
+    }
 }
 
 function ensure_sync_operation_receipts_table(PDO $pdo): void
@@ -1460,7 +1786,7 @@ function canonicalize_for_fingerprint(mixed $value): mixed
     }
     $out = [];
     foreach ($value as $k => $v) {
-        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision'], true)) {
+        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision', 'syncGeneration', 'payloadHash'], true)) {
             continue;
         }
         $out[$k] = canonicalize_for_fingerprint($v);
@@ -1565,4 +1891,200 @@ function bump_store_revision(PDO $pdo): int
     );
     $stmt->execute(['store_revision', (string) $next]);
     return $next;
+}
+
+/**
+ * Atomic HQ -> Shop allocation transaction shared by production api/delta.php.
+ * Supports an optional neutral checkpoint callback strictly for isolated integration rollback tests.
+ */
+function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callable $onCheckpoint = null): array
+{
+    $productId = (string) ($body['productId'] ?? '');
+    $allocList = $body['allocations'] ?? (isset($body['allocation']) && is_array($body['allocation']) ? [$body['allocation']] : []);
+    if ($productId === '' || !is_array($allocList) || empty($allocList)) {
+        json_error('Invalid allocation payload.', 400);
+    }
+
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $opFingerprint = $opId !== '' ? compute_request_fingerprint('allocate_stock', $body) : '';
+    ensure_relational_stock_tables($pdo);
+    ensure_sync_operation_receipts_table($pdo);
+    $opMutex = $opId !== '' ? acquire_operation_mutex($pdo, "{$opStoreScope}::{$opId}") : '';
+    $receiptResult = [];
+    try {
+        $pdo->beginTransaction();
+        if ($opId !== '') {
+            $existingReceipt = check_sync_operation_receipt($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint);
+            if ($existingReceipt !== null) {
+                $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
+                $opMutex = '';
+                return array_merge(
+                    ['action' => 'allocate_stock', 'idempotent' => true, 'operationId' => $opId, 'receipt' => $existingReceipt],
+                    $existingReceipt['result']
+                );
+            }
+        }
+        $shopsById = [];
+        foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
+            $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
+        }
+        $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit FROM products WHERE id = ? FOR UPDATE');
+        $selProd->execute([$productId]);
+        $prodRow = $selProd->fetch();
+        if (!$prodRow) {
+            $pdo->rollBack();
+            release_operation_mutex($pdo, $opMutex);
+            $opMutex = '';
+            json_error('Product not found.', 404);
+        }
+
+        $centralMilli = to_milli((float) $prodRow['central_stock']);
+        $selExistingAlloc = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
+        $pendingAllocs = [];
+        $seenAllocIds = [];
+        $totalAllocMilli = 0;
+        foreach ($allocList as $alloc) {
+            if (!is_array($alloc)) continue;
+            $targetSid = trim((string) ($alloc['toShopId'] ?? ''));
+            validate_allocation_target_shop($shopsById, $targetSid);
+            if (array_key_exists('id', $alloc) && trim((string) $alloc['id']) === '') {
+                throw new InvalidArgumentException('Allocation reference ID cannot be empty.');
+            }
+            $allocId = trim((string) ($alloc['id'] ?? ('alloc-' . time() . '-' . random_int(100, 999))));
+            if (isset($seenAllocIds[$allocId])) {
+                continue;
+            }
+            $seenAllocIds[$allocId] = true;
+            $selExistingAlloc->execute([$allocId]);
+            if ($selExistingAlloc->fetchColumn()) {
+                continue;
+            }
+            $qMilli = parse_supported_stock_milli($alloc['qty'] ?? 0, 'Allocation quantity', false);
+            $totalAllocMilli += $qMilli;
+            if ($totalAllocMilli > MAX_SCHEMA_STOCK_MILLI) {
+                throw new InvalidArgumentException('Total allocation exceeds the supported limit (max 999,999,999.999).');
+            }
+            $pendingAllocs[] = ['id' => $allocId, 'toShopId' => $targetSid, 'alloc' => $alloc, 'qMilli' => $qMilli];
+        }
+        if (empty($pendingAllocs)) {
+            $curRev = get_store_revision($pdo);
+            $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
+            $opMutex = '';
+            return ['action' => 'allocate_stock', 'idempotent' => true, 'storeRevision' => $curRev];
+        }
+        if ($totalAllocMilli > $centralMilli) {
+            throw new InvalidArgumentException(
+                sprintf('Allocation (%.3f) exceeds available HQ stock (%.3f).', from_milli($totalAllocMilli), from_milli($centralMilli))
+            );
+        }
+
+        $shopStocks = json_decode((string) ($prodRow['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($shopStocks)) {
+            $shopStocks = [];
+        }
+
+        $ins = $pdo->prepare(
+            'INSERT INTO stock_allocations (id, date, from_location, to_shop_id, to_shop_name, product_id, product_name, qty, unit_label, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE qty = VALUES(qty), note = VALUES(note)'
+        );
+        $appliedAllocMilli = 0;
+        foreach ($pendingAllocs as $item) {
+            $allocId = $item['id'];
+            $toShopId = $item['toShopId'];
+            $alloc = $item['alloc'];
+            $allocQty = from_milli($item['qMilli']);
+            $appliedAllocMilli += $item['qMilli'];
+
+            $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
+            $selBal->execute([$toShopId, $productId]);
+            $balRow = $selBal->fetch();
+            $prevShop = $balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$toShopId] ?? 0);
+            $nextShopMilli = to_milli($prevShop) + to_milli($allocQty);
+            if ($nextShopMilli > MAX_SCHEMA_STOCK_MILLI) {
+                throw new InvalidArgumentException(sprintf('Destination stock for %s exceeds supported limit (max 999,999,999.999).', $toShopId));
+            }
+            $nextShop = from_milli($nextShopMilli);
+            $shopStocks[$toShopId] = $nextShop;
+            sync_relational_shop_balance($pdo, $toShopId, $productId, $nextShop);
+
+            $ins->execute([
+                $allocId,
+                (string) ($alloc['date'] ?? date('Y-m-d')),
+                (string) ($alloc['fromLocation'] ?? 'HQ Warehouse'),
+                $toShopId,
+                (string) ($alloc['toShopName'] ?? ''),
+                $productId,
+                (string) ($alloc['productName'] ?? ''),
+                $allocQty,
+                (string) ($alloc['unitLabel'] ?? $prodRow['unit']),
+                (string) ($alloc['note'] ?? ''),
+            ]);
+            record_stock_movement($pdo, 'ALLOCATE', $productId, 'HQ', $toShopId, $allocQty, $allocId, (string) $auth['username'], (string) ($alloc['note'] ?? 'HQ Allocation'));
+            if ($onCheckpoint !== null) {
+                $onCheckpoint('after_first_item');
+            }
+        }
+
+        $nextCentral = from_milli(max(0, $centralMilli - $appliedAllocMilli));
+        $nextAllShop = sum_shop_stocks($shopStocks);
+        $pdo->prepare('UPDATE products SET central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?')
+            ->execute([$nextCentral, $nextAllShop, json_encode($shopStocks, JSON_UNESCAPED_UNICODE), $productId]);
+
+        $rev = bump_store_revision($pdo);
+        $receiptResult = ['productId' => $productId, 'centralStock' => $nextCentral, 'currentStock' => $nextAllShop, 'storeRevision' => $rev];
+        if ($opId !== '') {
+            record_sync_operation_receipt($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint, $productId, $receiptResult);
+        }
+        if ($onCheckpoint !== null) {
+            $onCheckpoint('before_commit');
+        }
+        $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        $opMutex = '';
+        json_error($e->getMessage(), 409);
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        $opMutex = '';
+        json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        if ($opId !== '' && (int) ($e->errorInfo[1] ?? 0) === 1062) {
+            try {
+                $wonReceipt = read_sync_operation_receipt_readonly($pdo, $opStoreScope, $opId, 'allocate_stock', $opFingerprint);
+                if ($wonReceipt !== null) {
+                    release_operation_mutex($pdo, $opMutex);
+                    $opMutex = '';
+                    return array_merge(
+                        ['action' => 'allocate_stock', 'idempotent' => true, 'operationId' => $opId, 'receipt' => $wonReceipt],
+                        $wonReceipt['result']
+                    );
+                }
+            } catch (DomainException $de) {
+                release_operation_mutex($pdo, $opMutex);
+                $opMutex = '';
+                json_error($de->getMessage(), 409);
+            }
+        }
+        release_operation_mutex($pdo, $opMutex);
+        $opMutex = '';
+        error_log('Barakah allocate stock PDO error: ' . $e->getMessage());
+        json_error('Failed to allocate stock.', 500);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        $opMutex = '';
+        error_log('Barakah allocate stock error: ' . $e->getMessage());
+        json_error('Failed to allocate stock.', 500);
+    } finally {
+        release_operation_mutex($pdo, $opMutex);
+    }
+
+    return array_merge(['action' => 'allocate_stock', 'operationId' => $opId ?: null], $receiptResult);
 }

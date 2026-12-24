@@ -40,6 +40,7 @@ import {
   settleShopTransferCredit,
   getBillPaymentTotals,
   getBillOriginalPaymentAttribution,
+  computeUnifiedFinancialReconciliationSummary,
   isBillEditPendingReview,
   summarizeUdharCollections,
   computeDayEndCashReconciliation,
@@ -53,6 +54,7 @@ import {
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
+import { buildGstr1ExportData, buildGstr1ReconciliationRows } from '../../lib/posBillingHelpers';
 import { isDecimalUnit, parseAllocationQtyToSafeMilli } from '../../lib/hqAllocation';
 import { toMilliUnits } from '../../lib/uom';
 import {
@@ -1086,14 +1088,16 @@ export const AdminOrdersView: React.FC<{
         amount: payAmt,
         method: 'CASH',
         specificBillNo: targetBill.billNo,
+        shopId: targetBill.shopId,
         note: `Settled from Orders (${targetBill.billNo})`
       });
-      const updatedCust = nextStore.customers.find(c => c.code === matchedCust.code);
+      const updatedCust = nextStore.customers.find(c => c.code.toUpperCase() === matchedCust.code.toUpperCase());
       const updatedBill = nextStore.bills.find(b => b.id === billId);
       const payment = (nextStore.customerPayments || [])[0];
       if (updatedCust && updatedBill && payment) {
         onDeltaUpdate(nextStore, 'collect_udhar', {
           customerCode: matchedCust.code,
+          shopId: targetBill.shopId,
           balance: updatedCust.balance,
           billUpdates: [{
             id: updatedBill.id,
@@ -1108,21 +1112,51 @@ export const AdminOrdersView: React.FC<{
       }
     }
 
-    onUpdateStore({
-      ...store,
-      bills: store.bills.map(b => {
-        if (b.id !== billId) return b;
-        const applied = Math.min(payAmt, b.pendingAmount);
-        const nextPaid = b.paidAmount + applied;
-        const nextPending = Math.max(0, Number((b.netAmount - nextPaid).toFixed(2)));
-        return {
-          ...b,
-          paidAmount: nextPaid,
-          pendingAmount: nextPending,
-          status: nextPending === 0 ? 'Completed' : 'Credit Pending'
-        };
-      })
+    const nextBills = store.bills.map(b => {
+      if (b.id !== billId) return b;
+      const applied = Math.min(payAmt, b.pendingAmount);
+      const nextPaid = b.paidAmount + applied;
+      const nextPending = Math.max(0, Number((b.netAmount - nextPaid).toFixed(2)));
+      return {
+        ...b,
+        paidAmount: nextPaid,
+        pendingAmount: nextPending,
+        status: nextPending === 0 ? ('Completed' as const) : ('Credit Pending' as const)
+      };
     });
+    const walkInPayment = {
+      id: `cpay-${Date.now()}`,
+      date: new Date().toISOString().slice(0, 10),
+      time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+      customerCode: targetBill.customerCode || 'F1',
+      customerName: targetBill.customerName || 'CASH',
+      customerPhone: targetBill.customerPhone || '',
+      billNo: targetBill.billNo,
+      amount: Math.min(payAmt, targetBill.pendingAmount),
+      method: 'CASH' as const,
+      balanceAfter: 0,
+      note: `Settled from Orders (${targetBill.billNo})`
+    };
+    const nextStore: AdminStoreData = {
+      ...store,
+      bills: nextBills,
+      customerPayments: [walkInPayment, ...(store.customerPayments || [])]
+    };
+    if (onDeltaUpdate) {
+      const updatedBill = nextBills.find(b => b.id === billId);
+      onDeltaUpdate(nextStore, 'collect_udhar', {
+        customerCode: targetBill.customerCode || 'F1',
+        billUpdates: updatedBill ? [{
+          id: updatedBill.id,
+          paidAmount: updatedBill.paidAmount,
+          pendingAmount: updatedBill.pendingAmount,
+          status: updatedBill.status
+        }] : [],
+        payment: walkInPayment
+      });
+    } else {
+      onUpdateStore(nextStore);
+    }
     setPayAmountInput('');
   };
 
@@ -1502,7 +1536,7 @@ export const AdminOrdersView: React.FC<{
               <div>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Wholesale Bills' : 'மொத்த விற்பனை பில்கள்'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800 }}>
-                  {store.bills.filter(b => b.saleType === 'Wholesale').length}
+                  {store.bills.filter(b => b.status !== 'Cancelled' && b.saleType === 'Wholesale').length}
                 </div>
               </div>
             </div>
@@ -1510,7 +1544,7 @@ export const AdminOrdersView: React.FC<{
               <div>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Pending Udhaar' : 'மொத்த நிலுவை உதார்'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--bb-status-amber)' }}>
-                  {formatINR(store.bills.reduce((s, b) => s + b.pendingAmount, 0))}
+                  {formatINR(store.bills.filter(b => b.status !== 'Cancelled').reduce((s, b) => s + b.pendingAmount, 0))}
                 </div>
               </div>
             </div>
@@ -1758,11 +1792,7 @@ export const AdminOrdersView: React.FC<{
                       ? printBill.taxAmount
                       : Number(
                         (printBill.items || [])
-                          .reduce(
-                            (s, it) =>
-                              s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0),
-                            0
-                          )
+                          .reduce((s, it) => s + Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0), 0)
                           .toFixed(2)
                       );
                   if (computedTax <= 0) return null;
@@ -2570,6 +2600,7 @@ export const AdminPurchaseView: React.FC<{
                     onChange={e => setQcTaxSlabId(e.target.value)}
                     style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                   >
+                    <option value="">{isEnglish ? '— Select Tax Slab —' : '— வரி பிரிவை தேர்ந்தெடுக்கவும் —'}</option>
                     {(store.taxSlabs || []).map(t => (
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
@@ -2754,18 +2785,20 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     b => b.status !== 'Cancelled' && (selectedShopId === 'all' || b.shopId === selectedShopId)
   );
 
-  // ── KPI numbers ────────────────────────────────────────────────────────────
-  const grossSales = periodBills.reduce((s, b) => s + b.grossAmount, 0);
-  const discounts = periodBills.reduce((s, b) => s + b.discountAmount, 0);
-  const netSales = periodBills.reduce((s, b) => s + b.netAmount, 0);
-  const cogs = periodBills.reduce((s, b) => s + b.costTotal, 0);
-  const grossProfit = netSales - cogs;
-  const totalExpenses = store.expenses
-    .filter(e => e.date >= periodBounds.from && e.date <= periodBounds.to && (selectedShopId === 'all' || e.shopId === selectedShopId))
-    .reduce((s, e) => s + e.amount, 0);
-  const netProfit = grossProfit - totalExpenses;
+  // ── KPI & Unified Attribution (REP-03 / REP-04) ───────────────────────────
+  const unifiedSummary = useMemo(
+    () => computeUnifiedFinancialReconciliationSummary(store, periodBounds.from, periodBounds.to, selectedShopId),
+    [store, periodBounds, selectedShopId]
+  );
+  const grossSales = unifiedSummary.grossSales;
+  const discounts = unifiedSummary.discounts;
+  const netSales = unifiedSummary.netSales;
+  const cogs = unifiedSummary.cogs;
+  const grossProfit = unifiedSummary.grossProfit;
+  const totalExpenses = unifiedSummary.expenses;
+  const netProfit = unifiedSummary.netProfit;
   const marginPct = netSales > 0 ? ((netProfit / netSales) * 100).toFixed(1) : '0.0';
-  const totalOrders = periodBills.length;
+  const totalOrders = unifiedSummary.billCount;
   const avgOrderVal = totalOrders > 0 ? Math.round(netSales / totalOrders) : 0;
   const totalCustomers = new Set(
     periodBills
@@ -2776,35 +2809,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       })
   ).size;
 
-  // Original POS Sales Revenue Attribution (REP-01): Cash + UPI + Card + Credit Originated = netSales
-  const paymentAttribution = periodBills.reduce(
-    (acc, b) => {
-      const attr = getBillOriginalPaymentAttribution(b);
-      acc.cash += attr.cash;
-      acc.upi += attr.upi;
-      acc.card += attr.card;
-      acc.creditOriginated += attr.creditOriginated;
-      acc.unattributedPaid += attr.unattributedPaid;
-      return acc;
-    },
-    { cash: 0, upi: 0, card: 0, creditOriginated: 0, unattributedPaid: 0 }
-  );
-  const cashCollected = Number(paymentAttribution.cash.toFixed(2));
-  const upiCollected = Number(paymentAttribution.upi.toFixed(2));
-  const cardCollected = Number(paymentAttribution.card.toFixed(2));
-  const creditOriginated = Number(paymentAttribution.creditOriginated.toFixed(2));
-  const unattributedPaid = Number(paymentAttribution.unattributedPaid.toFixed(2));
-  const outstandingReceivables = Number(
-    periodBills.reduce((s, b) => s + Number(b.pendingAmount || 0), 0).toFixed(2)
-  );
+  // Original POS Sales Revenue Attribution (REP-01 / REP-03): Cash + UPI + Card + Credit Originated = netSales
+  const cashCollected = unifiedSummary.attribution.cash;
+  const upiCollected = unifiedSummary.attribution.upi;
+  const cardCollected = unifiedSummary.attribution.card;
+  const creditOriginated = unifiedSummary.attribution.creditOriginated;
+  const unattributedPaid = unifiedSummary.attribution.unattributedPaid;
+  const outstandingReceivables = unifiedSummary.outstandingReceivables;
   const creditPending = outstandingReceivables;
-  const udharCollections = summarizeUdharCollections(
-    store.customerPayments || [],
-    store.bills || [],
-    periodBounds.from,
-    periodBounds.to,
-    selectedShopId
-  );
+  const udharCollections = unifiedSummary.collections;
 
   const parseHour24 = (timeStr: string): number => {
     const upper = (timeStr || '').toUpperCase();
@@ -2881,17 +2894,20 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     ? `M${sparkPts[0].x},${sparkH - 24} ` + sparkPts.map(p => `L${p.x},${p.y}`).join(' ') + ` L${sparkPts[sparkPts.length - 1].x},${sparkH - 24} Z`
     : '';
 
-  // ── Shop matrix ────────────────────────────────────────────────────────────
+  // ── Shop matrix (using original attribution consistently with Payments tab) ──
   const shopSummaryRows = store.shops.map(shop => {
-    const sBills = periodBills.filter(b => b.shopId === shop.id);
-    const sales = sBills.reduce((s, b) => s + b.netAmount, 0);
-    const cost = sBills.reduce((s, b) => s + b.costTotal, 0);
-    const exp = store.expenses.filter(e => e.shopId === shop.id && e.date >= periodBounds.from && e.date <= periodBounds.to).reduce((s, e) => s + e.amount, 0);
-    const profit = sales - cost - exp;
-    const cash = sBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
-    const upi = sBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
-    const credit = sBills.reduce((s, b) => s + b.pendingAmount, 0);
-    return { shop, billsCount: sBills.length, sales, profit, cash, upi, credit };
+    const sSummary = computeUnifiedFinancialReconciliationSummary(store, periodBounds.from, periodBounds.to, shop.id);
+    return {
+      shop,
+      billsCount: sSummary.billCount,
+      sales: sSummary.netSales,
+      profit: sSummary.netProfit,
+      cash: sSummary.attribution.cash,
+      upi: sSummary.attribution.upi,
+      card: sSummary.attribution.card,
+      credit: sSummary.attribution.creditOriginated,
+      pending: sSummary.outstandingReceivables
+    };
   });
 
   // ── Product analytics (real billed items) ───────────────────────────────────
@@ -2996,168 +3012,27 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     );
   };
 
-  const buildGstr1Rows = () => {
-    const slabMap = new Map((store.taxSlabs || []).map(t => [t.id, t]));
-    const prodMap = new Map(store.products.map(p => [p.id, p]));
-    const hsnMap = new Map<string, { hsn: string; desc: string; qty: number; taxable: number; cgst: number; sgst: number; cess: number; total: number }>();
+  const periodSalesReturns = useMemo(() =>
+    (store.salesReturns || []).filter(sr =>
+      sr.date >= periodBounds.from &&
+      sr.date <= periodBounds.to &&
+      (selectedShopId === 'all' || sr.shopId === selectedShopId)
+    ), [store.salesReturns, periodBounds, selectedShopId]);
 
-    const billRows = periodBills.map(b => {
-      let taxable = 0;
-      let cgst = 0;
-      let sgst = 0;
-      let cess = 0;
-      let missingSlab = false;
-      let hasNonZeroSlab = false;
-      let hasZeroRatedSlab = false;
-      const items = b.items || [];
-      if (b.isGstBill === false) {
-        taxable = b.netAmount;
-      } else if (items.length > 0) {
-        let missingItemsTotal = 0;
-        items.forEach(it => {
-          const prod = prodMap.get(it.productId);
-          const lineTotal = Number(it.total) || 0;
-          const recordedItem = it as unknown as {
-            taxSlabId?: string;
-            taxPercent?: number;
-            cgstAmount?: number;
-            sgstAmount?: number;
-            cessAmount?: number;
-            hsnCode?: string;
-          };
-          // Prefer transaction-time tax snapshot recorded on the invoice item over current product tax settings
-          if (
-            typeof recordedItem.cgstAmount === 'number' ||
-            typeof recordedItem.sgstAmount === 'number' ||
-            typeof recordedItem.cessAmount === 'number'
-          ) {
-            const lCgst = Number(recordedItem.cgstAmount || 0);
-            const lSgst = Number(recordedItem.sgstAmount || 0);
-            const lCess = Number(recordedItem.cessAmount || 0);
-            const tVal = Math.max(0, lineTotal - (lCgst + lSgst + lCess));
-            if (lCgst + lSgst + lCess > 0) hasNonZeroSlab = true;
-            else hasZeroRatedSlab = true;
-            taxable += tVal;
-            cgst += lCgst;
-            sgst += lSgst;
-            cess += lCess;
-            const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
-            const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-            hCur.qty += Number(it.qty) || 0;
-            hCur.taxable += tVal;
-            hCur.cgst += lCgst;
-            hCur.sgst += lSgst;
-            hCur.cess += lCess;
-            hCur.total += lineTotal;
-            hsnMap.set(hsnKey, hCur);
-            return;
-          }
-          const slab = recordedItem.taxSlabId ? slabMap.get(recordedItem.taxSlabId) : undefined;
-          if (!slab && typeof recordedItem.taxPercent !== 'number') {
-            missingSlab = true;
-            missingItemsTotal += lineTotal;
-            return;
-          }
-          const cPct = slab ? (slab.cgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
-          const sPct = slab ? (slab.sgst ?? 0) : (Number(recordedItem.taxPercent || 0) / 2);
-          const cePct = slab ? (slab.cess ?? 0) : 0;
-          const pct = cPct + sPct + cePct;
-          if (pct > 0) {
-            hasNonZeroSlab = true;
-          } else {
-            hasZeroRatedSlab = true;
-          }
-          const tVal = pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal;
-          const lCgst = tVal * (cPct / 100);
-          const lSgst = tVal * (sPct / 100);
-          const lCess = tVal * (cePct / 100);
-          taxable += tVal;
-          cgst += lCgst;
-          sgst += lSgst;
-          cess += lCess;
-
-          const hsnKey = (recordedItem.hsnCode || prod?.hsnCode || 'UNSPECIFIED').trim() || 'UNSPECIFIED';
-          const hCur = hsnMap.get(hsnKey) || { hsn: hsnKey, desc: prod?.category || 'Supermarket', qty: 0, taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-          hCur.qty += Number(it.qty) || 0;
-          hCur.taxable += tVal;
-          hCur.cgst += lCgst;
-          hCur.sgst += lSgst;
-          hCur.cess += lCess;
-          hCur.total += lineTotal;
-          hsnMap.set(hsnKey, hCur);
-        });
-        if (missingSlab) {
-          const recordedTax = typeof b.taxAmount === 'number' ? Math.max(0, b.taxAmount) : 0;
-          const unattributedTax = Math.max(0, recordedTax - (cgst + sgst + cess));
-          taxable += Math.max(0, missingItemsTotal - unattributedTax);
-          cgst += unattributedTax / 2;
-          sgst += unattributedTax / 2;
-        }
-      } else {
-        const storedTax = typeof b.taxAmount === 'number' ? b.taxAmount : 0;
-        if (typeof b.taxAmount !== 'number') missingSlab = true;
-        taxable = b.netAmount - storedTax;
-        cgst = storedTax / 2;
-        sgst = storedTax / 2;
-      }
-      const taxStatus = b.isGstBill === false
-        ? 'EXEMPT_NON_GST'
-        : missingSlab
-          ? 'MISSING_SLAB'
-          : (!hasNonZeroSlab && hasZeroRatedSlab)
-            ? 'ZERO_RATED'
-            : 'VALID';
-      return {
-        supplyType: b.saleType === 'Wholesale' ? 'B2B / Wholesale' : 'B2C Small',
-        billNo: b.billNo,
-        date: b.date,
-        shopGstin: store.shops.find(s => s.id === b.shopId)?.gstin || store.company?.gstin || '',
-        customerName: b.customerName,
-        taxStatus,
-        taxableValue: Number(taxable.toFixed(2)),
-        cgst: Number(cgst.toFixed(2)),
-        sgst: Number(sgst.toFixed(2)),
-        cess: Number(cess.toFixed(2)),
-        invoiceValue: Number(b.netAmount.toFixed(2))
-      };
-    });
-
-    return { billRows, hsnRows: Array.from(hsnMap.values()) };
-  };
+  const buildGstr1Rows = () => buildGstr1ReconciliationRows(store, periodBills, periodSalesReturns);
 
   const handleExportGstr1Csv = () => {
-    const { billRows, hsnRows } = buildGstr1Rows();
+    const { csvHeaders, csvRows } = buildGstr1ExportData(store, periodBills, periodBounds.from, periodSalesReturns);
     exportRowsToCSV(
       `Barakah_GSTR1_${periodBounds.from}_to_${periodBounds.to}.csv`,
-      ['Supply Type', 'Invoice No', 'Date', 'Store GSTIN', 'Customer', 'Tax Status', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Value'],
-      [
-        ...billRows.map(r => [r.supplyType, r.billNo, r.date, r.shopGstin, r.customerName, r.taxStatus, r.taxableValue, r.cgst, r.sgst, r.cess, r.invoiceValue]),
-        ['---', 'HSN SUMMARY', '---', '---', 'Category', 'Qty', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total'],
-        ...hsnRows.map(h => ['HSN', h.hsn, periodBounds.from, '', h.desc, Number(h.qty.toFixed(2)), Number(h.taxable.toFixed(2)), Number(h.cgst.toFixed(2)), Number(h.sgst.toFixed(2)), Number(h.cess.toFixed(2)), Number(h.total.toFixed(2))])
-      ]
+      csvHeaders,
+      csvRows
     );
   };
 
   const handleExportGstr1Json = () => {
-    const { billRows, hsnRows } = buildGstr1Rows();
-    const payload = {
-      gstin: store.company?.gstin || store.shops[0]?.gstin || '',
-      fp: periodBounds.from.slice(5, 7) + periodBounds.from.slice(0, 4),
-      generatedAt: new Date().toISOString(),
-      b2b: billRows.filter(r => r.supplyType.startsWith('B2B')),
-      b2cs: billRows.filter(r => r.supplyType.startsWith('B2C')),
-      hsn: hsnRows.map(h => ({
-        hsn_sc: h.hsn,
-        desc: h.desc,
-        qty: Number(h.qty.toFixed(2)),
-        txval: Number(h.taxable.toFixed(2)),
-        camt: Number(h.cgst.toFixed(2)),
-        samt: Number(h.sgst.toFixed(2)),
-        csamt: Number(h.cess.toFixed(2)),
-        val: Number(h.total.toFixed(2))
-      }))
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const { jsonPayload } = buildGstr1ExportData(store, periodBills, periodBounds.from, periodSalesReturns);
+    const blob = new Blob([JSON.stringify(jsonPayload, null, 2)], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -3326,7 +3201,8 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                       <th>{isEnglish ? 'Net Sales' : 'நிகர விற்பனை'}</th>
                       <th>{isEnglish ? 'Cash' : 'பணம்'}</th>
                       <th>UPI</th>
-                      <th>{isEnglish ? 'Credit' : 'கடன்'}</th>
+                      <th>{isEnglish ? 'Card' : 'கார்டு'}</th>
+                      <th>{isEnglish ? 'Credit Orig.' : 'கடன் விற்பனை'}</th>
                       <th>{isEnglish ? 'Est. Profit' : 'மதிப்பிடப்பட்ட லாபம்'}</th>
                     </tr>
                   </thead>
@@ -3338,7 +3214,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                         <td style={{ fontWeight: 700 }}>{formatINR(r.sales)}</td>
                         <td>{formatINR(r.cash)}</td>
                         <td>{formatINR(r.upi)}</td>
-                        <td style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>{formatINR(r.credit)}</td>
+                        <td>{formatINR(r.card)}</td>
+                        <td style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>
+                          {formatINR(r.credit)}
+                          {Math.abs(r.credit - r.pending) > 0.01 && (
+                            <div style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>
+                              {isEnglish ? 'Pending:' : 'நிலுவை:'} {formatINR(r.pending)}
+                            </div>
+                          )}
+                        </td>
                         <td style={{ color: r.profit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)', fontWeight: 700 }}>{formatINR(r.profit)}</td>
                       </tr>
                     ))}
@@ -3375,8 +3259,34 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                   </div>
                 ))}
                 {(() => {
-                  const entries = getAllJournalEntries(store);
-                  const fin = computeFinancialStatements(store, entries);
+                  const scopedStore: AdminStoreData = {
+                    ...store,
+                    bills: periodBills,
+                    salesReturns: periodSalesReturns,
+                    expenses: (store.expenses || []).filter(
+                      e => e.date >= periodBounds.from && e.date <= periodBounds.to && (selectedShopId === 'all' || e.shopId === selectedShopId)
+                    ),
+                    purchases: (store.purchases || []).filter(
+                      p => p.date >= periodBounds.from && p.date <= periodBounds.to && (selectedShopId === 'all' || p.targetLocation === selectedShopId)
+                    ),
+                    customerPayments: (store.customerPayments || []).filter(
+                      cp => cp.date >= periodBounds.from && cp.date <= periodBounds.to && (selectedShopId === 'all' || cp.shopId === selectedShopId)
+                    ),
+                    vendorPayments: selectedShopId === 'all'
+                      ? (store.vendorPayments || []).filter(vp => vp.date >= periodBounds.from && vp.date <= periodBounds.to)
+                      : [],
+                    purchaseReturns: selectedShopId === 'all'
+                      ? (store.purchaseReturns || []).filter(pr => pr.date >= periodBounds.from && pr.date <= periodBounds.to)
+                      : [],
+                    shopTransfers: (store.shopTransfers || []).filter(
+                      st => st.date >= periodBounds.from && st.date <= periodBounds.to && (selectedShopId === 'all' || st.fromShopId === selectedShopId || st.toShopId === selectedShopId)
+                    ),
+                    staffAdvances: selectedShopId === 'all'
+                      ? (store.staffAdvances || []).filter(sa => sa.date >= periodBounds.from && sa.date <= periodBounds.to)
+                      : []
+                  };
+                  const entries = getAllJournalEntries(scopedStore);
+                  const fin = computeFinancialStatements(scopedStore, entries);
                   return (
                     <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--bb-border-soft)', fontSize: 12 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -3667,6 +3577,16 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
                   Cash: <strong>{formatINR(udharCollections.cash)}</strong> · UPI: <strong>{formatINR(udharCollections.upi)}</strong> · Card: <strong>{formatINR(udharCollections.card)}</strong> · {isEnglish ? 'Total Collected' : 'மொத்த வசூல்'}: <strong>{formatINR(udharCollections.total)}</strong> ({udharCollections.count})
                 </div>
+                {(udharCollections.unscopedSkippedCount > 0 || unifiedSummary.unsettledCreditWithoutReceiptAmount > 0.01) && (
+                  <div style={{ fontSize: 11, color: 'var(--bb-status-amber)', marginTop: 4 }}>
+                    {udharCollections.unscopedSkippedCount > 0 && (
+                      <span>{udharCollections.unscopedSkippedCount} legacy/unscoped receipt(s) excluded from branch filter · </span>
+                    )}
+                    {unifiedSummary.unsettledCreditWithoutReceiptAmount > 0.01 && (
+                      <span>{formatINR(unifiedSummary.unsettledCreditWithoutReceiptAmount)} settled credit without linked receipt channel ({unifiedSummary.unsettledCreditWithoutReceiptBills.join(', ')})</span>
+                    )}
+                  </div>
+                )}
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--bb-text-muted)', textTransform: 'uppercase' }}>
@@ -3742,7 +3662,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
    ============================================================================ */
 export const AdminSettingsView: React.FC<{
   store: AdminStoreData;
-  onUpdateStore: (next: AdminStoreData) => void;
+  onUpdateStore: (next: AdminStoreData, options?: { explicitFullReplace?: boolean }) => void;
   onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult>;
   onResetDemoData: () => void;
   onPreviewClassicPos: () => void;
@@ -3925,7 +3845,7 @@ export const AdminSettingsView: React.FC<{
         }
         const applyRestore = () => {
           const hydrated = hydrateAdminStoreDefaults(parsed);
-          onUpdateStore(hydrated);
+          onUpdateStore(hydrated, { explicitFullReplace: true });
           onNotify?.({
             type: 'success',
             title: 'Backup Restored Successfully',

@@ -98,12 +98,12 @@ function cleanLeadingZeroEng(raw: string): string {
   return String(raw || '').replace(/^0+(?=[A-Za-z])/, '').trim();
 }
 
-function gstPercentToSlabId(pct: number): string {
-  if (pct >= 28) return 'TAX-28';
-  if (pct >= 18) return 'TAX-18';
-  if (pct >= 12) return 'TAX-12';
-  if (pct >= 5) return 'TAX-5';
-  return 'TAX-0';
+function gstPercentToSlabId(pct: number, configuredSlabs?: AdminStoreData['taxSlabs']): string {
+  if (!configuredSlabs || configuredSlabs.length === 0) return '';
+  const match = configuredSlabs.find(
+    t => Math.abs((Number(t.cgst) || 0) + (Number(t.sgst) || 0) + (Number(t.cess) || 0) - pct) < 0.05
+  );
+  return match ? match.id : '';
 }
 
 function inferUnitFromName(name: string, fallback = 'Nos'): string {
@@ -330,7 +330,7 @@ export function parseProductImportWorkbook(
       k => r[k] !== undefined && String(r[k]).trim() !== ''
     );
     const gstPct = pickNum(r, 'gstpercent', 'gst', 'taxpercent');
-    const taxSlabId = hasExplicitGst ? gstPercentToSlabId(gstPct) : 'TAX-5';
+    const taxSlabId = hasExplicitGst ? gstPercentToSlabId(gstPct, existingStore.taxSlabs) : '';
     const hsnCode = pickStr(r, 'hsncode', 'hsn', 'hsnsac');
     const barcode = pickStr(r, 'barcode') || generateDeterministicBarcodeFromCode(code);
 

@@ -30,6 +30,128 @@ if ($mode === 'schema') {
     exit(0);
 }
 
+if ($mode === 'migrate_verify') {
+    $runSqlFile = static function (PDO $conn, string $filePath): void {
+        $sql = file_get_contents($filePath);
+        if ($sql === false) {
+            throw new RuntimeException("Unable to read migration SQL: {$filePath}");
+        }
+        $lines = preg_split('/\r?\n/', $sql);
+        $cleanSql = implode("\n", array_filter($lines, static fn(string $ln): bool => !preg_match('/^\s*--/', $ln)));
+        $stmts = array_filter(array_map('trim', preg_split('/;\s*(?:\r?\n|$)/', $cleanSql) ?: []));
+        foreach ($stmts as $stmtSql) {
+            $conn->exec($stmtSql);
+        }
+    };
+
+    $pdo->exec('DROP DATABASE IF EXISTS barakah_mig_verify');
+    $pdo->exec('CREATE DATABASE barakah_mig_verify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+    $pdo->exec('USE barakah_mig_verify');
+    try {
+        // 1. Pre-migration legacy table WITHOUT tax_classification column
+        $pdo->exec(
+            'CREATE TABLE tax_slabs (
+                id VARCHAR(64) PRIMARY KEY,
+                name VARCHAR(120) NOT NULL,
+                cgst DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+                sgst DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+                cess DECIMAL(6,2) NOT NULL DEFAULT 0.00
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $insLegacy = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)');
+        $insLegacy->execute(['GST-18', 'GST 18%', 9.00, 9.00, 0.00]);
+        $insLegacy->execute(['SP-EXPORT', 'Special Export Bucket', 0.00, 0.00, 0.00]);
+        $insLegacy->execute(['CUST-EX', 'Custom Exemption', 0.00, 0.00, 0.00]);
+        $insLegacy->execute(['CUST-NIL', 'Custom Nil Bucket', 0.00, 0.00, 0.00]);
+        $insLegacy->execute(['CUST-NG', 'Custom Non-GST', 0.00, 0.00, 0.00]);
+        $insLegacy->execute(['UNK-0', 'Unknown Bucket', 0.00, 0.00, 0.00]);
+
+        $schemaFile = __DIR__ . '/../database/migrations/v1_20_5_tax_slab_classification_schema.sql';
+        $backfillFile = __DIR__ . '/../database/migrations/v1_20_5_tax_slab_classification_backfill.sql';
+
+        // 2. Interrupted migration simulation: DDL executes, crash happens before backfill!
+        $runSqlFile($pdo, $schemaFile);
+        $fetchMap = static function (PDO $conn): array {
+            $out = [];
+            foreach ($conn->query('SELECT id, tax_classification FROM tax_slabs ORDER BY id')->fetchAll() as $r) {
+                $out[$r['id']] = $r['tax_classification'];
+            }
+            return $out;
+        };
+        $afterDdlOnly = $fetchMap($pdo);
+        if (($afterDdlOnly['UNK-0'] ?? '') !== 'UNCLASSIFIED' || ($afterDdlOnly['GST-18'] ?? '') !== 'UNCLASSIFIED') {
+            throw new RuntimeException('Interrupted schema DDL must default all un-backfilled rows to UNCLASSIFIED, never EXEMPT or TAXABLE.');
+        }
+
+        // Pre-existing valid classifications before backfill runs
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['ZERO_RATED', 'SP-EXPORT']);
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['EXEMPT', 'CUST-EX']);
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['NIL_RATED', 'CUST-NIL']);
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['NON_GST', 'CUST-NG']);
+
+        // 3. Recovery / First Backfill execution
+        $runSqlFile($pdo, $backfillFile);
+        $afterFirst = $fetchMap($pdo);
+        $expectedFirst = [
+            'GST-18' => 'TAXABLE',
+            'SP-EXPORT' => 'ZERO_RATED',
+            'CUST-EX' => 'EXEMPT',
+            'CUST-NIL' => 'NIL_RATED',
+            'CUST-NG' => 'NON_GST',
+            'UNK-0' => 'UNCLASSIFIED',
+        ];
+        foreach ($expectedFirst as $k => $v) {
+            if (($afterFirst[$k] ?? '') !== $v) {
+                throw new RuntimeException("First migration mismatch on {$k}: expected {$v}, got " . ($afterFirst[$k] ?? 'NULL'));
+            }
+        }
+
+        // 4. Owner confirms UNK-0 as NIL_RATED and overrides SP-EXPORT -> EXEMPT, then migration runs a SECOND time
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['NIL_RATED', 'UNK-0']);
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['EXEMPT', 'SP-EXPORT']);
+        $runSqlFile($pdo, $schemaFile);
+        $runSqlFile($pdo, $backfillFile);
+        $afterSecond = $fetchMap($pdo);
+        if (($afterSecond['UNK-0'] ?? '') !== 'NIL_RATED' || ($afterSecond['SP-EXPORT'] ?? '') !== 'EXEMPT' || ($afterSecond['CUST-NIL'] ?? '') !== 'NIL_RATED' || ($afterSecond['CUST-NG'] ?? '') !== 'NON_GST' || ($afterSecond['GST-18'] ?? '') !== 'TAXABLE') {
+            throw new RuntimeException('Second migration execution overwrote confirmed classifications: ' . json_encode($afterSecond));
+        }
+
+        // 5. Verify interrupted old DEFAULT 'TAXABLE' repair: zero-rate row stuck in invalid 'TAXABLE' is repaired to 'UNCLASSIFIED'
+        $pdo->prepare('UPDATE tax_slabs SET tax_classification = ? WHERE id = ?')->execute(['TAXABLE', 'UNK-0']);
+        $runSqlFile($pdo, $backfillFile);
+        $afterRepair = $fetchMap($pdo);
+        if (($afterRepair['UNK-0'] ?? '') !== 'UNCLASSIFIED' || ($afterRepair['SP-EXPORT'] ?? '') !== 'EXEMPT') {
+            throw new RuntimeException('Recovery backfill failed to repair 0% invalid TAXABLE or touched valid EXEMPT.');
+        }
+
+        echo json_encode(['ok' => true, 'migrationVerify' => $afterSecond, 'repairVerify' => $afterRepair]) . "\n";
+    } finally {
+        $pdo->exec('DROP DATABASE IF EXISTS barakah_mig_verify');
+    }
+    exit(0);
+}
+
+if ($mode === 'seed_legacy_r2a') {
+    $pdo->prepare(
+        'INSERT INTO bills (id, bill_no, shop_id, shop_name, date, time, customer_code, customer_name, customer_phone, cashier, items_count, total_qty, category_summary, gross_amount, discount_amount, cost_total, net_amount, paid_amount, pending_amount, payment_mode, status, sale_type, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    )->execute([
+        'bill-legacy-r2a', 'SH1-LEG-R2A', 'shop-1', 'QA Store 1', '2026-10-01', '09:00 AM',
+        'C900', 'QA Credit', '9840000001', 'QASHOP1', 1, 1, 'Groceries',
+        185.00, 0.00, 140.00, 185.00, 0.00, 185.00, 'CREDIT', 'Completed', 'Retail', 999
+    ]);
+    $pdo->prepare(
+        'INSERT INTO bill_items (bill_id, product_id, code, name, qty, rate, cost, total)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )->execute([
+        'bill-legacy-r2a', 'qa-price-floor', '9107', 'QA-PRICE-FLOOR', 1, 185.00, 140.00, 185.00
+    ]);
+    $pdo->prepare('UPDATE customers SET balance = balance + 185.00 WHERE code = ?')->execute(['C900']);
+    $pdo->prepare('DELETE FROM bill_metadata WHERE bill_id = ?')->execute(['bill-legacy-r2a']);
+    echo json_encode(['ok' => true, 'seededLegacyBill' => 'bill-legacy-r2a']) . "\n";
+    exit(0);
+}
+
 if ($mode === 'inspect') {
     $products = [];
     foreach ($pdo->query('SELECT id, central_stock, current_stock, shop_stocks_json FROM products ORDER BY id')->fetchAll() as $r) {
@@ -47,14 +169,40 @@ if ($mode === 'inspect') {
     $movements = $pdo->query('SELECT movement_type, product_id, from_location, to_location, qty, reference_id, actor FROM stock_movements ORDER BY created_at ASC, id ASC')->fetchAll();
     $auditLogs = $pdo->query('SELECT entity_type, entity_id, action_type, actor, summary FROM admin_audit_logs ORDER BY created_at ASC, id ASC')->fetchAll();
     $billItemsCount = (int) $pdo->query('SELECT COUNT(*) FROM bill_items')->fetchColumn();
+    $bills = $pdo->query('SELECT id, bill_no, customer_code, net_amount, paid_amount, pending_amount, status, items_count FROM bills ORDER BY id')->fetchAll();
+    $customers = [];
+    foreach ($pdo->query('SELECT code, name, balance, points, total_orders, total_spent FROM customers ORDER BY code')->fetchAll() as $cr) {
+        $customers[$cr['code']] = [
+            'balance' => (float) $cr['balance'],
+            'points' => (float) $cr['points'],
+            'total_orders' => (int) $cr['total_orders'],
+            'total_spent' => (float) $cr['total_spent'],
+        ];
+    }
+    $vendors = [];
+    foreach ($pdo->query('SELECT id, code, name, total_purchased, total_paid, balance_due FROM vendors ORDER BY id')->fetchAll() as $vr) {
+        $vendors[$vr['id']] = [
+            'total_purchased' => (float) $vr['total_purchased'],
+            'total_paid' => (float) $vr['total_paid'],
+            'balance_due' => (float) $vr['balance_due'],
+        ];
+    }
+    $receipts = $pdo->query('SELECT store_id, operation_id, operation_type, entity_id FROM sync_operation_receipts ORDER BY committed_at ASC, operation_id ASC')->fetchAll();
+    $allocations = $pdo->query('SELECT id, to_shop_id, product_id, qty FROM stock_allocations ORDER BY id')->fetchAll();
     $transfers = $pdo->query('SELECT id, status, qty, from_shop_id, to_shop_id FROM shop_transfers')->fetchAll();
     echo json_encode([
         'ok' => true,
+        'store_revision' => get_store_revision($pdo),
         'products' => $products,
         'shop_stock_balances' => $balances,
         'stock_movements' => $movements,
         'admin_audit_logs' => $auditLogs,
         'bill_items_count' => $billItemsCount,
+        'bills' => $bills,
+        'customers' => $customers,
+        'vendors' => $vendors,
+        'sync_operation_receipts' => $receipts,
+        'stock_allocations' => $allocations,
         'shop_transfers' => $transfers,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit(0);
@@ -120,7 +268,15 @@ foreach ($userDefs as [$u, $p, $lvl, $sid, $perms]) {
 
 // Seed Categories & Tax Slabs
 $pdo->prepare('INSERT INTO categories (id, code, name, tamil_name, description) VALUES (?, ?, ?, ?, ?)')->execute(['cat-1', 'CAT01', 'Groceries', '', 'General groceries']);
-$pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess) VALUES (?, ?, ?, ?, ?)')->execute(['tax-0', 'Exempt 0%', 0, 0, 0]);
+$insTaxSlab = $pdo->prepare('INSERT INTO tax_slabs (id, name, cgst, sgst, cess, tax_classification) VALUES (?, ?, ?, ?, ?, ?)');
+$insTaxSlab->execute(['tax-0', 'Exempt 0%', 0, 0, 0, 'EXEMPT']);
+$insTaxSlab->execute(['TAX-NIL', 'Nil Rated Supply', 0, 0, 0, 'NIL_RATED']);
+$insTaxSlab->execute(['TAX-ZERO', 'Zero Rated Export', 0, 0, 0, 'ZERO_RATED']);
+$insTaxSlab->execute(['TAX-NONGST', 'Non-GST Supply', 0, 0, 0, 'NON_GST']);
+$insTaxSlab->execute(['TAX-5', 'GST 5%', 2.5, 2.5, 0, 'TAXABLE']);
+$insTaxSlab->execute(['TAX-12', 'GST 12%', 6, 6, 0, 'TAXABLE']);
+$insTaxSlab->execute(['TAX-18', 'GST 18%', 9, 9, 0, 'TAXABLE']);
+$insTaxSlab->execute(['TAX-28', 'GST 28%', 14, 14, 0, 'TAXABLE']);
 
 // Seed §8 QA Products
 $products = [
@@ -175,7 +331,7 @@ $products = [
         'id' => 'qa-price-floor', 'code' => '9107', 'name' => 'QA-PRICE-FLOOR', 'unit' => 'Kg', 'boxSize' => 25,
         'purchasePrice' => 140, 'mrp' => 200, 'rate' => 180, 'wholesaleRate' => 180, 'branchRate' => 180,
         'centralStock' => 50, 'shopStocks' => ['shop-1' => 15], 'shopRates' => ['shop-1' => ['__base__' => 185]],
-        'lowStockThreshold' => 5, 'barcode' => '890910700001',
+        'lowStockThreshold' => 5, 'barcode' => '890910700001', 'taxSlabId' => 'TAX-5',
         'variants' => [],
     ],
     [
@@ -206,7 +362,7 @@ foreach ($products as $p) {
         $p['purchasePrice'], $p['mrp'], $p['rate'], $p['wholesaleRate'], $p['branchRate'],
         encode_product_meta($p), $allShop, $p['lowStockThreshold'], $p['centralStock'],
         json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
-        $p['barcode'], 'tax-0',
+        $p['barcode'], (string) ($p['taxSlabId'] ?? 'tax-0'),
     ]);
     foreach ($shopStocks as $sid => $sq) {
         sync_relational_shop_balance($pdo, (string) $sid, $p['id'], (float) $sq);

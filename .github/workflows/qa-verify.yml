@@ -57,6 +57,11 @@ jobs:
         working-directory: web
         run: npx playwright install chromium --with-deps
 
+      - name: Verify Production Artifact Excludes All QA & Fault-Injection Hooks
+        run: |
+          node scripts/build-prod-artifact.mjs --out /tmp/prod_pkg_qa --require-php
+          rm -rf /tmp/prod_pkg_qa
+
       - name: Real PHP 8.3 + Real MariaDB 12.3 HTTP Integration & Browser Suite
         run: |
           cat > api/config.php <<'EOF'
@@ -72,7 +77,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client
           mariadb -h 127.0.0.1 -uroot -pqa_root_password_local -e "SET GLOBAL sql_mode='NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'; SELECT VERSION(), @@GLOBAL.sql_mode;"
           php tests/seed_mysql_qa.php schema
-          PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8085 -t . tests/qa_php_router.php &
+          BARAKAH_QA_ALLOW_FAULT_INJECTION=1 PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8085 -t . tests/qa_php_router.php &
           PHP_PID=$!
           sleep 2
           PHP_QA_BASE_URL=http://127.0.0.1:8085 node tests/php_mysql_http_e2e.mjs

@@ -2,12 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AdminBill,
   AdminStoreData,
+  CustomerPaymentRecord,
   exportRowsToCSV,
   formatINR,
-  getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   loadAdminStore,
-  localTodayStr
+  localTodayStr,
+  resolveCustomerPaymentShopId
 } from '../lib/shopStore';
+import { formatPosUnitRate } from '../lib/posBillingHelpers';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getPermissionsForUser, UserLevel, UserPermissions } from '../lib/userStore';
 import '../styles/classicTheme.css';
@@ -375,7 +378,13 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
   }, [subId, viewMode]);
 
   const tableData: ReportTableData = useMemo(() => {
-    const inShop = (sid?: string) => shopFilter === 'ALL' || !sid || sid === shopFilter;
+    const inShop = (sid?: string) => shopFilter === 'ALL' || sid === shopFilter;
+    const billShopByNo = new Map<string, string>();
+    (store.bills || []).forEach(b => {
+      if (b.billNo && b.shopId) billShopByNo.set(b.billNo.trim().toUpperCase(), b.shopId);
+    });
+    const inPaymentShop = (cp: CustomerPaymentRecord) =>
+      shopFilter === 'ALL' || resolveCustomerPaymentShopId(cp, billShopByNo) === shopFilter;
     const activeBills: AdminBill[] = (store.bills || []).filter(
       b =>
         b.status !== 'Cancelled' &&
@@ -437,25 +446,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'daily_sales': {
-        headers = ['Date', 'Bills', 'Qty', 'Cash', 'UPI', 'Card', 'Credit Due', 'Net Sales'];
+        headers = ['Date', 'Bills', 'Qty', 'Cash', 'UPI', 'Card', 'Credit Orig.', 'Net Sales'];
         const byDate = new Map<string, { bills: number; qty: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = { ...getBillPaymentTotals(b) };
-          const accountedPaid = sp.cash + sp.upi + sp.card;
-          if ((b.paidAmount || 0) > accountedPaid + 0.01) {
-            const extraPaid = Number((b.paidAmount - accountedPaid).toFixed(2));
-            const matchingPay = (store.customerPayments || []).find(cp => cp.billNo === b.billNo);
-            if (matchingPay?.method === 'UPI') sp.upi += extraPaid;
-            else if (matchingPay?.method === 'CARD') sp.card += extraPaid;
-            else sp.cash += extraPaid;
-          }
+          const sp = getBillOriginalPaymentAttribution(b);
           const cur = byDate.get(b.date) || { bills: 0, qty: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.qty += b.totalQty || 0;
           cur.cash += sp.cash;
-          cur.upi += sp.upi;
+          cur.upi += sp.upi + sp.unattributedPaid;
           cur.card += sp.card;
-          cur.credit += sp.credit;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount || 0;
           byDate.set(b.date, cur);
         });
@@ -535,17 +536,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'userwise_sales': {
-        headers = ['User / Cashier', 'Bills', 'Qty', 'Cash', 'UPI / Card', 'Credit Due', 'Net Sales'];
+        headers = ['User / Cashier', 'Bills', 'Qty', 'Cash', 'UPI / Card', 'Credit Orig.', 'Net Sales'];
         const byUser = new Map<string, { bills: number; qty: number; cash: number; digital: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const u = b.cashier || 'CASHIER';
           const cur = byUser.get(u) || { bills: 0, qty: 0, cash: 0, digital: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.qty += b.totalQty || 0;
           cur.cash += sp.cash;
-          cur.digital += sp.upi + sp.card;
-          cur.credit += sp.credit;
+          cur.digital += sp.upi + sp.card + sp.unattributedPaid;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byUser.set(u, cur);
         });
@@ -556,16 +557,16 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'counterwise_sales': {
-        headers = ['Shop ID', 'Shop Name', 'Bills', 'Cash', 'UPI', 'Card', 'Credit', 'Total Sales'];
+        headers = ['Shop ID', 'Shop Name', 'Bills', 'Cash', 'UPI', 'Card', 'Credit Orig.', 'Total Sales'];
         const byShop = new Map<string, { id: string; name: string; bills: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const cur = byShop.get(b.shopId) || { id: b.shopId, name: b.shopName, bills: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.cash += sp.cash;
-          cur.upi += sp.upi;
+          cur.upi += sp.upi + sp.unattributedPaid;
           cur.card += sp.card;
-          cur.credit += sp.credit;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byShop.set(b.shopId, cur);
         });
@@ -580,17 +581,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         activeBills.forEach(b => {
           (b.items || []).forEach(it => {
             const hq = Number(it.hqBaseRate ?? it.rate);
-            const diff = Number((it.rate - hq).toFixed(2));
-            if (Math.abs(diff) > 0.009 || b.isEdited) {
+            const diff = Number((it.rate - hq).toFixed(4));
+            if (Math.abs(diff) > 0.0001 || b.isEdited) {
               rawRows.push([
                 b.date,
                 b.billNo,
                 b.shopName,
                 it.variantLabel ? `${it.name} (${it.variantLabel})` : it.name,
                 it.qty.toFixed(2),
-                hq.toFixed(2),
-                it.rate.toFixed(2),
-                diff >= 0 ? `+${diff.toFixed(2)}` : diff.toFixed(2),
+                formatPosUnitRate(hq),
+                formatPosUnitRate(it.rate),
+                diff >= 0 ? `+${formatPosUnitRate(diff)}` : `-${formatPosUnitRate(Math.abs(diff))}`,
                 b.lastEditedBy || b.cashier
               ]);
             }
@@ -639,7 +640,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
           cur.gross += b.grossAmount || b.netAmount;
           cur.disc += b.discountAmount || 0;
           cur.net += b.netAmount;
-          cur.cash += getBillPaymentTotals(b).cash;
+          cur.cash += getBillOriginalPaymentAttribution(b).cash;
           byU.set(u, cur);
         });
         rawRows = Array.from(byU.entries()).map(([u, v]) => [u, v.bills, v.items, v.gross.toFixed(2), v.disc.toFixed(2), v.net.toFixed(2), v.cash.toFixed(2)]);
@@ -668,17 +669,17 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'userwise_daily_sales': {
-        headers = ['Date', 'User / Cashier', 'Bills', 'Cash', 'UPI / Card', 'Credit', 'Net Sales'];
+        headers = ['Date', 'User / Cashier', 'Bills', 'Cash', 'UPI / Card', 'Credit Orig.', 'Net Sales'];
         const byUD = new Map<string, { date: string; user: string; bills: number; cash: number; digital: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const u = b.cashier || 'CASHIER';
           const k = `${b.date}::${u}`;
           const cur = byUD.get(k) || { date: b.date, user: u, bills: 0, cash: 0, digital: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.cash += sp.cash;
-          cur.digital += sp.upi + sp.card;
-          cur.credit += sp.credit;
+          cur.digital += sp.upi + sp.card + sp.unattributedPaid;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byUD.set(k, cur);
         });
@@ -689,18 +690,18 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       }
 
       case 'counterwise_userwise_sales': {
-        headers = ['Shop / Counter', 'User / Cashier', 'Bills', 'Cash', 'UPI', 'Card', 'Credit', 'Net Sales'];
+        headers = ['Shop / Counter', 'User / Cashier', 'Bills', 'Cash', 'UPI', 'Card', 'Credit Orig.', 'Net Sales'];
         const byCU = new Map<string, { shop: string; user: string; bills: number; cash: number; upi: number; card: number; credit: number; net: number }>();
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const u = b.cashier || 'CASHIER';
           const k = `${b.shopId}::${u}`;
           const cur = byCU.get(k) || { shop: b.shopName, user: u, bills: 0, cash: 0, upi: 0, card: 0, credit: 0, net: 0 };
           cur.bills += 1;
           cur.cash += sp.cash;
-          cur.upi += sp.upi;
+          cur.upi += sp.upi + sp.unattributedPaid;
           cur.card += sp.card;
-          cur.credit += sp.credit;
+          cur.credit += sp.creditOriginated;
           cur.net += b.netAmount;
           byCU.set(k, cur);
         });
@@ -759,9 +760,12 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'sodexho_statement': {
         headers = ['Date', 'Bill No', 'Shop', 'Customer', 'Mode / Slot', 'Digital / Voucher Amt', 'Net Bill'];
         rawRows = activeBills
-          .filter(b => b.paymentMode === 'CARD' || b.paymentMode === 'UPI' || b.paymentMode === 'SPLIT')
+          .filter(b => {
+            const sp = getBillOriginalPaymentAttribution(b);
+            return sp.upi + sp.card > 0;
+          })
           .map(b => {
-            const sp = getBillPaymentTotals(b);
+            const sp = getBillOriginalPaymentAttribution(b);
             return [b.date, b.billNo, b.shopName, b.customerName, b.upiLabel || b.paymentMode, (sp.card + sp.upi).toFixed(2), b.netAmount.toFixed(2)];
           });
         break;
@@ -929,7 +933,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         rawRows = (store.products || []).map(p => {
           const slab = p.taxSlabId ? taxSlabById.get(p.taxSlabId) : undefined;
           const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          return [slab?.name || 'Exempt (0%)', `${pct}%`, p.code, p.name, p.hsnCode || '-', p.mrp.toFixed(2), p.rate.toFixed(2)];
+          return [slab?.name || 'Unclassified', slab ? `${pct}%` : 'Review Needed', p.code, p.name, p.hsnCode || '-', p.mrp.toFixed(2), p.rate.toFixed(2)];
         });
         break;
       }
@@ -1172,8 +1176,14 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
 
       case 'day_book': {
         headers = ['Date', 'Type', 'Ref No', 'Particulars', 'Inflow (Cr)', 'Outflow (Dr)'];
-        activeBills.forEach(b => rawRows.push([b.date, 'SALES', b.billNo, `${b.shopName} — ${b.customerName}`, b.paidAmount.toFixed(2), '0.00']));
-        (store.customerPayments || []).filter(c => inRange(c.date) && !(c.note || '').toLowerCase().includes('at billing')).forEach(c => rawRows.push([c.date, 'RECEIPT', c.billNo, `${c.customerName} (${c.method})`, c.amount.toFixed(2), '0.00']));
+        activeBills.forEach(b => {
+          const attr = getBillOriginalPaymentAttribution(b);
+          const upfrontCollected = Number((attr.cash + attr.upi + attr.card + attr.unattributedPaid).toFixed(2));
+          if (upfrontCollected > 0) rawRows.push([b.date, 'SALES', b.billNo, `${b.shopName} — ${b.customerName}`, upfrontCollected.toFixed(2), '0.00']);
+        });
+        (store.customerPayments || [])
+          .filter(c => inRange(c.date) && inPaymentShop(c) && c.receiptPhase !== 'UPFRONT')
+          .forEach(c => rawRows.push([c.date, 'RECEIPT', c.billNo, `${c.customerName} (${c.method})`, c.amount.toFixed(2), '0.00']));
         (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).forEach(e => rawRows.push([e.date, 'EXPENSE', e.category, e.title, '0.00', e.amount.toFixed(2)]));
         (store.vendorPayments || []).filter(v => inRange(v.date)).forEach(v => rawRows.push([v.date, 'SUPPLIER PAY', v.method, v.vendorName, '0.00', v.amount.toFixed(2)]));
         rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
@@ -1183,12 +1193,14 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'cash_book': {
         headers = ['Date', 'Voucher / Bill', 'Particulars', 'Cash In (+)', 'Cash Out (-)'];
         activeBills.forEach(b => {
-          const cash = getBillPaymentTotals(b).cash;
+          const cash = getBillOriginalPaymentAttribution(b).cash;
           if (cash > 0) rawRows.push([b.date, b.billNo, `Cash Sale — ${b.customerName}`, cash.toFixed(2), '0.00']);
         });
-        (store.customerPayments || []).filter(c => inRange(c.date) && c.method === 'CASH').forEach(c => {
-          rawRows.push([c.date, c.billNo, `Udhar Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
-        });
+        (store.customerPayments || [])
+          .filter(c => inRange(c.date) && inPaymentShop(c) && c.method === 'CASH' && c.receiptPhase !== 'UPFRONT')
+          .forEach(c => {
+            rawRows.push([c.date, c.billNo, `Udhar Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
+          });
         (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).forEach(e => {
           rawRows.push([e.date, 'EXP', e.title, '0.00', e.amount.toFixed(2)]);
         });
@@ -1203,44 +1215,57 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         headers = ['GST Rate %', 'Taxable Value', 'CGST', 'SGST', 'CESS', 'Total Output Tax', 'Invoice Total'];
         const byGst = new Map<string, { taxable: number; cgst: number; sgst: number; cess: number; total: number }>();
         activeBills.forEach(b => {
-          (b.items || []).forEach(it => {
-            if (b.isGstBill === false) {
-              const cur = byGst.get('Non-GST / Exempt') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-              cur.taxable += it.total;
-              cur.total += it.total;
-              byGst.set('Non-GST / Exempt', cur);
+          const items = b.items || [];
+          const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+          const totalDisc = Math.min(grossSum, Math.max(0, Number(b.discountAmount || 0) + Number(b.pointsRedeemed || 0)));
+          const discRatio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+          items.forEach(it => {
+            const adjTotal = Number((it.total * discRatio).toFixed(2));
+            if (b.isGstBill === false || it.taxClassification === 'NON_GST') {
+              const cur = byGst.get('Non-GST') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
+              cur.taxable += adjTotal;
+              cur.total += adjTotal;
+              byGst.set('Non-GST', cur);
               return;
             }
-            const recordedSlab = it.taxSlabId ? taxSlabById.get(it.taxSlabId) : undefined;
             const hasRecorded =
               typeof it.cgstAmount === 'number' ||
               typeof it.sgstAmount === 'number' ||
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
-              Boolean(recordedSlab);
+              typeof it.cgstRate === 'number' ||
+              typeof it.sgstRate === 'number' ||
+              Boolean(it.taxClassification && it.taxClassification !== 'UNCLASSIFIED');
             if (!hasRecorded) {
               const cur = byGst.get('Unattributed (Legacy)') || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-              cur.taxable += it.total;
-              cur.total += it.total;
+              cur.taxable += adjTotal;
+              cur.total += adjTotal;
               byGst.set('Unattributed (Legacy)', cur);
               return;
             }
-            const cessPct = typeof it.cessPercent === 'number' ? it.cessPercent : (recordedSlab?.cess ?? 0);
-            const gstPct = typeof it.taxPercent === 'number'
-              ? it.taxPercent
-              : (recordedSlab ? (recordedSlab.cgst || 0) + (recordedSlab.sgst || 0) : 0);
-            const totalPct = gstPct + cessPct;
-            const key = `${totalPct}%`;
+            const cgPct = typeof it.cgstRate === 'number' ? it.cgstRate : (Number(it.taxPercent || 0) / 2);
+            const sgPct = typeof it.sgstRate === 'number' ? it.sgstRate : (Number(it.taxPercent || 0) / 2);
+            const cessPct = typeof it.cessRate === 'number' ? it.cessRate : Number(it.cessPercent || 0);
+            const totalPct = cgPct + sgPct + cessPct;
+            const key = it.taxClassification === 'NIL_RATED'
+              ? 'Nil Rated (0%)'
+              : it.taxClassification === 'ZERO_RATED'
+              ? 'Zero Rated (0%)'
+              : it.taxClassification === 'EXEMPT'
+              ? 'Exempt (0%)'
+              : totalPct === 0
+              ? 'Unattributed (Legacy)'
+              : `${totalPct}%`;
             const denom = 100 + totalPct;
-            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (it.total * cessPct) / denom : 0);
+            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (adjTotal * cgPct) / denom : 0);
+            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (adjTotal * sgPct) / denom : 0);
+            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (adjTotal * cessPct) / denom : 0);
             const cur = byGst.get(key) || { taxable: 0, cgst: 0, sgst: 0, cess: 0, total: 0 };
-            cur.taxable += Math.max(0, it.total - cg - sg - cs);
+            cur.taxable += Math.max(0, adjTotal - cg - sg - cs);
             cur.cgst += cg;
             cur.sgst += sg;
             cur.cess += cs;
-            cur.total += it.total;
+            cur.total += adjTotal;
             byGst.set(key, cur);
           });
         });
@@ -1254,16 +1279,23 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         headers = ['GST Rate %', 'Purchases Count', 'Taxable Value', 'Input CGST', 'Input SGST', 'Total Input Tax'];
         const byGst = new Map<string, { count: number; taxable: number; cgst: number; sgst: number }>();
         (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
-          const prod = productById.get(p.productId);
-          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
-          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          const key = `${pct}%`;
-          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
+          const pur = p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number; taxPercent?: number };
+          const hasRecorded = typeof pur.taxAmount === 'number' || typeof pur.cgstAmount === 'number' || typeof pur.sgstAmount === 'number';
+          const taxTotal = hasRecorded
+            ? Math.max(0, typeof pur.taxAmount === 'number' ? pur.taxAmount : (Number(pur.cgstAmount || 0) + Number(pur.sgstAmount || 0) + Number(pur.cessAmount || 0)))
+            : 0;
+          const cg = typeof pur.cgstAmount === 'number' ? pur.cgstAmount : taxTotal / 2;
+          const sg = typeof pur.sgstAmount === 'number' ? pur.sgstAmount : (taxTotal - cg);
+          const key = !hasRecorded
+            ? 'Unattributed (No Historical Tax)'
+            : typeof pur.taxPercent === 'number'
+            ? `${pur.taxPercent}%`
+            : (taxTotal === 0 ? 'Exempt (0%)' : 'Recorded Tax');
           const cur = byGst.get(key) || { count: 0, taxable: 0, cgst: 0, sgst: 0 };
           cur.count += 1;
-          cur.taxable += p.totalAmount - taxTotal;
-          cur.cgst += taxTotal / 2;
-          cur.sgst += taxTotal / 2;
+          cur.taxable += Math.max(0, p.totalAmount - taxTotal);
+          cur.cgst += cg;
+          cur.sgst += sg;
           byGst.set(key, cur);
         });
         rawRows = Array.from(byGst.entries()).map(([k, v]) => [
@@ -1275,13 +1307,15 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'bank_book': {
         headers = ['Date', 'Ref No', 'Mode', 'Particulars', 'Bank In (+)', 'Bank Out (-)'];
         activeBills.forEach(b => {
-          const sp = getBillPaymentTotals(b);
+          const sp = getBillOriginalPaymentAttribution(b);
           const digital = sp.upi + sp.card;
           if (digital > 0) rawRows.push([b.date, b.billNo, b.upiLabel || b.paymentMode, `${b.shopName} — ${b.customerName}`, digital.toFixed(2), '0.00']);
         });
-        (store.customerPayments || []).filter(c => inRange(c.date) && c.method !== 'CASH').forEach(c => {
-          rawRows.push([c.date, c.billNo, c.method, `Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
-        });
+        (store.customerPayments || [])
+          .filter(c => inRange(c.date) && inPaymentShop(c) && c.method !== 'CASH' && c.receiptPhase !== 'UPFRONT')
+          .forEach(c => {
+            rawRows.push([c.date, c.billNo, c.method, `Receipt — ${c.customerName}`, c.amount.toFixed(2), '0.00']);
+          });
         (store.vendorPayments || []).filter(v => inRange(v.date) && v.method !== 'CASH').forEach(v => {
           rawRows.push([v.date, v.id.slice(-6), v.method, `Supplier Pay — ${v.vendorName}`, '0.00', v.amount.toFixed(2)]);
         });
@@ -1322,33 +1356,47 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'gstr_1': {
         headers = ['Date', 'Bill No', 'Customer', 'HSN', 'Item', 'GST %', 'Taxable', 'CGST', 'SGST', 'CESS', 'Invoice Total'];
         activeBills.forEach(b => {
-          (b.items || []).forEach(it => {
+          const items = b.items || [];
+          const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+          const totalDisc = Math.min(grossSum, Math.max(0, Number(b.discountAmount || 0) + Number(b.pointsRedeemed || 0)));
+          const discRatio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+          items.forEach(it => {
             const prod = productById.get(it.productId);
-            if (b.isGstBill === false) {
-              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Non-GST', it.total.toFixed(2), '0.00', '0.00', '0.00', it.total.toFixed(2)]);
+            const adjTotal = Number((it.total * discRatio).toFixed(2));
+            if (b.isGstBill === false || it.taxClassification === 'NON_GST') {
+              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Non-GST', adjTotal.toFixed(2), '0.00', '0.00', '0.00', adjTotal.toFixed(2)]);
               return;
             }
-            const recordedSlab = it.taxSlabId ? taxSlabById.get(it.taxSlabId) : undefined;
             const hasRecorded =
               typeof it.cgstAmount === 'number' ||
               typeof it.sgstAmount === 'number' ||
               typeof it.cessAmount === 'number' ||
               typeof it.taxPercent === 'number' ||
-              Boolean(recordedSlab);
+              typeof it.cgstRate === 'number' ||
+              typeof it.sgstRate === 'number' ||
+              Boolean(it.taxClassification && it.taxClassification !== 'UNCLASSIFIED');
             if (!hasRecorded) {
-              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Unattributed', it.total.toFixed(2), '0.00', '0.00', '0.00', it.total.toFixed(2)]);
+              rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, 'Unattributed', adjTotal.toFixed(2), '0.00', '0.00', '0.00', adjTotal.toFixed(2)]);
               return;
             }
-            const cessPct = typeof it.cessPercent === 'number' ? it.cessPercent : (recordedSlab?.cess ?? 0);
-            const gstPct = typeof it.taxPercent === 'number'
-              ? it.taxPercent
-              : (recordedSlab ? (recordedSlab.cgst || 0) + (recordedSlab.sgst || 0) : 0);
-            const totalPct = gstPct + cessPct;
+            const cgPct = typeof it.cgstRate === 'number' ? it.cgstRate : (Number(it.taxPercent || 0) / 2);
+            const sgPct = typeof it.sgstRate === 'number' ? it.sgstRate : (Number(it.taxPercent || 0) / 2);
+            const cessPct = typeof it.cessRate === 'number' ? it.cessRate : Number(it.cessPercent || 0);
+            const totalPct = cgPct + sgPct + cessPct;
             const denom = 100 + totalPct;
-            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (it.total * (gstPct / 2)) / denom : 0);
-            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (it.total * cessPct) / denom : 0);
-            rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, `${totalPct}%`, Math.max(0, it.total - cg - sg - cs).toFixed(2), cg.toFixed(2), sg.toFixed(2), cs.toFixed(2), it.total.toFixed(2)]);
+            const cg = typeof it.cgstAmount === 'number' ? it.cgstAmount : (totalPct > 0 ? (adjTotal * cgPct) / denom : 0);
+            const sg = typeof it.sgstAmount === 'number' ? it.sgstAmount : (totalPct > 0 ? (adjTotal * sgPct) / denom : 0);
+            const cs = typeof it.cessAmount === 'number' ? it.cessAmount : (cessPct > 0 ? (adjTotal * cessPct) / denom : 0);
+            const rateLabel = it.taxClassification === 'NIL_RATED'
+              ? 'Nil Rated'
+              : it.taxClassification === 'ZERO_RATED'
+              ? 'Zero Rated'
+              : it.taxClassification === 'EXEMPT'
+              ? 'Exempt'
+              : totalPct === 0
+              ? 'Unattributed'
+              : `${totalPct}%`;
+            rawRows.push([b.date, b.billNo, b.customerName, it.hsnCode || prod?.hsnCode || '-', it.name, rateLabel, Math.max(0, adjTotal - cg - sg - cs).toFixed(2), cg.toFixed(2), sg.toFixed(2), cs.toFixed(2), adjTotal.toFixed(2)]);
           });
         });
         break;
@@ -1358,11 +1406,19 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'gstr_2': {
         headers = ['Date', 'Invoice No', 'Supplier', 'Product', 'GST %', 'Taxable Value', 'Input CGST', 'Input SGST', 'Total Amt'];
         (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
-          const prod = productById.get(p.productId);
-          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
-          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
-          rawRows.push([p.date, p.invoiceNo, p.vendorName, p.productName, `${pct}%`, (p.totalAmount - taxTotal).toFixed(2), (taxTotal / 2).toFixed(2), (taxTotal / 2).toFixed(2), p.totalAmount.toFixed(2)]);
+          const pur = p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number; taxPercent?: number };
+          const hasRecorded = typeof pur.taxAmount === 'number' || typeof pur.cgstAmount === 'number' || typeof pur.sgstAmount === 'number';
+          const taxTotal = hasRecorded
+            ? Math.max(0, typeof pur.taxAmount === 'number' ? pur.taxAmount : (Number(pur.cgstAmount || 0) + Number(pur.sgstAmount || 0) + Number(pur.cessAmount || 0)))
+            : 0;
+          const cg = typeof pur.cgstAmount === 'number' ? pur.cgstAmount : taxTotal / 2;
+          const sg = typeof pur.sgstAmount === 'number' ? pur.sgstAmount : (taxTotal - cg);
+          const pctLabel = !hasRecorded
+            ? 'Unattributed'
+            : typeof pur.taxPercent === 'number'
+            ? `${pur.taxPercent}%`
+            : 'Recorded';
+          rawRows.push([p.date, p.invoiceNo, p.vendorName, p.productName, pctLabel, Math.max(0, p.totalAmount - taxTotal).toFixed(2), cg.toFixed(2), sg.toFixed(2), p.totalAmount.toFixed(2)]);
         });
         break;
       }
@@ -1370,39 +1426,58 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'vat_report': {
         headers = ['Tax Slab', 'Output Taxable', 'Output Tax', 'Input Taxable', 'Input Tax', 'Net Tax Liability'];
         const summary = new Map<string, { outTaxable: number; outTax: number; inTaxable: number; inTax: number }>();
-        activeBills.forEach(b => (b.items || []).forEach(it => {
-          const recordedSlab = it.taxSlabId ? taxSlabById.get(it.taxSlabId) : undefined;
-          const hasRecorded =
-            typeof it.cgstAmount === 'number' ||
-            typeof it.sgstAmount === 'number' ||
-            typeof it.cessAmount === 'number' ||
-            typeof it.taxPercent === 'number' ||
-            Boolean(recordedSlab);
-          const label = b.isGstBill === false
-            ? 'Non-GST / Exempt'
-            : !hasRecorded
-            ? 'Unattributed (Legacy)'
-            : (recordedSlab?.name || `GST ${(it.taxPercent || 0) + (it.cessPercent || 0)}%`);
-          const pct = b.isGstBill === false || !hasRecorded
-            ? 0
-            : Number(it.taxPercent ?? (recordedSlab ? recordedSlab.cgst + recordedSlab.sgst : 0)) + Number(it.cessPercent ?? (recordedSlab?.cess || 0));
-          const recordedTax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
-            ? Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0)
-            : (pct > 0 ? (it.total * pct) / (100 + pct) : 0);
-          const taxTotal = b.isGstBill === false ? 0 : recordedTax;
-          const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
-          cur.outTaxable += Math.max(0, it.total - taxTotal);
-          cur.outTax += taxTotal;
-          summary.set(label, cur);
-        }));
+        activeBills.forEach(b => {
+          const items = b.items || [];
+          const grossSum = items.reduce((s, it) => s + Math.max(0, Number(it.total) || 0), 0);
+          const totalDisc = Math.min(grossSum, Math.max(0, Number(b.discountAmount || 0) + Number(b.pointsRedeemed || 0)));
+          const discRatio = grossSum > 0.0001 ? Math.max(0, (grossSum - totalDisc) / grossSum) : 1;
+          items.forEach(it => {
+            const adjTotal = Number((it.total * discRatio).toFixed(2));
+            const hasRecorded =
+              typeof it.cgstAmount === 'number' ||
+              typeof it.sgstAmount === 'number' ||
+              typeof it.cessAmount === 'number' ||
+              typeof it.taxPercent === 'number' ||
+              typeof it.cgstRate === 'number' ||
+              typeof it.sgstRate === 'number' ||
+              Boolean(it.taxClassification && it.taxClassification !== 'UNCLASSIFIED');
+            const label = b.isGstBill === false || it.taxClassification === 'NON_GST'
+              ? 'Non-GST'
+              : !hasRecorded || (!it.taxClassification && Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0))) <= 0)
+              ? 'Unattributed (Legacy)'
+              : it.taxClassification === 'NIL_RATED'
+              ? 'Nil Rated (0%)'
+              : it.taxClassification === 'ZERO_RATED'
+              ? 'Zero Rated (0%)'
+              : it.taxClassification === 'EXEMPT'
+              ? 'Exempt (0%)'
+              : `GST ${Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)))}%`;
+            const pct = b.isGstBill === false || !hasRecorded
+              ? 0
+              : Number(it.taxRate ?? ((it.taxPercent || 0) + (it.cessPercent || 0)));
+            const recordedTax = (typeof it.cgstAmount === 'number' || typeof it.sgstAmount === 'number' || typeof it.cessAmount === 'number')
+              ? Number(it.cgstAmount || 0) + Number(it.sgstAmount || 0) + Number(it.cessAmount || 0)
+              : (pct > 0 ? (adjTotal * pct) / (100 + pct) : 0);
+            const taxTotal = b.isGstBill === false ? 0 : recordedTax;
+            const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
+            cur.outTaxable += Math.max(0, adjTotal - taxTotal);
+            cur.outTax += taxTotal;
+            summary.set(label, cur);
+          });
+        });
         (store.purchases || []).filter(p => inRange(p.date)).forEach(p => {
-          const prod = productById.get(p.productId);
-          const slab = prod?.taxSlabId ? taxSlabById.get(prod.taxSlabId) : undefined;
-          const label = slab?.name || 'Exempt (0%)';
-          const pct = slab ? slab.cgst + slab.sgst + slab.cess : 0;
-          const taxTotal = pct > 0 ? (p.totalAmount * pct) / (100 + pct) : 0;
+          const pur = p as unknown as { taxAmount?: number; cgstAmount?: number; sgstAmount?: number; cessAmount?: number; taxPercent?: number };
+          const hasRecorded = typeof pur.taxAmount === 'number' || typeof pur.cgstAmount === 'number' || typeof pur.sgstAmount === 'number';
+          const label = !hasRecorded
+            ? 'Unattributed (Legacy)'
+            : typeof pur.taxPercent === 'number'
+            ? `GST ${pur.taxPercent}%`
+            : 'Recorded Input Tax';
+          const taxTotal = hasRecorded
+            ? Math.max(0, typeof pur.taxAmount === 'number' ? pur.taxAmount : (Number(pur.cgstAmount || 0) + Number(pur.sgstAmount || 0) + Number(pur.cessAmount || 0)))
+            : 0;
           const cur = summary.get(label) || { outTaxable: 0, outTax: 0, inTaxable: 0, inTax: 0 };
-          cur.inTaxable += p.totalAmount - taxTotal;
+          cur.inTaxable += Math.max(0, p.totalAmount - taxTotal);
           cur.inTax += taxTotal;
           summary.set(label, cur);
         });
@@ -1419,8 +1494,10 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
           rawRows.push([l.code, l.name, l.groupName, isDr ? Number(l.openingValue || 0).toFixed(2) : '0.00', !isDr ? Number(l.openingValue || 0).toFixed(2) : '0.00']);
         });
         const totalSales = activeBills.reduce((s, b) => s + b.netAmount, 0);
-        const totalPurchases = (store.purchases || []).filter(p => inRange(p.date)).reduce((s, p) => s + p.totalAmount, 0);
-        const totalExp = (store.expenses || []).filter(e => inRange(e.date)).reduce((s, e) => s + e.amount, 0);
+        const totalPurchases = (store.purchases || [])
+          .filter(p => inRange(p.date) && (shopFilter === 'ALL' || p.targetLocation === shopFilter))
+          .reduce((s, p) => s + p.totalAmount, 0);
+        const totalExp = (store.expenses || []).filter(e => inRange(e.date) && inShop(e.shopId)).reduce((s, e) => s + e.amount, 0);
         rawRows.push(['SYS-S', 'SALES ACCOUNT (PERIOD)', 'INCOME', '0.00', totalSales.toFixed(2)]);
         rawRows.push(['SYS-P', 'PURCHASE ACCOUNT (PERIOD)', 'EXPENSES', totalPurchases.toFixed(2), '0.00']);
         rawRows.push(['SYS-E', 'OPERATING EXPENSES (PERIOD)', 'EXPENSES', totalExp.toFixed(2), '0.00']);

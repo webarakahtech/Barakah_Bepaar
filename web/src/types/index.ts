@@ -50,6 +50,9 @@ export interface Product {
   variants?: PosPackVariant[];
 }
 
+export type TaxClassification = 'TAXABLE' | 'EXEMPT' | 'NIL_RATED' | 'ZERO_RATED' | 'NON_GST' | 'UNCLASSIFIED';
+export type InvoiceTaxClassification = TaxClassification | 'MIXED' | 'UNRESOLVED';
+
 export interface CartItem {
   serialNo: number;
   product: Product;
@@ -63,6 +66,11 @@ export interface CartItem {
   mrp: number;
   taxSlabId?: string;
   taxPercent: number;
+  cgstRate?: number;
+  sgstRate?: number;
+  cessRate?: number;
+  taxRate?: number;
+  taxClassification?: TaxClassification;
   taxAmount: number;
   cgstAmount?: number;
   sgstAmount?: number;
@@ -139,6 +147,7 @@ export interface Invoice {
   deliveryCharge: number;
   miscAmount?: number;
   isGstBill?: boolean;
+  taxClassification?: InvoiceTaxClassification;
   roundOff: number;
   netAmount: number;
   payment: PaymentDetails;

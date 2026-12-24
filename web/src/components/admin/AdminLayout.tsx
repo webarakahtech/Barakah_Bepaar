@@ -22,6 +22,7 @@ import {
   PanelLeftOpen
 } from 'lucide-react';
 import barakahIcon from '../../assets/barakah-icon.png';
+import { RejectedSyncDialog } from '../RejectedSyncDialog';
 import {
   AdminStoreData,
   AdminProduct,
@@ -35,14 +36,19 @@ import { APP_VERSION_TAG } from '../../lib/version';
 import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi } from '../../lib/apiClient';
 import {
   acknowledgeQueuedDeltaOp,
+  canAcceptServerSnapshot,
   clearPendingAdminSync,
+  computeStorePayloadIdentity,
   enqueueAdminDeltaOp,
   enqueueAdminStoreSync,
   generateOperationId,
+  getPendingAdminSyncState,
+  getPendingOutboxCount,
   getPersistedStoreRevision,
   hasPendingAdminSync,
   MAX_RETRY_ATTEMPTS,
   setPersistedStoreRevision,
+  STORE_REVISION_EVENT,
   STORE_SYNCED_EVENT,
   syncOfflineData,
   updateQueuedDeltaOpStatus,
@@ -121,6 +127,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
   const [confirmReq, setConfirmReq] = useState<AdminConfirmRequest | null>(null);
   const [dispatchSlip, setDispatchSlip] = useState<DispatchSlipData | null>(null);
+  const [rejectedDialogOpen, setRejectedDialogOpen] = useState(false);
   const {
     isOnline,
     isSyncing,
@@ -147,15 +154,33 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const inFlightSaveCountRef = useRef(0);
+  const snapshotEpochRef = useRef(0);
+  const storeRef = useRef(store);
+  storeRef.current = store;
   const storeRevisionRef = useRef<number | null>(getPersistedStoreRevision());
   const applyAcceptedRevision = (rev: number | null | undefined) => {
     if (typeof rev === 'number' && Number.isFinite(rev) && rev >= 1) {
-      storeRevisionRef.current = Math.floor(rev);
-      setPersistedStoreRevision(storeRevisionRef.current);
+      const nextAccepted = setPersistedStoreRevision(rev);
+      if (nextAccepted !== null) {
+        storeRevisionRef.current = nextAccepted;
+      }
+      snapshotEpochRef.current += 1;
     }
   };
 
-  const handleUpdateStore = (next: AdminStoreData) => {
+  const handleUpdateStore = (next: AdminStoreData, options?: { explicitFullReplace?: boolean }) => {
+    const isInitializedStore = store.shops.length > 0 && storeRevisionRef.current !== null;
+    if (isInitializedStore && !options?.explicitFullReplace) {
+      handleNotify({
+        type: 'warning',
+        title: isEnglish ? 'Full-Store Replace Restricted' : 'முழு தரவு மாற்றம் தடைசெய்யப்பட்டது',
+        message: isEnglish
+          ? 'Transactional updates must use delta APIs instead of replacing the entire store snapshot.'
+          : 'பரிவர்த்தனை மாற்றங்களுக்கு நேரடி டெல்டா API பயன்படுத்தப்பட வேண்டும்.'
+      });
+      return;
+    }
+
     const prevStore = store;
     const baseRevision = storeRevisionRef.current ?? getPersistedStoreRevision();
     const savedLocally = saveAdminStore(next);
@@ -169,6 +194,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       });
       return;
     }
+    snapshotEpochRef.current += 1;
     setStore(next);
 
     if (!getApiToken()) {
@@ -183,26 +209,38 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     }
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      const queued = enqueueAdminStoreSync(baseRevision);
-      if (!queued) {
-        handleNotify({
-          type: 'error',
-          title: isEnglish ? 'Queue Persistence Failed' : 'வரிசை சேமிப்பு தோல்வி',
-          message: isEnglish ? 'Could not enqueue offline changes safely.' : 'ஆஃப்லைன் மாற்றங்களை வரிசையில் சேமிக்க முடியவில்லை.'
-        });
-      }
+      void enqueueAdminStoreSync(baseRevision, next).then(queued => {
+        if (!queued) {
+          handleNotify({
+            type: 'error',
+            title: isEnglish ? 'Queue Persistence Failed' : 'வரிசை சேமிப்பு தோல்வி',
+            message: isEnglish ? 'Could not enqueue offline changes safely.' : 'ஆஃப்லைன் மாற்றங்களை வரிசையில் சேமிக்க முடியவில்லை.'
+          });
+        }
+      });
       return;
     }
 
+    const submittedSnapHash = computeStorePayloadIdentity(next);
+    const submitEpoch = snapshotEpochRef.current;
     inFlightSaveCountRef.current += 1;
     void saveStoreToApi(next, baseRevision)
       .then((res) => {
         applyAcceptedRevision(res?.storeRevision);
-        clearPendingAdminSync();
+        const pendingState = getPendingAdminSyncState();
+        if (pendingState.pending && pendingState.payloadHash === submittedSnapHash) {
+          void clearPendingAdminSync({
+            generation: pendingState.generation,
+            payloadHash: submittedSnapHash,
+            operationId: pendingState.operationId
+          });
+        }
       })
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
-          enqueueAdminStoreSync(baseRevision);
+          if (snapshotEpochRef.current === submitEpoch) {
+            void enqueueAdminStoreSync(baseRevision, next);
+          }
           handleNotify({
             type: 'error',
             title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
@@ -211,13 +249,21 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           return;
         }
         if (err instanceof ApiError && err.status === 409) {
-          if (inFlightSaveCountRef.current <= 1) {
+          if (inFlightSaveCountRef.current <= 1 && snapshotEpochRef.current === submitEpoch) {
             setStore(prevStore);
             saveAdminStore(prevStore);
           }
+          const refreshEpoch = snapshotEpochRef.current;
           void fetchStoreFromApi()
             .then(freshRes => {
-              if (freshRes.store && !hasPendingAdminSync()) {
+              const acceptFresh = canAcceptServerSnapshot({
+                currentRevision: storeRevisionRef.current ?? getPersistedStoreRevision(),
+                incomingRevision: freshRes.storeRevision,
+                requestEpoch: refreshEpoch,
+                currentEpoch: snapshotEpochRef.current,
+                hasPendingLocalMutations: hasPendingAdminSync() || getPendingOutboxCount() > 0
+              });
+              if (freshRes.store && acceptFresh) {
                 const hydrated = hydrateAdminStoreDefaults(freshRes.store);
                 applyAcceptedRevision(freshRes.storeRevision);
                 setStore(hydrated);
@@ -232,7 +278,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           });
           return;
         }
-        enqueueAdminStoreSync(baseRevision);
+        if (snapshotEpochRef.current === submitEpoch) {
+          void enqueueAdminStoreSync(baseRevision, next);
+        }
         handleNotify({
           type: 'warning',
           title: isEnglish ? 'Sync Pending (Saved Locally)' : 'ஒத்திசைவு நிலுவை (உள்ளூர் சேமிப்பு)',
@@ -244,7 +292,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       });
   };
 
-  const handleDeltaUpdate = (
+  const handleDeltaUpdate = async (
     next: AdminStoreData,
     action: AdminDeltaAction,
     data: Record<string, unknown>
@@ -263,17 +311,19 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           ? 'Please sign in to save this operation. No changes were committed.'
           : 'இந்தச் செயலைச் சேமிக்க உள்நுழையவும். மாற்றங்கள் சேமிக்கப்படவில்லை.'
       });
-      return Promise.resolve({
+      return {
         ok: false,
         status: 'auth_required',
         operationId,
         error: 'Authorization required. Sign in again to save changes.'
-      });
+      };
     }
 
-    // Phase 01F: Record recoverable write-ahead outbox entry BEFORE online submit (with inFlightUntil guard when online)
+    snapshotEpochRef.current += 1;
+
+    // Phase 01F: Record recoverable write-ahead outbox entry under exclusive Web Lock BEFORE online submit
     const onlineNow = typeof navigator === 'undefined' || navigator.onLine;
-    const enq = enqueueAdminDeltaOp(action, data, {
+    const enq = await enqueueAdminDeltaOp(action, data, {
       operationId,
       ...(onlineNow ? { inFlightUntil: new Date(Date.now() + 35_000).toISOString() } : {})
     });
@@ -283,150 +333,187 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         title: isEnglish ? 'Local Queue Error' : 'உள்ளூர் வரிசை பிழை',
         message: enq.error || (isEnglish ? 'Unable to persist operation queue safely.' : 'செயல் வரிசையைச் சேமிக்க முடியவில்லை.')
       });
-      return Promise.resolve({
+      return {
         ok: false,
         status: 'storage_failed',
         operationId,
         error: enq.error || 'Unable to persist local sync queue.'
-      });
+      };
     }
 
     const savedLocally = saveAdminStore(next);
+    const effectiveOpId = enq.operationId;
+    const expectedGen = enq.generation;
+    const expectedHash = enq.payloadHash;
     if (!savedLocally) {
-      acknowledgeQueuedDeltaOp(operationId);
+      await acknowledgeQueuedDeltaOp(effectiveOpId, { generation: expectedGen, payloadHash: expectedHash });
       handleNotify({
         type: 'error',
         title: isEnglish ? 'Local Storage Failed' : 'உள்ளூர் சேமிப்பு தோல்வி',
         message: isEnglish ? 'Browser storage is full or unavailable.' : 'உலாவி சேமிப்பகம் கிடைக்கவில்லை.'
       });
-      return Promise.resolve({
+      return {
         ok: false,
         status: 'storage_failed',
-        operationId,
+        operationId: effectiveOpId,
         error: 'Browser storage is full or unavailable.'
-      });
+      };
     }
     setStore(next);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return Promise.resolve({ ok: true, status: 'queued', queued: true, operationId });
+      return { ok: true, status: 'queued', queued: true, operationId: effectiveOpId };
     }
 
     inFlightSaveCountRef.current += 1;
     let rejected = false;
-    return sendAdminDeltaToApi(action, data, operationId)
-      .then((res): AdminDeltaResult => {
-        applyAcceptedRevision(res?.storeRevision);
-        acknowledgeQueuedDeltaOp(operationId);
-        return {
-          ok: true,
-          status: 'committed',
-          queued: false,
-          operationId,
-          storeRevision: typeof res?.storeRevision === 'number' ? res.storeRevision : undefined
-        };
-      })
-      .catch((err): AdminDeltaResult => {
-        const status = err instanceof ApiError ? err.status : 0;
-        const message = err instanceof Error ? err.message : 'Request failed';
-        if (status === 401) {
-          updateQueuedDeltaOpStatus(operationId, 'pending', {
-            lastError: 'Session expired. Sign in again to resume.',
-            lastHttpStatus: 401
-          });
-          handleNotify({
-            type: 'error',
-            title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
-            message: isEnglish
-              ? 'Your session has expired. Operation is held in queue until you sign in again.'
-              : 'அமர்வு முடிந்தது. மீண்டும் உள்நுழையும் வரை செயல் வரிசையில் பாதுகாக்கப்படுகிறது.'
-          });
-          return { ok: false, status: 'auth_required', operationId, error: message };
-        }
-        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-          rejected = true;
-          updateQueuedDeltaOpStatus(operationId, 'rejected', {
-            lastError: message,
-            lastHttpStatus: status,
-            attempts: 1
-          });
-          if (inFlightSaveCountRef.current <= 1) {
-            setStore(prevStore);
-            saveAdminStore(prevStore);
-          }
-          handleNotify({
-            type: 'error',
-            title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
-            message
-          });
-          return { ok: false, status: 'rejected', operationId, error: message };
-        }
-        // Network error / 408 / 429 / 5xx: keep pending with backoff for receipt check + bounded retry;
-        // transitions to permanently-paused `outcome_unknown` only once MAX_RETRY_ATTEMPTS is exhausted.
-        const nextStatus = 1 >= MAX_RETRY_ATTEMPTS ? 'outcome_unknown' : 'pending';
-        updateQueuedDeltaOpStatus(operationId, nextStatus, {
+    try {
+      const res = await sendAdminDeltaToApi(action, data, effectiveOpId);
+      applyAcceptedRevision(res?.storeRevision);
+      await acknowledgeQueuedDeltaOp(effectiveOpId, { generation: expectedGen, payloadHash: expectedHash });
+      return {
+        ok: true,
+        status: 'committed',
+        queued: false,
+        operationId: effectiveOpId,
+        storeRevision: typeof res?.storeRevision === 'number' ? res.storeRevision : undefined
+      };
+    } catch (err) {
+      const status = err instanceof ApiError ? err.status : 0;
+      const message = err instanceof Error ? err.message : 'Request failed';
+      if (status === 401) {
+        await updateQueuedDeltaOpStatus(effectiveOpId, 'pending', {
+          lastError: 'Session expired. Sign in again to resume.',
+          lastHttpStatus: 401,
+          expectedGeneration: expectedGen,
+          expectedPayloadHash: expectedHash
+        });
+        handleNotify({
+          type: 'error',
+          title: isEnglish ? 'Session Expired' : 'அமர்வு முடிந்தது',
+          message: isEnglish
+            ? 'Your session has expired. Operation is held in queue until you sign in again.'
+            : 'அமர்வு முடிந்தது. மீண்டும் உள்நுழையும் வரை செயல் வரிசையில் பாதுகாக்கப்படுகிறது.'
+        });
+        return { ok: false, status: 'auth_required', operationId: effectiveOpId, error: message };
+      }
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        rejected = true;
+        await updateQueuedDeltaOpStatus(effectiveOpId, 'rejected', {
           lastError: message,
           lastHttpStatus: status,
           attempts: 1,
-          ...(nextStatus === 'pending' ? { nextRetryAt: new Date(Date.now() + 2_000).toISOString() } : {})
+          expectedGeneration: expectedGen,
+          expectedPayloadHash: expectedHash
         });
-        handleNotify({
-          type: 'warning',
-          title: isEnglish ? 'Server Outcome Pending' : 'சேவையக உறுதிப்படுத்தல் நிலுவை',
-          message: isEnglish
-            ? 'Connection interrupted before confirmation. Operation is queued and will reconcile automatically.'
-            : 'உறுதிப்படுத்தும் முன் இணைப்பு துண்டிக்கப்பட்டது. தானாகவே சரிபார்க்கப்படும்.'
-        });
-        return { ok: true, status: 'outcome_unknown', queued: true, operationId, error: message };
-      })
-      .finally(() => {
-        inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
-        if (rejected) {
-          void fetchStoreFromApi()
-            .then(res => {
-              if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
-                applyAcceptedRevision(res.storeRevision);
-                const hydrated = hydrateAdminStoreDefaults(res.store);
-                setStore(hydrated);
-                saveAdminStore(hydrated);
-              }
-            })
-            .catch(() => {});
+        if (inFlightSaveCountRef.current <= 1) {
+          setStore(prevStore);
+          saveAdminStore(prevStore);
         }
+        handleNotify({
+          type: 'error',
+          title: isEnglish ? 'Server Validation Rejected' : 'சேவையகம் நிராகரித்தது',
+          message
+        });
+        return { ok: false, status: 'rejected', operationId: effectiveOpId, error: message };
+      }
+      // Network error / 408 / 429 / 5xx: keep pending with backoff for receipt check + bounded retry;
+      // transitions to permanently-paused `outcome_unknown` only once MAX_RETRY_ATTEMPTS is exhausted.
+      const nextStatus = 1 >= MAX_RETRY_ATTEMPTS ? 'outcome_unknown' : 'pending';
+      await updateQueuedDeltaOpStatus(effectiveOpId, nextStatus, {
+        lastError: message,
+        lastHttpStatus: status,
+        attempts: 1,
+        expectedGeneration: expectedGen,
+        expectedPayloadHash: expectedHash,
+        ...(nextStatus === 'pending' ? { nextRetryAt: new Date(Date.now() + 2_000).toISOString() } : {})
       });
+      handleNotify({
+        type: 'warning',
+        title: isEnglish ? 'Server Outcome Pending' : 'சேவையக உறுதிப்படுத்தல் நிலுவை',
+        message: isEnglish
+          ? 'Connection interrupted before confirmation. Operation is queued and will reconcile automatically.'
+          : 'உறுதிப்படுத்தும் முன் இணைப்பு துண்டிக்கப்பட்டது. தானாகவே சரிபார்க்கப்படும்.'
+      });
+      return { ok: true, status: 'outcome_unknown', queued: true, operationId: effectiveOpId, error: message };
+    } finally {
+      inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
+      if (rejected) {
+        const refreshEpoch = snapshotEpochRef.current;
+        void fetchStoreFromApi()
+          .then(res => {
+            const acceptFresh = canAcceptServerSnapshot({
+              currentRevision: storeRevisionRef.current ?? getPersistedStoreRevision(),
+              incomingRevision: res.storeRevision,
+              requestEpoch: refreshEpoch,
+              currentEpoch: snapshotEpochRef.current,
+              hasPendingLocalMutations: hasPendingAdminSync() || getPendingOutboxCount() > 0 || inFlightSaveCountRef.current > 0
+            });
+            if (res.store && acceptFresh) {
+              applyAcceptedRevision(res.storeRevision);
+              const hydrated = hydrateAdminStoreDefaults(res.store);
+              setStore(hydrated);
+              saveAdminStore(hydrated);
+            }
+          })
+          .catch(() => {});
+      }
+    }
   };
 
   const handleResetDemo = () => {
     const baseRev = storeRevisionRef.current ?? getPersistedStoreRevision();
+    snapshotEpochRef.current += 1;
     const fresh = resetAdminStore();
     setStore(fresh);
     if (!getApiToken()) return;
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      enqueueAdminStoreSync(baseRev);
+      void enqueueAdminStoreSync(baseRev, fresh);
       return;
     }
 
+    const freshHash = computeStorePayloadIdentity(fresh);
+    const resetEpoch = snapshotEpochRef.current;
     void saveStoreToApi(fresh, baseRev)
       .then((res) => {
         applyAcceptedRevision(res?.storeRevision);
-        clearPendingAdminSync();
+        const pendingState = getPendingAdminSyncState();
+        if (pendingState.pending && pendingState.payloadHash === freshHash) {
+          void clearPendingAdminSync({
+            generation: pendingState.generation,
+            payloadHash: freshHash,
+            operationId: pendingState.operationId
+          });
+        }
       })
       .catch(() => {
-        enqueueAdminStoreSync(baseRev);
+        if (snapshotEpochRef.current === resetEpoch) {
+          void enqueueAdminStoreSync(baseRev, fresh);
+        }
       });
   };
 
   useEffect(() => {
     const onSynced = () => {
       const latestRev = getPersistedStoreRevision();
-      if (latestRev !== null) {
+      if (latestRev !== null && (storeRevisionRef.current === null || latestRev >= storeRevisionRef.current)) {
         storeRevisionRef.current = latestRev;
       }
       setStore(loadAdminStore());
     };
+    const onRevChanged = (ev: Event) => {
+      const rev = (ev as CustomEvent<{ revision?: number }>).detail?.revision;
+      if (typeof rev === 'number' && Number.isFinite(rev) && (storeRevisionRef.current === null || rev >= storeRevisionRef.current)) {
+        storeRevisionRef.current = Math.floor(rev);
+      }
+    };
     window.addEventListener(STORE_SYNCED_EVENT, onSynced);
-    return () => window.removeEventListener(STORE_SYNCED_EVENT, onSynced);
+    window.addEventListener(STORE_REVISION_EVENT, onRevChanged);
+    return () => {
+      window.removeEventListener(STORE_SYNCED_EVENT, onSynced);
+      window.removeEventListener(STORE_REVISION_EVENT, onRevChanged);
+    };
   }, []);
 
   useEffect(() => {
@@ -438,7 +525,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       const detail = (e as CustomEvent<AdminStoreData>).detail;
       if (detail) {
         const latestRev = getPersistedStoreRevision();
-        if (latestRev !== null) {
+        if (latestRev !== null && (storeRevisionRef.current === null || latestRev >= storeRevisionRef.current)) {
           storeRevisionRef.current = latestRev;
         }
         setStore(hydrateAdminStoreDefaults(detail));
@@ -451,8 +538,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       if (hasPendingAdminSync()) {
         await syncOfflineData();
       }
+      const reqEpoch = snapshotEpochRef.current;
       const res = await fetchStoreFromApi();
       if (cancelled) return;
+      const pendingLocal = hasPendingAdminSync() || getPendingOutboxCount() > 0 || inFlightSaveCountRef.current > 0;
+      const accept = canAcceptServerSnapshot({
+        currentRevision: storeRevisionRef.current ?? getPersistedStoreRevision(),
+        incomingRevision: res.storeRevision,
+        requestEpoch: reqEpoch,
+        currentEpoch: snapshotEpochRef.current,
+        hasPendingLocalMutations: pendingLocal
+      });
+      if (!accept) return;
       if (res.empty) {
         applyAcceptedRevision(res.storeRevision);
         // Containment: never silently upload browser demo seed data into an empty cloud database.
@@ -463,11 +560,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             ? 'No cloud records found. Automatic demo seeding is disabled to protect production data.'
             : 'கிளவுட் பதிவுகள் இல்லை. தானியங்கி மாதிரி தரவு பதிவேற்றம் முடக்கப்பட்டுள்ளது.'
         });
-      } else if (res.store && !hasPendingAdminSync() && inFlightSaveCountRef.current === 0) {
-        applyAcceptedRevision(res.storeRevision);
+      } else if (res.store) {
         const hydrated = hydrateAdminStoreDefaults(res.store);
-        setStore(hydrated);
-        saveAdminStore(hydrated);
+        if (saveAdminStore(hydrated)) {
+          applyAcceptedRevision(res.storeRevision);
+          setStore(hydrated);
+        }
       }
     };
 
@@ -482,57 +580,67 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         navigator.onLine &&
         document.visibilityState === 'visible' &&
         !hasPendingAdminSync() &&
+        getPendingOutboxCount() === 0 &&
         inFlightSaveCountRef.current === 0
       ) {
+        const pollEpoch = snapshotEpochRef.current;
         pollLiveAdminUpdatesFromApi()
           .then((res) => {
-            if (cancelled || !res?.live || hasPendingAdminSync() || inFlightSaveCountRef.current > 0) return;
-            setStore((prev) => {
-              const merged: AdminStoreData = {
-                ...prev,
-                ...(res.live.shops ? { shops: res.live.shops } : {}),
-                bills: res.live.bills,
-                products: res.live.products,
-                customers: res.live.customers,
-                ...(res.live.vendors ? { vendors: res.live.vendors } : {}),
-                ...(res.live.purchases ? { purchases: res.live.purchases } : {}),
-                expenses: res.live.expenses,
-                ...(res.live.allocations ? { allocations: res.live.allocations } : {}),
-                ...(res.live.categories ? { categories: res.live.categories } : {}),
-                ...(res.live.taxSlabs ? { taxSlabs: res.live.taxSlabs } : {}),
-                salesReturns: res.live.salesReturns,
-                ...(res.live.purchaseReturns ? { purchaseReturns: res.live.purchaseReturns } : {}),
-                customerPayments: res.live.customerPayments,
-                ...(res.live.vendorPayments ? { vendorPayments: res.live.vendorPayments } : {}),
-                denominationLogs: res.live.denominationLogs,
-                ...(res.live.shopTransfers ? { shopTransfers: res.live.shopTransfers } : {}),
-                ...(res.live.shifts ? { shifts: res.live.shifts } : {}),
-                ...(res.live.staff ? { staff: res.live.staff } : {}),
-                ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {}),
-                ...(res.live.staffAdvances ? { staffAdvances: res.live.staffAdvances } : {}),
-                ...(res.live.company ? { company: res.live.company } : {}),
-                ...(res.live.purchaseOrders ? { purchaseOrders: res.live.purchaseOrders } : {}),
-                ...(res.live.ewmBins ? { ewmBins: res.live.ewmBins } : {}),
-                ...(res.live.stockBatches ? { stockBatches: res.live.stockBatches } : {}),
-                ...(res.live.warehouseTasks ? { warehouseTasks: res.live.warehouseTasks } : {}),
-                ...(res.live.salesOrders ? { salesOrders: res.live.salesOrders } : {}),
-                ...(res.live.costCenters ? { costCenters: res.live.costCenters } : {}),
-                ...(res.live.journalEntries ? { journalEntries: res.live.journalEntries } : {}),
-                ...(res.live.schemes ? { schemes: res.live.schemes } : {}),
-                ...(res.live.baseUnits ? { baseUnits: res.live.baseUnits } : {}),
-                ...(res.live.ledgerGroups ? { ledgerGroups: res.live.ledgerGroups } : {}),
-                ...(res.live.ledgers ? { ledgers: res.live.ledgers } : {}),
-                ...(res.live.vouchers ? { vouchers: res.live.vouchers } : {}),
-                ...(res.live.stockConversions ? { stockConversions: res.live.stockConversions } : {}),
-                ...(res.live.categoryPoints ? { categoryPoints: res.live.categoryPoints } : {}),
-                ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
-                ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
-              };
-              if (saveAdminStore(merged)) {
-                applyAcceptedRevision(res.storeRevision);
-              }
-              return merged;
+            if (cancelled || !res?.live) return;
+            const pendingLocal = hasPendingAdminSync() || getPendingOutboxCount() > 0 || inFlightSaveCountRef.current > 0;
+            const accept = canAcceptServerSnapshot({
+              currentRevision: storeRevisionRef.current ?? getPersistedStoreRevision(),
+              incomingRevision: res.storeRevision,
+              requestEpoch: pollEpoch,
+              currentEpoch: snapshotEpochRef.current,
+              hasPendingLocalMutations: pendingLocal
             });
+            if (!accept) return;
+            const prev = storeRef.current;
+            const merged: AdminStoreData = {
+              ...prev,
+              ...(res.live.shops ? { shops: res.live.shops } : {}),
+              bills: res.live.bills,
+              products: res.live.products,
+              customers: res.live.customers,
+              ...(res.live.vendors ? { vendors: res.live.vendors } : {}),
+              ...(res.live.purchases ? { purchases: res.live.purchases } : {}),
+              expenses: res.live.expenses,
+              ...(res.live.allocations ? { allocations: res.live.allocations } : {}),
+              ...(res.live.categories ? { categories: res.live.categories } : {}),
+              ...(res.live.taxSlabs ? { taxSlabs: res.live.taxSlabs } : {}),
+              salesReturns: res.live.salesReturns,
+              ...(res.live.purchaseReturns ? { purchaseReturns: res.live.purchaseReturns } : {}),
+              customerPayments: res.live.customerPayments,
+              ...(res.live.vendorPayments ? { vendorPayments: res.live.vendorPayments } : {}),
+              denominationLogs: res.live.denominationLogs,
+              ...(res.live.shopTransfers ? { shopTransfers: res.live.shopTransfers } : {}),
+              ...(res.live.shifts ? { shifts: res.live.shifts } : {}),
+              ...(res.live.staff ? { staff: res.live.staff } : {}),
+              ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {}),
+              ...(res.live.staffAdvances ? { staffAdvances: res.live.staffAdvances } : {}),
+              ...(res.live.company ? { company: res.live.company } : {}),
+              ...(res.live.purchaseOrders ? { purchaseOrders: res.live.purchaseOrders } : {}),
+              ...(res.live.ewmBins ? { ewmBins: res.live.ewmBins } : {}),
+              ...(res.live.stockBatches ? { stockBatches: res.live.stockBatches } : {}),
+              ...(res.live.warehouseTasks ? { warehouseTasks: res.live.warehouseTasks } : {}),
+              ...(res.live.salesOrders ? { salesOrders: res.live.salesOrders } : {}),
+              ...(res.live.costCenters ? { costCenters: res.live.costCenters } : {}),
+              ...(res.live.journalEntries ? { journalEntries: res.live.journalEntries } : {}),
+              ...(res.live.schemes ? { schemes: res.live.schemes } : {}),
+              ...(res.live.baseUnits ? { baseUnits: res.live.baseUnits } : {}),
+              ...(res.live.ledgerGroups ? { ledgerGroups: res.live.ledgerGroups } : {}),
+              ...(res.live.ledgers ? { ledgers: res.live.ledgers } : {}),
+              ...(res.live.vouchers ? { vouchers: res.live.vouchers } : {}),
+              ...(res.live.stockConversions ? { stockConversions: res.live.stockConversions } : {}),
+              ...(res.live.categoryPoints ? { categoryPoints: res.live.categoryPoints } : {}),
+              ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
+              ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
+            };
+            if (saveAdminStore(merged)) {
+              applyAcceptedRevision(res.storeRevision);
+              setStore(merged);
+            }
           })
           .catch(() => {});
       }
@@ -707,7 +815,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
             {/* Phase 01I: Accurate Sync Status Pill */}
             <button
-              onClick={() => { void syncNow(); }}
+              onClick={() => {
+                if (rejectedCount > 0) {
+                  setRejectedDialogOpen(true);
+                } else {
+                  void syncNow();
+                }
+              }}
               className={`bb-btn-outline ${
                 statusKind === 'synced'
                   ? 'bb-sync-pill--online'
@@ -944,6 +1058,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       />
       <AdminConfirmModal request={confirmReq} onCancel={() => setConfirmReq(null)} />
       <DispatchSlipModal slip={dispatchSlip} onClose={() => setDispatchSlip(null)} />
+      <RejectedSyncDialog
+        open={rejectedDialogOpen}
+        onClose={() => setRejectedDialogOpen(false)}
+        isEnglish={isEnglish}
+        isAdmin={currentUser?.role === 'Administrator'}
+      />
     </div>
   );
 };

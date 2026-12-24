@@ -6,7 +6,7 @@ import {
   DEFAULT_UPI_ACCOUNTS,
   UpiAccountConfig,
   formatINR,
-  getBillPaymentTotals,
+  getBillOriginalPaymentAttribution,
   hydrateAdminStoreDefaults,
   loadAdminStore,
   localTodayStr,
@@ -134,11 +134,25 @@ export const CompanyInfoScreen: React.FC<CompanyInfoScreenProps> = ({
             }
             cloudMsg = isEnglish ? ' Synced to MySQL.' : ' தரவுத்தளத்தில் சேமிக்கப்பட்டது.';
           } catch {
-            enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+            const qRes = await enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+            if (!qRes.ok) {
+              await posAlert(qRes.error || 'Safe outbox locking unavailable; could not queue offline change.', {
+                title: isEnglish ? 'Queue Blocked' : 'வரிசை தடை செய்யப்பட்டது',
+                tone: 'error'
+              });
+              return;
+            }
             cloudMsg = isEnglish ? ' Saved locally (sync retry queued).' : ' உள்ளூரில் சேமிக்கப்பட்டது.';
           }
         } else {
-          enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+          const qRes = await enqueueAdminDeltaOp('save_company_profile', payload, { operationId: opId });
+          if (!qRes.ok) {
+            await posAlert(qRes.error || 'Safe outbox locking unavailable; could not queue offline change.', {
+              title: isEnglish ? 'Queue Blocked' : 'வரிசை தடை செய்யப்பட்டது',
+              tone: 'error'
+            });
+            return;
+          }
           cloudMsg = isEnglish ? ' Saved locally (offline queue).' : ' ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது.';
         }
       }
@@ -664,10 +678,11 @@ export const CalendarScreen: React.FC<CalendarScreenProps> = ({ onClose, isEngli
   const logsByDate = useMemo(() => {
     const map = new Map<string, number>();
     for (const l of store.denominationLogs || []) {
+      if (shopId && l.shopId !== shopId) continue;
       map.set(l.date, (map.get(l.date) || 0) + 1);
     }
     return map;
-  }, [store.denominationLogs]);
+  }, [store.denominationLogs, shopId]);
 
   const firstDayOfWeek = new Date(viewYear, viewMonth, 1).getDay();
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -683,12 +698,12 @@ export const CalendarScreen: React.FC<CalendarScreenProps> = ({ onClose, isEngli
   const cancelledCount = selectedBills.length - activeDayBills.length;
   const daySummary = activeDayBills.reduce(
     (acc, b) => {
-      const split = getBillPaymentTotals(b);
+      const split = getBillOriginalPaymentAttribution(b);
       acc.net += b.netAmount || 0;
       acc.cash += split.cash;
-      acc.upi += split.upi;
+      acc.upi += split.upi + split.unattributedPaid;
       acc.card += split.card;
-      acc.credit += split.credit;
+      acc.credit += split.creditOriginated;
       return acc;
     },
     { net: 0, cash: 0, upi: 0, card: 0, credit: 0 }
