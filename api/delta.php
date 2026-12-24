@@ -532,27 +532,37 @@ if ($method === 'POST' && $action === 'record_pos_event') {
                 throw new DomainException("Duplicate receipt ID '{$payId}' detected.");
             }
 
-            $curBal = round((float) ($cust['balance'] ?? 0), 2);
-            if ($amt > $curBal + 0.01) {
-                throw new InvalidArgumentException(sprintf('Receipt amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', $amt, $curBal));
+            $curBalPaise = to_paise($cust['balance'] ?? 0);
+            $amtPaise = to_paise($amt);
+            if ($amtPaise > $curBalPaise) {
+                throw new InvalidArgumentException(sprintf('Receipt amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', from_paise($amtPaise), from_paise($curBalPaise)));
             }
-            $newBal = max(0.0, round($curBal - $amt, 2));
+            $newBal = from_paise(max(0, $curBalPaise - $amtPaise));
             $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$newBal, (string) $cust['code']]);
 
             // Settle unpaid bills FIFO for this customer so bill pending_amount stays in sync with balance
-            $remToSettle = $amt;
-            $selBills = $pdo->prepare('SELECT id, paid_amount, pending_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 AND status <> \'Cancelled\' ORDER BY date ASC, id ASC FOR UPDATE');
+            $remToSettlePaise = $amtPaise;
+            $settledBillNos = [];
+            $selBills = $pdo->prepare('SELECT id, bill_no, paid_amount, pending_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 AND status <> \'Cancelled\' ORDER BY date ASC, id ASC FOR UPDATE');
             $selBills->execute([$custCode]);
             $updBillStmt = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
             foreach ($selBills->fetchAll() as $ub) {
-                if ($remToSettle <= 0.009) break;
-                $pend = round((float) $ub['pending_amount'], 2);
-                $apply = min($pend, $remToSettle);
-                $nextPend = max(0.0, round($pend - $apply, 2));
-                $nextPaid = round((float) $ub['paid_amount'] + $apply, 2);
-                $updBillStmt->execute([$nextPaid, $nextPend, $nextPend <= 0.009 ? 'Completed' : 'Credit Pending', $ub['id']]);
-                $remToSettle = max(0.0, round($remToSettle - $apply, 2));
+                if ($remToSettlePaise <= 0) break;
+                $pendPaise = to_paise($ub['pending_amount']);
+                if ($pendPaise <= 0) continue;
+                $applyPaise = min($pendPaise, $remToSettlePaise);
+                $nextPendPaise = max(0, $pendPaise - $applyPaise);
+                $nextPaidPaise = to_paise($ub['paid_amount']) + $applyPaise;
+                $updBillStmt->execute([from_paise($nextPaidPaise), from_paise($nextPendPaise), $nextPendPaise === 0 ? 'Completed' : 'Credit Pending', $ub['id']]);
+                if (!empty($ub['bill_no'])) {
+                    $settledBillNos[] = (string) $ub['bill_no'];
+                }
+                $remToSettlePaise -= $applyPaise;
             }
+            $rawBillNo = trim((string) ($data['billNo'] ?? ''));
+            $effectiveBillNo = ($rawBillNo === '' || $rawBillNo === 'POS Receipt') && !empty($settledBillNos)
+                ? implode(', ', $settledBillNos)
+                : ($rawBillNo !== '' ? $rawBillNo : 'POS Receipt');
 
             $methodClean = strtoupper(trim((string) ($data['method'] ?? 'CASH')));
             if (!in_array($methodClean, ['CASH', 'UPI', 'CARD'], true)) {
@@ -569,9 +579,9 @@ if ($method === 'POST' && $action === 'record_pos_event') {
                 (string) $cust['code'],
                 (string) ($cust['name'] ?? ($data['customerName'] ?? $custCode)),
                 (string) ($cust['phone1'] ?? ''),
-                (string) ($data['billNo'] ?? 'POS Receipt'),
+                $effectiveBillNo,
                 $shopId !== '' ? $shopId : null,
-                $amt,
+                from_paise($amtPaise),
                 $methodClean,
                 $newBal,
                 (string) ($data['note'] ?? 'POS Receipt Entry'),
@@ -603,6 +613,19 @@ if ($method === 'POST' && $action === 'record_pos_event') {
         if ($pdo->inTransaction()) $pdo->rollBack();
         release_operation_mutex($pdo, $opMutex);
         if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            if ($operationId !== '') {
+                try {
+                    $won = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'record_pos_event', $fingerprint);
+                    if ($won !== null) {
+                        $replayRes = is_array($won['result'] ?? null) ? $won['result'] : ['recorded' => $type];
+                        $replayRes['idempotent'] = true;
+                        $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? get_store_revision($pdo));
+                        json_ok($replayRes);
+                    }
+                } catch (DomainException $de) {
+                    json_error($de->getMessage(), 409);
+                }
+            }
             json_error('Duplicate record ID conflict detected; refresh before retrying.', 409);
         }
         error_log('Barakah POS event PDO error: ' . $e->getMessage());
@@ -1207,6 +1230,7 @@ if ($method === 'POST' && $action === 'collect_udhar') {
             json_ok($replayRes);
         }
         $amt = parse_supported_decimal($payment['amount'] ?? 0, 'Payment amount', 2, 9999999999.99, false);
+        $amtPaise = to_paise($amt);
 
         $selExistingUdhar = $pdo->prepare('SELECT id FROM customer_payments WHERE id = ? LIMIT 1 FOR UPDATE');
         $selExistingUdhar->execute([$payId]);
@@ -1222,11 +1246,11 @@ if ($method === 'POST' && $action === 'collect_udhar') {
             throw new InvalidArgumentException("Customer '{$custCode}' not found.");
         }
         if ($custRow) {
-            $currentBalance = round((float) ($custRow['balance'] ?? 0), 2);
-            if ($amt > $currentBalance + 0.01) {
-                throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', $amt, $currentBalance));
+            $currentBalancePaise = to_paise($custRow['balance'] ?? 0);
+            if ($amtPaise > $currentBalancePaise) {
+                throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds outstanding Udhar balance ₹%.2f.', from_paise($amtPaise), from_paise($currentBalancePaise)));
             }
-            $newBalance = max(0.0, round($currentBalance - $amt, 2));
+            $newBalance = from_paise(max(0, $currentBalancePaise - $amtPaise));
             $pdo->prepare('UPDATE customers SET balance = ? WHERE code = ?')->execute([$newBalance, (string) $custRow['code']]);
         } else {
             $newBalance = 0.0;
@@ -1236,18 +1260,18 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         $singleBillId = trim((string) ($body['billId'] ?? ''));
         if ($isWalkInBillSettlement) {
             $targetBillId = $singleBillId !== '' ? $singleBillId : trim((string) ($billUpdates[0]['id'] ?? ''));
-            $selCustBills = $pdo->prepare('SELECT id, shop_id, paid_amount, pending_amount, net_amount FROM bills WHERE id = ? AND pending_amount > 0 AND status <> \'Cancelled\' LIMIT 1 FOR UPDATE');
+            $selCustBills = $pdo->prepare('SELECT id, bill_no, shop_id, paid_amount, pending_amount, net_amount FROM bills WHERE id = ? AND pending_amount > 0 AND status <> \'Cancelled\' LIMIT 1 FOR UPDATE');
             $selCustBills->execute([$targetBillId]);
             $openBills = $selCustBills->fetchAll();
             if (empty($openBills)) {
                 throw new InvalidArgumentException('No pending walk-in bill found to settle.');
             }
-            $walkInPend = round((float) ($openBills[0]['pending_amount'] ?? 0), 2);
-            if ($amt > $walkInPend + 0.01) {
-                throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds pending bill amount ₹%.2f.', $amt, $walkInPend));
+            $walkInPendPaise = to_paise($openBills[0]['pending_amount'] ?? 0);
+            if ($amtPaise > $walkInPendPaise) {
+                throw new InvalidArgumentException(sprintf('Collection amount ₹%.2f exceeds pending bill amount ₹%.2f.', from_paise($amtPaise), from_paise($walkInPendPaise)));
             }
         } else {
-            $selCustBills = $pdo->prepare('SELECT id, shop_id, paid_amount, pending_amount, net_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 AND status <> \'Cancelled\' ORDER BY date ASC, id ASC FOR UPDATE');
+            $selCustBills = $pdo->prepare('SELECT id, bill_no, shop_id, paid_amount, pending_amount, net_amount FROM bills WHERE UPPER(customer_code) = ? AND pending_amount > 0 AND status <> \'Cancelled\' ORDER BY date ASC, id ASC FOR UPDATE');
             $selCustBills->execute([$custCode]);
             $openBills = $selCustBills->fetchAll();
         }
@@ -1273,27 +1297,31 @@ if ($method === 'POST' && $action === 'collect_udhar') {
             }
         }
 
-        $remainingToAllocate = $amt;
+        $remainingToAllocatePaise = $amtPaise;
         $settledBillShops = [];
+        $settledBillNos = [];
         $updBill = $pdo->prepare('UPDATE bills SET paid_amount = ?, pending_amount = ?, status = ? WHERE id = ?');
         foreach ($orderedIds as $bid) {
-            if ($remainingToAllocate <= 0.0001) {
+            if ($remainingToAllocatePaise <= 0) {
                 break;
             }
             $row = $openMap[$bid];
-            $pend = round((float) $row['pending_amount'], 2);
-            if ($pend <= 0.0) {
+            $pendPaise = to_paise($row['pending_amount']);
+            if ($pendPaise <= 0) {
                 continue;
             }
-            $apply = min($pend, $remainingToAllocate);
-            $nextPaid = round((float) $row['paid_amount'] + $apply, 2);
-            $nextPend = max(0.0, round($pend - $apply, 2));
-            $nextStatus = $nextPend <= 0.009 ? 'Completed' : 'Credit Pending';
-            $updBill->execute([$nextPaid, $nextPend, $nextStatus, $bid]);
+            $applyPaise = min($pendPaise, $remainingToAllocatePaise);
+            $nextPaidPaise = to_paise($row['paid_amount']) + $applyPaise;
+            $nextPendPaise = max(0, $pendPaise - $applyPaise);
+            $nextStatus = $nextPendPaise === 0 ? 'Completed' : 'Credit Pending';
+            $updBill->execute([from_paise($nextPaidPaise), from_paise($nextPendPaise), $nextStatus, $bid]);
             if (!empty($row['shop_id'])) {
                 $settledBillShops[(string) $row['shop_id']] = true;
             }
-            $remainingToAllocate = round($remainingToAllocate - $apply, 2);
+            if (!empty($row['bill_no'])) {
+                $settledBillNos[] = (string) $row['bill_no'];
+            }
+            $remainingToAllocatePaise -= $applyPaise;
         }
 
         $explicitShop = trim((string) ($payment['shopId'] ?? ($body['shopId'] ?? '')));
@@ -1317,9 +1345,9 @@ if ($method === 'POST' && $action === 'collect_udhar') {
             (string) ($custRow['code'] ?? $custCode),
             (string) ($payment['customerName'] ?? ($custRow['name'] ?? $custCode)),
             (string) ($payment['customerPhone'] ?? ($custRow['phone1'] ?? '')),
-            (string) ($payment['billNo'] ?? ''),
+            (string) ($payment['billNo'] ?? (!empty($settledBillNos) ? implode(', ', $settledBillNos) : '')),
             $payShopId,
-            $amt,
+            from_paise($amtPaise),
             $methodClean,
             $newBalance,
             (string) ($payment['note'] ?? ''),
@@ -1342,6 +1370,17 @@ if ($method === 'POST' && $action === 'collect_udhar') {
         if ($pdo->inTransaction()) $pdo->rollBack();
         release_operation_mutex($pdo, $opMutex);
         if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            try {
+                $won = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'collect_udhar', $fingerprint);
+                if ($won !== null) {
+                    $replayRes = is_array($won['result'] ?? null) ? $won['result'] : ['action' => 'collect_udhar'];
+                    $replayRes['idempotent'] = true;
+                    $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? get_store_revision($pdo));
+                    json_ok($replayRes);
+                }
+            } catch (DomainException $de) {
+                json_error($de->getMessage(), 409);
+            }
             json_error("Udhar payment ID '{$payId}' already exists with a conflicting transaction.", 409);
         }
         error_log('Barakah collect Udhar PDO error: ' . $e->getMessage());
@@ -2279,49 +2318,116 @@ if ($method === 'POST' && $action === 'vendor_payment') {
     if (!is_array($vp) || empty($vp['id']) || empty($vp['vendorId'])) {
         json_error('Invalid vendor payment payload.', 400);
     }
+    $vpId = trim((string) $vp['id']);
+    $vendorId = trim((string) $vp['vendorId']);
+    $rawVpOpId = extract_operation_id($body);
+    $operationId = $rawVpOpId !== '' ? $rawVpOpId : substr('vp:' . $vpId, 0, 64);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpPayload = $body;
+    unset($fpPayload['operationId'], $fpPayload['opId']);
+    $fingerprint = compute_request_fingerprint('vendor_payment', $fpPayload);
+    $opMutex = acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}");
+
     $pdo->beginTransaction();
     try {
-        $selExistingVp = $pdo->prepare('SELECT id FROM vendor_payments WHERE id = ? LIMIT 1 FOR UPDATE');
-        $selExistingVp->execute([(string) $vp['id']]);
-        $alreadyExists = (bool) $selExistingVp->fetchColumn();
-        if ($alreadyExists) {
-            $pdo->prepare('UPDATE vendor_payments SET note = ? WHERE id = ?')
-                ->execute([(string) ($vp['note'] ?? ''), (string) $vp['id']]);
-            $rev = bump_store_revision($pdo);
+        $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'vendor_payment', $fingerprint);
+        if ($replayed !== null) {
+            $curRev = get_store_revision($pdo);
             $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
+            $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'vendor_payment'];
+            $replayRes['idempotent'] = true;
+            $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+            json_ok($replayRes);
+        }
+
+        $selExistingVp = $pdo->prepare('SELECT id, vendor_id, amount, method, note FROM vendor_payments WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selExistingVp->execute([$vpId]);
+        $existingVpRow = $selExistingVp->fetch();
+        if ($existingVpRow) {
+            if ($rawVpOpId !== '') {
+                throw new DomainException("Vendor payment ID '{$vpId}' already exists with a different operation.");
+            }
+            if (
+                (string) ($existingVpRow['vendor_id'] ?? '') !== $vendorId ||
+                to_paise($existingVpRow['amount'] ?? 0) !== to_paise($vp['amount'] ?? 0) ||
+                strtoupper(trim((string) ($existingVpRow['method'] ?? ''))) !== strtoupper(trim((string) ($vp['method'] ?? 'CASH')))
+            ) {
+                throw new DomainException("Vendor payment ID '{$vpId}' already exists with conflicting payload.");
+            }
+            $pdo->prepare('UPDATE vendor_payments SET note = ? WHERE id = ?')
+                ->execute([(string) ($vp['note'] ?? ''), $vpId]);
+            $rev = bump_store_revision($pdo);
+            record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'vendor_payment', $fingerprint, $vpId, ['action' => 'vendor_payment', 'duplicate' => true, 'storeRevision' => $rev]);
+            $pdo->commit();
+            release_operation_mutex($pdo, $opMutex);
             json_ok(['action' => 'vendor_payment', 'duplicate' => true, 'storeRevision' => $rev]);
         }
 
-        $selV = $pdo->prepare('SELECT total_paid, balance_due FROM vendors WHERE id = ? FOR UPDATE');
-        $selV->execute([(string) $vp['vendorId']]);
+        $amt = parse_supported_decimal($vp['amount'] ?? 0, 'Vendor payment amount', 2, 9999999999.99, false);
+        $amtPaise = to_paise($amt);
+        $selV = $pdo->prepare('SELECT id, total_paid, balance_due FROM vendors WHERE id = ? FOR UPDATE');
+        $selV->execute([$vendorId]);
         $vRow = $selV->fetch();
-        if ($vRow) {
-            $amt = max(0.0, (float) ($vp['amount'] ?? 0));
-            $nextPaid = round((float) $vRow['total_paid'] + $amt, 2);
-            $nextDue = max(0.0, round((float) $vRow['balance_due'] - $amt, 2));
-            $pdo->prepare('UPDATE vendors SET total_paid = ?, balance_due = ? WHERE id = ?')
-                ->execute([$nextPaid, $nextDue, (string) $vp['vendorId']]);
+        if (!$vRow) {
+            throw new InvalidArgumentException("Vendor '{$vendorId}' not found.");
         }
+        $curDuePaise = to_paise($vRow['balance_due'] ?? 0);
+        if ($amtPaise > $curDuePaise) {
+            throw new InvalidArgumentException(sprintf('Vendor payment ₹%.2f exceeds outstanding payable ₹%.2f.', from_paise($amtPaise), from_paise($curDuePaise)));
+        }
+        $nextPaid = from_paise(to_paise($vRow['total_paid'] ?? 0) + $amtPaise);
+        $nextDue = from_paise(max(0, $curDuePaise - $amtPaise));
+        $pdo->prepare('UPDATE vendors SET total_paid = ?, balance_due = ? WHERE id = ?')
+            ->execute([$nextPaid, $nextDue, $vendorId]);
+
         $pdo->prepare(
             'INSERT INTO vendor_payments (id, date, vendor_id, vendor_name, amount, method, balance_after, note)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
-            (string) $vp['id'], (string) ($vp['date'] ?? date('Y-m-d')), (string) $vp['vendorId'],
-            (string) ($vp['vendorName'] ?? ''), (float) ($vp['amount'] ?? 0),
-            (string) ($vp['method'] ?? 'CASH'), (float) ($vp['balanceAfter'] ?? 0), (string) ($vp['note'] ?? ''),
+            $vpId, (string) ($vp['date'] ?? date('Y-m-d')), $vendorId,
+            (string) ($vp['vendorName'] ?? ''), from_paise($amtPaise),
+            (string) ($vp['method'] ?? 'CASH'), $nextDue, (string) ($vp['note'] ?? ''),
         ]);
         $rev = bump_store_revision($pdo);
+        record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'vendor_payment', $fingerprint, $vpId, ['action' => 'vendor_payment', 'storeRevision' => $rev]);
         $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
+            try {
+                $won = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'vendor_payment', $fingerprint);
+                if ($won !== null) {
+                    $replayRes = is_array($won['result'] ?? null) ? $won['result'] : ['action' => 'vendor_payment'];
+                    $replayRes['idempotent'] = true;
+                    $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? get_store_revision($pdo));
+                    json_ok($replayRes);
+                }
+            } catch (DomainException $de) {
+                json_error($de->getMessage(), 409);
+            }
+            json_error("Vendor payment ID '{$vpId}' already exists with a conflicting transaction.", 409);
+        }
+        error_log('Barakah vendor payment error: ' . $e->getMessage());
+        json_error('Failed to save vendor payment.', 500);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->rollBack();
         }
+        release_operation_mutex($pdo, $opMutex);
         error_log('Barakah vendor payment error: ' . $e->getMessage());
         json_error('Failed to save vendor payment.', 500);
     }
+    release_operation_mutex($pdo, $opMutex);
     json_ok(['action' => 'vendor_payment', 'storeRevision' => $rev]);
 }
 

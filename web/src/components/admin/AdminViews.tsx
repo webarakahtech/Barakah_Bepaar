@@ -50,7 +50,9 @@ import {
   resolveShopSubMasterRate,
   validateShopRateOverride,
   collectCustomerUdharPayment,
-  hydrateAdminStoreDefaults
+  hydrateAdminStoreDefaults,
+  resolveCustomerPaymentShopId,
+  validateExactSettlementAmount
 } from '../../lib/shopStore';
 import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
@@ -1078,10 +1080,19 @@ export const AdminOrdersView: React.FC<{
   };
 
   const handleSettleBillPayment = (billId: string, payAmt: number) => {
-    if (!payAmt || payAmt <= 0) return;
     const targetBill = store.bills.find(b => b.id === billId);
     if (!targetBill) return;
     const matchedCust = store.customers.find(c => c.code.toUpperCase() === (targetBill.customerCode || '').toUpperCase());
+    const maxAllowed = matchedCust ? Math.min(targetBill.pendingAmount, matchedCust.balance) : targetBill.pendingAmount;
+    const check = validateExactSettlementAmount(payAmt, maxAllowed);
+    if (!check.ok) {
+      onNotify?.({
+        type: 'warning',
+        title: isEnglish ? 'Overpayment Rejected' : 'அதிகப்படியான தொகை நிராகரிக்கப்பட்டது',
+        message: check.error
+      });
+      return;
+    }
     if (matchedCust && onDeltaUpdate) {
       const nextStore = collectCustomerUdharPayment(store, {
         customerCode: matchedCust.code,
@@ -2097,10 +2108,19 @@ export const AdminPurchaseView: React.FC<{
   const handleConfirmVendorPayment = (e: React.FormEvent) => {
     e.preventDefault();
     const vendor = store.vendors.find(v => v.id === payVendorId);
-    const amt = Math.min(vendor?.balanceDue || 0, Number(payVendorAmt) || 0);
-    if (!vendor || amt <= 0) return;
-
-    const newDue = Math.max(0, vendor.balanceDue - amt);
+    if (!vendor) return;
+    const rawAmt = Number(payVendorAmt);
+    const check = validateExactSettlementAmount(rawAmt, vendor.balanceDue);
+    if (!check.ok) {
+      onNotify?.({
+        type: 'warning',
+        title: isEnglish ? 'Invalid Vendor Payment' : 'தவறான தொகை',
+        message: check.error
+      });
+      return;
+    }
+    const amt = Number((check.amountPaise / 100).toFixed(2));
+    const newDue = Number(((check.maxPaise - check.amountPaise) / 100).toFixed(2));
     const paymentRecord = {
       id: `vpay-${Date.now()}`,
       date: localTodayStr(0),
@@ -2959,7 +2979,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
     { hour: '04-06 PM', min: 16, max: 18 },
     { hour: '06-09 PM', min: 18, max: 24 }
   ].map(slot => {
-    const matched = activeBills.filter(b => {
+    const matched = periodBills.filter(b => {
       const hr = parseHour24(b.time);
       return hr >= slot.min && hr < slot.max;
     });
@@ -3259,9 +3279,16 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                   </div>
                 ))}
                 {(() => {
+                  const billShopMap = new Map<string, string>();
+                  (store.bills || []).forEach(b => {
+                    if (b.billNo && b.shopId) billShopMap.set(b.billNo.trim().toUpperCase(), b.shopId);
+                  });
+                  const scopedBillsWithCancelled = (store.bills || []).filter(
+                    b => b.date >= periodBounds.from && b.date <= periodBounds.to && (selectedShopId === 'all' || b.shopId === selectedShopId)
+                  );
                   const scopedStore: AdminStoreData = {
                     ...store,
-                    bills: periodBills,
+                    bills: scopedBillsWithCancelled,
                     salesReturns: periodSalesReturns,
                     expenses: (store.expenses || []).filter(
                       e => e.date >= periodBounds.from && e.date <= periodBounds.to && (selectedShopId === 'all' || e.shopId === selectedShopId)
@@ -3270,7 +3297,7 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
                       p => p.date >= periodBounds.from && p.date <= periodBounds.to && (selectedShopId === 'all' || p.targetLocation === selectedShopId)
                     ),
                     customerPayments: (store.customerPayments || []).filter(
-                      cp => cp.date >= periodBounds.from && cp.date <= periodBounds.to && (selectedShopId === 'all' || cp.shopId === selectedShopId)
+                      cp => cp.date >= periodBounds.from && cp.date <= periodBounds.to && (selectedShopId === 'all' || resolveCustomerPaymentShopId(cp, billShopMap) === selectedShopId)
                     ),
                     vendorPayments: selectedShopId === 'all'
                       ? (store.vendorPayments || []).filter(vp => vp.date >= periodBounds.from && vp.date <= periodBounds.to)

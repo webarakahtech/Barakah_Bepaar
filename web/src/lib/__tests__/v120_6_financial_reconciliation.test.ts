@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { computeInvoiceNetRoundOff } from '../posBillingHelpers';
+import { computeInvoiceNetRoundOff, computeInvoiceSurchargeBreakdown } from '../posBillingHelpers';
 import { getAllJournalEntries } from '../erpEngine';
 import {
   type AdminBill,
@@ -9,10 +9,12 @@ import {
   computeUnifiedFinancialReconciliationSummary,
   getBillOriginalPaymentAttribution,
   getSharedProductsForPos,
+  recordPosReceiptToStore,
   resolveShopSubMasterRate,
   saveAdminStore,
   summarizeUdharCollections,
-  upsertPaidInOutRecordToStore
+  upsertPaidInOutRecordToStore,
+  validateExactSettlementAmount
 } from '../shopStore';
 
 function createMemoryStorage(): Storage {
@@ -389,5 +391,197 @@ describe('v1.20.6 Phase 2 Financial Reconciliation Regression Suite', () => {
     const preRound = computeInvoiceNetRoundOff(100.30).netAmount;
     const surcharge = Number(((preRound * 2.5) / 100).toFixed(2));
     expect(computeInvoiceNetRoundOff(100.30 + surcharge)).toEqual({ netAmount: 103, roundOff: 0.2 });
+  });
+
+  it('REP-03-A: removes exhausted-invoice fallback and resolves allocation globally in chronological order', () => {
+    // 1. Invoice A already settled by cp-a (₹100); B still owes ₹120; new collection ₹120 references "SH1-A, SH1-B" AND reverse order "SH1-B, SH1-A"
+    const baseBills: AdminBill[] = [
+      {
+        id: 'b-a', billNo: 'SH1-A', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-01', time: '09:00 AM',
+        customerCode: 'C10', customerName: 'Karim', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix',
+        grossAmount: 100, discountAmount: 0, costTotal: 70, netAmount: 100, paidAmount: 100, pendingAmount: 0,
+        paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail'
+      },
+      {
+        id: 'b-b', billNo: 'SH1-B', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-02', time: '09:00 AM',
+        customerCode: 'C10', customerName: 'Karim', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix',
+        grossAmount: 120, discountAmount: 0, costTotal: 80, netAmount: 120, paidAmount: 120, pendingAmount: 0,
+        paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail'
+      }
+    ];
+    for (const refOrder of ['SH1-A, SH1-B', 'SH1-B, SH1-A']) {
+      const store = makeBaseStore({
+        bills: baseBills,
+        customerPayments: [
+          { id: 'cp-a', date: '2026-12-03', time: '10:00 AM', customerCode: 'C10', customerName: 'Karim', customerPhone: '', billNo: 'SH1-A', shopId: 'shop-1', amount: 100, method: 'CASH', balanceAfter: 120, note: '', receiptPhase: 'RECOVERY' },
+          { id: 'cp-ab', date: '2026-12-05', time: '11:00 AM', customerCode: 'C10', customerName: 'Karim', customerPhone: '', billNo: refOrder, shopId: 'shop-1', amount: 120, method: 'UPI', balanceAfter: 0, note: '', receiptPhase: 'RECOVERY' }
+        ]
+      });
+      const res = computeUnifiedFinancialReconciliationSummary(store, '2026-12-01', '2026-12-31', 'shop-1');
+      expect(res.unsettledCreditWithoutReceiptAmount).toBe(0);
+      expect(res.unsettledCreditWithoutReceiptBills).toEqual([]);
+      expect(res.excessUnallocatedReceiptAmount).toBe(0);
+      expect(res.billAllocatedReceipts?.['SH1-A']).toBe(100);
+      expect(res.billAllocatedReceipts?.['SH1-B']).toBe(120);
+    }
+
+    // 2. Three partially settled invoices (cap 100 + 80 + 20 = 200) vs ₹260 receipts -> capped at 200, ₹60 explicit excess residual
+    const threeStore = makeBaseStore({
+      bills: [
+        { id: 'b-1', billNo: 'SH1-I1', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-01', time: '09:00 AM', customerCode: 'C11', customerName: 'Noor', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 100, discountAmount: 0, costTotal: 70, netAmount: 100, paidAmount: 100, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail' },
+        { id: 'b-2', billNo: 'SH1-I2', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-02', time: '09:00 AM', customerCode: 'C11', customerName: 'Noor', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 80, discountAmount: 0, costTotal: 50, netAmount: 80, paidAmount: 80, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail' },
+        { id: 'b-3', billNo: 'SH1-I3', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-03', time: '09:00 AM', customerCode: 'C11', customerName: 'Noor', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 20, discountAmount: 0, costTotal: 10, netAmount: 20, paidAmount: 20, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail' }
+      ],
+      customerPayments: [
+        { id: 'cp-over', date: '2026-12-06', time: '12:00 PM', customerCode: 'C11', customerName: 'Noor', customerPhone: '', billNo: 'SH1-I1, SH1-I2, SH1-I3', shopId: 'shop-1', amount: 260, method: 'CASH', balanceAfter: 0, note: '', receiptPhase: 'RECOVERY' }
+      ]
+    });
+    const threeRes = computeUnifiedFinancialReconciliationSummary(threeStore, '2026-12-01', '2026-12-31', 'shop-1');
+    expect(threeRes.billAllocatedReceipts?.['SH1-I1']).toBe(100);
+    expect(threeRes.billAllocatedReceipts?.['SH1-I2']).toBe(80);
+    expect(threeRes.billAllocatedReceipts?.['SH1-I3']).toBe(20);
+    expect(threeRes.excessUnallocatedReceiptAmount).toBe(60);
+
+    // 3. Cross-month reference (Nov ₹100 + Dec ₹80 settled by single ₹130 receipt in Dec): Dec view must remain stable at ₹30 on SH1-DEC1 (never stealing Nov's ₹100)
+    const crossMonthStore = makeBaseStore({
+      bills: [
+        { id: 'b-nov', billNo: 'SH1-NOV1', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-11-28', time: '09:00 AM', customerCode: 'C12', customerName: 'Babu', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 100, discountAmount: 0, costTotal: 70, netAmount: 100, paidAmount: 100, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail' },
+        { id: 'b-dec', billNo: 'SH1-DEC1', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-02', time: '09:00 AM', customerCode: 'C12', customerName: 'Babu', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 80, discountAmount: 0, costTotal: 50, netAmount: 80, paidAmount: 30, pendingAmount: 50, paymentMode: 'CREDIT', status: 'Credit Pending', saleType: 'Retail' }
+      ],
+      customerPayments: [
+        { id: 'cp-cm', date: '2026-12-05', time: '01:00 PM', customerCode: 'C12', customerName: 'Babu', customerPhone: '', billNo: 'SH1-NOV1, SH1-DEC1', shopId: 'shop-1', amount: 130, method: 'UPI', balanceAfter: 50, note: '', receiptPhase: 'RECOVERY' }
+      ]
+    });
+    const decOnly = computeUnifiedFinancialReconciliationSummary(crossMonthStore, '2026-12-01', '2026-12-31', 'shop-1');
+    expect(decOnly.billAllocatedReceipts?.['SH1-DEC1']).toBe(30);
+    expect(decOnly.unsettledCreditWithoutReceiptAmount).toBe(0);
+
+    // 4. Cross-shop ambiguous receipt + duplicate retry (same operationId)
+    const ambigStore = makeBaseStore({
+      bills: [
+        { id: 'b-s1', billNo: 'SH1-X', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-01', time: '09:00 AM', customerCode: 'C13', customerName: 'Ali', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 100, discountAmount: 0, costTotal: 70, netAmount: 100, paidAmount: 100, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail' },
+        { id: 'b-s2', billNo: 'SH2-Y', shopId: 'shop-2', shopName: 'Shop 2', date: '2026-12-02', time: '09:00 AM', customerCode: 'C13', customerName: 'Ali', cashier: 'SHOP2', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 100, discountAmount: 0, costTotal: 70, netAmount: 100, paidAmount: 100, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Retail' }
+      ],
+      customerPayments: [
+        { id: 'cp-amb', operationId: 'op-dup', date: '2026-12-04', time: '10:00 AM', customerCode: 'C13', customerName: 'Ali', customerPhone: '', billNo: 'SH1-X, SH2-Y', amount: 100, method: 'CASH', balanceAfter: 100, note: '', receiptPhase: 'RECOVERY' },
+        { id: 'cp-amb-retry', operationId: 'op-dup', date: '2026-12-04', time: '10:00 AM', customerCode: 'C13', customerName: 'Ali', customerPhone: '', billNo: 'SH1-X', shopId: 'shop-1', amount: 100, method: 'CASH', balanceAfter: 100, note: '', receiptPhase: 'RECOVERY' }
+      ]
+    });
+    const ambigRes = computeUnifiedFinancialReconciliationSummary(ambigStore, '2026-12-01', '2026-12-31', 'all');
+    expect(ambigRes.ambiguousCrossShopReceipts).toBeGreaterThanOrEqual(1);
+    expect(ambigRes.collections.total).toBe(100);
+  });
+
+  it('Historical financial regression fixtures: SH1-0135, SH1-0117, SH1-0114, SH1-261206-SI20', () => {
+    const histStore = makeBaseStore({
+      bills: [
+        { id: 'h-135', billNo: 'SH1-0135', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-04', time: '10:00 AM', customerCode: 'F1', customerName: 'CASH', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 25000, discountAmount: 0, costTotal: 20000, netAmount: 25000, paidAmount: 25000, pendingAmount: 0, paymentMode: 'UPI', status: 'Completed', saleType: 'Retail' },
+        { id: 'h-117', billNo: 'SH1-0117', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-06', time: '01:00 PM', customerCode: 'C1', customerName: 'Ravi', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 8500, discountAmount: 0, costTotal: 6000, netAmount: 8500, paidAmount: 8500, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Wholesale' },
+        { id: 'h-114', billNo: 'SH1-0114', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-07', time: '02:00 PM', customerCode: 'C2', customerName: 'Meena', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 14000, discountAmount: 0, costTotal: 10000, netAmount: 14000, paidAmount: 14000, pendingAmount: 0, paymentMode: 'CREDIT', status: 'Completed', saleType: 'Wholesale' },
+        { id: 'h-20', billNo: 'SH1-261206-SI20', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-08', time: '03:00 PM', customerCode: 'C3', customerName: 'Karthik', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 399, discountAmount: 0, costTotal: 250, netAmount: 399, paidAmount: 399, pendingAmount: 0, paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: 0, upiAmount: 324, cardAmount: 0, creditAmount: 75 }, status: 'Completed', saleType: 'Retail' }
+      ],
+      customerPayments: [
+        { id: 'cp-117-a', date: '2026-12-10', time: '10:00 AM', customerCode: 'C1', customerName: 'Ravi', customerPhone: '', billNo: 'SH1-0117', shopId: 'shop-1', amount: 5000, method: 'UPI', balanceAfter: 3500, note: '', receiptPhase: 'RECOVERY' },
+        { id: 'cp-117-b', date: '2026-12-12', time: '10:00 AM', customerCode: 'C1', customerName: 'Ravi', customerPhone: '', billNo: 'SH1-0117', shopId: 'shop-1', amount: 3500, method: 'CASH', balanceAfter: 0, note: '', receiptPhase: 'RECOVERY' },
+        { id: 'cp-114-a', date: '2026-12-10', time: '11:00 AM', customerCode: 'C2', customerName: 'Meena', customerPhone: '', billNo: 'SH1-0114', shopId: 'shop-1', amount: 1000, method: 'CASH', balanceAfter: 13000, note: '', receiptPhase: 'RECOVERY' },
+        { id: 'cp-114-b', date: '2026-12-11', time: '11:00 AM', customerCode: 'C2', customerName: 'Meena', customerPhone: '', billNo: 'SH1-0114', shopId: 'shop-1', amount: 4000, method: 'CASH', balanceAfter: 9000, note: '', receiptPhase: 'RECOVERY' },
+        { id: 'cp-114-c', date: '2026-12-13', time: '11:00 AM', customerCode: 'C2', customerName: 'Meena', customerPhone: '', billNo: 'SH1-0114', shopId: 'shop-1', amount: 9000, method: 'CASH', balanceAfter: 0, note: '', receiptPhase: 'RECOVERY' }
+      ]
+    });
+    const histSum = computeUnifiedFinancialReconciliationSummary(histStore, '2026-12-01', '2026-12-31', 'all');
+    expect(histSum.netSales).toBe(47899);
+    expect(histSum.attribution).toEqual({ cash: 0, upi: 25324, card: 0, creditOriginated: 22575, unattributedPaid: 0 });
+    expect(histSum.collections.total).toBe(22500);
+    expect(histSum.collections.cash).toBe(17500);
+    expect(histSum.collections.upi).toBe(5000);
+    expect(histSum.unsettledCreditWithoutReceiptAmount).toBe(75);
+    expect(histSum.unsettledCreditWithoutReceiptBills).toEqual(['SH1-261206-SI20']);
+  });
+
+  it('FIN-01-A: enforces commercial post-round surcharge policy across boundary transitions (₹39.50, ₹40.49, ₹100.30)', () => {
+    expect(computeInvoiceSurchargeBreakdown(39.5, 2.5)).toEqual({
+      preSurchargeNet: 40,
+      surchargeAmount: 1,
+      netAmount: 41,
+      roundOff: 0.5
+    });
+    expect(computeInvoiceSurchargeBreakdown(40.49, 2.5)).toEqual({
+      preSurchargeNet: 40,
+      surchargeAmount: 1,
+      netAmount: 41,
+      roundOff: -0.49
+    });
+    expect(computeInvoiceSurchargeBreakdown(100.3, 2.5)).toEqual({
+      preSurchargeNet: 100,
+      surchargeAmount: 2.5,
+      netAmount: 103,
+      roundOff: 0.2
+    });
+    expect(computeInvoiceSurchargeBreakdown(0.25, 0)).toEqual({
+      preSurchargeNet: 0.25,
+      surchargeAmount: 0,
+      netAmount: 0.25,
+      roundOff: 0
+    });
+    expect(computeInvoiceSurchargeBreakdown(22.49, 0)).toEqual({
+      preSurchargeNet: 22,
+      surchargeAmount: 0,
+      netAmount: 22,
+      roundOff: -0.49
+    });
+    expect(computeInvoiceSurchargeBreakdown(22.5, 0)).toEqual({
+      preSurchargeNet: 23,
+      surchargeAmount: 0,
+      netAmount: 23,
+      roundOff: 0.5
+    });
+  });
+
+  it('CON-01-A: exact integer-paisa overpayment prevention without ₹0.01 slack across validation and receipt entry', () => {
+    expect(validateExactSettlementAmount(99.99, 100).ok).toBe(true);
+    expect(validateExactSettlementAmount(100, 100).ok).toBe(true);
+    expect(validateExactSettlementAmount(100.01, 100).ok).toBe(false);
+    expect(validateExactSettlementAmount(0.01, 0).ok).toBe(false);
+
+    const store = makeBaseStore({
+      customers: [
+        { code: 'C99', name: 'Amina', phone1: '9999988888', balance: 100, points: 0, customerType: 'Retail', creditLimit: 500, totalOrders: 1, totalSpent: 100 }
+      ],
+      bills: [
+        { id: 'b-99', billNo: 'SH1-99', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-23', time: '09:00 AM', customerCode: 'C99', customerName: 'Amina', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 100, discountAmount: 0, costTotal: 70, netAmount: 100, paidAmount: 0, pendingAmount: 100, paymentMode: 'CREDIT', status: 'Credit Pending', saleType: 'Retail' }
+      ]
+    });
+    saveAdminStore(store);
+
+    const overRes = recordPosReceiptToStore({ customerCode: 'C99', amount: 100.01, method: 'CASH', shopId: 'shop-1' });
+    expect(overRes.ok).toBe(false);
+
+    const partialRes = recordPosReceiptToStore({ customerCode: 'C99', amount: 99.99, method: 'CASH', shopId: 'shop-1' });
+    expect(partialRes.ok).toBe(true);
+    const overAfterRes = recordPosReceiptToStore({ customerCode: 'C99', amount: 0.02, method: 'CASH', shopId: 'shop-1' });
+    expect(overAfterRes.ok).toBe(false);
+    const exactFinalRes = recordPosReceiptToStore({ customerCode: 'C99', amount: 0.01, method: 'CASH', shopId: 'shop-1' });
+    expect(exactFinalRes.ok).toBe(true);
+  });
+
+  it('REP-04: multi-shop Day-End cash reconciliation sums all shop denomination logs without dropping branches', () => {
+    const store = makeBaseStore({
+      bills: [
+        { id: 'b1', billNo: 'SH1-1', shopId: 'shop-1', shopName: 'Shop 1', date: '2026-12-23', time: '10:00 AM', customerCode: 'F1', customerName: 'Cash', cashier: 'SHOP1', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 1000, discountAmount: 0, costTotal: 700, netAmount: 1000, paidAmount: 1000, pendingAmount: 0, paymentMode: 'CASH', status: 'Completed', saleType: 'Retail' },
+        { id: 'b2', billNo: 'SH2-1', shopId: 'shop-2', shopName: 'Shop 2', date: '2026-12-23', time: '11:00 AM', customerCode: 'F1', customerName: 'Cash', cashier: 'SHOP2', itemsCount: 1, totalQty: 1, categorySummary: 'Mix', grossAmount: 2000, discountAmount: 0, costTotal: 1400, netAmount: 2000, paidAmount: 2000, pendingAmount: 0, paymentMode: 'CASH', status: 'Completed', saleType: 'Retail' }
+      ],
+      denominationLogs: [
+        { id: 'd-prev-1', date: '2026-12-22', shopId: 'shop-1', cashier: 'SHOP1', notesTotal: 500, paidIn: 0, paidOut: 0, closingNet: 500, note: '' },
+        { id: 'd-prev-2', date: '2026-12-22', shopId: 'shop-2', cashier: 'SHOP2', notesTotal: 300, paidIn: 0, paidOut: 0, closingNet: 300, note: '' },
+        { id: 'd-cur-1', date: '2026-12-23', shopId: 'shop-1', cashier: 'SHOP1', notesTotal: 1500, paidIn: 100, paidOut: 50, closingNet: 1500, note: '' },
+        { id: 'd-cur-2', date: '2026-12-23', shopId: 'shop-2', cashier: 'SHOP2', notesTotal: 2200, paidIn: 200, paidOut: 25, closingNet: 2200, note: '' }
+      ]
+    });
+    const allRec = computeDayEndCashReconciliation(store, '2026-12-23', 'all');
+    expect(allRec.openingBalance).toBe(800);
+    expect(allRec.todayPaidIn).toBe(300);
+    expect(allRec.todayPaidOut).toBe(75);
+    expect(allRec.expectedNetCash).toBe(4025);
+    expect(allRec.todayTally?.closingNet).toBe(3700);
   });
 });

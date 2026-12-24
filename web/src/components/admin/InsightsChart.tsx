@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import { Store } from 'lucide-react';
 import { AdminBill, ShopProfile, formatINR } from '../../lib/shopStore';
+import { getTodayIstIso } from '../../lib/posBillingHelpers';
 
 export type TrafficViewMode = 'hourly' | 'weekly' | 'daily14';
 
@@ -51,12 +52,12 @@ function parseBillHour(timeStr?: string): number {
 }
 
 function getLocalISODate(offsetDays = 0): string {
+  if (offsetDays === 0) {
+    return getTodayIstIso();
+  }
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return getTodayIstIso(d);
 }
 
 function LegendDot({ color, label }: { color: string; label: string }) {

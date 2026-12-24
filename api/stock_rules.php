@@ -358,6 +358,76 @@ function from_milli(int $milli): float
     return round($milli / 1000, 3);
 }
 
+function to_paise(float|int|string $amount): int
+{
+    if (is_string($amount)) {
+        $trim = trim($amount);
+        if (preg_match('/^(-?)(\d+)(?:\.(\d+))?$/', $trim, $m)) {
+            $sign = $m[1] === '-' ? -1 : 1;
+            $whole = (int) $m[2];
+            $frac = $m[3] ?? '';
+            $two = str_pad(substr($frac, 0, 2), 2, '0', STR_PAD_RIGHT);
+            $third = isset($frac[2]) ? (int) $frac[2] : 0;
+            $paise = ($whole * 100) + (int) $two + ($third >= 5 ? 1 : 0);
+            return $sign * $paise;
+        }
+    }
+    return (int) round(((float) $amount) * 100.0, 0, PHP_ROUND_HALF_UP);
+}
+
+function from_paise(int $paise): float
+{
+    return round($paise / 100.0, 2);
+}
+
+/**
+ * Authoritative FIN-01 invoice rounding in integer paise:
+ * - Preserves paise precision below ₹1.00 (1..99 paise) with 0 roundOff
+ * - Rounds amounts >= ₹1.00 (>= 100 paise) once to the nearest rupee (HALF_UP)
+ */
+function compute_invoice_round_off_paise(int $rawPaise): array
+{
+    if ($rawPaise <= 0) {
+        return ['netPaise' => 0, 'roundOffPaise' => 0];
+    }
+    if ($rawPaise < 100) {
+        return ['netPaise' => $rawPaise, 'roundOffPaise' => 0];
+    }
+    $rem = $rawPaise % 100;
+    $roundedRupees = intdiv($rawPaise, 100) + ($rem >= 50 ? 1 : 0);
+    $netPaise = $roundedRupees * 100;
+    return [
+        'netPaise' => $netPaise,
+        'roundOffPaise' => $netPaise - $rawPaise,
+    ];
+}
+
+/**
+ * Authoritative FIN-01-A Card surcharge computation preserving the commercial policy:
+ * surcharge % applies to the post-round pre-surcharge net amount, is added to the
+ * pre-round pre-surcharge raw total, and the grand total is rounded once.
+ */
+function compute_card_surcharge_paise(int $preSurchargeRawPaise, float $surchargePercent): array
+{
+    $preRound = compute_invoice_round_off_paise($preSurchargeRawPaise);
+    if ($surchargePercent <= 0.0 || $preSurchargeRawPaise <= 0) {
+        return [
+            'preSurchargeNetPaise' => $preRound['netPaise'],
+            'surchargePaise' => 0,
+            'netPaise' => $preRound['netPaise'],
+            'roundOffPaise' => $preRound['roundOffPaise'],
+        ];
+    }
+    $surchargePaise = (int) round(($preRound['netPaise'] * $surchargePercent) / 100.0, 0, PHP_ROUND_HALF_UP);
+    $finalRound = compute_invoice_round_off_paise($preSurchargeRawPaise + $surchargePaise);
+    return [
+        'preSurchargeNetPaise' => $preRound['netPaise'],
+        'surchargePaise' => $surchargePaise,
+        'netPaise' => $finalRound['netPaise'],
+        'roundOffPaise' => $finalRound['roundOffPaise'],
+    ];
+}
+
 function sum_shop_stocks(array $shopStocks): float
 {
     $totalMilli = 0;

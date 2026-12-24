@@ -126,6 +126,7 @@ export interface PaymentDetails {
   cardNumber?: string;
   bankName?: string;
   cardSurchargePercent?: number;
+  cardSurchargeAmount?: number;
   sodexhoCoupons?: { [denomination: number]: number };
 }
 
@@ -146,6 +147,8 @@ export interface Invoice {
   discountAmount: number;
   deliveryCharge: number;
   miscAmount?: number;
+  cardSurchargePercent?: number;
+  cardSurchargeAmount?: number;
   isGstBill?: boolean;
   taxClassification?: InvoiceTaxClassification;
   roundOff: number;

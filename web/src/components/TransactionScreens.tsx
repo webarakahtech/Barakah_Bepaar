@@ -16,7 +16,8 @@ import {
   recordPosStockConversionToStore,
   recordPosVendorPaymentToStore,
   upsertCustomerInStore,
-  upsertPosVoucherToStore
+  upsertPosVoucherToStore,
+  validateExactSettlementAmount
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { computePosTaxBreakdown } from '../lib/posBillingHelpers';
@@ -1922,15 +1923,35 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
       return;
     }
     if (isRec) {
-      recordPosReceiptToStore({
+      const cust = liveCusts.find(c => c.code.toUpperCase() === partyCode.trim().toUpperCase());
+      if (cust) {
+        const check = validateExactSettlementAmount(numAmt, cust.balance);
+        if (!check.ok) {
+          void posAlert(check.error, { title: isEnglish ? 'Overpayment Rejected' : 'அதிகப்படியான தொகை', tone: 'warning' });
+          return;
+        }
+      }
+      const res = recordPosReceiptToStore({
         customerCode: partyCode.trim().toUpperCase(),
         amount: numAmt,
         method: payMode === 'CARD' ? 'CARD' : payMode === 'UPI' || payMode === 'BANK' ? 'UPI' : 'CASH',
         shopId,
         note: `${docNo}${chequeNo ? ` · Ref:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
       });
+      if (!res.ok) {
+        void posAlert(res.error, { title: isEnglish ? 'Receipt Rejected' : 'ரசீது நிராகரிக்கப்பட்டது', tone: 'warning' });
+        return;
+      }
     } else {
-      recordPosVendorPaymentToStore({
+      const vend = liveVendors.find(v => v.code.toUpperCase() === partyCode.trim().toUpperCase());
+      if (vend) {
+        const vCheck = validateExactSettlementAmount(numAmt, vend.balanceDue);
+        if (!vCheck.ok) {
+          void posAlert(vCheck.error, { title: isEnglish ? 'Overpayment Rejected' : 'அதிகப்படியான தொகை', tone: 'warning' });
+          return;
+        }
+      }
+      const vRes = recordPosVendorPaymentToStore({
         paymentNo: docNo.trim().toUpperCase(),
         vendorCode: partyCode.trim().toUpperCase(),
         vendorName: partyName.trim(),
@@ -1938,6 +1959,10 @@ export const ReceiptPaymentScreen: React.FC<ScreenProps & { mode: 'receipt' | 'p
         method: payMode === 'BANK' || payMode === 'CARD' ? 'BANK' : payMode === 'UPI' ? 'UPI' : 'CASH',
         note: `${docNo}${chequeNo ? ` · Chq:${chequeNo}` : ''}${infoNote ? ` · ${infoNote}` : ''}`
       });
+      if (!vRes.ok) {
+        void posAlert(vRes.error, { title: isEnglish ? 'Payment Rejected' : 'கட்டணம் நிராகரிக்கப்பட்டது', tone: 'warning' });
+        return;
+      }
     }
     window.barakahFs?.appendTransaction({ type: mode.toUpperCase(), docNo, partyCode, amount: numAmt });
     void posAlert(isEnglish ? `${docNo} saved & synced!` : `${docNo} சேமிக்கப்பட்டது!`, { title: isEnglish ? 'Saved' : 'சேமிக்கப்பட்டது', tone: 'success' });

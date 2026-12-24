@@ -23,6 +23,7 @@ import {
   checkCumulativeCartMasterStock,
   computeInclusiveTaxAmount,
   computeInvoiceNetRoundOff,
+  computeInvoiceSurchargeBreakdown,
   computePosLineTotal,
   computePosTaxBreakdown,
   computePosUnitChangeQuote,
@@ -184,6 +185,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [saveSplitCash, setSaveSplitCash] = useState('0');
   const [saveSplitUpi, setSaveSplitUpi] = useState('0');
   const [saveSplitCard, setSaveSplitCard] = useState('0');
+  const [saveCardSurchargePct, setSaveCardSurchargePct] = useState('0');
   const [savePrintReceipt, setSavePrintReceipt] = useState(true);
   const [editingBillId, setEditingBillId] = useState<string | null>(null);
   const [editingOriginalInv, setEditingOriginalInv] = useState<Invoice | null>(null);
@@ -1144,7 +1146,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       card: p.mode === 'CARD' ? inv.netAmount : 0,
       sodexho: p.mode === 'SODEXHO' ? inv.netAmount : 0,
       chq: p.mode === 'CHQ/DD' ? inv.netAmount : 0,
-      credit: p.mode === 'CREDIT' ? inv.netAmount : 0,
+      credit: (p.mode === 'CREDIT' || p.mode === 'SPLIT') && p.split
+        ? p.split.creditAmount
+        : p.mode === 'CREDIT'
+          ? inv.netAmount
+          : 0,
       upiLabel: p.mode === 'UPI' ? (p.upiLabel || p.upiSlot || 'UPI') : ''
     };
   };
@@ -1174,6 +1180,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setSaveUpiSlot(inv.payment.upiSlot || 'UPI_1');
     setSavePaidAmt(String(inv.payment.paidAmount ?? inv.netAmount));
     setSummaryPaidAmt((inv.payment.paidAmount ?? inv.netAmount).toFixed(2));
+    setSaveCardSurchargePct(String(inv.payment.cardSurchargePercent ?? inv.cardSurchargePercent ?? 0));
     if (inv.payment.split) {
       setSaveSplitCash(String(inv.payment.split.cashAmount || 0));
       setSaveSplitUpi(String(inv.payment.split.upiAmount || 0));
@@ -1330,6 +1337,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (editingOriginalInv) {
       setSavePayMode(editingOriginalInv.payment.mode || 'CASH');
       setSaveUpiSlot(editingOriginalInv.payment.upiSlot || 'UPI_1');
+      setSaveCardSurchargePct(String(editingOriginalInv.payment.cardSurchargePercent ?? editingOriginalInv.cardSurchargePercent ?? 0));
       if (editingOriginalInv.payment.split) {
         setSaveSplitCash(String(editingOriginalInv.payment.split.cashAmount || 0));
         setSaveSplitUpi(String(editingOriginalInv.payment.split.upiAmount || 0));
@@ -1342,6 +1350,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     } else {
       setSavePayMode('CASH');
       setSaveUpiSlot(upiAccounts[0]?.id || 'UPI_1');
+      setSaveCardSurchargePct('0');
       setSaveSplitCash('0');
       setSaveSplitUpi(String(roundedTarget));
       setSaveSplitCard('0');
@@ -1372,12 +1381,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     const surchargePct = finalPayment.mode === 'CARD' ? (finalPayment.cardSurchargePercent || 0) : 0;
-    const preSurchargeSettlement = computeInvoiceNetRoundOff(totalNetAmt);
-    const surchargeAdd = surchargePct > 0 ? round2((preSurchargeSettlement.netAmount * surchargePct) / 100) : 0;
+    const surchargeCalc = computeInvoiceSurchargeBreakdown(totalNetAmt, surchargePct);
+    const surchargeAdd = surchargeCalc.surchargeAmount;
     const isWalkIn = activeCustomer.code.toUpperCase() === 'F1';
-    const finalSettlement = computeInvoiceNetRoundOff(totalNetAmt + surchargeAdd);
+    const finalSettlement = { netAmount: surchargeCalc.netAmount, roundOff: surchargeCalc.roundOff };
     const roundedNet = finalSettlement.netAmount;
-    if (isWalkIn && (finalPayment.mode === 'CREDIT' || finalPayment.paidAmount + 0.01 < roundedNet)) {
+    if (
+      isWalkIn &&
+      (finalPayment.mode === 'CREDIT' || Math.round(finalPayment.paidAmount * 100) < Math.round(roundedNet * 100))
+    ) {
       void posAlert(
         isEnglishOnly
           ? 'Walk-In Cash customer (F1) cannot have unpaid/credit balance. Please pay full amount or select a registered customer (F6).'
@@ -1497,7 +1509,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     setIsSaveConfirmOpen(false);
     const isEdit = Boolean(editingBillId);
-    const combinedMisc = Number((miscNum + otherNum + surchargeAdd).toFixed(2));
+    const combinedMisc = Number((miscNum + otherNum).toFixed(2));
     const apportionedForSave = apportionPosInvoiceTax(cartItems, billDiscNum, redeemedPtsNum, isGstEnabled);
     const newInv: Invoice = {
       id: editingBillId || `inv-${Date.now()}`,
@@ -1516,6 +1528,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       discountAmount: billDiscNum,
       deliveryCharge: deliveryNum,
       miscAmount: combinedMisc,
+      ...(surchargePct > 0 ? { cardSurchargePercent: surchargePct, cardSurchargeAmount: surchargeAdd } : {}),
       isGstBill: isGstEnabled,
       taxClassification: editingOriginalInv?.items.some(
         oi => !oi.taxSlabId && oi.cgstRate === undefined && oi.sgstRate === undefined && !oi.taxClassification && oi.cgstAmount === undefined && oi.sgstAmount === undefined
@@ -3749,7 +3762,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
       {/* Unified Finalize Bill & Payment Dialog (Zero Bypass, Full Cash/UPI/Split/Card) */}
       {isSaveConfirmOpen && (() => {
-        const billRounded = netSettlement.netAmount;
+        const surchargePctNum = savePayMode === 'CARD' ? (parseFloat(saveCardSurchargePct) || 0) : 0;
+        const surchargeCalcModal = savePayMode === 'CARD' && surchargePctNum > 0
+          ? computeInvoiceSurchargeBreakdown(totalNetAmt, surchargePctNum)
+          : { preSurchargeNet: netSettlement.netAmount, surchargeAmount: 0, netAmount: netSettlement.netAmount, roundOff: netSettlement.roundOff };
+        const billRounded = surchargeCalcModal.netAmount;
         const paidNum = parseFloat(savePaidAmt) || 0;
         const splitC = Math.max(0, parseFloat(saveSplitCash) || 0);
         const splitU = Math.max(0, parseFloat(saveSplitUpi) || 0);
@@ -3800,7 +3817,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               mode: 'CARD',
               amount: billRounded,
               paidAmount: billRounded,
-              changeAmount: 0
+              changeAmount: 0,
+              cardNumber: editingOriginalInv?.payment.cardNumber,
+              bankName: editingOriginalInv?.payment.bankName,
+              ...(surchargePctNum > 0
+                ? {
+                    cardSurchargePercent: surchargePctNum,
+                    cardSurchargeAmount: surchargeCalcModal.surchargeAmount
+                  }
+                : {})
             };
           } else if (savePayMode === 'CREDIT') {
             finalPayment = {

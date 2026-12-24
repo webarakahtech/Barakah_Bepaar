@@ -23,11 +23,13 @@ import {
   exportRowsToCSV,
   collectCustomerUdharPayment,
   localTodayStr,
-  saveAdminStore
+  saveAdminStore,
+  validateExactSettlementAmount
 } from '../../lib/shopStore';
 import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
-import { AdminDeltaAction, commitPosBillToApi, getApiToken } from '../../lib/apiClient';
+import { AdminDeltaAction, ApiError, commitPosBillToApi, getApiToken } from '../../lib/apiClient';
 import { enqueueBillForSync, setPersistedStoreRevision, STORE_SYNCED_EVENT } from '../../lib/offlineSync';
+import { computeInvoiceNetRoundOff } from '../../lib/posBillingHelpers';
 
 interface AdminCustomersViewProps {
   store: AdminStoreData;
@@ -96,7 +98,7 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
   const [udharCustCode, setUdharCustCode] = useState(store.customers[0]?.code || '');
   const [udharBillTotal, setUdharBillTotal] = useState('1500');
   const [udharPaidNow, setUdharPaidNow] = useState('0');
-  const [udharPayMethod, setUdharPayMethod] = useState<'CASH' | 'UPI'>('CASH');
+  const [udharPayMethod, setUdharPayMethod] = useState<'CASH' | 'UPI' | 'CARD'>('CASH');
 
   // Bill-Number Pending Balance Lookup
   const [billLookupInput, setBillLookupInput] = useState(initialBillLookup || '');
@@ -104,7 +106,8 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
   const paymentsLog = store.customerPayments || [];
   const totalCustomerDues = store.customers.reduce((s, c) => s + (c.balance || 0), 0);
   const customersWithDues = store.customers.filter(c => c.balance > 0);
-  const totalRecovered = paymentsLog.reduce((s, p) => s + p.amount, 0);
+  const recoveryPaymentsLog = paymentsLog.filter(p => p.receiptPhase !== 'UPFRONT');
+  const totalRecovered = Number(recoveryPaymentsLog.reduce((s, p) => s + p.amount, 0).toFixed(2));
 
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -147,12 +150,9 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
     e.preventDefault();
     if (!collectCust) return;
     const amt = Number(collectAmount);
-    if (!amt || amt <= 0) {
-      setCollectError('Enter a valid amount greater than ₹0.');
-      return;
-    }
-    if (amt > collectCust.balance + 0.01) {
-      setCollectError(`Cannot collect more than outstanding Udhar (${formatINR(collectCust.balance)}).`);
+    const check = validateExactSettlementAmount(amt, collectCust.balance);
+    if (!check.ok) {
+      setCollectError(check.error);
       return;
     }
 
@@ -278,8 +278,17 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
   const handleCreateCreditBill = (e: React.FormEvent) => {
     e.preventDefault();
     const cust = store.customers.find(c => c.code === udharCustCode);
-    const total = Number(Math.max(0, Number(udharBillTotal) || 0).toFixed(2));
-    const paid = Number(Math.min(total, Math.max(0, Number(udharPaidNow) || 0)).toFixed(2));
+    const rawTotal = Number(Math.max(0, Number(udharBillTotal) || 0).toFixed(2));
+    const settled = computeInvoiceNetRoundOff(rawTotal);
+    const total = settled.netAmount;
+    const paid = Number(Math.max(0, Number(udharPaidNow) || 0).toFixed(2));
+    if (paid > 0) {
+      const paidCheck = validateExactSettlementAmount(paid, total);
+      if (!paidCheck.ok) {
+        onNotify?.({ type: 'warning', title: 'Invalid Paid Amount', message: paidCheck.error });
+        return;
+      }
+    }
     const due = Number(Math.max(0, total - paid).toFixed(2));
 
     if (!cust || !cust.phone1.trim()) {
@@ -316,8 +325,10 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         itemsCount: 3,
         totalQty: 5,
         categorySummary: cust.customerType === 'Wholesale' ? 'Wholesale Supply' : 'Groceries',
-        grossAmount: total,
+        grossAmount: rawTotal,
         discountAmount: 0,
+        roundOff: settled.roundOff,
+        isGstBill: false,
         costTotal: Math.round(total * 0.78),
         netAmount: total,
         paidAmount: paid,
@@ -325,13 +336,13 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         paymentMode: paid > 0 ? 'SPLIT' : 'CREDIT',
         ...(paid > 0
           ? {
-              paymentBreakdown: {
-                cashAmount: udharPayMethod === 'CASH' ? paid : 0,
-                upiAmount: udharPayMethod === 'UPI' ? paid : 0,
-                cardAmount: 0,
-                creditAmount: due
-              }
+            paymentBreakdown: {
+              cashAmount: udharPayMethod === 'CASH' ? paid : 0,
+              upiAmount: udharPayMethod === 'UPI' ? paid : 0,
+              cardAmount: udharPayMethod === 'CARD' ? paid : 0,
+              creditAmount: due
             }
+          }
           : {}),
         status: 'Credit Pending',
         saleType: cust.customerType || 'Retail'
@@ -340,35 +351,35 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
       const nextCustomers = store.customers.map(c =>
         c.code === cust.code
           ? {
-              ...c,
-              balance: c.balance + due,
-              totalOrders: (c.totalOrders || 0) + 1,
-              totalSpent: (c.totalSpent || 0) + total,
-              previousPurchase: newBill.date
-            }
+            ...c,
+            balance: c.balance + due,
+            totalOrders: (c.totalOrders || 0) + 1,
+            totalSpent: (c.totalSpent || 0) + total,
+            previousPurchase: newBill.date
+          }
           : c
       );
 
       const nextPayments =
         paid > 0
           ? [
-              {
-                id: `cpay-${Date.now()}`,
-                date: newBill.date,
-                time: newBill.time,
-                customerCode: cust.code,
-                customerName: cust.name,
-                customerPhone: cust.phone1,
-                billNo: newBill.billNo,
-                shopId: newBill.shopId,
-                amount: paid,
-                method: udharPayMethod,
-                balanceAfter: cust.balance + due,
-                note: 'Upfront partial payment on Udhar bill',
-                receiptPhase: 'UPFRONT' as const
-              },
-              ...paymentsLog
-            ]
+            {
+              id: `cpay-${Date.now()}`,
+              date: newBill.date,
+              time: newBill.time,
+              customerCode: cust.code,
+              customerName: cust.name,
+              customerPhone: cust.phone1,
+              billNo: newBill.billNo,
+              shopId: newBill.shopId,
+              amount: paid,
+              method: udharPayMethod,
+              balanceAfter: cust.balance + due,
+              note: 'Upfront partial payment on Udhar bill',
+              receiptPhase: 'UPFRONT' as const
+            },
+            ...paymentsLog
+          ]
           : paymentsLog;
 
       const nextStore = {
@@ -383,7 +394,18 @@ export const AdminCustomersView: React.FC<AdminCustomersViewProps> = ({
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           void commitPosBillToApi(newBill)
             .then(res => setPersistedStoreRevision(res?.storeRevision))
-            .catch(async () => {
+            .catch(async (err) => {
+              const status = err instanceof ApiError ? err.status : 0;
+              if (status === 400 || status === 403 || status === 404 || status === 409 || status === 422) {
+                saveAdminStore(store);
+                window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: store }));
+                onNotify?.({
+                  type: 'error',
+                  title: `Udhar Bill Rejected (${newBill.billNo})`,
+                  message: err instanceof Error ? err.message : 'Server rejected bill payload.'
+                });
+                return;
+              }
               const queued = await enqueueBillForSync(newBill);
               if (!queued) {
                 onNotify?.({

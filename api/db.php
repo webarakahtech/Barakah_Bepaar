@@ -485,7 +485,7 @@ function extract_bill_meta_payload(array $b): array
     $meta = ['itemsExtra' => $itemsExtra];
     foreach ([
         'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
-        'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff',
+        'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'cardSurchargePercent', 'cardSurchargeAmount',
         'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy',
         'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory',
     ] as $field) {
@@ -513,7 +513,7 @@ function merge_bill_metadata(array $bill, array $meta): array
 {
     foreach ([
         'isGstBill', 'taxClassification', 'taxAmount', 'cessAmount', 'deliveryCharge', 'miscAmount', 'pointsRedeemed', 'notes',
-        'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff',
+        'upiSlot', 'upiLabel', 'paymentBreakdown', 'roundOff', 'cardSurchargePercent', 'cardSurchargeAmount',
         'isEdited', 'editCount', 'approvedEditCount', 'editApprovedAt', 'editApprovedBy',
         'approvalHistory', 'lastEditedAt', 'lastEditedBy', 'editHistory',
     ] as $field) {
@@ -633,8 +633,18 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         : (string) $auth['shopId'];
 
     // Validate bill header numeric bounds and sanitize customer/sale fields up front before locking rows
+    $hasExplicitGross = array_key_exists('grossAmount', $b) && $b['grossAmount'] !== null;
     $grossAmount = round(parse_supported_decimal($b['grossAmount'] ?? 0, 'Gross amount', 4, 9999999999.99, true), 2);
     $discountAmount = round(parse_supported_decimal($b['discountAmount'] ?? 0, 'Discount amount', 4, 9999999999.99, true), 2);
+    $pointsRedeemedHeader = round(parse_supported_decimal($b['pointsRedeemed'] ?? 0, 'Points redeemed', 2, 9999999999.99, true), 2);
+    $deliveryChargeHeader = round(parse_supported_decimal($b['deliveryCharge'] ?? 0, 'Delivery charge', 2, 9999999999.99, true), 2);
+    $miscAmountHeader = round(parse_supported_decimal($b['miscAmount'] ?? 0, 'Misc amount', 2, 9999999999.99, true), 2);
+    $cardSurchargePercent = isset($b['cardSurchargePercent']) && $b['cardSurchargePercent'] !== ''
+        ? parse_supported_decimal($b['cardSurchargePercent'], 'Card surcharge percent', 4, 100.0, true)
+        : 0.0;
+    $cardSurchargeAmountSubmitted = (array_key_exists('cardSurchargeAmount', $b) && $b['cardSurchargeAmount'] !== null && $b['cardSurchargeAmount'] !== '')
+        ? round(parse_supported_decimal($b['cardSurchargeAmount'], 'Card surcharge amount', 2, 9999999999.99, true), 2)
+        : null;
     $costTotal = round(parse_supported_decimal($b['costTotal'] ?? 0, 'Cost total', 4, 9999999999.99, true), 2);
     $netAmount = round(parse_supported_decimal($b['netAmount'] ?? 0, 'Net amount', 4, 9999999999.99, true), 2);
     $paidAmount = round(parse_supported_decimal($b['paidAmount'] ?? 0, 'Paid amount', 4, 9999999999.99, true), 2);
@@ -652,6 +662,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     $cleanItems = [];
     $lockMasterSet = [];
     $itemsSumTotal = 0.0;
+    $itemsSumPaise = 0;
     foreach ($b['items'] ?? [] as $it) {
         if (!is_array($it)) {
             continue;
@@ -675,6 +686,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $it['cost'] = $soldCost;
         $it['total'] = $soldTotal;
         $itemsSumTotal += $soldTotal;
+        $itemsSumPaise += to_paise($soldTotal);
         $masterProdId = resolve_bill_item_master_id($it);
         if ($masterProdId !== '') {
             $lockMasterSet[$masterProdId] = true;
@@ -682,7 +694,20 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $cleanItems[] = $it;
     }
 
-    if ($discountAmount > $itemsSumTotal + 0.05) {
+    if (!$hasExplicitGross) {
+        $grossAmount = from_paise($itemsSumPaise);
+        $b['grossAmount'] = $grossAmount;
+    } elseif (!empty($cleanItems) && to_paise($grossAmount) !== $itemsSumPaise) {
+        throw new InvalidArgumentException(sprintf(
+            'Submitted grossAmount ₹%.2f does not equal sum of line totals ₹%.2f.',
+            $grossAmount,
+            from_paise($itemsSumPaise)
+        ));
+    } elseif (empty($cleanItems)) {
+        $itemsSumPaise = to_paise($grossAmount);
+    }
+
+    if (to_paise($discountAmount) > $itemsSumPaise) {
         throw new InvalidArgumentException('Discount amount cannot exceed cart gross total.');
     }
 
@@ -701,6 +726,10 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     $existingRow = $selExisting->fetch();
     $isNewBill = !$existingRow;
 
+    if ($isNewBill && empty($cleanItems) && $auth['level'] !== 'Administrator') {
+        throw new InvalidArgumentException('POS invoice must contain at least one billable item.');
+    }
+
     if (!$isNewBill && strtolower((string) ($existingRow['status'] ?? '')) === 'cancelled') {
         throw new InvalidArgumentException('Cancelled bills cannot be modified or re-synced.');
     }
@@ -709,13 +738,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         throw new RuntimeException('Cannot modify a bill belonging to another shop.');
     }
 
-    if (!$isNewBill && empty($b['isEdited']) && (float) ($existingRow['paid_amount'] ?? 0) > $paidAmount + 0.01) {
+    if (!$isNewBill && empty($b['isEdited']) && to_paise($existingRow['paid_amount'] ?? 0) > to_paise($paidAmount)) {
         throw new InvalidArgumentException('Bill has newer payment settlements on server; refresh before retrying.');
     }
     if (!$isNewBill && !empty($b['isEdited'])) {
         $existingBillNo = trim((string) ($existingRow['bill_no'] ?? ''));
-        $oldServerPaid = round((float) ($existingRow['paid_amount'] ?? 0), 2);
-        if ($existingBillNo !== '' && $oldServerPaid > 0.009) {
+        $oldServerPaidPaise = to_paise($existingRow['paid_amount'] ?? 0);
+        if ($existingBillNo !== '' && $oldServerPaidPaise > 0) {
             $selRecSum = $pdo->prepare(
                 "SELECT COALESCE(SUM(amount), 0)
                  FROM customer_payments
@@ -727,27 +756,28 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                  FOR UPDATE"
             );
             $selRecSum->execute([$existingBillNo, $existingBillNo]);
-            $recoveredSum = round((float) $selRecSum->fetchColumn(), 2);
-            $minExpectedPaid = round(min($netAmount, $oldServerPaid), 2);
-            if ($recoveredSum > 0.009 && ($paidAmount + 0.01) < $minExpectedPaid) {
+            $recoveredSumPaise = to_paise($selRecSum->fetchColumn());
+            $minExpectedPaidPaise = min(to_paise($netAmount), $oldServerPaidPaise);
+            if ($recoveredSumPaise > 0 && to_paise($paidAmount) < $minExpectedPaidPaise) {
                 throw new DomainException('Bill has newer Udhaar payment settlements on server; refresh before editing.');
             }
         }
     }
-    if ($isNewBill && isset($b['roundOff'])) {
-        if (!is_numeric($b['roundOff']) || !is_finite((float) $b['roundOff'])) {
+    if (array_key_exists('roundOff', $b) && $b['roundOff'] !== null) {
+        $rawRo = $b['roundOff'];
+        if (is_string($rawRo)) {
+            $trimmedRo = trim($rawRo);
+            if (!preg_match('/^-?\d+(\.\d{1,2})?$/', $trimmedRo)) {
+                throw new InvalidArgumentException('Invoice roundOff must be a valid decimal with up to 2 decimal places.');
+            }
+            $roundOffVal = round((float) $trimmedRo, 2);
+        } elseif ((is_int($rawRo) || is_float($rawRo)) && is_finite((float) $rawRo)) {
+            $roundOffVal = round((float) $rawRo, 2);
+            if (abs($roundOffVal - (float) $rawRo) > 0.0001) {
+                throw new InvalidArgumentException('Invoice roundOff supports at most 2 decimal places.');
+            }
+        } else {
             throw new InvalidArgumentException('Invoice roundOff must be a valid finite number.');
-        }
-        $roundOffVal = round((float) $b['roundOff'], 2);
-        if (abs($roundOffVal - (float) $b['roundOff']) > 0.0001) {
-            throw new InvalidArgumentException('Invoice roundOff supports at most 2 decimal places.');
-        }
-        if (abs($roundOffVal) > 0.51) {
-            throw new InvalidArgumentException('Invoice roundOff must stay within nearest-rupee bounds (±₹0.50).');
-        }
-        $rawPreRound = round($netAmount - $roundOffVal, 2);
-        if ($rawPreRound > 0.0 && $rawPreRound < 1.0 && abs($roundOffVal) > 0.009) {
-            throw new InvalidArgumentException('Invoices below ₹1.00 must retain paise precision with zero roundOff.');
         }
     }
 
@@ -780,6 +810,137 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 $lockMasterSet[$oldMaster] = true;
             }
             $oldRestoreItems[] = $restoreItem;
+        }
+    }
+
+    // Determine whether this write is a new invoice or alters any financial inputs vs stored DB record
+    $financialModified = $isNewBill;
+    $paymentModified = $isNewBill;
+    if (!$isNewBill) {
+        $oldDiscPaise = to_paise($existingRow['discount_amount'] ?? 0);
+        $oldPtsPaise = to_paise($oldMeta['pointsRedeemed'] ?? 0);
+        $oldDelivPaise = to_paise($oldMeta['deliveryCharge'] ?? 0);
+        $oldMiscPaise = to_paise($oldMeta['miscAmount'] ?? 0);
+        $oldNetPaise = to_paise($existingRow['net_amount'] ?? 0);
+        $oldGrossPaise = to_paise($existingRow['gross_amount'] ?? 0);
+        $oldPaidPaiseRow = to_paise($existingRow['paid_amount'] ?? 0);
+        $oldPendingPaiseRow = to_paise($existingRow['pending_amount'] ?? 0);
+        $oldSurchargePct = round((float) ($oldMeta['cardSurchargePercent'] ?? 0), 4);
+        $oldRoundOffPaise = to_paise($oldMeta['roundOff'] ?? 0);
+        $oldSurchargeAmtPaise = to_paise($oldMeta['cardSurchargeAmount'] ?? 0);
+        $roundOffTampered = array_key_exists('roundOff', $b) && $b['roundOff'] !== null
+            && to_paise($b['roundOff']) !== $oldRoundOffPaise;
+        $surchargeAmtTampered = $cardSurchargeAmountSubmitted !== null
+            && to_paise($cardSurchargeAmountSubmitted) !== $oldSurchargeAmtPaise;
+        if (
+            count($cleanItems) !== count($oldRestoreItems) ||
+            to_paise($discountAmount) !== $oldDiscPaise ||
+            to_paise($pointsRedeemedHeader) !== $oldPtsPaise ||
+            to_paise($deliveryChargeHeader) !== $oldDelivPaise ||
+            to_paise($miscAmountHeader) !== $oldMiscPaise ||
+            to_paise($netAmount) !== $oldNetPaise ||
+            to_paise($grossAmount) !== $oldGrossPaise ||
+            abs($cardSurchargePercent - $oldSurchargePct) > 0.0001 ||
+            $roundOffTampered ||
+            $surchargeAmtTampered
+        ) {
+            $financialModified = true;
+        } else {
+            foreach ($cleanItems as $iIdx => $ci) {
+                $oi = $oldRestoreItems[$iIdx] ?? null;
+                if (
+                    !is_array($oi) ||
+                    (string) ($ci['productId'] ?? '') !== (string) ($oi['productId'] ?? '') ||
+                    (string) ($ci['variantId'] ?? '') !== (string) ($oi['variantId'] ?? '') ||
+                    to_milli((float) ($ci['qty'] ?? 0)) !== to_milli((float) ($oi['qty'] ?? 0)) ||
+                    abs((float) ($ci['rate'] ?? 0) - (float) ($oi['rate'] ?? 0)) > 0.0001 ||
+                    to_paise($ci['total'] ?? 0) !== to_paise($oi['total'] ?? 0)
+                ) {
+                    $financialModified = true;
+                    break;
+                }
+            }
+        }
+        $paymentModified = $financialModified
+            || to_paise($paidAmount) !== $oldPaidPaiseRow
+            || to_paise($pendingAmount) !== $oldPendingPaiseRow
+            || strtoupper(trim((string) ($b['paymentMode'] ?? 'CASH'))) !== strtoupper(trim((string) ($existingRow['payment_mode'] ?? 'CASH')));
+    }
+
+    if ($financialModified) {
+        $preSurchargeRawPaise = $itemsSumPaise
+            - to_paise($discountAmount)
+            - to_paise($pointsRedeemedHeader)
+            + to_paise($miscAmountHeader)
+            + to_paise($deliveryChargeHeader);
+        if ($preSurchargeRawPaise < 0) {
+            throw new InvalidArgumentException('Discount and points redeemed cannot exceed gross and charges.');
+        }
+        $paymentModeClean = strtoupper(trim((string) ($b['paymentMode'] ?? 'CASH')));
+        if ($cardSurchargePercent > 0.0 && !in_array($paymentModeClean, ['CARD', 'SPLIT'], true)) {
+            throw new InvalidArgumentException('Card surcharge percent is only permitted on CARD or SPLIT card payments.');
+        }
+        $surchargeCalc = compute_card_surcharge_paise($preSurchargeRawPaise, $cardSurchargePercent);
+        if ($cardSurchargeAmountSubmitted !== null && to_paise($cardSurchargeAmountSubmitted) !== $surchargeCalc['surchargePaise']) {
+            throw new InvalidArgumentException(sprintf(
+                'Submitted card surcharge ₹%.2f does not match authoritative ₹%.2f.',
+                $cardSurchargeAmountSubmitted,
+                from_paise($surchargeCalc['surchargePaise'])
+            ));
+        }
+        if (to_paise($netAmount) !== $surchargeCalc['netPaise']) {
+            throw new InvalidArgumentException(sprintf(
+                'Submitted netAmount ₹%.2f does not match authoritative rounded total ₹%.2f.',
+                $netAmount,
+                from_paise($surchargeCalc['netPaise'])
+            ));
+        }
+        if (array_key_exists('roundOff', $b) && $b['roundOff'] !== null) {
+            if (to_paise((float) $b['roundOff']) !== $surchargeCalc['roundOffPaise']) {
+                throw new InvalidArgumentException(sprintf(
+                    'Submitted roundOff ₹%.2f does not match authoritative rounding ₹%.2f.',
+                    (float) $b['roundOff'],
+                    from_paise($surchargeCalc['roundOffPaise'])
+                ));
+            }
+        }
+        $b['roundOff'] = from_paise($surchargeCalc['roundOffPaise']);
+        if ($cardSurchargePercent > 0.0 || $cardSurchargeAmountSubmitted !== null) {
+            $b['cardSurchargePercent'] = $cardSurchargePercent;
+            $b['cardSurchargeAmount'] = from_paise($surchargeCalc['surchargePaise']);
+        }
+    }
+
+    if ($paymentModified) {
+        $paymentModeUpper = strtoupper(trim((string) ($b['paymentMode'] ?? 'CASH')));
+        $netPaiseCheck = to_paise($netAmount);
+        $paidPaiseCheck = to_paise($paidAmount);
+        $pendingPaiseCheck = to_paise($pendingAmount);
+        if (($paidPaiseCheck + $pendingPaiseCheck) !== $netPaiseCheck) {
+            throw new InvalidArgumentException(sprintf(
+                'Paid (₹%.2f) + Pending (₹%.2f) must equal Net Amount (₹%.2f).',
+                from_paise($paidPaiseCheck),
+                from_paise($pendingPaiseCheck),
+                from_paise($netPaiseCheck)
+            ));
+        }
+        if ($custCode === 'F1' && ($paymentModeUpper === 'CREDIT' || $pendingPaiseCheck > 0 || $paidPaiseCheck < $netPaiseCheck)) {
+            throw new InvalidArgumentException('Walk-In Cash customer (F1) cannot have unpaid or credit balance.');
+        }
+        if ($paymentModeUpper === 'SPLIT') {
+            if (!is_array($b['paymentBreakdown'] ?? null)) {
+                throw new InvalidArgumentException('SPLIT payment requires valid paymentBreakdown amounts.');
+            }
+            $pb = $b['paymentBreakdown'];
+            $pbCash = parse_supported_decimal($pb['cashAmount'] ?? 0, 'SPLIT cashAmount', 2, 9999999999.99, true);
+            $pbUpi = parse_supported_decimal($pb['upiAmount'] ?? 0, 'SPLIT upiAmount', 2, 9999999999.99, true);
+            $pbCard = parse_supported_decimal($pb['cardAmount'] ?? 0, 'SPLIT cardAmount', 2, 9999999999.99, true);
+            $pbCreditAmt = parse_supported_decimal($pb['creditAmount'] ?? 0, 'SPLIT creditAmount', 2, 9999999999.99, true);
+            $pbPaid = to_paise($pbCash) + to_paise($pbUpi) + to_paise($pbCard);
+            $pbCredit = to_paise($pbCreditAmt);
+            if ($pbPaid !== $paidPaiseCheck || $pbCredit !== $pendingPaiseCheck) {
+                throw new InvalidArgumentException('SPLIT payment breakdown must reconcile exactly with paidAmount and pendingAmount.');
+            }
         }
     }
 
@@ -1133,7 +1294,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
         if (empty($offerInfo['hasOffer'])) {
             $expectedSoldLineTotal = round($soldRate * $soldQty, 2);
-            if ($expectedSoldLineTotal > 0.0 && ($actualLineTotal + 0.01) < $expectedSoldLineTotal) {
+            if ($expectedSoldLineTotal > 0.0 && abs(to_paise($actualLineTotal) - to_paise($expectedSoldLineTotal)) > 1) {
                 throw new InvalidArgumentException(sprintf('Line total ₹%.2f does not match entered rate × qty (₹%.2f).', $actualLineTotal, $expectedSoldLineTotal));
             }
         }

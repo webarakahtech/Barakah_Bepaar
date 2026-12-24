@@ -785,6 +785,31 @@ export function computeInvoiceNetRoundOff(rawNetTotal: number): { netAmount: num
   };
 }
 
+export function computeInvoiceSurchargeBreakdown(
+  preSurchargeRaw: number,
+  surchargePercent: number
+): { preSurchargeNet: number; surchargeAmount: number; netAmount: number; roundOff: number } {
+  const safeRaw = Math.max(0, round2(preSurchargeRaw));
+  const preRound = computeInvoiceNetRoundOff(safeRaw);
+  const cleanPct = Number.isFinite(surchargePercent) && surchargePercent > 0 ? surchargePercent : 0;
+  if (cleanPct <= 0 || preRound.netAmount <= 0) {
+    return {
+      preSurchargeNet: preRound.netAmount,
+      surchargeAmount: 0,
+      netAmount: preRound.netAmount,
+      roundOff: preRound.roundOff
+    };
+  }
+  const surchargeAmount = round2((preRound.netAmount * cleanPct) / 100);
+  const finalRound = computeInvoiceNetRoundOff(safeRaw + surchargeAmount);
+  return {
+    preSurchargeNet: preRound.netAmount,
+    surchargeAmount,
+    netAmount: finalRound.netAmount,
+    roundOff: finalRound.roundOff
+  };
+}
+
 export function getTodayIstIso(now = new Date()): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {

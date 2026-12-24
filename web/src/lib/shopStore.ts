@@ -149,6 +149,8 @@ export interface AdminBill {
   discountAmount: number;
   deliveryCharge?: number;
   miscAmount?: number;
+  cardSurchargePercent?: number;
+  cardSurchargeAmount?: number;
   taxAmount?: number;
   cessAmount?: number;
   pointsRedeemed?: number;
@@ -303,6 +305,7 @@ export interface CustomerPaymentRecord {
   receiptPhase?: 'UPFRONT' | 'RECOVERY';
   receivedBy?: string;
   operationId?: string;
+  allocations?: { billNo: string; amount: number }[];
 }
 
 export interface AdminCategory {
@@ -1901,7 +1904,7 @@ export function collectCustomerUdharPayment(
 
   const now = new Date();
   const paymentLog: CustomerPaymentRecord = {
-    id: params.paymentId || `cpay-${Date.now()}`,
+    id: params.paymentId || `cpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     date: todayStr(0),
     time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     customerCode: cust.code,
@@ -2138,6 +2141,40 @@ export function summarizeUdharCollections(
   };
 }
 
+export function toPaise(amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round(amount * 100 + (amount >= 0 ? 1e-6 : -1e-6));
+}
+
+export function fromPaise(paise: number): number {
+  return Number((Math.round(paise) / 100).toFixed(2));
+}
+
+export function validateExactSettlementAmount(
+  amount: number,
+  maxOutstanding: number
+): { ok: true; amountPaise: number; maxPaise: number } | { ok: false; error: string; amountPaise: number; maxPaise: number } {
+  const amountPaise = toPaise(amount);
+  const maxPaise = Math.max(0, toPaise(maxOutstanding));
+  if (!Number.isFinite(amount) || amountPaise <= 0) {
+    return {
+      ok: false,
+      error: 'Enter a valid collection amount greater than ₹0.00.',
+      amountPaise,
+      maxPaise
+    };
+  }
+  if (maxPaise <= 0 || amountPaise > maxPaise) {
+    return {
+      ok: false,
+      error: `Collection amount ₹${fromPaise(amountPaise).toFixed(2)} exceeds outstanding balance ₹${fromPaise(maxPaise).toFixed(2)}.`,
+      amountPaise,
+      maxPaise
+    };
+  }
+  return { ok: true, amountPaise, maxPaise };
+}
+
 export interface UnifiedFinancialReconciliationSummary {
   dateFrom: string;
   dateTo: string;
@@ -2163,6 +2200,9 @@ export interface UnifiedFinancialReconciliationSummary {
   receivablesVariance: number;
   unsettledCreditWithoutReceiptAmount: number;
   unsettledCreditWithoutReceiptBills: string[];
+  excessUnallocatedReceiptAmount: number;
+  ambiguousCrossShopReceipts: number;
+  billAllocatedReceipts: Record<string, number>;
 }
 
 export function computeUnifiedFinancialReconciliationSummary(
@@ -2171,37 +2211,123 @@ export function computeUnifiedFinancialReconciliationSummary(
   dateTo: string,
   shopId: string = 'all'
 ): UnifiedFinancialReconciliationSummary {
-  const activeBills = (store.bills || []).filter(
+  // Global chronological reconstruction across ALL bills and payments before applying window or branch filters
+  const allNonCancelledBills = (store.bills || []).filter(b => b.status !== 'Cancelled');
+  const globalBillByNo = new Map<string, AdminBill>();
+  const remainingCreditPaiseByBillNo = new Map<string, number>();
+  const allocatedPaiseByBillNo = new Map<string, number>();
+
+  for (const b of allNonCancelledBills) {
+    const normNo = (b.billNo || '').trim().toUpperCase();
+    if (!normNo) continue;
+    globalBillByNo.set(normNo, b);
+    const creditOrigPaise = Math.max(0, toPaise(getBillOriginalPaymentAttribution(b).creditOriginated));
+    remainingCreditPaiseByBillNo.set(normNo, (remainingCreditPaiseByBillNo.get(normNo) || 0) + creditOrigPaise);
+  }
+
+  const seenPaymentKeys = new Set<string>();
+  const sortedPayments = [...(store.customerPayments || [])].sort((a, b) => {
+    const dc = (a.date || '').localeCompare(b.date || '');
+    if (dc !== 0) return dc;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+
+  let excessUnallocatedPaise = 0;
+  let ambiguousCrossShopReceipts = 0;
+
+  for (const cp of sortedPayments) {
+    const dedupKey = cp.operationId
+      ? `op:${cp.operationId}`
+      : `id:${cp.id}::${cp.date}::${toPaise(cp.amount || 0)}::${cp.method}::${(cp.billNo || '').trim().toUpperCase()}`;
+    if (seenPaymentKeys.has(dedupKey)) continue;
+    seenPaymentKeys.add(dedupKey);
+
+    if (cp.receiptPhase === 'UPFRONT') continue;
+    let remainingPaise = toPaise(cp.amount || 0);
+    if (remainingPaise <= 0) continue;
+
+    const inScopeWindow = cp.date >= dateFrom && cp.date <= dateTo;
+
+    if (Array.isArray(cp.allocations) && cp.allocations.length > 0) {
+      let anyInScopeBill = false;
+      for (const alloc of cp.allocations) {
+        if (remainingPaise <= 0) break;
+        const tok = (alloc.billNo || '').trim().toUpperCase();
+        const billObj = globalBillByNo.get(tok);
+        const capPaise = Math.max(0, remainingCreditPaiseByBillNo.get(tok) || 0);
+        const reqPaise = Math.min(remainingPaise, toPaise(alloc.amount || 0));
+        const applyPaise = Math.min(reqPaise, capPaise);
+        if (applyPaise > 0) {
+          allocatedPaiseByBillNo.set(tok, (allocatedPaiseByBillNo.get(tok) || 0) + applyPaise);
+          remainingCreditPaiseByBillNo.set(tok, Math.max(0, capPaise - applyPaise));
+          remainingPaise -= applyPaise;
+        }
+        if (billObj && (shopId === 'all' || billObj.shopId === shopId)) anyInScopeBill = true;
+      }
+      if (remainingPaise > 0 && inScopeWindow && (shopId === 'all' || cp.shopId === shopId || anyInScopeBill)) {
+        excessUnallocatedPaise += remainingPaise;
+      }
+      continue;
+    }
+
+    const toks = Array.from(
+      new Set(
+        (cp.billNo || '')
+          .split(',')
+          .map(t => t.trim().toUpperCase())
+          .filter(Boolean)
+      )
+    );
+    const matchingBills = toks
+      .map(tok => globalBillByNo.get(tok))
+      .filter((b): b is AdminBill => Boolean(b));
+
+    const referencedShops = new Set(matchingBills.map(b => b.shopId).filter(Boolean));
+    const isAmbiguousCrossShop = !cp.shopId?.trim() && referencedShops.size > 1;
+    if (isAmbiguousCrossShop) {
+      if (inScopeWindow && (shopId === 'all' || referencedShops.has(shopId))) {
+        ambiguousCrossShopReceipts += 1;
+      }
+      // Explicitly unresolved cross-shop historical receipt: never guess which branch received it
+      continue;
+    }
+
+    // Deterministic chronological bill order makes allocation independent of billNo reference string order
+    const orderedBills = [...matchingBills].sort((a, b) => {
+      const dc = (a.date || '').localeCompare(b.date || '');
+      if (dc !== 0) return dc;
+      return (a.billNo || '').localeCompare(b.billNo || '');
+    });
+
+    for (const matchedBill of orderedBills) {
+      if (remainingPaise <= 0) break;
+      const tok = (matchedBill.billNo || '').trim().toUpperCase();
+      const capPaise = Math.max(0, remainingCreditPaiseByBillNo.get(tok) || 0);
+      if (capPaise <= 0) continue;
+      const applyPaise = Math.min(remainingPaise, capPaise);
+      allocatedPaiseByBillNo.set(tok, (allocatedPaiseByBillNo.get(tok) || 0) + applyPaise);
+      remainingCreditPaiseByBillNo.set(tok, Math.max(0, capPaise - applyPaise));
+      remainingPaise -= applyPaise;
+    }
+
+    if (remainingPaise > 0 && inScopeWindow && matchingBills.length > 0) {
+      const inShopScope =
+        shopId === 'all' ||
+        cp.shopId === shopId ||
+        matchingBills.some(b => b.shopId === shopId);
+      if (inShopScope) {
+        excessUnallocatedPaise += remainingPaise;
+      }
+    }
+  }
+
+  const activeBills = allNonCancelledBills.filter(
     b =>
-      b.status !== 'Cancelled' &&
       b.date >= dateFrom &&
       b.date <= dateTo &&
       (shopId === 'all' || b.shopId === shopId)
   );
-  const billByNo = new Map(activeBills.map(b => [(b.billNo || '').trim().toUpperCase(), b]));
-  const paymentsByBillNo = new Map<string, number>();
-  for (const cp of store.customerPayments || []) {
-    if (cp.receiptPhase === 'UPFRONT') continue;
-    let remainingCp = Number(cp.amount || 0);
-    if (remainingCp <= 0) continue;
-    const toks = (cp.billNo || '').split(',').map(t => t.trim().toUpperCase()).filter(Boolean);
-    const matchingToks = toks.filter(tok => billByNo.has(tok));
-    if (matchingToks.length === 1) {
-      const tok = matchingToks[0];
-      paymentsByBillNo.set(tok, (paymentsByBillNo.get(tok) || 0) + remainingCp);
-    } else if (matchingToks.length > 1) {
-      for (const tok of matchingToks) {
-        if (remainingCp <= 0.001) break;
-        const matchedBill = billByNo.get(tok);
-        const cap = matchedBill
-          ? Math.max(0, getBillOriginalPaymentAttribution(matchedBill).creditOriginated - (paymentsByBillNo.get(tok) || 0))
-          : remainingCp;
-        const alloc = Math.min(remainingCp, cap > 0 ? cap : remainingCp);
-        paymentsByBillNo.set(tok, (paymentsByBillNo.get(tok) || 0) + alloc);
-        remainingCp = Number((remainingCp - alloc).toFixed(2));
-      }
-    }
-  }
+  const billAllocatedReceipts: Record<string, number> = {};
 
   let grossSales = 0;
   let discounts = 0;
@@ -2225,18 +2351,30 @@ export function computeUnifiedFinancialReconciliationSummary(
     attribution.creditOriginated += attr.creditOriginated;
     attribution.unattributedPaid += attr.unattributedPaid;
 
-    const settledCredit = Math.max(0, Number((attr.creditOriginated - Number(b.pendingAmount || 0)).toFixed(2)));
-    if (settledCredit > 0.01) {
-      const linkedPaid = paymentsByBillNo.get((b.billNo || '').trim().toUpperCase()) || 0;
-      const missingReceiptAmt = Math.max(0, Number((settledCredit - linkedPaid).toFixed(2)));
-      if (missingReceiptAmt > 0.01) {
-        unsettledCreditWithoutReceiptAmount += missingReceiptAmt;
+    const normNo = (b.billNo || '').trim().toUpperCase();
+    const linkedPaidPaise = allocatedPaiseByBillNo.get(normNo) || 0;
+    billAllocatedReceipts[normNo] = fromPaise(linkedPaidPaise);
+
+    const settledCreditPaise = Math.max(0, toPaise(attr.creditOriginated) - toPaise(b.pendingAmount || 0));
+    if (settledCreditPaise > 1) {
+      const missingReceiptPaise = Math.max(0, settledCreditPaise - linkedPaidPaise);
+      if (missingReceiptPaise > 1) {
+        unsettledCreditWithoutReceiptAmount += fromPaise(missingReceiptPaise);
         unsettledCreditWithoutReceiptBills.push(b.billNo);
       }
     }
   }
 
-  const collections = summarizeUdharCollections(store.customerPayments || [], store.bills || [], dateFrom, dateTo, shopId);
+  const uniqueDedupPayments = Array.from(
+    sortedPayments.reduce((map, cp) => {
+      const key = cp.operationId
+        ? `op:${cp.operationId}`
+        : `id:${cp.id}::${cp.date}::${toPaise(cp.amount || 0)}::${cp.method}::${(cp.billNo || '').trim().toUpperCase()}`;
+      if (!map.has(key)) map.set(key, cp);
+      return map;
+    }, new Map<string, CustomerPaymentRecord>()).values()
+  );
+  const collections = summarizeUdharCollections(uniqueDedupPayments, store.bills || [], dateFrom, dateTo, shopId);
   const expenses = Number(
     (store.expenses || [])
       .filter(e => e.date >= dateFrom && e.date <= dateTo && (shopId === 'all' || e.shopId === shopId))
@@ -2250,8 +2388,8 @@ export function computeUnifiedFinancialReconciliationSummary(
   const customerBalanceTotal = Number((store.customers || []).reduce((s, c) => s + Number(c.balance || 0), 0).toFixed(2));
   const cleanOutstanding = Number(outstandingReceivables.toFixed(2));
   const allTimeScopedOutstanding = Number(
-    (store.bills || [])
-      .filter(b => b.status !== 'Cancelled' && (shopId === 'all' || b.shopId === shopId))
+    allNonCancelledBills
+      .filter(b => shopId === 'all' || b.shopId === shopId)
       .reduce((s, b) => s + Number(b.pendingAmount || 0), 0)
       .toFixed(2)
   );
@@ -2283,7 +2421,10 @@ export function computeUnifiedFinancialReconciliationSummary(
     customerBalanceTotal,
     receivablesVariance,
     unsettledCreditWithoutReceiptAmount: Number(unsettledCreditWithoutReceiptAmount.toFixed(2)),
-    unsettledCreditWithoutReceiptBills
+    unsettledCreditWithoutReceiptBills,
+    excessUnallocatedReceiptAmount: fromPaise(excessUnallocatedPaise),
+    ambiguousCrossShopReceipts,
+    billAllocatedReceipts
   };
 }
 
@@ -2346,16 +2487,56 @@ export function computeDayEndCashReconciliation(
 
   const logs = store.denominationLogs || [];
   const inScope = (d: CashDenominationLog) => (shopId === 'all' ? true : d.shopId === shopId);
-  const todayTally = logs.find(d => d.date === dateIso && inScope(d));
+  const todayTallies = logs.filter(d => d.date === dateIso && inScope(d));
+  let todayTally: CashDenominationLog | undefined = todayTallies[0];
+  if (shopId === 'all' && todayTallies.length > 0) {
+    const latestTodayByShop = new Map<string, CashDenominationLog>();
+    for (const t of todayTallies) {
+      const sk = (t.shopId || '__legacy__').trim() || '__legacy__';
+      if (!latestTodayByShop.has(sk)) {
+        latestTodayByShop.set(sk, t);
+      }
+    }
+    const list = Array.from(latestTodayByShop.values());
+    if (list.length > 1) {
+      todayTally = {
+        id: list[0].id,
+        date: dateIso,
+        shopId: 'all',
+        cashier: `${list.length} Shops`,
+        notesTotal: Number(list.reduce((s, x) => s + Number(x.notesTotal || 0), 0).toFixed(2)),
+        paidIn: Number(list.reduce((s, x) => s + Number(x.paidIn || 0), 0).toFixed(2)),
+        paidOut: Number(list.reduce((s, x) => s + Number(x.paidOut || 0), 0).toFixed(2)),
+        closingNet: Number(list.reduce((s, x) => s + Number(x.closingNet || 0), 0).toFixed(2)),
+        note: `${list.length} shop tallies combined`
+      };
+    } else {
+      todayTally = list[0];
+    }
+  }
   const priorLogs = logs
     .filter(d => d.date < dateIso && inScope(d))
     .sort((a, b) => b.date.localeCompare(a.date));
-  const priorTally = priorLogs[0];
+  let priorTally: CashDenominationLog | undefined;
+  let openingBalance = 0;
+  if (shopId === 'all') {
+    const latestByShop = new Map<string, CashDenominationLog>();
+    for (const d of priorLogs) {
+      const sk = (d.shopId || '__legacy__').trim() || '__legacy__';
+      if (!latestByShop.has(sk)) {
+        latestByShop.set(sk, d);
+      }
+    }
+    const perShopLatest = Array.from(latestByShop.values());
+    priorTally = perShopLatest.sort((a, b) => b.date.localeCompare(a.date))[0];
+    openingBalance = Number(perShopLatest.reduce((s, d) => s + Number(d.closingNet || 0), 0).toFixed(2));
+  } else {
+    priorTally = priorLogs[0];
+    openingBalance = priorTally ? Number(priorTally.closingNet || 0) : 0;
+  }
   const unscopedLegacyCount = shopId === 'all'
     ? 0
     : logs.filter(d => !d.shopId).length + (store.salesReturns || []).filter(r => r.date === dateIso && !r.shopId).length;
-
-  const openingBalance = priorTally ? Number(priorTally.closingNet || 0) : 0;
   const normalizeVchDateIso = (raw?: string): string => {
     const t = (raw || '').trim();
     const dmy = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
@@ -2377,8 +2558,9 @@ export function computeDayEndCashReconciliation(
       .reduce((s, v) => s + Number(v.amount || 0), 0)
       .toFixed(2)
   );
-  const todayPaidIn = Number(((todayTally ? Number(todayTally.paidIn || 0) : 0) + voucherPaidIn).toFixed(2));
-  const todayPaidOut = todayTally ? Number(todayTally.paidOut || 0) : 0;
+  const tallyPaidIn = todayTallies.reduce((s, t) => s + Number(t.paidIn || 0), 0);
+  const todayPaidIn = Number((tallyPaidIn + voucherPaidIn).toFixed(2));
+  const todayPaidOut = Number(todayTallies.reduce((s, t) => s + Number(t.paidOut || 0), 0).toFixed(2));
   const expectedNetCash = Number(
     (
       openingBalance +
@@ -2416,11 +2598,15 @@ export function computeDayEndCashReconciliation(
 
 export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string {
   const today = todayStr(0);
-  const dayEnd = computeDayEndCashReconciliation(store, today, 'all');
   const activeBills = store.bills.filter(b => b.status !== 'Cancelled');
   const todayBills = activeBills.filter(b => b.date === today);
+  const todaySales = todayBills.reduce((s, b) => s + b.netAmount, 0);
   const todayProfit = todayBills.reduce((s, b) => s + (b.netAmount - b.costTotal), 0);
+  const cashSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).cash, 0);
+  const upiSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
+  const cardSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const creditPending = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
+  const todayExp = store.expenses.filter(e => e.date === today).reduce((s, e) => s + e.amount, 0);
   const lowCount = store.products.filter(p => p.currentStock > 0 && p.currentStock <= p.lowStockThreshold).length;
   const outCount = store.products.filter(p => p.currentStock <= 0).length;
 
@@ -2429,16 +2615,14 @@ export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string 
     `Date: ${new Date().toLocaleDateString('en-IN')}`,
     `Active Shops: ${store.shops.filter(s => s.status === 'Active').length} / ${MAX_STANDARD_SHOPS}`,
     ``,
-    `*Today Sales:* ${formatINR(dayEnd.todayTotalSales)} (${dayEnd.todayBillCount} bills)`,
+    `*Today Sales:* ${formatINR(todaySales)} (${todayBills.length} bills)`,
     `*Today Gross Profit:* ${formatINR(todayProfit)}`,
-    `*Today Expenses:* ${formatINR(dayEnd.todayExpenses)}`,
+    `*Today Expenses:* ${formatINR(todayExp)}`,
     ``,
-    `*Original Sales Mix:*`,
-    `- Cash Sales: ${formatINR(dayEnd.todayCashSales)}`,
-    `- Cash Udhaar Recovery: ${formatINR(dayEnd.todayCashUdhaarCollections)}`,
-    `- UPI Sales: ${formatINR(dayEnd.todayUpiSales)}`,
-    `- Card Sales: ${formatINR(dayEnd.todayCardSales)}`,
-    `- Credit Originated: ${formatINR(dayEnd.todayCreditOriginated)}`,
+    `*Collections Split:*`,
+    `- Cash: ${formatINR(cashSum)}`,
+    `- UPI: ${formatINR(upiSum)}`,
+    `- Card: ${formatINR(cardSum)}`,
     `*Total Pending Udhaar:* ${formatINR(creditPending)}`,
     ``,
     `*Stock Alerts:* ${lowCount} Low Stock | ${outCount} Out of Stock`,
@@ -2539,6 +2723,8 @@ function canonicalBillSnapshotString(b: {
   discountAmount: number;
   deliveryCharge?: number;
   miscAmount?: number;
+  cardSurchargePercent?: number;
+  cardSurchargeAmount?: number;
   pointsRedeemed?: number;
   isGstBill?: boolean;
   roundOff?: number;
@@ -2642,18 +2828,18 @@ export function recordPosInvoiceToAdminStore(
       ...(it.product.hsnCode || prod?.hsnCode ? { hsnCode: it.product.hsnCode || prod?.hsnCode } : {}),
       ...(!isLegacyUnattributedLine
         ? {
-            ...(it.taxSlabId || it.product.taxSlabId ? { taxSlabId: it.taxSlabId || it.product.taxSlabId } : {}),
-            taxPercent: it.taxPercent,
-            ...(typeof it.cgstRate === 'number' ? { cgstRate: it.cgstRate } : {}),
-            ...(typeof it.sgstRate === 'number' ? { sgstRate: it.sgstRate } : {}),
-            ...(typeof it.cessRate === 'number' ? { cessRate: it.cessRate } : {}),
-            ...(typeof it.taxRate === 'number' ? { taxRate: it.taxRate } : {}),
-            ...(it.taxClassification ? { taxClassification: it.taxClassification } : {}),
-            cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
-            sgstAmount: it.sgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
-            cessPercent: it.cessPercent ?? 0,
-            cessAmount: it.cessAmount ?? 0
-          }
+          ...(it.taxSlabId || it.product.taxSlabId ? { taxSlabId: it.taxSlabId || it.product.taxSlabId } : {}),
+          taxPercent: it.taxPercent,
+          ...(typeof it.cgstRate === 'number' ? { cgstRate: it.cgstRate } : {}),
+          ...(typeof it.sgstRate === 'number' ? { sgstRate: it.sgstRate } : {}),
+          ...(typeof it.cessRate === 'number' ? { cessRate: it.cessRate } : {}),
+          ...(typeof it.taxRate === 'number' ? { taxRate: it.taxRate } : {}),
+          ...(it.taxClassification ? { taxClassification: it.taxClassification } : {}),
+          cgstAmount: it.cgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
+          sgstAmount: it.sgstAmount ?? Number(((it.taxAmount || 0) / 2).toFixed(2)),
+          cessPercent: it.cessPercent ?? 0,
+          cessAmount: it.cessAmount ?? 0
+        }
         : {}),
       code: it.product.code,
       name: it.product.variantLabel
@@ -2805,11 +2991,13 @@ export function recordPosInvoiceToAdminStore(
     discountAmount: inv.discountAmount,
     deliveryCharge: inv.deliveryCharge,
     miscAmount: inv.miscAmount,
+    ...(inv.cardSurchargePercent ? { cardSurchargePercent: inv.cardSurchargePercent } : {}),
+    ...(inv.cardSurchargeAmount ? { cardSurchargeAmount: inv.cardSurchargeAmount } : {}),
     ...(inv.taxClassification !== 'UNRESOLVED'
       ? {
-          taxAmount: inv.taxAmount,
-          cessAmount: inv.cessAmount ?? 0
-        }
+        taxAmount: inv.taxAmount,
+        cessAmount: inv.cessAmount ?? 0
+      }
       : {}),
     pointsRedeemed: inv.pointsRedeemed,
     isGstBill: inv.isGstBill,
@@ -2940,7 +3128,11 @@ export function recordPosInvoiceToAdminStore(
   return newBill;
 }
 
-function sendShopDeltaWithRevision(action: AdminDeltaAction, payload: Record<string, unknown>): void {
+function sendShopDeltaWithRevision(
+  action: AdminDeltaAction,
+  payload: Record<string, unknown>,
+  onRejectedRollback?: () => void
+): void {
   if (!getApiToken()) return;
   const opId = generateOperationId(action === 'record_pos_event' ? 'ev' : 'op');
   const onlineNow = typeof navigator !== 'undefined' && navigator.onLine;
@@ -2956,10 +3148,10 @@ function sendShopDeltaWithRevision(action: AdminDeltaAction, payload: Record<str
       const res =
         action === 'record_pos_event'
           ? await recordPosEventToApi(
-              payload.type as 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
-              (payload.data || {}) as Record<string, unknown>,
-              enq.operationId
-            )
+            payload.type as 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
+            (payload.data || {}) as Record<string, unknown>,
+            enq.operationId
+          )
           : await sendAdminDeltaToApi(action, payload, enq.operationId);
       if (typeof res?.storeRevision === 'number') {
         setPersistedStoreRevision(res.storeRevision);
@@ -2972,6 +3164,11 @@ function sendShopDeltaWithRevision(action: AdminDeltaAction, payload: Record<str
       const status = err instanceof ApiError ? err.status : 0;
       const msg = err instanceof Error ? err.message : 'Sync failed';
       if (status === 400 || status === 403 || status === 404 || status === 409 || status === 422) {
+        if (onRejectedRollback) {
+          try {
+            onRejectedRollback();
+          } catch {}
+        }
         await updateQueuedDeltaOpStatus(enq.operationId, 'rejected', {
           lastError: msg,
           lastHttpStatus: status,
@@ -3001,9 +3198,10 @@ function sendShopDeltaWithRevision(action: AdminDeltaAction, payload: Record<str
 
 function sendPosEventWithRevision(
   type: 'sales_return' | 'expense' | 'denomination' | 'customer_receipt',
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  onRejectedRollback?: () => void
 ): void {
-  sendShopDeltaWithRevision('record_pos_event', { type, data });
+  sendShopDeltaWithRevision('record_pos_event', { type, data }, onRejectedRollback);
 }
 
 function syncShopTransferOp(
@@ -3625,6 +3823,8 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
         discountAmount: b.discountAmount,
         deliveryCharge: b.deliveryCharge || 0,
         miscAmount: b.miscAmount || 0,
+        ...(b.cardSurchargePercent ? { cardSurchargePercent: b.cardSurchargePercent } : {}),
+        ...(b.cardSurchargeAmount ? { cardSurchargeAmount: b.cardSurchargeAmount } : {}),
         isGstBill: b.isGstBill !== false,
         roundOff: b.roundOff ?? 0,
         netAmount: b.netAmount,
@@ -3644,6 +3844,8 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
           changeAmount: 0,
           upiSlot: b.upiSlot,
           upiLabel: b.upiLabel,
+          ...(b.cardSurchargePercent ? { cardSurchargePercent: b.cardSurchargePercent } : {}),
+          ...(b.cardSurchargeAmount ? { cardSurchargeAmount: b.cardSurchargeAmount } : {}),
           split: b.paymentBreakdown
         },
         isEstimate: false,
@@ -3831,12 +4033,15 @@ export function recordPosReceiptToStore(params: {
   note?: string;
   shopId?: string;
   receivedBy?: string;
-}): void {
+}): { ok: true } | { ok: false; error: string } {
   const store = loadAdminStore();
   const cleanCode = params.customerCode.trim().toUpperCase();
+  if (!cleanCode || cleanCode === 'F1') {
+    return { ok: false, error: 'Select a valid credit customer before recording a receipt.' };
+  }
   const hasCust = store.customers.some(c => c.code.toUpperCase() === cleanCode);
   let seededStore = store;
-  if (!hasCust && cleanCode !== 'F1') {
+  if (!hasCust) {
     const fallbackSeed = SEED_CUSTOMERS.find(c => c.code.toUpperCase() === cleanCode);
     if (fallbackSeed) {
       seededStore = {
@@ -3848,10 +4053,18 @@ export function recordPosReceiptToStore(params: {
       };
     }
   }
-  const paymentId = `cpay-${Date.now()}`;
+  const targetCust = seededStore.customers.find(c => c.code.toUpperCase() === cleanCode);
+  if (!targetCust) {
+    return { ok: false, error: `Customer '${cleanCode}' not found.` };
+  }
+  const check = validateExactSettlementAmount(params.amount, targetCust.balance);
+  if (!check.ok) {
+    return { ok: false, error: check.error };
+  }
+  const paymentId = `cpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const updated = collectCustomerUdharPayment(seededStore, {
     customerCode: cleanCode,
-    amount: params.amount,
+    amount: fromPaise(check.amountPaise),
     method: params.method,
     note: params.note || 'POS Receipt Entry',
     shopId: params.shopId,
@@ -3860,20 +4073,35 @@ export function recordPosReceiptToStore(params: {
   });
   saveAdminStore(updated);
   window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: updated }));
+  const savedPayment = (updated.customerPayments || []).find(p => p.id === paymentId);
   const receiptPayload = {
     id: paymentId,
     date: todayStr(0),
     time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     customerCode: cleanCode,
+    billNo: savedPayment?.billNo || 'POS Receipt',
     shopId: params.shopId,
-    amount: params.amount,
+    amount: fromPaise(check.amountPaise),
     method: params.method,
     receiptPhase: 'RECOVERY',
     note: params.note || 'POS Receipt Entry'
   };
   if (getApiToken()) {
-    sendPosEventWithRevision('customer_receipt', receiptPayload);
+    sendPosEventWithRevision('customer_receipt', receiptPayload, () => {
+      const current = loadAdminStore();
+      const hadRejected = (current.customerPayments || []).some(p => p.id === paymentId);
+      if (!hadRejected) return;
+      const rolledBack = {
+        ...store,
+        customers: store.customers,
+        bills: store.bills,
+        customerPayments: (current.customerPayments || []).filter(p => p.id !== paymentId)
+      };
+      saveAdminStore(rolledBack);
+      window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: rolledBack }));
+    });
   }
+  return { ok: true };
 }
 
 export function recordPosStockAdjustToStore(params: {
@@ -4179,38 +4407,41 @@ export function recordPosVendorPaymentToStore(params: {
   amount: number;
   method: 'CASH' | 'UPI' | 'BANK';
   note?: string;
-}): void {
+}): { ok: true } | { ok: false; error: string } {
   const store = loadAdminStore();
   const cleanCode = params.vendorCode.trim().toUpperCase();
   const matched = store.vendors.find(
     v => v.code.toUpperCase() === cleanCode || v.name.toLowerCase() === params.vendorName.trim().toLowerCase()
   );
-  const amt = Math.max(0, Number(params.amount || 0));
-  if (amt <= 0) return;
-
-  const balanceAfter = matched ? Math.max(0, Number((matched.balanceDue - amt).toFixed(2))) : 0;
+  if (!matched) {
+    return { ok: false, error: `Vendor '${params.vendorCode || params.vendorName}' not found.` };
+  }
+  const check = validateExactSettlementAmount(params.amount, matched.balanceDue);
+  if (!check.ok) {
+    return { ok: false, error: check.error };
+  }
+  const amt = fromPaise(check.amountPaise);
+  const balanceAfter = fromPaise(Math.max(0, check.maxPaise - check.amountPaise));
   const vpRec: VendorPaymentRecord = {
     id: `vp-${params.paymentNo}-${Date.now()}`,
     date: todayStr(0),
-    vendorId: matched?.id || cleanCode || 'ven-pos',
-    vendorName: matched?.name || params.vendorName || cleanCode,
+    vendorId: matched.id,
+    vendorName: matched.name,
     amount: amt,
     method: params.method,
     balanceAfter,
     note: params.note || `${params.paymentNo} · POS Supplier Payment`
   };
 
-  const nextVendors = matched
-    ? store.vendors.map(v =>
-      v.id === matched.id
-        ? {
-          ...v,
-          totalPaid: Number((v.totalPaid + amt).toFixed(2)),
-          balanceDue: balanceAfter
-        }
-        : v
-    )
-    : store.vendors;
+  const nextVendors = store.vendors.map(v =>
+    v.id === matched.id
+      ? {
+        ...v,
+        totalPaid: fromPaise(toPaise(v.totalPaid) + check.amountPaise),
+        balanceDue: balanceAfter
+      }
+      : v
+  );
 
   const nextStore = {
     ...store,
@@ -4222,8 +4453,19 @@ export function recordPosVendorPaymentToStore(params: {
 
   if (getApiToken()) {
     const payload = { payment: vpRec };
-    sendShopDeltaWithRevision('vendor_payment', payload);
+    sendShopDeltaWithRevision('vendor_payment', payload, () => {
+      const current = loadAdminStore();
+      if (!(current.vendorPayments || []).some(vp => vp.id === vpRec.id)) return;
+      const rolledBack = {
+        ...store,
+        vendors: store.vendors,
+        vendorPayments: (current.vendorPayments || []).filter(vp => vp.id !== vpRec.id)
+      };
+      saveAdminStore(rolledBack);
+      window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: rolledBack }));
+    });
   }
+  return { ok: true };
 }
 
 export function recordPosStockConversionToStore(params: {
