@@ -40,7 +40,8 @@ try {
         $curRev = get_store_revision($pdo);
         $pdo->commit();
         release_operation_mutex($pdo, $opMutex);
-        $replayData = is_array($replayed['result'] ?? null) ? $replayed['result'] : [];
+        $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
+        $replayData = is_array($replayed['result'] ?? null) ? redact_financial_costs_recursive($replayed['result'], $canViewCosts) : [];
         $replayData['idempotent'] = true;
         $replayData['storeRevision'] = (int) ($replayData['storeRevision'] ?? $curRev);
         json_ok($replayData, 201);
@@ -68,7 +69,7 @@ try {
             $existingReceipt = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint);
             release_operation_mutex($pdo, $opMutex);
             if ($existingReceipt !== null) {
-                $replayData = is_array($existingReceipt['result'] ?? null) ? $existingReceipt['result'] : ['billNo' => $b['billNo']];
+                $replayData = is_array($existingReceipt['result'] ?? null) ? redact_financial_costs_recursive($existingReceipt['result'], can_view_financial_costs_for_auth($pdo, $auth)) : ['billNo' => $b['billNo']];
                 $replayData['idempotent'] = true;
                 json_ok($replayData, 201);
             }

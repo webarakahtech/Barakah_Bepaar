@@ -45,8 +45,10 @@ import {
   getReceivingUnitOptions,
   loadPurchaseIntent,
   preparePurchaseIntentForEdit,
+  PURCHASE_INTENT_CHANGED_EVENT,
   type PurchaseIntentRecord,
-  savePurchaseIntent
+  savePurchaseIntent,
+  savePurchaseIntentLocked
 } from '../../lib/cr01Workflow';
 import {
   reconcileOrRetryDeltaOp,
@@ -414,49 +416,58 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     }
   }, [mastersPurSig, mastersPurIntent.state]);
 
-  const handleReconcileMastersPur = async (action: 'verify_only' | 'verify_and_retry' | 'discard_uncommitted') => {
+  useEffect(() => {
+    const syncTabIntent = () => {
+      const latest = loadPurchaseIntent('masters_receiving');
+      if (latest) {
+        setMastersPurIntent(prev => {
+          if (prev.intentInstanceId === latest.intentInstanceId && prev.generation === latest.generation && prev.state === latest.state) {
+            return prev;
+          }
+          return latest;
+        });
+      }
+    };
+    window.addEventListener('storage', syncTabIntent);
+    window.addEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
+    return () => {
+      window.removeEventListener('storage', syncTabIntent);
+      window.removeEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
+    };
+  }, []);
+
+  const handleReconcileMastersPur = async (action: 'verify_only' | 'verify_and_retry') => {
     if (purSubmitting) return;
     setPurSubmitting(true);
     try {
       if (action === 'verify_only') {
-        const rec = await verifyDeltaOpReceipt(mastersPurIntent.operationId);
-        if (rec.found) {
-          clearPurchaseIntent('masters_receiving');
-          const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
-          savePurchaseIntent(fresh);
-          setMastersPurIntent(fresh);
-          onNotify({ type: 'success', title: 'Server Receipt Confirmed', message: 'The pending purchase was already committed by the server and synced.' });
-          setProdModalOpen(false);
-        } else {
-          const next = { ...mastersPurIntent, lastError: 'Not found in server receipts yet. You can retry the exact operation safely or discard this draft.' };
+        try {
+          const rec = await verifyDeltaOpReceipt(mastersPurIntent.operationId);
+          if (rec.found) {
+            clearPurchaseIntent('masters_receiving', { expectedInstanceId: mastersPurIntent.intentInstanceId });
+            const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+            savePurchaseIntent(fresh);
+            setMastersPurIntent(fresh);
+            onNotify({ type: 'success', title: 'Server Receipt Confirmed', message: 'The pending purchase was already committed by the server and synced.' });
+            setProdModalOpen(false);
+          } else {
+            const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.' };
+            savePurchaseIntent(next);
+            setMastersPurIntent(next);
+            onNotify({ type: 'warning', title: 'No Server Receipt Yet', message: 'Missing receipt does not mean rejected. Retry the exact operation safely.' });
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
+          const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: `Receipt lookup failed: ${errMsg}. Uncertainty preserved.` };
           savePurchaseIntent(next);
           setMastersPurIntent(next);
-          onNotify({ type: 'warning', title: 'No Server Receipt Yet', message: 'The server has not recorded this purchase yet. You may safely retry or discard.' });
+          onNotify({ type: 'warning', title: 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
         }
-        return;
-      }
-      if (action === 'discard_uncommitted') {
-        const rec = await verifyDeltaOpReceipt(mastersPurIntent.operationId).catch(() => ({ found: false }));
-        if (rec.found) {
-          clearPurchaseIntent('masters_receiving');
-          const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
-          savePurchaseIntent(fresh);
-          setMastersPurIntent(fresh);
-          onNotify({ type: 'success', title: 'Already Committed on Server', message: 'Server confirmed this purchase was committed; local view refreshed.' });
-          setProdModalOpen(false);
-          return;
-        }
-        await supersedeQueuedDeltaOp(mastersPurIntent.operationId).catch(() => {});
-        clearPurchaseIntent('masters_receiving');
-        const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
-        savePurchaseIntent(fresh);
-        setMastersPurIntent(fresh);
-        onNotify({ type: 'info', title: 'Uncommitted Draft Discarded', message: 'Verified not on server. Ready for a fresh entry.' });
         return;
       }
       const outcome = await reconcileOrRetryDeltaOp(mastersPurIntent.operationId);
       if (outcome.ok) {
-        clearPurchaseIntent('masters_receiving');
+        clearPurchaseIntent('masters_receiving', { expectedInstanceId: mastersPurIntent.intentInstanceId });
         const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
         savePurchaseIntent(fresh);
         setMastersPurIntent(fresh);
@@ -688,13 +699,20 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         state: 'submitting',
         draftFields: draftSnapshot
       };
-      if (!savePurchaseIntent(submittingIntent)) {
-        const failedIntent: PurchaseIntentRecord = { ...submittingIntent, state: 'storage_failed', lastError: 'Browser local storage is unavailable.' };
+      const lockSave = await savePurchaseIntentLocked(submittingIntent, {
+        expectedGeneration: activeIntent.generation,
+        expectedInstanceId: activeIntent.intentInstanceId
+      });
+      if (!lockSave.ok || !lockSave.intent) {
+        const refreshed = loadPurchaseIntent('masters_receiving');
+        if (refreshed) setMastersPurIntent(refreshed);
+        const failedIntent: PurchaseIntentRecord = { ...submittingIntent, state: lockSave.conflict ? 'outcome_unknown' : 'storage_failed', lastError: lockSave.error || 'Multi-tab lock or local storage unavailable.' };
         setMastersPurIntent(failedIntent);
-        onNotify({ type: 'error', title: 'Local Storage Error', message: 'Cannot persist purchase intent safely before submit.' });
+        onNotify({ type: 'error', title: lockSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockSave.error || 'Cannot persist purchase intent safely before submit.' });
         return;
       }
-      setMastersPurIntent(submittingIntent);
+      const lockedSubmitting = lockSave.intent;
+      setMastersPurIntent(lockedSubmitting);
       setPurSubmitting(true);
       try {
         const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
@@ -1041,12 +1059,18 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             payloadSig: mastersPurSig
           }
         };
-        if (!savePurchaseIntent(submittingIntent)) {
-          setMastersPurIntent({ ...submittingIntent, state: 'storage_failed', lastError: 'Browser storage unavailable.' });
-          onNotify({ type: 'error', title: 'Local Storage Error', message: 'Cannot persist purchase intent before submit.' });
+        const lockNewSave = await savePurchaseIntentLocked(submittingIntent, {
+          expectedGeneration: activeIntent.generation,
+          expectedInstanceId: activeIntent.intentInstanceId
+        });
+        if (!lockNewSave.ok || !lockNewSave.intent) {
+          const refreshed = loadPurchaseIntent('masters_receiving');
+          if (refreshed) setMastersPurIntent(refreshed);
+          setMastersPurIntent({ ...submittingIntent, state: lockNewSave.conflict ? 'outcome_unknown' : 'storage_failed', lastError: lockNewSave.error || 'Browser storage unavailable.' });
+          onNotify({ type: 'error', title: lockNewSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockNewSave.error || 'Cannot persist purchase intent before submit.' });
           return;
         }
-        setMastersPurIntent(submittingIntent);
+        setMastersPurIntent(lockNewSave.intent);
         setPurSubmitting(true);
         try {
           const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
@@ -2670,9 +2694,6 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                       </button>
                       <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcileMastersPur('verify_only'); }}>
                         Check Receipt Only
-                      </button>
-                      <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcileMastersPur('discard_uncommitted'); }}>
-                        Discard If Not On Server
                       </button>
                     </div>
                   )}

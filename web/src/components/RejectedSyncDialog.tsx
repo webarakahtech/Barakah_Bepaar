@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  dismissOutcomeUnknownDeltaOp,
   dismissRejectedBill,
   dismissRejectedDeltaOp,
   getOutcomeUnknownDeltaOps,
@@ -51,23 +50,6 @@ export const RejectedSyncDialog: React.FC<RejectedSyncDialogProps> = ({
     } else {
       setNotice(outcome.error || (isEnglish ? `Verification failed for ${op.action}.` : `${op.action} சரிபார்ப்பு தோல்வி.`));
     }
-    setBusyKey(null);
-    setTick(t => t + 1);
-  };
-
-  const handleDismissUnknownOp = async (op: QueuedDeltaOp) => {
-    setBusyKey(`unk:${op.operationId}`);
-    setNotice(null);
-    const ok = await dismissOutcomeUnknownDeltaOp(op.operationId, {
-      generation: op.generation,
-      payloadHash: op.payloadHash,
-      reason: 'Dismissed uncertain operation after review'
-    });
-    setNotice(
-      ok
-        ? (isEnglish ? `Dismissed ${op.action}.` : `${op.action} தள்ளுபடி செய்யப்பட்டது.`)
-        : (isEnglish ? 'Authorization required to dismiss this operation.' : 'அனுமதி தேவை.')
-    );
     setBusyKey(null);
     setTick(t => t + 1);
   };
@@ -217,16 +199,6 @@ export const RejectedSyncDialog: React.FC<RejectedSyncDialogProps> = ({
                   >
                     {isEnglish ? 'Verify / Retry Exact Operation' : 'சரிபார் / மீண்டும் முயற்சி'}
                   </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      disabled={busyKey !== null}
-                      onClick={() => { void handleDismissUnknownOp(op); }}
-                      style={{ padding: '4px 10px', fontSize: 12, borderRadius: 6, border: '1px solid #D97706', background: '#FFFFFF', color: '#92400E', cursor: 'pointer' }}
-                    >
-                      {isEnglish ? 'Dismiss (Authorized)' : 'தள்ளுபடி'}
-                    </button>
-                  )}
                 </div>
               </div>
             ))}

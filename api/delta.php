@@ -3094,13 +3094,16 @@ if ($method === 'GET' && $action === 'operation_receipt') {
         json_ok(['found' => false, 'operationId' => $opId]);
     }
     $decoded = is_string($row['result_json'] ?? null) ? json_decode($row['result_json'], true) : [];
+    $decodedArr = is_array($decoded) ? $decoded : [];
+    authorize_operation_receipt_access($pdo, $auth, (string) $row['operation_type'], $decodedArr);
+    $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
     json_ok([
         'found' => true,
         'operationId' => (string) $row['operation_id'],
         'operationType' => (string) $row['operation_type'],
         'entityId' => (string) $row['entity_id'],
         'committedAt' => (string) $row['committed_at'],
-        'result' => is_array($decoded) ? $decoded : [],
+        'result' => redact_financial_costs_recursive($decodedArr, $canViewCosts),
     ]);
 }
 

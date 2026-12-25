@@ -31,8 +31,10 @@ import {
   getReceivingUnitOptions,
   loadPurchaseIntent,
   preparePurchaseIntentForEdit,
+  PURCHASE_INTENT_CHANGED_EVENT,
   type PurchaseIntentRecord,
-  savePurchaseIntent
+  savePurchaseIntent,
+  savePurchaseIntentLocked
 } from '../../lib/cr01Workflow';
 import {
   reconcileOrRetryDeltaOp,
@@ -2152,50 +2154,60 @@ export const AdminPurchaseView: React.FC<{
     }
   }, [purDraftSig, purIntent.state]);
 
-  const handleReconcilePurchase = async (action: 'verify_only' | 'verify_and_retry' | 'discard_uncommitted') => {
+  useEffect(() => {
+    const syncTabIntent = () => {
+      const latest = loadPurchaseIntent('purchase_module');
+      if (latest) {
+        setPurIntent(prev => {
+          if (prev.intentInstanceId === latest.intentInstanceId && prev.generation === latest.generation && prev.state === latest.state) {
+            return prev;
+          }
+          return latest;
+        });
+      }
+    };
+    window.addEventListener('storage', syncTabIntent);
+    window.addEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
+    return () => {
+      window.removeEventListener('storage', syncTabIntent);
+      window.removeEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
+    };
+  }, []);
+
+  const handleReconcilePurchase = async (action: 'verify_only' | 'verify_and_retry') => {
     if (purSubmitting) return;
     setPurSubmitting(true);
     try {
       if (action === 'verify_only') {
-        const rec = await verifyDeltaOpReceipt(purIntent.operationId);
-        if (rec.found) {
-          clearPurchaseIntent('purchase_module');
-          const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
-          savePurchaseIntent(fresh);
-          setPurIntent(fresh);
-          setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
-          setLotNo('');
-          setNotes('');
-          onNotify?.({ type: 'success', title: 'Server Receipt Confirmed', message: 'Pending purchase was already committed by server and synced.' });
-        } else {
-          const next = { ...purIntent, lastError: 'Not found in server receipts yet. Safely retry the exact operation or discard this draft.' };
+        try {
+          const rec = await verifyDeltaOpReceipt(purIntent.operationId);
+          if (rec.found) {
+            clearPurchaseIntent('purchase_module', { expectedInstanceId: purIntent.intentInstanceId });
+            const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+            savePurchaseIntent(fresh);
+            setPurIntent(fresh);
+            setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+            setLotNo('');
+            setNotes('');
+            onNotify?.({ type: 'success', title: 'Server Receipt Confirmed', message: 'Pending purchase was already committed by server and synced.' });
+          } else {
+            const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.' };
+            savePurchaseIntent(next);
+            setPurIntent(next);
+            onNotify?.({ type: 'warning', title: 'No Server Receipt Found', message: 'Missing receipt does not mean rejected. Retry the exact operation safely.' });
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
+          const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: `Receipt lookup failed: ${errMsg}. Uncertainty preserved.` };
           savePurchaseIntent(next);
           setPurIntent(next);
-          onNotify?.({ type: 'warning', title: 'No Server Receipt Found', message: 'Purchase was not committed on server yet. You may safely retry or discard.' });
+          onNotify?.({ type: 'warning', title: 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
         }
-        return;
-      }
-      if (action === 'discard_uncommitted') {
-        const rec = await verifyDeltaOpReceipt(purIntent.operationId).catch(() => ({ found: false }));
-        if (rec.found) {
-          clearPurchaseIntent('purchase_module');
-          const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
-          savePurchaseIntent(fresh);
-          setPurIntent(fresh);
-          onNotify?.({ type: 'success', title: 'Already Committed', message: 'Server confirmed purchase commit; refreshed.' });
-          return;
-        }
-        await supersedeQueuedDeltaOp(purIntent.operationId).catch(() => {});
-        clearPurchaseIntent('purchase_module');
-        const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
-        savePurchaseIntent(fresh);
-        setPurIntent(fresh);
-        onNotify?.({ type: 'info', title: 'Draft Cleared', message: 'Confirmed uncommitted on server; ready for new purchase.' });
         return;
       }
       const outcome = await reconcileOrRetryDeltaOp(purIntent.operationId);
       if (outcome.ok) {
-        clearPurchaseIntent('purchase_module');
+        clearPurchaseIntent('purchase_module', { expectedInstanceId: purIntent.intentInstanceId });
         const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
         savePurchaseIntent(fresh);
         setPurIntent(fresh);
@@ -2277,12 +2289,18 @@ export const AdminPurchaseView: React.FC<{
       state: 'submitting',
       draftFields
     };
-    if (!savePurchaseIntent(submittingIntent)) {
-      setPurIntent({ ...submittingIntent, state: 'storage_failed', lastError: 'Browser local storage is full or unavailable.' });
-      onNotify?.({ type: 'error', title: 'Local Storage Error', message: 'Unable to save purchase intent safely before submitting.' });
+    const lockPurSave = await savePurchaseIntentLocked(submittingIntent, {
+      expectedGeneration: activeIntent.generation,
+      expectedInstanceId: activeIntent.intentInstanceId
+    });
+    if (!lockPurSave.ok || !lockPurSave.intent) {
+      const refreshed = loadPurchaseIntent('purchase_module');
+      if (refreshed) setPurIntent(refreshed);
+      setPurIntent({ ...submittingIntent, state: lockPurSave.conflict ? 'outcome_unknown' : 'storage_failed', lastError: lockPurSave.error || 'Browser local storage is full or unavailable.' });
+      onNotify?.({ type: 'error', title: lockPurSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockPurSave.error || 'Unable to save purchase intent safely before submitting.' });
       return;
     }
-    setPurIntent(submittingIntent);
+    setPurIntent(lockPurSave.intent);
     setPurSubmitting(true);
     try {
       const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
@@ -2540,9 +2558,6 @@ export const AdminPurchaseView: React.FC<{
                 </button>
                 <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('verify_only'); }}>
                   Check Server Receipt Only
-                </button>
-                <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('discard_uncommitted'); }}>
-                  Discard If Not On Server
                 </button>
               </div>
             )}

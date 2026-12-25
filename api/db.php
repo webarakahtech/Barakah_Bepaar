@@ -1356,14 +1356,16 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             }
         }
         $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
-        if ((float) ($it['cost'] ?? 0) <= 0.0 && (float) ($pRow['purchase_price'] ?? 0) > 0.0) {
-            $unitCostFactor = $soldQty > 0 ? ($lineBaseQty / $soldQty) : 1.0;
+        $unitCostFactor = $soldQty > 0 ? ($lineBaseQty / $soldQty) : 1.0;
+        if ((float) ($pRow['purchase_price'] ?? 0) > 0.0) {
             $it['cost'] = round(((float) $pRow['purchase_price']) * $unitCostFactor, 6);
+        } elseif ((float) ($it['cost'] ?? 0) < 0.0) {
+            $it['cost'] = 0.0;
         }
     }
     unset($it);
 
-    if (to_paise($costTotal) === 0 && !empty($cleanItems)) {
+    if (!empty($cleanItems)) {
         $computedCostSum = 0.0;
         foreach ($cleanItems as $ciCost) {
             $computedCostSum += ((float) ($ciCost['cost'] ?? 0)) * ((float) ($ciCost['qty'] ?? 0));
@@ -2789,6 +2791,125 @@ function can_view_financial_costs_for_auth(PDO $pdo, array $auth): bool
 }
 
 /**
+ * Recursive cost & AP ledger redaction for receipt lookup and idempotent replay payloads (CR01-REP-01-R1).
+ */
+function redact_financial_costs_recursive(array $data, bool $canViewCosts): array
+{
+    if ($canViewCosts) {
+        return $data;
+    }
+    static $alwaysCostKeys = [
+        'purchasePrice' => true,
+        'extraBarcodes' => true,
+        'unitCost' => true,
+        'costPerUnit' => true,
+        'selectedUnitCost' => true,
+        'costTotal' => true,
+        'cost' => true,
+        'sourceGrnNo' => true,
+        'totalPurchased' => true,
+        'totalPaid' => true,
+        'balanceDue' => true,
+        'vendorBalance' => true,
+        'vendorPayment' => true,
+        'purchases' => true,
+        'purchaseReturns' => true,
+        'vendorPayments' => true,
+        'purchaseOrders' => true,
+        'journalEntries' => true,
+        'ledgers' => true,
+        'vouchers' => true,
+        'costCenters' => true,
+    ];
+    static $purchaseNumericKeys = [
+        'subtotalAmount' => true,
+        'taxAmount' => true,
+        'otherCharges' => true,
+        'totalAmount' => true,
+        'paidAmount' => true,
+    ];
+
+    $walk = static function ($node, bool $insidePurchaseNode = false) use (&$walk, $alwaysCostKeys, $purchaseNumericKeys) {
+        if (!is_array($node)) {
+            return $node;
+        }
+        $out = [];
+        foreach ($node as $k => $v) {
+            $ks = (string) $k;
+            if (isset($alwaysCostKeys[$ks])) {
+                continue;
+            }
+            if ($insidePurchaseNode && isset($purchaseNumericKeys[$ks])) {
+                continue;
+            }
+            $nextInsidePur = $insidePurchaseNode || in_array($ks, ['purchase', 'purchaseOrder', 'grn', 'receipt'], true);
+            $out[$k] = is_array($v) ? $walk($v, $nextInsidePur) : $v;
+        }
+        return $out;
+    };
+
+    /** @var array $redacted */
+    $redacted = $walk($data, false);
+    return $redacted;
+}
+
+/**
+ * Authorize receipt lookup by authenticated role, permission, and branch/target ownership (CR01-REP-01-R1).
+ */
+function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opType, array $resultPayload): void
+{
+    if (($auth['level'] ?? '') === 'Administrator') {
+        return;
+    }
+    $adminOnlyOps = [
+        'allocate_stock',
+        'upsert_product',
+        'bulk_upsert_products',
+        'delete_product',
+        'upsert_shop_rates',
+        'save_erp_state',
+        'stock_adjust',
+        'convert_stock',
+        'collect_udhar',
+        'vendor_payment',
+        'purchase_return',
+        'return_to_hq',
+        'approve_bill_edit',
+        'upsert_shop',
+        'upsert_tax_slab',
+        'delete_tax_slab',
+        'save_accounting_masters',
+    ];
+    if (in_array($opType, $adminOnlyOps, true)) {
+        json_error('Forbidden: Administrator authorization required for this operation receipt.', 403);
+    }
+    if (in_array($opType, ['purchase_inward', 'create_purchase_order', 'confirm_grn'], true)) {
+        require_permission($pdo, $auth, 'purchaseInformation');
+        $targetLoc = (string) ($resultPayload['purchase']['targetLocation'] ?? $resultPayload['targetLocation'] ?? 'Central');
+        if ($targetLoc === '' || strcasecmp($targetLoc, 'Central') === 0 || $targetLoc !== (string) ($auth['shopId'] ?? '')) {
+            json_error('Forbidden: cannot inspect operation receipts outside your assigned branch.', 403);
+        }
+        return;
+    }
+    if ($opType === 'pos_bill') {
+        require_permission($pdo, $auth, 'salesInformation');
+        $billShop = (string) ($resultPayload['shopId'] ?? '');
+        if ($billShop !== '' && $billShop !== (string) ($auth['shopId'] ?? '')) {
+            json_error('Forbidden: cannot inspect another branch receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'shop_transfer') {
+        $fromShop = (string) ($resultPayload['fromShopId'] ?? '');
+        $toShop = (string) ($resultPayload['toShopId'] ?? '');
+        $userShop = (string) ($auth['shopId'] ?? '');
+        if ($userShop === '' || ($fromShop !== '' && $toShop !== '' && $fromShop !== $userShop && $toShop !== $userShop)) {
+            json_error('Forbidden: cannot inspect transfer receipts for unrelated shops.', 403);
+        }
+    }
+}
+
+/**
  * Server-side cost & ledger redaction for restricted users across store, sync, and live poll endpoints.
  */
 function redact_store_financial_costs(array $payload, bool $canViewCosts): array
@@ -2895,7 +3016,9 @@ function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callab
                 $curRev = get_store_revision($pdo);
                 $pdo->commit();
                 release_operation_mutex($pdo, $opMutex);
+                $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
                 $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'purchase_inward'];
+                $replayRes = redact_financial_costs_recursive($replayRes, $canViewCosts);
                 $replayRes['idempotent'] = true;
                 $replayRes['duplicate'] = true;
                 $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
@@ -3248,6 +3371,7 @@ function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callab
                 $won = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'purchase_inward', $fingerprint);
                 if ($won !== null) {
                     $replayRes = is_array($won['result'] ?? null) ? $won['result'] : ['action' => 'purchase_inward'];
+                    $replayRes = redact_financial_costs_recursive($replayRes, can_view_financial_costs_for_auth($pdo, $auth));
                     $replayRes['idempotent'] = true;
                     $replayRes['duplicate'] = true;
                     $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? get_store_revision($pdo));
@@ -3267,5 +3391,5 @@ function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callab
         json_error('Failed to record purchase inward.', 500);
     }
     release_operation_mutex($pdo, $opMutex);
-    return $resPayload;
+    return redact_financial_costs_recursive($resPayload, can_view_financial_costs_for_auth($pdo, $auth));
 }

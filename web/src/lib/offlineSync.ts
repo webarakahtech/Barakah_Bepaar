@@ -775,16 +775,21 @@ export async function reconcileOrRetryDeltaOp(
 }> {
   const target = (readOutbox().deltaOps || []).find(op => op.operationId === operationId);
   if (!target) {
-    // Even if purged locally, verify receipt directly against server before declaring missing
+    // Missing from local queue or failed lookup MUST preserve uncertainty (never treat as rejected)
     try {
       const rec = await verifyDeltaOpReceipt(operationId);
       if (rec.found) {
         return { ok: true, status: 'committed', operationId, recoveredFromReceipt: true, storeRevision: rec.storeRevision };
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      const st = err instanceof ApiError ? err.status : 0;
+      const msg = err instanceof Error ? err.message : 'Receipt verification failed';
+      if (st === 401) {
+        return { ok: false, status: 'auth_required', operationId, error: msg };
+      }
+      return { ok: false, status: 'outcome_unknown', operationId, error: msg };
     }
-    return { ok: false, status: 'rejected', operationId, error: 'Queued operation not found.' };
+    return { ok: false, status: 'outcome_unknown', operationId, error: 'Missing server receipt does not confirm rejection; verify or wait for confirmation.' };
   }
 
   try {
@@ -863,42 +868,18 @@ export async function dismissOutcomeUnknownDeltaOp(
   operationId: string,
   expected?: { generation?: number; payloadHash?: string; reason?: string }
 ): Promise<boolean> {
-  let authorizedOk = true;
-  let matched = false;
-  const res = await mutateOutboxLockedAsync(current => {
-    const existing = current.deltaOps || [];
-    const target = existing.find(
-      op =>
-        op.operationId === operationId &&
-        (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
-        (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
-    );
-    if (!target || target.status !== 'outcome_unknown') return null;
-    const authz = isAuthorizedToDismiss(target.ownerUsername, target.ownerShopId);
-    if (!authz.ok) {
-      authorizedOk = false;
-      return null;
-    }
-    matched = true;
-    const nextOps = existing.map(op =>
-      op.operationId === target.operationId &&
-      (op.generation || 0) === (target.generation || 0) &&
-      op.payloadHash === target.payloadHash
-        ? {
-            ...op,
-            status: 'dismissed' as const,
-            resolution: {
-              kind: 'dismissed' as const,
-              at: new Date().toISOString(),
-              actor: authz.actor,
-              ...(expected?.reason ? { reason: expected.reason } : {})
-            }
-          }
-        : op
-    );
-    return { ...current, deltaOps: nextOps };
-  });
-  return matched && authorizedOk && res.ok;
+  // CR01-IDEM-01-R1 / IDEM-02-R1: Unresolved purchase operations (and uncertain operations)
+  // must NEVER be dismissed/discarded without authoritative server commitment or definitive rejection.
+  const existingTarget = (readOutbox().deltaOps || []).find(
+    op =>
+      op.operationId === operationId &&
+      (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
+      (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
+  );
+  if (!existingTarget || existingTarget.action === 'purchase_inward' || existingTarget.status === 'outcome_unknown') {
+    return false;
+  }
+  return false;
 }
 
 export async function retryQueuedDeltaOp(
