@@ -41,9 +41,9 @@ import {
   applyPurchaseReceivingToStore,
   computePurchaseReceivingPreview,
   createFreshPurchaseIntent,
-  clearPurchaseIntent,
   getReceivingUnitOptions,
   loadPurchaseIntent,
+  markPurchaseIntentCommitted,
   preparePurchaseIntentForEdit,
   PURCHASE_INTENT_CHANGED_EVENT,
   type PurchaseIntentRecord,
@@ -351,7 +351,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     }
     const freshIntent = createFreshPurchaseIntent('masters_receiving', 'Masters');
     savePurchaseIntent(freshIntent);
-    setMastersPurIntent(freshIntent);
+    setMastersPurIntent(loadPurchaseIntent('masters_receiving') || freshIntent);
     // Reset CR-01 receiving & opening defaults
     setNewStockMode('catalogue');
     setOpeningTargetLoc('Central');
@@ -444,10 +444,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         try {
           const rec = await verifyDeltaOpReceipt(mastersPurIntent.operationId);
           if (rec.found) {
-            clearPurchaseIntent('masters_receiving', { expectedInstanceId: mastersPurIntent.intentInstanceId });
+            markPurchaseIntentCommitted('masters_receiving', mastersPurIntent.intentInstanceId);
             const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
             savePurchaseIntent(fresh);
-            setMastersPurIntent(fresh);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
             onNotify({ type: 'success', title: 'Server Receipt Confirmed', message: 'The pending purchase was already committed by the server and synced.' });
             setProdModalOpen(false);
           } else {
@@ -467,10 +467,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       }
       const outcome = await reconcileOrRetryDeltaOp(mastersPurIntent.operationId);
       if (outcome.ok) {
-        clearPurchaseIntent('masters_receiving', { expectedInstanceId: mastersPurIntent.intentInstanceId });
+        markPurchaseIntentCommitted('masters_receiving', mastersPurIntent.intentInstanceId);
         const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
         savePurchaseIntent(fresh);
-        setMastersPurIntent(fresh);
+        setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
         onNotify({
           type: 'success',
           title: outcome.recoveredFromReceipt ? 'Server Commit Verified' : 'Purchase Reconciled & Saved',
@@ -705,9 +705,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       });
       if (!lockSave.ok || !lockSave.intent) {
         const refreshed = loadPurchaseIntent('masters_receiving');
-        if (refreshed) setMastersPurIntent(refreshed);
-        const failedIntent: PurchaseIntentRecord = { ...submittingIntent, state: lockSave.conflict ? 'outcome_unknown' : 'storage_failed', lastError: lockSave.error || 'Multi-tab lock or local storage unavailable.' };
-        setMastersPurIntent(failedIntent);
+        if (refreshed && lockSave.conflict) {
+          setMastersPurIntent(refreshed);
+        } else {
+          setMastersPurIntent({
+            ...submittingIntent,
+            state: lockSave.conflict ? 'outcome_unknown' : 'storage_failed',
+            lastError: lockSave.error || 'Multi-tab lock or local storage unavailable.'
+          });
+        }
         onNotify({ type: 'error', title: lockSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockSave.error || 'Cannot persist purchase intent safely before submit.' });
         return;
       }
@@ -732,28 +738,28 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         if (onDeltaUpdate) {
           const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
           if (res?.status === 'outcome_unknown' || res?.status === 'auth_required') {
-            const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'outcome_unknown', lastError: res.error };
+            const nextI: PurchaseIntentRecord = { ...lockedSubmitting, state: 'outcome_unknown', lastError: res.error };
             savePurchaseIntent(nextI);
-            setMastersPurIntent(nextI);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
             return;
           }
           if (res?.status === 'rejected') {
-            const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'rejected', lastError: res.error };
+            const nextI: PurchaseIntentRecord = { ...lockedSubmitting, state: 'rejected', lastError: res.error };
             savePurchaseIntent(nextI);
-            setMastersPurIntent(nextI);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
             return;
           }
           if (res?.status === 'storage_failed') {
-            const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'storage_failed', lastError: res.error };
+            const nextI: PurchaseIntentRecord = { ...lockedSubmitting, state: 'storage_failed', lastError: res.error };
             setMastersPurIntent(nextI);
             return;
           }
           if (res && !res.ok) return;
           if (res?.status === 'queued') {
-            clearPurchaseIntent('masters_receiving');
+            markPurchaseIntentCommitted('masters_receiving', lockedSubmitting.intentInstanceId);
             const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
             savePurchaseIntent(fresh);
-            setMastersPurIntent(fresh);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
             onNotify({
               type: 'info',
               title: isEnglish ? 'Queued Offline (Not Yet Committed)' : 'ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது',
@@ -765,10 +771,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         } else {
           onUpdateStore(nextStore);
         }
-        clearPurchaseIntent('masters_receiving');
+        markPurchaseIntentCommitted('masters_receiving', lockedSubmitting.intentInstanceId);
         const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
         savePurchaseIntent(fresh);
-        setMastersPurIntent(fresh);
+        setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
         onNotify({
           type: 'success',
           title: isEnglish ? 'Stock Received to Location' : 'சரக்கு சேர்க்கப்பட்டது',
@@ -1065,8 +1071,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         });
         if (!lockNewSave.ok || !lockNewSave.intent) {
           const refreshed = loadPurchaseIntent('masters_receiving');
-          if (refreshed) setMastersPurIntent(refreshed);
-          setMastersPurIntent({ ...submittingIntent, state: lockNewSave.conflict ? 'outcome_unknown' : 'storage_failed', lastError: lockNewSave.error || 'Browser storage unavailable.' });
+          if (refreshed && lockNewSave.conflict) {
+            setMastersPurIntent(refreshed);
+          } else {
+            setMastersPurIntent({
+              ...submittingIntent,
+              state: lockNewSave.conflict ? 'outcome_unknown' : 'storage_failed',
+              lastError: lockNewSave.error || 'Browser storage unavailable.'
+            });
+          }
           onNotify({ type: 'error', title: lockNewSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockNewSave.error || 'Cannot persist purchase intent before submit.' });
           return;
         }
@@ -1090,27 +1103,27 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           if (onDeltaUpdate) {
             const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
             if (res?.status === 'outcome_unknown' || res?.status === 'auth_required') {
-              const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'outcome_unknown', lastError: res.error };
+              const nextI: PurchaseIntentRecord = { ...lockNewSave.intent, state: 'outcome_unknown', lastError: res.error };
               savePurchaseIntent(nextI);
-              setMastersPurIntent(nextI);
+              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
               return;
             }
             if (res?.status === 'rejected') {
-              const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'rejected', lastError: res.error };
+              const nextI: PurchaseIntentRecord = { ...lockNewSave.intent, state: 'rejected', lastError: res.error };
               savePurchaseIntent(nextI);
-              setMastersPurIntent(nextI);
+              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
               return;
             }
             if (res?.status === 'storage_failed') {
-              setMastersPurIntent({ ...submittingIntent, state: 'storage_failed', lastError: res.error });
+              setMastersPurIntent({ ...lockNewSave.intent, state: 'storage_failed', lastError: res.error });
               return;
             }
             if (res && !res.ok) return;
             if (res?.status === 'queued') {
-              clearPurchaseIntent('masters_receiving');
+              markPurchaseIntentCommitted('masters_receiving', lockNewSave.intent.intentInstanceId);
               const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
               savePurchaseIntent(fresh);
-              setMastersPurIntent(fresh);
+              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
               onNotify({
                 type: 'info',
                 title: 'Queued Offline (Not Yet Committed)',
@@ -1122,10 +1135,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           } else {
             onUpdateStore(nextStore);
           }
-          clearPurchaseIntent('masters_receiving');
+          markPurchaseIntentCommitted('masters_receiving', lockNewSave.intent.intentInstanceId);
           const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
           savePurchaseIntent(fresh);
-          setMastersPurIntent(fresh);
+          setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
           onNotify({
             type: 'success',
             title: 'Product Created & Stock Received',

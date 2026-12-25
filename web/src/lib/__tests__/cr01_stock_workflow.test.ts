@@ -5,18 +5,23 @@ import {
   applyPurchaseReceivingToStore,
   applyUnifiedTransferToStore,
   canEditPurchaseIntent,
+  clearPurchaseIntent,
   computePurchaseReceivingPreview,
   computeUnifiedTransferPlan,
   createFreshPurchaseIntent,
+  listLegacyUnownedPurchaseIntents,
   loadPurchaseIntent,
   preparePurchaseIntentForEdit,
-  savePurchaseIntent
+  savePurchaseIntent,
+  savePurchaseIntentLocked
 } from '../cr01Workflow';
 import { computeFinancialStatements, getAllJournalEntries } from '../erpEngine';
 import {
+  dismissOutcomeUnknownDeltaOp,
   enqueueAdminDeltaOp,
   getOutcomeUnknownDeltaOps,
   readOutboxSafe,
+  reconcileOrRetryDeltaOp,
   supersedeQueuedDeltaOp,
   updateQueuedDeltaOpStatus
 } from '../offlineSync';
@@ -704,5 +709,135 @@ describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Repor
     expect(Object.keys(restrLotJson[0])).not.toContain('Unit Cost (INR)');
     expect(Object.keys(restrLotJson[0])).not.toContain('Cost Value (INR)');
     expect(restrSummaryJson.some(r => r.Metric === 'Total Cost Valuation (INR)')).toBe(false);
+
+    // 5. CR01-REP-01 Filtered Date-Wise Movement & Lot-Batch reconciliation matching UI
+    const fullMvJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsedFull.Sheets['Date-Wise Movements']);
+    const fullLotJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsedFull.Sheets['Lot-Batch Balances']);
+    expect(fullMvJson.length).toBe(fullReport.movementRows.length);
+    expect(fullLotJson.length).toBe(fullReport.lotRows.length);
+    expect(fullMvJson.some(m => m['Lot / Batch'] === 'LOT-XLSX-1' && m.Type === 'PURCHASE_INWARD')).toBe(true);
+    expect(fullLotJson.some(l => l['Lot / Batch No'] === 'LOT-XLSX-1' && l.Qty === 10)).toBe(true);
+  });
+
+  it('CR01-IDEM-01-R1 / IDEM-03: eliminates unsafe discard, preserves missing/failed receipt uncertainty, enforces multi-tab CAS & cross-account isolation', async () => {
+    const createMem = (): Storage => {
+      const m = new Map<string, string>();
+      return {
+        getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+        setItem: (k: string, v: string) => { m.set(k, String(v)); },
+        removeItem: (k: string) => { m.delete(k); },
+        clear: () => { m.clear(); },
+        key: (i: number) => Array.from(m.keys())[i] ?? null,
+        get length() { return m.size; }
+      };
+    };
+    const queues = new Map<string, Promise<void>>();
+    const locks = {
+      request<T>(name: string, optionsOrCb: LockOptions | ((lock: Lock | null) => Promise<T> | T), maybeCb?: (lock: Lock | null) => Promise<T> | T): Promise<T> {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb!;
+        const opts = typeof optionsOrCb === 'function' ? {} : optionsOrCb;
+        const prev = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>(r => { release = r; });
+        queues.set(name, gate);
+        return prev.then(async () => {
+          try { return await cb({ name, mode: opts.mode || 'exclusive' } as Lock); } finally { release(); }
+        });
+      }
+    };
+    Object.defineProperty(globalThis, 'localStorage', { value: createMem(), configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: createMem(), configurable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: { dispatchEvent: () => true, addEventListener: () => undefined, removeEventListener: () => undefined },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'CustomEvent', {
+      value: class CustomEvent {
+        type: string;
+        detail: unknown;
+        constructor(type: string, init?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true, locks }, configurable: true });
+
+    // Preserve legacy v1 unowned record without deleting or guessing ownership
+    localStorage.setItem(
+      'barakah_cr01_purchase_intent_v1_purchase_module',
+      JSON.stringify({ intentKey: 'purchase_module', purchaseId: 'pur-legacy-1', operationId: 'op-legacy-1', state: 'outcome_unknown' })
+    );
+
+    setApiToken('tok-admin-a');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
+    expect(loadPurchaseIntent('purchase_module')).toBeNull();
+    expect(listLegacyUnownedPurchaseIntents().length).toBe(1);
+
+    // Enqueue and move a purchase_inward op to outcome_unknown
+    const intentA = createFreshPurchaseIntent('purchase_module', 'Purchase', 'p-1', false);
+    const savedA = await savePurchaseIntentLocked({ ...intentA, state: 'outcome_unknown', lastError: 'Timeout' });
+    expect(savedA.ok).toBe(true);
+    const lockedIntent = savedA.intent!;
+    const enqA = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: lockedIntent.purchaseId } }, { operationId: lockedIntent.operationId });
+    expect(enqA.ok).toBe(true);
+    await updateQueuedDeltaOpStatus(enqA.operationId, 'outcome_unknown', {
+      lastError: 'Gateway 504',
+      lastHttpStatus: 504,
+      expectedGeneration: enqA.generation,
+      expectedPayloadHash: enqA.payloadHash
+    });
+
+    // CR01-IDEM-01-R1: Shared discard, supersede, and clear MUST ALL refuse to clear uncertain purchase operations!
+    expect(await dismissOutcomeUnknownDeltaOp(enqA.operationId)).toBe(false);
+    expect(getOutcomeUnknownDeltaOps().some(o => o.operationId === enqA.operationId)).toBe(true);
+    expect((await supersedeQueuedDeltaOp(enqA.operationId)).ok).toBe(false);
+    expect(clearPurchaseIntent('purchase_module')).toBe(false);
+    expect(loadPurchaseIntent('purchase_module')?.operationId).toBe(lockedIntent.operationId);
+
+    // Receipt lookup error (500) preserves outcome_unknown
+    const origFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error: 'DB down' }), { status: 500 })) as typeof fetch;
+      const errOutcome = await reconcileOrRetryDeltaOp(enqA.operationId);
+      expect(errOutcome.ok).toBe(false);
+      expect(errOutcome.status).toBe('outcome_unknown');
+      expect(getOutcomeUnknownDeltaOps().some(o => o.operationId === enqA.operationId)).toBe(true);
+
+      // Delayed commitment when missing local entry OR after failed lookup still checks server safely:
+      // Mock receipt probe returning found:true resolves cleanly!
+      globalThis.fetch = (async (url: RequestInfo | URL) => {
+        if (String(url).includes('operation_receipt')) {
+          return new Response(JSON.stringify({ ok: true, found: true, operationId: enqA.operationId, result: { storeRevision: 44 } }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+      const recWin = await reconcileOrRetryDeltaOp(enqA.operationId);
+      expect(recWin.ok).toBe(true);
+      expect(recWin.recoveredFromReceipt).toBe(true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // Two-tab CAS conflict: stale tab with older generation cannot overwrite newer tab's intent
+    const tabFresh = createFreshPurchaseIntent('masters_receiving', 'Masters', 'p-2', false);
+    const saveTab1 = await savePurchaseIntentLocked(tabFresh);
+    const saveTab2 = await savePurchaseIntentLocked({ ...saveTab1.intent!, state: 'outcome_unknown' }, { expectedGeneration: saveTab1.intent!.generation, expectedInstanceId: saveTab1.intent!.intentInstanceId });
+    expect(saveTab2.ok).toBe(true);
+    const staleOverwrite = await savePurchaseIntentLocked(
+      { ...saveTab1.intent!, state: 'draft', operationId: 'op-stale-tab' },
+      { expectedGeneration: saveTab1.intent!.generation, expectedInstanceId: saveTab1.intent!.intentInstanceId }
+    );
+    expect(staleOverwrite.ok).toBe(false);
+    expect(staleOverwrite.conflict).toBe(true);
+
+    // Account switch isolation: MANAGER2 cannot see ADMIN's unresolved masters_receiving intent
+    setApiToken('tok-mgr-2');
+    setApiSessionIdentity({ username: 'MANAGER2', role: 'User', shopId: 'shop-2' });
+    expect(loadPurchaseIntent('masters_receiving')).toBeNull();
+    setApiToken('tok-admin-a');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
+    expect(loadPurchaseIntent('masters_receiving')?.operationId).toBe(tabFresh.operationId);
   });
 });

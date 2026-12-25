@@ -1651,7 +1651,12 @@ if ($method === 'POST' && $action === 'shop_transfer') {
         save_shop_transfer_meta($pdo, $tr);
         $rev = bump_store_revision($pdo);
         if ($operationId !== '') {
-            record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'shop_transfer', $fingerprint, $transferId, ['action' => 'shop_transfer', 'storeRevision' => $rev]);
+            record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'shop_transfer', $fingerprint, $transferId, [
+                'action' => 'shop_transfer',
+                'fromShopId' => $fromShopId,
+                'toShopId' => $toShopId,
+                'storeRevision' => $rev,
+            ]);
         }
         $pdo->commit();
     } catch (DomainException $e) {
@@ -3083,26 +3088,36 @@ if ($method === 'GET' && $action === 'operation_receipt') {
     ensure_sync_operation_receipts_table($pdo);
     $opStoreScope = resolve_authenticated_store_scope($auth);
     $stmt = $pdo->prepare(
-        'SELECT operation_id, operation_type, entity_id, result_json, committed_at
+        'SELECT store_id, operation_id, operation_type, entity_id, result_json, committed_at
          FROM sync_operation_receipts
-         WHERE store_id = ? AND operation_id = ?
-         LIMIT 1'
+         WHERE operation_id = ?'
     );
-    $stmt->execute([$opStoreScope, $opId]);
-    $row = $stmt->fetch();
-    if (!$row) {
+    $stmt->execute([$opId]);
+    $allRows = $stmt->fetchAll();
+    if (!$allRows) {
         json_ok(['found' => false, 'operationId' => $opId]);
     }
-    $decoded = is_string($row['result_json'] ?? null) ? json_decode($row['result_json'], true) : [];
+    $matchedRow = null;
+    foreach ($allRows as $candidate) {
+        if ((string) ($candidate['store_id'] ?? '') === $opStoreScope) {
+            $matchedRow = $candidate;
+            break;
+        }
+    }
+    if ($matchedRow === null) {
+        // Cross-scope receipt exists for a different branch/authority -> deny explicitly with 403
+        json_error('Forbidden: operation receipt belongs to a different store or authorization scope.', 403);
+    }
+    $decoded = is_string($matchedRow['result_json'] ?? null) ? json_decode($matchedRow['result_json'], true) : [];
     $decodedArr = is_array($decoded) ? $decoded : [];
-    authorize_operation_receipt_access($pdo, $auth, (string) $row['operation_type'], $decodedArr);
+    authorize_operation_receipt_access($pdo, $auth, (string) $matchedRow['operation_type'], $decodedArr, (string) $matchedRow['store_id']);
     $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
     json_ok([
         'found' => true,
-        'operationId' => (string) $row['operation_id'],
-        'operationType' => (string) $row['operation_type'],
-        'entityId' => (string) $row['entity_id'],
-        'committedAt' => (string) $row['committed_at'],
+        'operationId' => (string) $matchedRow['operation_id'],
+        'operationType' => (string) $matchedRow['operation_type'],
+        'entityId' => (string) $matchedRow['entity_id'],
+        'committedAt' => (string) $matchedRow['committed_at'],
         'result' => redact_financial_costs_recursive($decodedArr, $canViewCosts),
     ]);
 }

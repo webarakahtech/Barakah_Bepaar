@@ -26,10 +26,10 @@ import {
 import {
   applyPurchaseReceivingToStore,
   computePurchaseReceivingPreview,
-  clearPurchaseIntent,
   createFreshPurchaseIntent,
   getReceivingUnitOptions,
   loadPurchaseIntent,
+  markPurchaseIntentCommitted,
   preparePurchaseIntentForEdit,
   PURCHASE_INTENT_CHANGED_EVENT,
   type PurchaseIntentRecord,
@@ -2182,7 +2182,7 @@ export const AdminPurchaseView: React.FC<{
         try {
           const rec = await verifyDeltaOpReceipt(purIntent.operationId);
           if (rec.found) {
-            clearPurchaseIntent('purchase_module', { expectedInstanceId: purIntent.intentInstanceId });
+            markPurchaseIntentCommitted('purchase_module', purIntent.intentInstanceId);
             const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
             savePurchaseIntent(fresh);
             setPurIntent(fresh);
@@ -2207,7 +2207,7 @@ export const AdminPurchaseView: React.FC<{
       }
       const outcome = await reconcileOrRetryDeltaOp(purIntent.operationId);
       if (outcome.ok) {
-        clearPurchaseIntent('purchase_module', { expectedInstanceId: purIntent.intentInstanceId });
+        markPurchaseIntentCommitted('purchase_module', purIntent.intentInstanceId);
         const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
         savePurchaseIntent(fresh);
         setPurIntent(fresh);
@@ -2295,72 +2295,80 @@ export const AdminPurchaseView: React.FC<{
     });
     if (!lockPurSave.ok || !lockPurSave.intent) {
       const refreshed = loadPurchaseIntent('purchase_module');
-      if (refreshed) setPurIntent(refreshed);
-      setPurIntent({ ...submittingIntent, state: lockPurSave.conflict ? 'outcome_unknown' : 'storage_failed', lastError: lockPurSave.error || 'Browser local storage is full or unavailable.' });
+      if (refreshed && lockPurSave.conflict) {
+        setPurIntent(refreshed);
+      } else {
+        setPurIntent({
+          ...submittingIntent,
+          state: lockPurSave.conflict ? 'outcome_unknown' : 'storage_failed',
+          lastError: lockPurSave.error || 'Browser local storage is full or unavailable.'
+        });
+      }
       onNotify?.({ type: 'error', title: lockPurSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockPurSave.error || 'Unable to save purchase intent safely before submitting.' });
       return;
     }
-    setPurIntent(lockPurSave.intent);
-    setPurSubmitting(true);
-    try {
-      const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
-        createProduct: false,
-        product: selectedPurProd,
-        vendor: selectedPurVendor,
-        preview: purchasePreview,
-        invoiceNo: invoiceNo || `PINV-${100 + store.purchases.length + 1}`,
-        date: purDate || localTodayStr(0),
-        lotNo,
-        paymentMode,
-        notes,
-        sourceScreen: 'Purchase',
-        purchaseId: activeIntent.purchaseId,
-        operationId: activeIntent.operationId
-      });
+      const lockedPur = lockPurSave.intent;
+      setPurIntent(lockedPur);
+      setPurSubmitting(true);
+      try {
+        const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+          createProduct: false,
+          product: selectedPurProd,
+          vendor: selectedPurVendor,
+          preview: purchasePreview,
+          invoiceNo: invoiceNo || `PINV-${100 + store.purchases.length + 1}`,
+          date: purDate || localTodayStr(0),
+          lotNo,
+          paymentMode,
+          notes,
+          sourceScreen: 'Purchase',
+          purchaseId: activeIntent.purchaseId,
+          operationId: activeIntent.operationId
+        });
 
-      if (onDeltaUpdate) {
-        const outcome = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
-        if (outcome?.status === 'outcome_unknown' || outcome?.status === 'auth_required') {
-          const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'outcome_unknown', lastError: outcome.error };
-          savePurchaseIntent(nextI);
-          setPurIntent(nextI);
-          return;
+        if (onDeltaUpdate) {
+          const outcome = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+          if (outcome?.status === 'outcome_unknown' || outcome?.status === 'auth_required') {
+            const nextI: PurchaseIntentRecord = { ...lockedPur, state: 'outcome_unknown', lastError: outcome.error };
+            savePurchaseIntent(nextI);
+            setPurIntent(loadPurchaseIntent('purchase_module') || nextI);
+            return;
+          }
+          if (outcome?.status === 'rejected') {
+            const nextI: PurchaseIntentRecord = { ...lockedPur, state: 'rejected', lastError: outcome.error };
+            savePurchaseIntent(nextI);
+            setPurIntent(loadPurchaseIntent('purchase_module') || nextI);
+            return;
+          }
+          if (outcome?.status === 'storage_failed') {
+            setPurIntent({ ...lockedPur, state: 'storage_failed', lastError: outcome.error });
+            return;
+          }
+          if (outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === false) {
+            return;
+          }
+          if (outcome?.status === 'queued') {
+            markPurchaseIntentCommitted('purchase_module', lockedPur.intentInstanceId);
+            const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+            savePurchaseIntent(fresh);
+            setPurIntent(loadPurchaseIntent('purchase_module') || fresh);
+            setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+            setLotNo('');
+            setNotes('');
+            onNotify?.({
+              type: 'info',
+              title: 'Purchase Queued Offline (Not Yet Committed)',
+              message: `Queued +${purchase.totalUnitsAdded} ${selectedPurProd.unit} (${purchase.id}) locally; sync will commit once online.`
+            });
+            return;
+          }
+        } else {
+          onUpdateStore(nextStore);
         }
-        if (outcome?.status === 'rejected') {
-          const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'rejected', lastError: outcome.error };
-          savePurchaseIntent(nextI);
-          setPurIntent(nextI);
-          return;
-        }
-        if (outcome?.status === 'storage_failed') {
-          setPurIntent({ ...submittingIntent, state: 'storage_failed', lastError: outcome.error });
-          return;
-        }
-        if (outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === false) {
-          return;
-        }
-        if (outcome?.status === 'queued') {
-          clearPurchaseIntent('purchase_module');
-          const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
-          savePurchaseIntent(fresh);
-          setPurIntent(fresh);
-          setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
-          setLotNo('');
-          setNotes('');
-          onNotify?.({
-            type: 'info',
-            title: 'Purchase Queued Offline (Not Yet Committed)',
-            message: `Queued +${purchase.totalUnitsAdded} ${selectedPurProd.unit} (${purchase.id}) locally; sync will commit once online.`
-          });
-          return;
-        }
-      } else {
-        onUpdateStore(nextStore);
-      }
-      clearPurchaseIntent('purchase_module');
-      const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
-      savePurchaseIntent(fresh);
-      setPurIntent(fresh);
+        markPurchaseIntentCommitted('purchase_module', lockedPur.intentInstanceId);
+        const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+        savePurchaseIntent(fresh);
+        setPurIntent(loadPurchaseIntent('purchase_module') || fresh);
       setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
       setLotNo('');
       setNotes('');

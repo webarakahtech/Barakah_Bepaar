@@ -50,6 +50,7 @@ try {
     $billWriteRes = upsert_pos_bill_record($pdo, $b, $auth);
     $responsePayload = [
         'billNo' => $b['billNo'],
+        'shopId' => (string) ($b['shopId'] ?? ($auth['shopId'] ?? '')),
         'storeRevision' => (int) ($billWriteRes['storeRevision'] ?? 1),
         'unchangedRetry' => !empty($billWriteRes['unchangedRetry']),
         'editCount' => (int) ($billWriteRes['editCount'] ?? 0),

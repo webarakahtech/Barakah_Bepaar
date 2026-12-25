@@ -149,6 +149,12 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     );
     expect(hasNumericCellType).toBe(true);
 
+    // Also assert Date-Wise Movements & Lot-Batch Balances sheets match UI
+    const mvRows = XLSX.utils.sheet_to_json(wb.Sheets['Date-Wise Movements']);
+    const lotRows = XLSX.utils.sheet_to_json(wb.Sheets['Lot-Batch Balances']);
+    expect(mvRows.some(m => String(m['Lot / Batch'] || '').includes('LOT-E2E-1') && m.Type === 'PURCHASE_INWARD')).toBe(true);
+    expect(lotRows.some(l => String(l['Product Name'] || '').includes('CR01_UI_TURMERIC'))).toBe(true);
+
     // Light & Dark Mode Stock Report screenshots
     await page.screenshot({ path: testInfo.outputPath('cr01-stock-report-light.png') });
     await page.getByTitle('Toggle Light / Dark theme').click();
@@ -160,8 +166,31 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await page.getByRole('button', { name: /Lot \/ Batch Balances/i }).click();
     await expect(page.locator('td', { hasText: 'Unattributed Legacy Stock' }).first()).toBeVisible();
 
-    // 5. Purchase Module: CR01-IDEM-02 interrupted submission -> outcome_unknown lock across reload -> Verify/Retry resolution
-    await page.getByRole('button', { name: 'Purchase' }).click();
+    // 5a. Masters -> Existing Product: interrupted submission -> outcome_unknown lock (NO Discard button!) -> Verify/Retry resolution
+    await page.getByRole('button', { name: 'Masters', exact: true }).click();
+    await page.getByRole('button', { name: /Add Product \/ Receive Stock/i }).click();
+    await page.getByRole('button', { name: /Existing Product/i }).click();
+    await page.getByPlaceholder('Type MANJAL, 614, 8901...').fill('CR01_UI_TURMERIC');
+    await page.getByPlaceholder('e.g. 50').fill('10');
+    await page.getByPlaceholder('e.g. 150.00').fill('140');
+    let failMastersPur = true;
+    await page.route('**/api/delta.php?action=purchase_inward*', async route => {
+      if (failMastersPur) {
+        failMastersPur = false;
+        await route.fulfill({ status: 504, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Masters 504 timeout' }) });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByRole('button', { name: /Save Stock Entry/i }).click();
+    await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
+    await page.getByRole('button', { name: /Verify \/ Retry Existing Submission/i }).click();
+    await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeHidden({ timeout: 10000 });
+    await page.unroute('**/api/delta.php?action=purchase_inward*');
+
+    // 5b. Purchase Module: CR01-IDEM-01-R1/02-R1 interrupted submission -> outcome_unknown lock across reload (NO Discard button!) -> Verify/Retry
+    await page.getByRole('button', { name: 'Purchase', exact: true }).click();
     let failFirstPur = true;
     await page.route('**/api/delta.php?action=purchase_inward*', async route => {
       if (failFirstPur) {
@@ -173,6 +202,7 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     });
     await page.getByRole('button', { name: /Save Purchase Inward/i }).click();
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i })).toBeVisible();
 
     // Reload browser and navigate back to Purchase -> outcome_unknown lock & disabled Save must persist
@@ -181,6 +211,7 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await page.getByRole('button', { name: 'Purchase', exact: true }).click();
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: /Save Purchase Inward/i })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
 
     // Reconcile the exact pending purchase safely without duplicating
     await page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i }).click();

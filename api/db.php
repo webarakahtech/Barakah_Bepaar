@@ -1357,8 +1357,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
         $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
         $unitCostFactor = $soldQty > 0 ? ($lineBaseQty / $soldQty) : 1.0;
-        if ((float) ($pRow['purchase_price'] ?? 0) > 0.0) {
-            $it['cost'] = round(((float) $pRow['purchase_price']) * $unitCostFactor, 6);
+        if ($pRow !== null) {
+            $it['cost'] = round(max(0.0, (float) ($pRow['purchase_price'] ?? 0.0)) * $unitCostFactor, 6);
         } elseif ((float) ($it['cost'] ?? 0) < 0.0) {
             $it['cost'] = 0.0;
         }
@@ -2856,7 +2856,7 @@ function redact_financial_costs_recursive(array $data, bool $canViewCosts): arra
 /**
  * Authorize receipt lookup by authenticated role, permission, and branch/target ownership (CR01-REP-01-R1).
  */
-function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opType, array $resultPayload): void
+function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opType, array $resultPayload, string $rowStoreId = ''): void
 {
     if (($auth['level'] ?? '') === 'Administrator') {
         return;
@@ -2885,7 +2885,13 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
     }
     if (in_array($opType, ['purchase_inward', 'create_purchase_order', 'confirm_grn'], true)) {
         require_permission($pdo, $auth, 'purchaseInformation');
-        $targetLoc = (string) ($resultPayload['purchase']['targetLocation'] ?? $resultPayload['targetLocation'] ?? 'Central');
+        $targetLoc = (string) (
+            $resultPayload['purchase']['targetLocation']
+            ?? $resultPayload['purchaseOrder']['targetLocation']
+            ?? $resultPayload['grn']['targetLocation']
+            ?? $resultPayload['targetLocation']
+            ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : 'Central')
+        );
         if ($targetLoc === '' || strcasecmp($targetLoc, 'Central') === 0 || $targetLoc !== (string) ($auth['shopId'] ?? '')) {
             json_error('Forbidden: cannot inspect operation receipts outside your assigned branch.', 403);
         }
@@ -2893,7 +2899,7 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
     }
     if ($opType === 'pos_bill') {
         require_permission($pdo, $auth, 'salesInformation');
-        $billShop = (string) ($resultPayload['shopId'] ?? '');
+        $billShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
         if ($billShop !== '' && $billShop !== (string) ($auth['shopId'] ?? '')) {
             json_error('Forbidden: cannot inspect another branch receipt.', 403);
         }
@@ -2903,7 +2909,7 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
         $fromShop = (string) ($resultPayload['fromShopId'] ?? '');
         $toShop = (string) ($resultPayload['toShopId'] ?? '');
         $userShop = (string) ($auth['shopId'] ?? '');
-        if ($userShop === '' || ($fromShop !== '' && $toShop !== '' && $fromShop !== $userShop && $toShop !== $userShop)) {
+        if ($userShop === '' || (($fromShop !== '' || $toShop !== '') ? ($fromShop !== $userShop && $toShop !== $userShop) : ($rowStoreId !== '' && $rowStoreId !== $userShop))) {
             json_error('Forbidden: cannot inspect transfer receipts for unrelated shops.', 403);
         }
     }

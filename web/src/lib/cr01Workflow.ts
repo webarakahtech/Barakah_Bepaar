@@ -529,6 +529,30 @@ export async function savePurchaseIntentLocked(
   return locked.ok ? locked.value : { ok: false, error: locked.error };
 }
 
+export function markPurchaseIntentCommitted(
+  intentKey: string,
+  expectedInstanceId: string
+): boolean {
+  try {
+    const owner = getActiveIntentOwnership();
+    if (!owner) return false;
+    const key = getScopedIntentStorageKey(intentKey, owner);
+    const curRaw = localStorage.getItem(key);
+    if (!curRaw) return true;
+    const cur = JSON.parse(curRaw) as PurchaseIntentRecord;
+    if (cur.intentInstanceId !== expectedInstanceId) {
+      return false;
+    }
+    localStorage.removeItem(key);
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey } }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearPurchaseIntent(
   intentKey: string,
   options: { expectedInstanceId?: string; expectedGeneration?: number; forceIfCommittedOrRejected?: boolean } = {}

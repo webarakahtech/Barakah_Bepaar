@@ -2021,8 +2021,76 @@ async function main() {
     }
   })).status, 201, 'FIN-01-A-R1: Historical invoice protected when edited after config tightening');
 
+  // 18. Phase 2 Closure: Concurrent loyalty redemptions exceeding points, idempotent retry, and full state preservation on reject
+  const preRaceSnap = runSeeder('inspect');
+  const sh1ManjalBeforeRace = preRaceSnap.shop_stock_balances['shop-1:qa-manjal-kombu'];
+  const c907BeforeRace = preRaceSnap.customers['C907'];
+  assert.equal(c907BeforeRace.points, 22, 'Pre-race C907 points verified as 22');
+
+  const buildLoyaltyRaceBill = (suffix, pts) => ({
+    operationId: `op-r1-loy-${suffix}`,
+    id: `bill-r1-loy-${suffix}`,
+    billNo: `SH1-LOY-${suffix}`,
+    shopId: 'shop-1',
+    date: '2026-12-24',
+    time: '12:15 PM',
+    customerCode: 'C907',
+    customerName: 'FIN-R1 Loyalty Cust',
+    cashier: 'QASHOP1',
+    itemsCount: 1,
+    totalQty: 1,
+    grossAmount: 100,
+    discountAmount: 0,
+    pointsRedeemed: pts,
+    deliveryCharge: 0,
+    miscAmount: 0,
+    costTotal: 70,
+    roundOff: 0,
+    netAmount: 100 - pts,
+    paidAmount: 100 - pts,
+    pendingAmount: 0,
+    paymentMode: 'CASH',
+    items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+  });
+
+  const [loyR1, loyR2] = await Promise.all([
+    api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: buildLoyaltyRaceBill('race-a', 15) }),
+    api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: buildLoyaltyRaceBill('race-b', 15) })
+  ]);
+  const loyStatuses = [loyR1.status, loyR2.status].sort();
+  assert.deepEqual(loyStatuses, [201, 422], 'Concurrent loyalty redemptions (15+15 vs 22 pts) must allow exactly one 201 and reject one 422');
+  const winnerSuffix = loyR1.status === 201 ? 'race-a' : 'race-b';
+  const afterRaceSnap = runSeeder('inspect');
+  assert.ok(afterRaceSnap.customers['C907'].points >= 7 && afterRaceSnap.customers['C907'].points <= 9, `C907 points after single 15pt redemption must stay exact (7..9), got ${afterRaceSnap.customers['C907'].points}`);
+  assert.equal(afterRaceSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], sh1ManjalBeforeRace - 1, 'Stock deducted for winning loyalty bill only');
+
+  const ptsBeforeRetry = afterRaceSnap.customers['C907'].points;
+  const revBeforeRetry = afterRaceSnap.store_revision;
+  const retryLoy = await api('/api/pos_bill.php', { method: 'POST', token: shop1Token, body: buildLoyaltyRaceBill(winnerSuffix, 15) });
+  assert.equal(retryLoy.status, 201);
+  assert.equal(retryLoy.json.idempotent, true, 'Identical invoice retry must return idempotent: true');
+  const afterRetrySnap = runSeeder('inspect');
+  assert.equal(afterRetrySnap.customers['C907'].points, ptsBeforeRetry, 'Retry must NOT deduct or accrue duplicate points');
+  assert.equal(afterRetrySnap.shop_stock_balances['shop-1:qa-manjal-kombu'], sh1ManjalBeforeRace - 1, 'Retry must NOT double-deduct stock');
+  assert.equal(afterRetrySnap.store_revision, revBeforeRetry, 'Retry must NOT bump storeRevision');
+
+  const preFailSnapFin = runSeeder('inspect');
+  const badLoyRes = await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: { ...buildLoyaltyRaceBill('bad-excess', 15), operationId: 'op-r1-loy-bad-excess', id: 'bill-r1-loy-bad-excess', billNo: 'SH1-LOY-BAD' }
+  });
+  assert.equal(badLoyRes.status, 422, 'Excess 15pt redemption against remaining <=9 pts must reject 422');
+  const postFailSnapFin = runSeeder('inspect');
+  assert.equal(postFailSnapFin.bills.length, preFailSnapFin.bills.length, 'Rejected tx creates 0 invoices');
+  assert.equal(postFailSnapFin.shop_stock_balances['shop-1:qa-manjal-kombu'], preFailSnapFin.shop_stock_balances['shop-1:qa-manjal-kombu'], 'Rejected tx preserves stock');
+  assert.equal(postFailSnapFin.customers['C907'].balance, preFailSnapFin.customers['C907'].balance, 'Rejected tx preserves customer balance');
+  assert.equal(postFailSnapFin.customers['C907'].points, preFailSnapFin.customers['C907'].points, 'Rejected tx preserves customer points');
+  assert.equal(postFailSnapFin.stock_movements.length, preFailSnapFin.stock_movements.length, 'Rejected tx creates 0 movements');
+  assert.equal(postFailSnapFin.sync_operation_receipts.length, preFailSnapFin.sync_operation_receipts.length, 'Rejected tx creates 0 operation receipts');
+  assert.equal(postFailSnapFin.store_revision, preFailSnapFin.store_revision, 'Rejected tx preserves store revision');
+
   // ════════════════════════════════════════════════════════════════════════════
-  // 18. CR-01 FINAL CLOSURE VERIFICATION (CR01-TEST-01/02, CR01-INV-01, CR01-REP-01)
+  // 19. CR-01 FINAL CLOSURE VERIFICATION (CR01-TEST-01/02, CR01-INV-01, CR01-REP-01-R1)
   // ════════════════════════════════════════════════════════════════════════════
   // 18a. Opening stock without fabricating purchases or vendor AP
   assert.equal((await api('/api/delta.php?action=upsert_product', {
@@ -2332,6 +2400,55 @@ async function main() {
   }
   assert.equal((await api('/api/delta.php?action=poll_live', { token: shop1Token })).status, 403, 'RBAC: restricted poll_live returns 403');
   assert.equal(storeAfterAllTransfers.json.canViewFinancialCosts, true, 'Admin store.php reports canViewFinancialCosts: true');
+
+  // 19i. CR01-REP-01-R1: Operation receipt authorization + recursive nested cost redaction + server-authoritative POS invoice costs
+  assert.equal((await api(`/api/delta.php?action=operation_receipt&operationId=${encodeURIComponent(interruptedOpId)}`, {
+    token: shop1Token
+  })).status, 403, 'CR01-REP-01-R1: Non-admin / unauthorized user blocked 403 from Admin purchase_inward operation_receipt');
+  assert.equal((await api(`/api/delta.php?action=operation_receipt&operationId=${encodeURIComponent(interruptedOpId)}`, {
+    token: shop2Token
+  })).status, 403, 'CR01-REP-01-R1: Another branch cashier blocked 403 from Admin purchase_inward receipt');
+
+  // Shop1 CAN read its own POS bill receipt op-cr01-bill-f (permitted info intact, zero cost keys anywhere nested)
+  const sh1OwnReceipt = await api('/api/delta.php?action=operation_receipt&operationId=op-cr01-bill-f', { token: shop1Token });
+  assert.equal(sh1OwnReceipt.status, 200);
+  assert.equal(sh1OwnReceipt.json.found, true);
+  assert.equal(sh1OwnReceipt.json.result.billNo, 'SH1-CR01-F');
+  assert.equal('costTotal' in sh1OwnReceipt.json.result, false, 'CR01-REP-01-R1: Restricted receipt strips top-level costTotal');
+  // Cross-shop user SH2 cannot read SH1 POS bill receipt
+  assert.equal((await api('/api/delta.php?action=operation_receipt&operationId=op-cr01-bill-f', { token: shop2Token })).status, 403, 'CR01-REP-01-R1: SH2 blocked 403 from SH1 POS receipt');
+
+  // Admin reading same purchase receipt gets full purchase details cleanly
+  const adminOwnReceipt = await api(`/api/delta.php?action=operation_receipt&operationId=${encodeURIComponent(interruptedOpId)}`, { token: reauthAdminToken });
+  assert.equal(adminOwnReceipt.status, 200);
+  assert.equal(adminOwnReceipt.json.found, true);
+  assert.equal(Number(adminOwnReceipt.json.result.purchase.costPerUnit), 30);
+
+  // Tampered nonzero client cost on POS invoice CANNOT override authoritative server purchase_price (qa-manjal-kombu = ₹0.78)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cr01-tamper-cost',
+      id: 'bill-cr01-tamper-cost', billNo: 'SH1-CR01-TAMPER', shopId: 'shop-1', date: '2026-12-25', time: '02:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 1, discountAmount: 0, costTotal: 999.99, roundOff: 0, netAmount: 1, paidAmount: 1, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 1, cost: 999.99, total: 1 }]
+    }
+  })).status, 201);
+  const storeAfterTamper = await api('/api/store.php', { token: reauthAdminToken });
+  const savedTamperBill = storeAfterTamper.json.store.bills.find(b => b.id === 'bill-cr01-tamper-cost');
+  assert.ok(savedTamperBill, 'Bill created');
+  assert.equal(Number(savedTamperBill.items[0].cost), 0.78, 'CR01-REP-01-R1: Authoritative server purchase_price 0.78 overrides tampered nonzero cost 999.99');
+  assert.equal(Number(savedTamperBill.costTotal), 0.78, 'CR01-REP-01-R1: Authoritative server costTotal 0.78 overrides tampered 999.99');
+
+  // Verify transfer did not fabricate AP / purchases / revenue & depleted/preserved LOT-CR-A weighted unit cost cleanly
+  const lotBatchesManjal = (storeAfterTamper.json.store.stockBatches || []).filter(b => b.productId === 'prod-cr01-manjal');
+  const lotTotalQty = lotBatchesManjal.reduce((s, b) => s + Number(b.qty || 0), 0);
+  assert.ok(lotTotalQty > 0 && lotBatchesManjal.every(b => Number(b.unitCost) > 0), 'Transfer preserved weighted batch unit costs cleanly');
+  const zeroTransferPurchases = (storeAfterTamper.json.store.purchases || []).filter(p => String(p.id || '').startsWith('ist-'));
+  assert.equal(zeroTransferPurchases.length, 0, 'Transfers never create purchase records');
+  const zeroOpenPurchases = (storeAfterTamper.json.store.purchases || []).filter(p => p.productId === 'prod-cr01-open-oil');
+  assert.equal(zeroOpenPurchases.length, 0, 'Opening stock never creates purchase or AP records');
 
   console.log(JSON.stringify({
     ok: true,

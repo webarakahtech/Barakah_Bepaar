@@ -234,6 +234,7 @@ if ($method === 'POST') {
                 $finalStoreRevision = (int) ($res['storeRevision'] ?? $finalStoreRevision);
                 $respPayload = [
                     'billNo' => (string) $b['billNo'],
+                    'shopId' => (string) ($b['shopId'] ?? ($auth['shopId'] ?? '')),
                     'storeRevision' => $finalStoreRevision,
                     'unchangedRetry' => !empty($res['unchangedRetry']),
                     'editCount' => (int) ($res['editCount'] ?? 0),
