@@ -499,4 +499,83 @@ try {
 }
 assert_true($crFracCountCaught, 'CR-01: fractional discrete stock receipt rejected');
 
-echo "All PHP stock_rules tests passed (102 assertions).\n";
+// FIN-01-A-R1: Financial-input authority & historical invoice protection
+$finCfgTest = [
+    'posFinancialConfig' => [
+        'cardSurchargePercent' => 2.5,
+        'lockCardSurcharge' => true,
+        'maxDiscountPercent' => 15,
+        'maxDeliveryCharge' => 100,
+        'maxMiscAmount' => 50,
+        'loyaltyEnabled' => true,
+        'loyaltyPointValue' => 1.0,
+    ],
+];
+$shopAuth = ['level' => 'User', 'username' => 'SHOP1', 'shopId' => 'shop-1'];
+$adminAuth = ['level' => 'Administrator', 'username' => 'ADMIN'];
+
+$finValidRes = validate_and_resolve_pos_financial_inputs(
+    ['customerCode' => 'C10', 'discountAmount' => 10, 'pointsRedeemed' => 20, 'deliveryCharge' => 25, 'miscAmount' => 5, 'paymentMode' => 'CARD', 'cardSurchargePercent' => 2.5, 'cardSurchargeAmount' => 2.5],
+    $finCfgTest, $shopAuth, true, [], [], 10000, 30.0, true
+);
+assert_true($finValidRes['pointsDeltaUsed'] === 20.0 && $finValidRes['discountAmount'] === 10.0, 'FIN-01-A-R1: valid authorized bill financial inputs accepted');
+
+$threwWalkInPts = false;
+try {
+    validate_and_resolve_pos_financial_inputs(
+        ['customerCode' => 'F1', 'discountAmount' => 0, 'pointsRedeemed' => 5, 'paymentMode' => 'CASH'],
+        $finCfgTest, $shopAuth, true, [], [], 10000, 100.0, false
+    );
+} catch (InvalidArgumentException) { $threwWalkInPts = true; }
+assert_true($threwWalkInPts, 'FIN-01-A-R1: Walk-In F1 loyalty redemption must reject');
+
+$threwInsuffPts = false;
+try {
+    validate_and_resolve_pos_financial_inputs(
+        ['customerCode' => 'C10', 'discountAmount' => 0, 'pointsRedeemed' => 35, 'paymentMode' => 'CASH'],
+        $finCfgTest, $shopAuth, true, [], [], 10000, 30.0, true
+    );
+} catch (InvalidArgumentException) { $threwInsuffPts = true; }
+assert_true($threwInsuffPts, 'FIN-01-A-R1: Loyalty redemption > customer available points must reject');
+
+$threwSurchargeSpoof = false;
+try {
+    validate_and_resolve_pos_financial_inputs(
+        ['customerCode' => 'F1', 'discountAmount' => 0, 'paymentMode' => 'CARD', 'cardSurchargePercent' => 0],
+        $finCfgTest, $shopAuth, true, [], [], 10000, 0.0, false
+    );
+} catch (InvalidArgumentException) { $threwSurchargeSpoof = true; }
+assert_true($threwSurchargeSpoof, 'FIN-01-A-R1: Non-Admin waiving locked card surcharge must reject');
+
+$threwSplitZeroCard = false;
+try {
+    validate_and_resolve_pos_financial_inputs(
+        ['customerCode' => 'F1', 'discountAmount' => 0, 'paymentMode' => 'SPLIT', 'cardSurchargePercent' => 2.5, 'paymentBreakdown' => ['cashAmount' => 50, 'upiAmount' => 50, 'cardAmount' => 0, 'creditAmount' => 0]],
+        $finCfgTest, $shopAuth, true, [], [], 10000, 0.0, false
+    );
+} catch (InvalidArgumentException) { $threwSplitZeroCard = true; }
+assert_true($threwSplitZeroCard, 'FIN-01-A-R1: SPLIT surcharge with cardAmount 0 must reject');
+
+$threwDiscCap = false;
+try {
+    validate_and_resolve_pos_financial_inputs(
+        ['customerCode' => 'F1', 'discountAmount' => 20, 'paymentMode' => 'CASH'],
+        $finCfgTest, $shopAuth, true, [], [], 10000, 0.0, false
+    );
+} catch (InvalidArgumentException) { $threwDiscCap = true; }
+assert_true($threwDiscCap, 'FIN-01-A-R1: Non-Admin discount > maxDiscountPercent must reject');
+
+$histPreservedRes = validate_and_resolve_pos_financial_inputs(
+    ['customerCode' => 'C10', 'discountAmount' => 25, 'pointsRedeemed' => 40, 'deliveryCharge' => 150, 'miscAmount' => 0, 'paymentMode' => 'CARD', 'cardSurchargePercent' => 1.5],
+    $finCfgTest,
+    $shopAuth,
+    false,
+    ['discount_amount' => 25, 'payment_mode' => 'CARD'],
+    ['pointsRedeemed' => 40, 'deliveryCharge' => 150, 'miscAmount' => 0, 'cardSurchargePercent' => 1.5],
+    10000,
+    0.0,
+    true
+);
+assert_true($histPreservedRes['cardSurchargePercent'] === 1.5 && $histPreservedRes['pointsDeltaUsed'] === 0.0, 'FIN-01-A-R1: Historical invoice preserves prior discount/points/charges/surcharge after config changes');
+
+echo "All PHP stock_rules tests passed (109 assertions).\n";

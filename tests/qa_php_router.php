@@ -13,13 +13,15 @@ if (
     PHP_SAPI === 'cli-server' &&
     $uriPath === '/api/delta.php' &&
     ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' &&
-    ($_GET['action'] ?? '') === 'allocate_stock' &&
+    in_array(($_GET['action'] ?? ''), ['allocate_stock', 'purchase_inward'], true) &&
     getenv('BARAKAH_QA_ALLOW_FAULT_INJECTION') === '1'
 ) {
     $requestedFault = trim((string) ($_SERVER['HTTP_X_QA_FAULT_INJECT'] ?? ''));
     $faultMap = [
         'allocate_after_first_mutation' => 'after_first_item',
         'allocate_before_commit' => 'before_commit',
+        'purchase_after_write' => 'after_purchase_write',
+        'purchase_before_commit' => 'before_commit',
     ];
     if ($requestedFault !== '' && isset($faultMap[$requestedFault])) {
         require_once $root . '/api/db.php';
@@ -31,11 +33,16 @@ if (
         }
         $body = read_json_body();
         $targetPoint = $faultMap[$requestedFault];
-        $res = allocate_stock_transaction($pdo, $auth, $body, static function (string $cp) use ($targetPoint, $requestedFault): void {
+        $cb = static function (string $cp) use ($targetPoint, $requestedFault): void {
             if (hash_equals($targetPoint, $cp)) {
                 throw new RuntimeException("QA fault injected at {$requestedFault}");
             }
-        });
+        };
+        if (($_GET['action'] ?? '') === 'purchase_inward') {
+            $res = purchase_inward_transaction($pdo, $auth, $body, $cb);
+        } else {
+            $res = allocate_stock_transaction($pdo, $auth, $body, $cb);
+        }
         json_ok($res);
     }
 }

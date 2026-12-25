@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   PackagePlus,
   Tags,
@@ -40,8 +40,21 @@ import {
 import {
   applyPurchaseReceivingToStore,
   computePurchaseReceivingPreview,
-  getReceivingUnitOptions
+  createFreshPurchaseIntent,
+  getReceivingUnitOptions,
+  loadPurchaseIntent,
+  markPurchaseIntentCommitted,
+  preparePurchaseIntentForEdit,
+  PURCHASE_INTENT_CHANGED_EVENT,
+  type PurchaseIntentRecord,
+  savePurchaseIntent,
+  savePurchaseIntentLocked
 } from '../../lib/cr01Workflow';
+import {
+  reconcileOrRetryDeltaOp,
+  supersedeQueuedDeltaOp,
+  verifyDeltaOpReceipt
+} from '../../lib/offlineSync';
 import {
   ALL_BASE_UNITS,
   generateCode39Bars,
@@ -146,6 +159,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [inlineSupOpen, setInlineSupOpen] = useState(false);
   const [inlineSupName, setInlineSupName] = useState('');
   const [inlineSupPhone, setInlineSupPhone] = useState('');
+  const [mastersPurIntent, setMastersPurIntent] = useState<PurchaseIntentRecord>(() =>
+    loadPurchaseIntent('masters_receiving') || createFreshPurchaseIntent('masters_receiving', 'Masters')
+  );
+  const [purSubmitting, setPurSubmitting] = useState(false);
+  const mastersPurLocked =
+    purSubmitting || mastersPurIntent.state === 'submitting' || mastersPurIntent.state === 'outcome_unknown';
   const [pricingShopId, setPricingShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [shopPriceDrafts, setShopPriceDrafts] = useState<Record<string, string>>({});
 
@@ -306,6 +325,33 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setRateDrafts({});
     setExpandedSubRates({});
     setShowArchivedSubs(false);
+    const savedIntent = loadPurchaseIntent('masters_receiving');
+    if (savedIntent && (savedIntent.state === 'outcome_unknown' || savedIntent.state === 'rejected')) {
+      setMastersPurIntent(savedIntent);
+      const df = savedIntent.draftFields || {};
+      if (df.modalEntryMode === 'existing' || df.modalEntryMode === 'new') setModalEntryMode(df.modalEntryMode);
+      if (typeof df.selectedExistingProdId === 'string') setSelectedExistingProdId(df.selectedExistingProdId);
+      if (typeof df.recvVendorId === 'string') setRecvVendorId(df.recvVendorId);
+      if (typeof df.recvTargetLoc === 'string') setRecvTargetLoc(df.recvTargetLoc);
+      if (typeof df.recvSelectedUnit === 'string') setRecvSelectedUnit(df.recvSelectedUnit);
+      if (typeof df.recvVariantId === 'string') setRecvVariantId(df.recvVariantId);
+      if (typeof df.recvQty === 'string') setRecvQty(df.recvQty);
+      if (typeof df.recvCostPerUnit === 'string') setRecvCostPerUnit(df.recvCostPerUnit);
+      if (typeof df.recvTaxAmount === 'string') setRecvTaxAmount(df.recvTaxAmount);
+      if (typeof df.recvOtherCharges === 'string') setRecvOtherCharges(df.recvOtherCharges);
+      if (typeof df.recvPaidAmount === 'string') setRecvPaidAmount(df.recvPaidAmount);
+      if (df.recvPaymentMode === 'CASH' || df.recvPaymentMode === 'UPI' || df.recvPaymentMode === 'BANK' || df.recvPaymentMode === 'CREDIT') setRecvPaymentMode(df.recvPaymentMode);
+      if (typeof df.recvInvoiceNo === 'string') setRecvInvoiceNo(df.recvInvoiceNo);
+      if (typeof df.recvDate === 'string') setRecvDate(df.recvDate);
+      if (typeof df.recvLotNo === 'string') setRecvLotNo(df.recvLotNo);
+      if (typeof df.recvNotes === 'string') setRecvNotes(df.recvNotes);
+      if (df.newStockMode === 'catalogue' || df.newStockMode === 'opening' || df.newStockMode === 'purchase') setNewStockMode(df.newStockMode);
+      setProdModalOpen(true);
+      return;
+    }
+    const freshIntent = createFreshPurchaseIntent('masters_receiving', 'Masters');
+    savePurchaseIntent(freshIntent);
+    setMastersPurIntent(loadPurchaseIntent('masters_receiving') || freshIntent);
     // Reset CR-01 receiving & opening defaults
     setNewStockMode('catalogue');
     setOpeningTargetLoc('Central');
@@ -333,6 +379,120 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setInlineSupName('');
     setInlineSupPhone('');
     setProdModalOpen(true);
+  };
+
+  // Rotate purchase intent ONLY after a rejection once user edits payload; never rotate during outcome_unknown.
+  const mastersPurSig = JSON.stringify({
+    modalEntryMode,
+    newStockMode,
+    selectedExistingProdId,
+    pCode,
+    pName,
+    recvVendorId,
+    recvTargetLoc,
+    recvSelectedUnit,
+    recvVariantId,
+    recvQty,
+    recvCostPerUnit,
+    recvTaxAmount,
+    recvOtherCharges,
+    recvPaidAmount,
+    recvPaymentMode,
+    recvInvoiceNo,
+    recvDate,
+    recvLotNo,
+    recvNotes
+  });
+
+  useEffect(() => {
+    if (mastersPurIntent.state === 'rejected' && mastersPurIntent.draftFields?.payloadSig && mastersPurIntent.draftFields.payloadSig !== mastersPurSig) {
+      const prep = preparePurchaseIntentForEdit(mastersPurIntent);
+      if (prep.allowed) {
+        if (prep.supersededOperationId) void supersedeQueuedDeltaOp(prep.supersededOperationId);
+        const updated = { ...prep.intent, draftFields: { ...(prep.intent.draftFields || {}), payloadSig: mastersPurSig } };
+        savePurchaseIntent(updated);
+        setMastersPurIntent(updated);
+      }
+    }
+  }, [mastersPurSig, mastersPurIntent.state]);
+
+  useEffect(() => {
+    const syncTabIntent = () => {
+      const latest = loadPurchaseIntent('masters_receiving');
+      if (latest) {
+        setMastersPurIntent(prev => {
+          if (prev.intentInstanceId === latest.intentInstanceId && prev.generation === latest.generation && prev.state === latest.state) {
+            return prev;
+          }
+          return latest;
+        });
+      }
+    };
+    window.addEventListener('storage', syncTabIntent);
+    window.addEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
+    return () => {
+      window.removeEventListener('storage', syncTabIntent);
+      window.removeEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
+    };
+  }, []);
+
+  const handleReconcileMastersPur = async (action: 'verify_only' | 'verify_and_retry') => {
+    if (purSubmitting) return;
+    setPurSubmitting(true);
+    try {
+      if (action === 'verify_only') {
+        try {
+          const rec = await verifyDeltaOpReceipt(mastersPurIntent.operationId);
+          if (rec.found) {
+            markPurchaseIntentCommitted('masters_receiving', mastersPurIntent.intentInstanceId);
+            const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+            savePurchaseIntent(fresh);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+            onNotify({ type: 'success', title: 'Server Receipt Confirmed', message: 'The pending purchase was already committed by the server and synced.' });
+            setProdModalOpen(false);
+          } else {
+            const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.' };
+            savePurchaseIntent(next);
+            setMastersPurIntent(next);
+            onNotify({ type: 'warning', title: 'No Server Receipt Yet', message: 'Missing receipt does not mean rejected. Retry the exact operation safely.' });
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
+          const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: `Receipt lookup failed: ${errMsg}. Uncertainty preserved.` };
+          savePurchaseIntent(next);
+          setMastersPurIntent(next);
+          onNotify({ type: 'warning', title: 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
+        }
+        return;
+      }
+      const outcome = await reconcileOrRetryDeltaOp(mastersPurIntent.operationId);
+      if (outcome.ok) {
+        markPurchaseIntentCommitted('masters_receiving', mastersPurIntent.intentInstanceId);
+        const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+        savePurchaseIntent(fresh);
+        setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+        onNotify({
+          type: 'success',
+          title: outcome.recoveredFromReceipt ? 'Server Commit Verified' : 'Purchase Reconciled & Saved',
+          message: outcome.recoveredFromReceipt
+            ? 'Previous submission was already saved on the server; store refreshed without duplicate.'
+            : 'Exact pending purchase operation committed.'
+        });
+        setProdModalOpen(false);
+      } else if (outcome.status === 'rejected') {
+        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'rejected', lastError: outcome.error };
+        savePurchaseIntent(next);
+        setMastersPurIntent(next);
+        onNotify({ type: 'error', title: 'Server Rejected Purchase', message: outcome.error || 'Review fields and retry.' });
+      } else {
+        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: outcome.error };
+        savePurchaseIntent(next);
+        setMastersPurIntent(next);
+        onNotify({ type: 'warning', title: 'Still Pending Confirmation', message: outcome.error || 'Connection still unstable.' });
+      }
+    } finally {
+      setPurSubmitting(false);
+    }
   };
 
   const openEditProductModal = (p: AdminProduct) => {
@@ -470,6 +630,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 
     // ── EXISTING PRODUCT STOCK RECEIVING MODE ────────────────────────────────
     if (!editingProdId && modalEntryMode === 'existing') {
+      if (purSubmitting || mastersPurIntent.state === 'submitting') return;
+      if (mastersPurIntent.state === 'outcome_unknown') {
+        await handleReconcileMastersPur('verify_and_retry');
+        return;
+      }
       const targetProd = store.products.find(x => x.id === selectedExistingProdId);
       const targetVen = store.vendors.find(v => v.id === recvVendorId);
       if (!targetProd) {
@@ -498,30 +663,127 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         onNotify({ type: 'error', title: 'Invalid Stock Receiving', message: preview.error || 'Verify receiving fields.' });
         return;
       }
-      const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
-        createProduct: false,
-        product: targetProd,
-        vendor: targetVen,
-        preview,
-        invoiceNo: recvInvoiceNo,
-        date: recvDate,
-        lotNo: recvLotNo,
-        paymentMode: recvPaymentMode,
-        notes: recvNotes,
-        sourceScreen: 'Masters'
-      });
-      if (onDeltaUpdate) {
-        const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
-        if (res && !res.ok) return;
-      } else {
-        onUpdateStore(nextStore);
+      let activeIntent = mastersPurIntent;
+      if (activeIntent.state !== 'draft') {
+        const prep = preparePurchaseIntentForEdit(activeIntent);
+        if (!prep.allowed) {
+          onNotify({ type: 'warning', title: 'Verification Required', message: prep.reason || 'Verify existing submission first.' });
+          return;
+        }
+        if (prep.supersededOperationId) void supersedeQueuedDeltaOp(prep.supersededOperationId);
+        activeIntent = prep.intent;
       }
-      onNotify({
-        type: 'success',
-        title: isEnglish ? 'Stock Received to Location' : 'சரக்கு சேர்க்கப்பட்டது',
-        message: `+${purchase.totalUnitsAdded} ${targetProd.unit} of ${targetProd.name} received at ${preview.targetLocation === 'Central' ? 'HQ Warehouse' : (store.shops.find(s => s.id === preview.targetLocation)?.code || preview.targetLocation)} (${formatINR(purchase.totalAmount)}).`
+      const draftSnapshot = {
+        modalEntryMode: 'existing',
+        selectedExistingProdId,
+        recvVendorId,
+        recvTargetLoc,
+        recvSelectedUnit,
+        recvVariantId,
+        recvQty,
+        recvCostPerUnit,
+        recvTaxAmount,
+        recvOtherCharges,
+        recvPaidAmount,
+        recvPaymentMode,
+        recvInvoiceNo,
+        recvDate,
+        recvLotNo,
+        recvNotes,
+        payloadSig: mastersPurSig
+      };
+      const submittingIntent: PurchaseIntentRecord = {
+        ...activeIntent,
+        productId: targetProd.id,
+        createProduct: false,
+        state: 'submitting',
+        draftFields: draftSnapshot
+      };
+      const lockSave = await savePurchaseIntentLocked(submittingIntent, {
+        expectedGeneration: activeIntent.generation,
+        expectedInstanceId: activeIntent.intentInstanceId
       });
-      setProdModalOpen(false);
+      if (!lockSave.ok || !lockSave.intent) {
+        const refreshed = loadPurchaseIntent('masters_receiving');
+        if (refreshed && lockSave.conflict) {
+          setMastersPurIntent(refreshed);
+        } else {
+          setMastersPurIntent({
+            ...submittingIntent,
+            state: lockSave.conflict ? 'outcome_unknown' : 'storage_failed',
+            lastError: lockSave.error || 'Multi-tab lock or local storage unavailable.'
+          });
+        }
+        onNotify({ type: 'error', title: lockSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockSave.error || 'Cannot persist purchase intent safely before submit.' });
+        return;
+      }
+      const lockedSubmitting = lockSave.intent;
+      setMastersPurIntent(lockedSubmitting);
+      setPurSubmitting(true);
+      try {
+        const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+          createProduct: false,
+          product: targetProd,
+          vendor: targetVen,
+          preview,
+          invoiceNo: recvInvoiceNo,
+          date: recvDate,
+          lotNo: recvLotNo,
+          paymentMode: recvPaymentMode,
+          notes: recvNotes,
+          sourceScreen: 'Masters',
+          purchaseId: activeIntent.purchaseId,
+          operationId: activeIntent.operationId
+        });
+        if (onDeltaUpdate) {
+          const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+          if (res?.status === 'outcome_unknown' || res?.status === 'auth_required') {
+            const nextI: PurchaseIntentRecord = { ...lockedSubmitting, state: 'outcome_unknown', lastError: res.error };
+            savePurchaseIntent(nextI);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
+            return;
+          }
+          if (res?.status === 'rejected') {
+            const nextI: PurchaseIntentRecord = { ...lockedSubmitting, state: 'rejected', lastError: res.error };
+            savePurchaseIntent(nextI);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
+            return;
+          }
+          if (res?.status === 'storage_failed') {
+            const nextI: PurchaseIntentRecord = { ...lockedSubmitting, state: 'storage_failed', lastError: res.error };
+            setMastersPurIntent(nextI);
+            return;
+          }
+          if (res && !res.ok) return;
+          if (res?.status === 'queued') {
+            markPurchaseIntentCommitted('masters_receiving', lockedSubmitting.intentInstanceId);
+            const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+            savePurchaseIntent(fresh);
+            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+            onNotify({
+              type: 'info',
+              title: isEnglish ? 'Queued Offline (Not Yet Committed)' : 'ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது',
+              message: `Queued +${purchase.totalUnitsAdded} ${targetProd.unit} (${purchase.id}) locally; it will sync when back online.`
+            });
+            setProdModalOpen(false);
+            return;
+          }
+        } else {
+          onUpdateStore(nextStore);
+        }
+        markPurchaseIntentCommitted('masters_receiving', lockedSubmitting.intentInstanceId);
+        const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+        savePurchaseIntent(fresh);
+        setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+        onNotify({
+          type: 'success',
+          title: isEnglish ? 'Stock Received to Location' : 'சரக்கு சேர்க்கப்பட்டது',
+          message: `+${purchase.totalUnitsAdded} ${targetProd.unit} of ${targetProd.name} received at ${preview.targetLocation === 'Central' ? 'HQ Warehouse' : (store.shops.find(s => s.id === preview.targetLocation)?.code || preview.targetLocation)} (${formatINR(purchase.totalAmount)}).`
+        });
+        setProdModalOpen(false);
+      } finally {
+        setPurSubmitting(false);
+      }
       return;
     }
 
@@ -735,6 +997,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       };
 
       if (newStockMode === 'purchase') {
+        if (purSubmitting || mastersPurIntent.state === 'submitting') return;
+        if (mastersPurIntent.state === 'outcome_unknown') {
+          await handleReconcileMastersPur('verify_and_retry');
+          return;
+        }
         const purVendor = store.vendors.find(v => v.id === recvVendorId);
         if (!purVendor) {
           onNotify({ type: 'error', title: 'Select Supplier', message: 'A valid supplier from Supplier Masters is required for Supplier Stock Receiving.' });
@@ -758,29 +1025,128 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           onNotify({ type: 'error', title: 'Invalid Purchase Receiving', message: preview.error || 'Verify receiving details.' });
           return;
         }
-        const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
-          createProduct: true,
-          product: newProd,
-          vendor: purVendor,
-          preview,
-          invoiceNo: recvInvoiceNo,
-          date: recvDate,
-          lotNo: recvLotNo,
-          paymentMode: recvPaymentMode,
-          notes: recvNotes,
-          sourceScreen: 'Masters'
-        });
-        if (onDeltaUpdate) {
-          const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
-          if (res && !res.ok) return;
-        } else {
-          onUpdateStore(nextStore);
+        let activeIntent = mastersPurIntent;
+        if (activeIntent.state !== 'draft') {
+          const prep = preparePurchaseIntentForEdit(activeIntent);
+          if (!prep.allowed) {
+            onNotify({ type: 'warning', title: 'Verification Required', message: prep.reason || 'Verify existing submission first.' });
+            return;
+          }
+          if (prep.supersededOperationId) void supersedeQueuedDeltaOp(prep.supersededOperationId);
+          activeIntent = prep.intent;
         }
-        onNotify({
-          type: 'success',
-          title: 'Product Created & Stock Received',
-          message: `${newProd.name} created and +${purchase.totalUnitsAdded} ${newProd.unit} received (${formatINR(purchase.totalAmount)}).`
+        const persistedProdId = activeIntent.draftFields?.newProdId
+          ? String(activeIntent.draftFields.newProdId)
+          : newProd.id;
+        const stableNewProd = { ...newProd, id: persistedProdId };
+        const submittingIntent: PurchaseIntentRecord = {
+          ...activeIntent,
+          productId: stableNewProd.id,
+          createProduct: true,
+          state: 'submitting',
+          draftFields: {
+            modalEntryMode: 'new',
+            newStockMode: 'purchase',
+            newProdId: stableNewProd.id,
+            recvVendorId,
+            recvTargetLoc,
+            recvSelectedUnit,
+            recvVariantId,
+            recvQty,
+            recvCostPerUnit,
+            recvTaxAmount,
+            recvOtherCharges,
+            recvPaidAmount,
+            recvPaymentMode,
+            recvInvoiceNo,
+            recvDate,
+            recvLotNo,
+            recvNotes,
+            payloadSig: mastersPurSig
+          }
+        };
+        const lockNewSave = await savePurchaseIntentLocked(submittingIntent, {
+          expectedGeneration: activeIntent.generation,
+          expectedInstanceId: activeIntent.intentInstanceId
         });
+        if (!lockNewSave.ok || !lockNewSave.intent) {
+          const refreshed = loadPurchaseIntent('masters_receiving');
+          if (refreshed && lockNewSave.conflict) {
+            setMastersPurIntent(refreshed);
+          } else {
+            setMastersPurIntent({
+              ...submittingIntent,
+              state: lockNewSave.conflict ? 'outcome_unknown' : 'storage_failed',
+              lastError: lockNewSave.error || 'Browser storage unavailable.'
+            });
+          }
+          onNotify({ type: 'error', title: lockNewSave.conflict ? 'Multi-Tab Sync Conflict' : 'Local Storage Error', message: lockNewSave.error || 'Cannot persist purchase intent before submit.' });
+          return;
+        }
+        setMastersPurIntent(lockNewSave.intent);
+        setPurSubmitting(true);
+        try {
+          const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+            createProduct: true,
+            product: stableNewProd,
+            vendor: purVendor,
+            preview,
+            invoiceNo: recvInvoiceNo,
+            date: recvDate,
+            lotNo: recvLotNo,
+            paymentMode: recvPaymentMode,
+            notes: recvNotes,
+            sourceScreen: 'Masters',
+            purchaseId: activeIntent.purchaseId,
+            operationId: activeIntent.operationId
+          });
+          if (onDeltaUpdate) {
+            const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+            if (res?.status === 'outcome_unknown' || res?.status === 'auth_required') {
+              const nextI: PurchaseIntentRecord = { ...lockNewSave.intent, state: 'outcome_unknown', lastError: res.error };
+              savePurchaseIntent(nextI);
+              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
+              return;
+            }
+            if (res?.status === 'rejected') {
+              const nextI: PurchaseIntentRecord = { ...lockNewSave.intent, state: 'rejected', lastError: res.error };
+              savePurchaseIntent(nextI);
+              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || nextI);
+              return;
+            }
+            if (res?.status === 'storage_failed') {
+              setMastersPurIntent({ ...lockNewSave.intent, state: 'storage_failed', lastError: res.error });
+              return;
+            }
+            if (res && !res.ok) return;
+            if (res?.status === 'queued') {
+              markPurchaseIntentCommitted('masters_receiving', lockNewSave.intent.intentInstanceId);
+              const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+              savePurchaseIntent(fresh);
+              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+              onNotify({
+                type: 'info',
+                title: 'Queued Offline (Not Yet Committed)',
+                message: `Queued ${stableNewProd.name} +${purchase.totalUnitsAdded} ${stableNewProd.unit} (${purchase.id}) locally.`
+              });
+              setProdModalOpen(false);
+              return;
+            }
+          } else {
+            onUpdateStore(nextStore);
+          }
+          markPurchaseIntentCommitted('masters_receiving', lockNewSave.intent.intentInstanceId);
+          const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
+          savePurchaseIntent(fresh);
+          setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+          onNotify({
+            type: 'success',
+            title: 'Product Created & Stock Received',
+            message: `${stableNewProd.name} created and +${purchase.totalUnitsAdded} ${stableNewProd.unit} received (${formatINR(purchase.totalAmount)}).`
+          });
+        } finally {
+          setPurSubmitting(false);
+        }
       } else {
         const nextStore = { ...store, products: [newProd, ...store.products] };
         let resStatus: string = 'committed';
@@ -2313,6 +2679,40 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             )}
 
             <form onSubmit={handleSaveProduct} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              {(mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'rejected' || mastersPurIntent.state === 'storage_failed') && !editingProdId && (
+                <div
+                  style={{
+                    gridColumn: '1 / -1',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: `1px solid ${mastersPurIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)'}`,
+                    background: 'var(--bb-surface-soft)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 12.5, color: mastersPurIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)' }}>
+                    {mastersPurIntent.state === 'outcome_unknown'
+                      ? `Pending Server Confirmation · Purchase ${mastersPurIntent.purchaseId} (${mastersPurIntent.operationId})`
+                      : `Submission ${mastersPurIntent.state === 'rejected' ? 'Rejected' : 'Not Saved'} · ${mastersPurIntent.lastError || 'Check entries and retry.'}`}
+                  </div>
+                  {mastersPurIntent.lastError && mastersPurIntent.state === 'outcome_unknown' && (
+                    <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{mastersPurIntent.lastError}</div>
+                  )}
+                  {mastersPurIntent.state === 'outcome_unknown' && (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button type="button" className="bb-btn-primary" disabled={purSubmitting} onClick={() => { void handleReconcileMastersPur('verify_and_retry'); }}>
+                        {purSubmitting ? 'Checking...' : 'Verify / Retry Existing Submission'}
+                      </button>
+                      <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcileMastersPur('verify_only'); }}>
+                        Check Receipt Only
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <fieldset disabled={mastersPurLocked && !editingProdId && (modalEntryMode === 'existing' || newStockMode === 'purchase')} style={{ border: 'none', padding: 0, margin: 0, display: 'contents' }}>
               {!editingProdId && modalEntryMode === 'existing' ? (
                 <>
                   <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'minmax(220px, 1fr) minmax(280px, 1.5fr)', gap: 10 }}>
@@ -3036,16 +3436,19 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               </>
               )}
 
+              </fieldset>
               <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
                 <button type="button" className="bb-btn-outline" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
-                <button type="submit" className="bb-btn-primary">
-                  {editingProdId
-                    ? (isEnglish ? 'Update Product' : 'பொருளைப் புதுப்பி')
-                    : modalEntryMode === 'existing'
-                      ? (isEnglish ? 'Save Stock Entry' : 'சரக்கு வரவைச் சேமி')
-                      : newStockMode === 'purchase'
-                        ? (isEnglish ? 'Save Product & Receive Stock' : 'பொருள் சேர்த்து சரக்கு பெறுக')
-                        : (isEnglish ? 'Save New Product' : 'புதிய பொருள் சேமி')}
+                <button type="submit" className="bb-btn-primary" disabled={purSubmitting || (!editingProdId && (modalEntryMode === 'existing' || newStockMode === 'purchase') && mastersPurIntent.state === 'outcome_unknown')}>
+                  {purSubmitting
+                    ? (isEnglish ? 'Submitting...' : 'சேமிக்கிறது...')
+                    : editingProdId
+                      ? (isEnglish ? 'Update Product' : 'பொருளைப் புதுப்பி')
+                      : modalEntryMode === 'existing'
+                        ? (isEnglish ? 'Save Stock Entry' : 'சரக்கு வரவைச் சேமி')
+                        : newStockMode === 'purchase'
+                          ? (isEnglish ? 'Save Product & Receive Stock' : 'பொருள் சேர்த்து சரக்கு பெறுக')
+                          : (isEnglish ? 'Save New Product' : 'புதிய பொருள் சேமி')}
                 </button>
               </div>
             </form>

@@ -78,6 +78,10 @@ if ($method === 'POST' && $action === 'login') {
     $ins->execute([hash_session_token($token), $user['username'], $user['level'], $expiresAt]);
 
     $perms = get_user_permissions($pdo, (string) $user['username'], (string) $user['level']);
+    $canViewCosts = can_view_financial_costs_for_auth($pdo, [
+        'username' => (string) $user['username'],
+        'level' => (string) $user['level'],
+    ]);
 
     json_ok([
         'token' => $token,
@@ -88,6 +92,7 @@ if ($method === 'POST' && $action === 'login') {
             'shopId' => $user['shop_id'] ?: 'shop-1',
         ],
         'permissions' => $perms,
+        'canViewFinancialCosts' => $canViewCosts,
     ]);
 }
 
@@ -101,6 +106,7 @@ if ($method === 'GET' && $action === 'me') {
             'shopId' => $auth['shopId'],
         ],
         'permissions' => $perms,
+        'canViewFinancialCosts' => can_view_financial_costs_for_auth($pdo, $auth),
     ]);
 }
 

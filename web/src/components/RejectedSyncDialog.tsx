@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import {
   dismissRejectedBill,
   dismissRejectedDeltaOp,
+  getOutcomeUnknownDeltaOps,
   getRejectedBills,
   getRejectedDeltaOps,
+  reconcileOrRetryDeltaOp,
   retryQueuedDeltaOp,
   retryRejectedBill,
   syncOfflineData,
@@ -32,7 +34,25 @@ export const RejectedSyncDialog: React.FC<RejectedSyncDialogProps> = ({
 
   const rejectedBills: RejectedOutboxBill[] = getRejectedBills();
   const rejectedOps: QueuedDeltaOp[] = getRejectedDeltaOps();
+  const outcomeUnknownOps: QueuedDeltaOp[] = getOutcomeUnknownDeltaOps();
   void tick;
+
+  const handleReconcileUnknownOp = async (op: QueuedDeltaOp) => {
+    setBusyKey(`unk:${op.operationId}`);
+    setNotice(null);
+    const outcome = await reconcileOrRetryDeltaOp(op.operationId);
+    if (outcome.ok) {
+      setNotice(
+        outcome.recoveredFromReceipt
+          ? (isEnglish ? `Confirmed ${op.action} was already saved on server.` : `${op.action} ஏற்கனவே சேமிக்கப்பட்டது உறுதிசெய்யப்பட்டது.`)
+          : (isEnglish ? `Successfully retried ${op.action}.` : `${op.action} வெற்றிகரமாக சேமிக்கப்பட்டது.`)
+      );
+    } else {
+      setNotice(outcome.error || (isEnglish ? `Verification failed for ${op.action}.` : `${op.action} சரிபார்ப்பு தோல்வி.`));
+    }
+    setBusyKey(null);
+    setTick(t => t + 1);
+  };
 
   const handleRetryBill = async (r: RejectedOutboxBill) => {
     const key = `bill:${r.operationId || r.bill.id}:${r.generation || 0}`;
@@ -153,12 +173,35 @@ export const RejectedSyncDialog: React.FC<RejectedSyncDialogProps> = ({
           </div>
         )}
 
-        {rejectedBills.length === 0 && rejectedOps.length === 0 ? (
+        {rejectedBills.length === 0 && rejectedOps.length === 0 && outcomeUnknownOps.length === 0 ? (
           <p style={{ margin: '12px 0', fontSize: 13, color: '#475569' }}>
-            {isEnglish ? 'No unresolved rejected operations in queue.' : 'நிலுவையில் உள்ள நிராகரிப்புகள் இல்லை.'}
+            {isEnglish ? 'No unresolved rejected or uncertain operations in queue.' : 'நிலுவையில் உள்ள நிராகரிப்புகள் இல்லை.'}
           </p>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {outcomeUnknownOps.map(op => (
+              <div key={`unk:${op.operationId}:${op.generation || 0}`} style={{ border: '1px solid #FDE68A', background: '#FFFBEB', borderRadius: 8, padding: 10 }}>
+                <div style={{ fontWeight: 700, fontSize: 13, color: '#92400E' }}>
+                  Outcome Unknown: {op.action} (Gen {op.generation ?? 0})
+                </div>
+                <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                  Op: {op.operationId} · HTTP {op.lastHttpStatus ?? 0}
+                </div>
+                <div style={{ fontSize: 12.5, color: '#92400E', marginTop: 4 }}>
+                  {op.lastError || 'Connection interrupted before server confirmation. Verify server receipt before retrying.'}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    onClick={() => { void handleReconcileUnknownOp(op); }}
+                    style={{ padding: '4px 10px', fontSize: 12, borderRadius: 6, border: '1px solid #B45309', background: '#B45309', color: '#FFFFFF', cursor: 'pointer' }}
+                  >
+                    {isEnglish ? 'Verify / Retry Exact Operation' : 'சரிபார் / மீண்டும் முயற்சி'}
+                  </button>
+                </div>
+              </div>
+            ))}
             {rejectedBills.map(r => {
               const rowKey = `bill:${r.operationId || r.bill.id}:${r.generation || 0}`;
               return (

@@ -33,7 +33,7 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi } from '../../lib/apiClient';
+import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiSessionIdentity, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
 import {
   acknowledgeQueuedDeltaOp,
   canAcceptServerSnapshot,
@@ -417,9 +417,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         });
         return { ok: false, status: 'rejected', operationId: effectiveOpId, error: message };
       }
-      // Network error / 408 / 429 / 5xx: keep pending with backoff for receipt check + bounded retry;
-      // transitions to permanently-paused `outcome_unknown` only once MAX_RETRY_ATTEMPTS is exhausted.
-      const nextStatus = 1 >= MAX_RETRY_ATTEMPTS ? 'outcome_unknown' : 'pending';
+      // Network error / 408 / 429 / 5xx: outcome on the server is unknown.
+      // Never return ok:true or leave unconfirmed purchase stock displayed as committed.
+      // For purchase_inward, immediately transition to `outcome_unknown` so background sync only
+      // probes the receipt read-only and never blindly duplicates a submission.
+      const nextStatus = action === 'purchase_inward' || 1 >= MAX_RETRY_ATTEMPTS ? 'outcome_unknown' : 'pending';
       await updateQueuedDeltaOpStatus(effectiveOpId, nextStatus, {
         lastError: message,
         lastHttpStatus: status,
@@ -428,14 +430,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         expectedPayloadHash: expectedHash,
         ...(nextStatus === 'pending' ? { nextRetryAt: new Date(Date.now() + 2_000).toISOString() } : {})
       });
+      if (inFlightSaveCountRef.current <= 1) {
+        setStore(prevStore);
+        saveAdminStore(prevStore);
+      }
       handleNotify({
         type: 'warning',
-        title: isEnglish ? 'Server Outcome Pending' : 'சேவையக உறுதிப்படுத்தல் நிலுவை',
+        title: isEnglish ? 'Server Outcome Unknown' : 'சேவையக உறுதிப்படுத்தல் நிலுவை',
         message: isEnglish
-          ? 'Connection interrupted before confirmation. Operation is queued and will reconcile automatically.'
-          : 'உறுதிப்படுத்தும் முன் இணைப்பு துண்டிக்கப்பட்டது. தானாகவே சரிபார்க்கப்படும்.'
+          ? 'Connection interrupted before server confirmation. Verify server receipt or retry the existing operation before editing.'
+          : 'உறுதிப்படுத்தும் முன் இணைப்பு துண்டிக்கப்பட்டது. சரிபார்த்த பின் தொடரவும்.'
       });
-      return { ok: true, status: 'outcome_unknown', queued: true, operationId: effectiveOpId, error: message };
+      return { ok: false, status: 'outcome_unknown', queued: false, operationId: effectiveOpId, error: message };
     } finally {
       inFlightSaveCountRef.current = Math.max(0, inFlightSaveCountRef.current - 1);
       if (rejected) {
@@ -522,13 +528,36 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
     const onStoreSynced = (e: Event) => {
-      const detail = (e as CustomEvent<AdminStoreData>).detail;
+      const detail = (e as CustomEvent<AdminStoreData | null>).detail;
       if (detail) {
         const latestRev = getPersistedStoreRevision();
         if (latestRev !== null && (storeRevisionRef.current === null || latestRev >= storeRevisionRef.current)) {
           storeRevisionRef.current = latestRev;
         }
         setStore(hydrateAdminStoreDefaults(detail));
+      } else {
+        const refreshEpoch = snapshotEpochRef.current;
+        void fetchStoreFromApi()
+          .then(res => {
+            if (cancelled || !res.store) return;
+            const pendingLocal = hasPendingAdminSync() || getPendingOutboxCount() > 0 || inFlightSaveCountRef.current > 0;
+            if (
+              canAcceptServerSnapshot({
+                currentRevision: storeRevisionRef.current ?? getPersistedStoreRevision(),
+                incomingRevision: res.storeRevision,
+                requestEpoch: refreshEpoch,
+                currentEpoch: snapshotEpochRef.current,
+                hasPendingLocalMutations: pendingLocal
+              })
+            ) {
+              const hydrated = hydrateAdminStoreDefaults(res.store);
+              if (saveAdminStore(hydrated)) {
+                applyAcceptedRevision(res.storeRevision);
+                setStore(hydrated);
+              }
+            }
+          })
+          .catch(() => {});
       }
     };
     window.addEventListener(STORE_SYNCED_EVENT, onStoreSynced);
@@ -541,6 +570,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       const reqEpoch = snapshotEpochRef.current;
       const res = await fetchStoreFromApi();
       if (cancelled) return;
+      if (typeof res.canViewFinancialCosts === 'boolean') {
+        const id = getApiSessionIdentity();
+        if (id) setApiSessionIdentity({ ...id, canViewFinancialCosts: res.canViewFinancialCosts });
+      }
       const pendingLocal = hasPendingAdminSync() || getPendingOutboxCount() > 0 || inFlightSaveCountRef.current > 0;
       const accept = canAcceptServerSnapshot({
         currentRevision: storeRevisionRef.current ?? getPersistedStoreRevision(),
@@ -636,7 +669,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               ...(res.live.stockConversions ? { stockConversions: res.live.stockConversions } : {}),
               ...(res.live.categoryPoints ? { categoryPoints: res.live.categoryPoints } : {}),
               ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
-              ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
+              ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {}),
+              ...(res.live.posFinancialConfig ? { posFinancialConfig: res.live.posFinancialConfig } : {})
             };
             if (saveAdminStore(merged)) {
               applyAcceptedRevision(res.storeRevision);
@@ -817,7 +851,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             {/* Phase 01I: Accurate Sync Status Pill */}
             <button
               onClick={() => {
-                if (rejectedCount > 0) {
+                if (rejectedCount > 0 || outcomeUnknownCount > 0) {
                   setRejectedDialogOpen(true);
                 } else {
                   void syncNow();
@@ -1014,7 +1048,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             <AdminReportingView
               store={store}
               isEnglish={isEnglish}
-              canViewFinancialCosts={currentUser.role === 'Administrator' || currentUser.username.toUpperCase() === 'ADMIN'}
+              canViewFinancialCosts={
+                getApiSessionIdentity()?.canViewFinancialCosts ??
+                (currentUser.role === 'Administrator' || currentUser.username.toUpperCase() === 'ADMIN')
+              }
             />
           )}
 

@@ -2,7 +2,7 @@
  * CR-01 Unified Stock Receiving & Inter-Location Transfer Engine.
  * Shared across Masters (New/Existing Product), Purchase, and Inventory Transfer Dialog.
  */
-import type { AdminDeltaAction } from './apiClient';
+import { type AdminDeltaAction, getApiSessionIdentity, getApiToken } from './apiClient';
 import type {
   AdminBaseUnit,
   AdminProduct,
@@ -278,6 +278,357 @@ export function computePurchaseReceivingPreview(params: {
   };
 }
 
+export type PurchaseIntentState =
+  | 'draft'
+  | 'submitting'
+  | 'queued'
+  | 'outcome_unknown'
+  | 'rejected'
+  | 'committed'
+  | 'storage_failed';
+
+export interface PurchaseIntentOwnership {
+  storeScope: string;
+  username: string;
+  shopId?: string;
+}
+
+export interface PurchaseIntentRecord {
+  intentKey: string;
+  intentInstanceId: string;
+  generation: number;
+  purchaseId: string;
+  operationId: string;
+  productId: string;
+  createProduct: boolean;
+  sourceScreen: 'Masters' | 'Purchase';
+  state: PurchaseIntentState;
+  ownership: PurchaseIntentOwnership;
+  lastError?: string;
+  updatedAt: string;
+  draftFields?: Record<string, unknown>;
+}
+
+const LEGACY_INTENT_PREFIX = 'barakah_cr01_purchase_intent_v1_';
+const SCOPED_INTENT_PREFIX = 'barakah_cr01_purchase_intent_v2_';
+export const PURCHASE_INTENT_CHANGED_EVENT = 'barakah:purchase-intent-changed';
+
+let intentInProcessLockChain: Promise<void> = Promise.resolve();
+
+function getActiveIntentOwnership(): PurchaseIntentOwnership | null {
+  const token = getApiToken();
+  const id = getApiSessionIdentity();
+  if (!token || !id || !id.username) return null;
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'local-default';
+  return {
+    storeScope: origin,
+    username: id.username.trim().toUpperCase(),
+    ...(id.shopId ? { shopId: id.shopId.trim() } : {})
+  };
+}
+
+function getScopedIntentStorageKey(intentKey: string, ownership: PurchaseIntentOwnership): string {
+  return `${SCOPED_INTENT_PREFIX}${encodeURIComponent(ownership.storeScope)}::${encodeURIComponent(ownership.username)}::${encodeURIComponent(ownership.shopId || '__all__')}::${encodeURIComponent(intentKey)}`;
+}
+
+function ownershipMatches(a: PurchaseIntentOwnership | undefined, b: PurchaseIntentOwnership | null): boolean {
+  if (!a || !b) return false;
+  if (a.storeScope !== b.storeScope) return false;
+  if (a.username.trim().toUpperCase() !== b.username.trim().toUpperCase()) return false;
+  if ((a.shopId || '') !== (b.shopId || '')) return false;
+  return true;
+}
+
+async function withPurchaseIntentLock<T>(lockName: string, fn: () => Promise<T> | T): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  const locksApi = typeof navigator !== 'undefined' ? (navigator as { locks?: LockManager }).locks : undefined;
+  if (locksApi && typeof locksApi.request === 'function') {
+    try {
+      const value = await locksApi.request(lockName, { mode: 'exclusive' }, async () => await fn());
+      return { ok: true, value };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Unable to acquire purchase intent lock.' };
+    }
+  }
+  const hasBroadcastFallback = typeof window !== 'undefined';
+  if (!hasBroadcastFallback) {
+    return { ok: false, error: 'Multi-tab coordination lock unavailable.' };
+  }
+  let res!: T;
+  const next = intentInProcessLockChain.then(async () => {
+    res = await fn();
+  });
+  intentInProcessLockChain = next.catch(() => undefined);
+  await next;
+  return { ok: true, value: res };
+}
+
+export function listLegacyUnownedPurchaseIntents(): Array<{ storageKey: string; record: unknown }> {
+  const found: Array<{ storageKey: string; record: unknown }> = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(LEGACY_INTENT_PREFIX)) {
+        const raw = localStorage.getItem(k);
+        if (raw) {
+          try {
+            found.push({ storageKey: k, record: JSON.parse(raw) });
+          } catch {
+            found.push({ storageKey: k, record: raw });
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return found;
+}
+
+export function allocatePurchaseIdentities(): { purchaseId: string; operationId: string; intentInstanceId: string } {
+  const rand = Math.random().toString(36).slice(2, 8);
+  const purchaseId = `pur-${Date.now()}-${rand}`;
+  const operationId = `op-pur-${purchaseId}`;
+  const intentInstanceId = `pi-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return { purchaseId, operationId, intentInstanceId };
+}
+
+export function createFreshPurchaseIntent(
+  intentKey: string,
+  sourceScreen: 'Masters' | 'Purchase',
+  productId = '',
+  createProduct = false,
+  draftFields?: Record<string, unknown>
+): PurchaseIntentRecord {
+  const { purchaseId, operationId, intentInstanceId } = allocatePurchaseIdentities();
+  const ownership = getActiveIntentOwnership() || {
+    storeScope: typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local-default',
+    username: '__ANONYMOUS__'
+  };
+  return {
+    intentKey,
+    intentInstanceId,
+    generation: 1,
+    purchaseId,
+    operationId,
+    productId,
+    createProduct,
+    sourceScreen,
+    state: 'draft',
+    ownership,
+    updatedAt: new Date().toISOString(),
+    ...(draftFields ? { draftFields } : {})
+  };
+}
+
+export function loadPurchaseIntent(intentKey: string): PurchaseIntentRecord | null {
+  try {
+    const owner = getActiveIntentOwnership();
+    if (!owner) return null;
+    const raw = localStorage.getItem(getScopedIntentStorageKey(intentKey, owner));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PurchaseIntentRecord;
+    if (
+      parsed &&
+      typeof parsed.purchaseId === 'string' &&
+      typeof parsed.operationId === 'string' &&
+      typeof parsed.intentInstanceId === 'string' &&
+      ownershipMatches(parsed.ownership, owner)
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePurchaseIntent(
+  intent: PurchaseIntentRecord,
+  options: { expectedGeneration?: number; expectedInstanceId?: string } = {}
+): boolean {
+  try {
+    const owner = getActiveIntentOwnership();
+    if (!owner || !ownershipMatches(intent.ownership, owner)) {
+      return false;
+    }
+    const key = getScopedIntentStorageKey(intent.intentKey, owner);
+    const curRaw = localStorage.getItem(key);
+    if (curRaw) {
+      const cur = JSON.parse(curRaw) as PurchaseIntentRecord;
+      if (
+        (cur.state === 'outcome_unknown' || cur.state === 'submitting') &&
+        (cur.operationId !== intent.operationId || cur.purchaseId !== intent.purchaseId || cur.intentInstanceId !== intent.intentInstanceId)
+      ) {
+        // Never allow another tab/stale flow to overwrite an unresolved intent with a replacement identity
+        return false;
+      }
+      if (options.expectedGeneration !== undefined && (cur.generation || 0) !== options.expectedGeneration) {
+        return false;
+      }
+      if (options.expectedInstanceId !== undefined && cur.intentInstanceId !== options.expectedInstanceId) {
+        return false;
+      }
+    }
+    const nextRec: PurchaseIntentRecord = {
+      ...intent,
+      ownership: owner,
+      generation: (curRaw ? ((JSON.parse(curRaw) as PurchaseIntentRecord).generation || 0) : 0) + 1,
+      updatedAt: new Date().toISOString()
+    };
+    localStorage.setItem(key, JSON.stringify(nextRec));
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey: intent.intentKey } }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function savePurchaseIntentLocked(
+  intent: PurchaseIntentRecord,
+  options: { expectedGeneration?: number; expectedInstanceId?: string } = {}
+): Promise<{ ok: boolean; intent?: PurchaseIntentRecord; conflict?: boolean; error?: string }> {
+  const owner = getActiveIntentOwnership();
+  if (!owner || !ownershipMatches(intent.ownership, owner)) {
+    return { ok: false, conflict: true, error: 'Authenticated account/store context mismatch.' };
+  }
+  const key = getScopedIntentStorageKey(intent.intentKey, owner);
+  const locked = await withPurchaseIntentLock(`lock:${key}`, () => {
+    const curRaw = localStorage.getItem(key);
+    const cur = curRaw ? (JSON.parse(curRaw) as PurchaseIntentRecord) : null;
+    if (cur) {
+      if (
+        (cur.state === 'outcome_unknown' || cur.state === 'submitting') &&
+        (cur.operationId !== intent.operationId || cur.purchaseId !== intent.purchaseId || cur.intentInstanceId !== intent.intentInstanceId)
+      ) {
+        return { ok: false, conflict: true, error: 'Another tab holds an unresolved outcome_unknown purchase intent.' };
+      }
+      if (options.expectedGeneration !== undefined && (cur.generation || 0) !== options.expectedGeneration) {
+        return { ok: false, conflict: true, error: 'Stale purchase intent generation (updated in another tab).' };
+      }
+      if (options.expectedInstanceId !== undefined && cur.intentInstanceId !== options.expectedInstanceId) {
+        return { ok: false, conflict: true, error: 'Purchase intent instance was superseded by another tab.' };
+      }
+    }
+    const nextRec: PurchaseIntentRecord = {
+      ...intent,
+      ownership: owner,
+      generation: (cur?.generation || 0) + 1,
+      updatedAt: new Date().toISOString()
+    };
+    localStorage.setItem(key, JSON.stringify(nextRec));
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey: intent.intentKey } }));
+    }
+    return { ok: true, intent: nextRec };
+  });
+  return locked.ok ? locked.value : { ok: false, error: locked.error };
+}
+
+export function markPurchaseIntentCommitted(
+  intentKey: string,
+  expectedInstanceId: string
+): boolean {
+  try {
+    const owner = getActiveIntentOwnership();
+    if (!owner) return false;
+    const key = getScopedIntentStorageKey(intentKey, owner);
+    const curRaw = localStorage.getItem(key);
+    if (!curRaw) return true;
+    const cur = JSON.parse(curRaw) as PurchaseIntentRecord;
+    if (cur.intentInstanceId !== expectedInstanceId) {
+      return false;
+    }
+    localStorage.removeItem(key);
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey } }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPurchaseIntent(
+  intentKey: string,
+  options: { expectedInstanceId?: string; expectedGeneration?: number; forceIfCommittedOrRejected?: boolean } = {}
+): boolean {
+  try {
+    const owner = getActiveIntentOwnership();
+    if (!owner) return false;
+    const key = getScopedIntentStorageKey(intentKey, owner);
+    const curRaw = localStorage.getItem(key);
+    if (!curRaw) return true;
+    const cur = JSON.parse(curRaw) as PurchaseIntentRecord;
+    // CR01-IDEM-01-R1 / IDEM-02-R1: Shared recovery function refuses clearing unresolved outcome_unknown/submitting intents!
+    if (cur.state === 'outcome_unknown' || cur.state === 'submitting') {
+      return false;
+    }
+    if (options.expectedInstanceId !== undefined && cur.intentInstanceId !== options.expectedInstanceId) {
+      return false;
+    }
+    if (options.expectedGeneration !== undefined && (cur.generation || 0) !== options.expectedGeneration) {
+      return false;
+    }
+    localStorage.removeItem(key);
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey } }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function canEditPurchaseIntent(intent: PurchaseIntentRecord): boolean {
+  return intent.state !== 'submitting' && intent.state !== 'outcome_unknown' && !(intent.state === 'queued');
+}
+
+export function preparePurchaseIntentForEdit(intent: PurchaseIntentRecord): {
+  allowed: boolean;
+  intent: PurchaseIntentRecord;
+  supersededOperationId?: string;
+  reason?: string;
+} {
+  const owner = getActiveIntentOwnership();
+  if (!owner || !ownershipMatches(intent.ownership, owner)) {
+    return {
+      allowed: false,
+      intent,
+      reason: 'Purchase intent belongs to a different authenticated user or store session.'
+    };
+  }
+  if (intent.state === 'submitting' || intent.state === 'outcome_unknown' || intent.state === 'queued') {
+    return {
+      allowed: false,
+      intent,
+      reason: 'Previous purchase submission outcome is unknown or queued in flight. Verify or reconcile existing submission before modifying.'
+    };
+  }
+  if (intent.state === 'rejected' || intent.state === 'committed' || intent.state === 'storage_failed') {
+    const nextIds = allocatePurchaseIdentities();
+    return {
+      allowed: true,
+      supersededOperationId: intent.operationId,
+      intent: {
+        ...intent,
+        intentInstanceId: nextIds.intentInstanceId,
+        purchaseId: nextIds.purchaseId,
+        operationId: nextIds.operationId,
+        state: 'draft',
+        lastError: undefined,
+        ownership: owner,
+        updatedAt: new Date().toISOString()
+      }
+    };
+  }
+  return { allowed: true, intent };
+}
+
 export function applyPurchaseReceivingToStore(
   store: AdminStoreData,
   params: {
@@ -292,6 +643,7 @@ export function applyPurchaseReceivingToStore(
     notes?: string;
     sourceScreen?: 'Masters' | 'Purchase';
     actor?: string;
+    purchaseId?: string;
     operationId?: string;
   }
 ): {
@@ -304,7 +656,7 @@ export function applyPurchaseReceivingToStore(
   const { product, vendor, preview } = params;
   const purDate = params.date?.trim() || localTodayStr(0);
   const stamp = Date.now();
-  const purId = `pur-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+  const purId = params.purchaseId?.trim() || `pur-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
   const invoiceNo = params.invoiceNo?.trim() || `PINV-${100 + (store.purchases?.length || 0) + 1}`;
   const operationId = params.operationId?.trim() || `op-pur-${purId}`;
   const lotNo = params.lotNo?.trim() || undefined;
@@ -469,10 +821,9 @@ export function applyPurchaseReceivingToStore(
     operationId,
     ...(params.createProduct ? { createProduct: true } : {}),
     sourceScreen: params.sourceScreen || 'Purchase',
-    product: params.createProduct
-      ? { ...baseProd, shopStocks: updatedProd.shopStocks, centralStock: updatedProd.centralStock }
-      : updatedProd,
-    vendor: updatedVendor,
+    ...(params.createProduct
+      ? { product: { ...baseProd, shopStocks: {}, centralStock: 0, currentStock: 0 } }
+      : {}),
     purchase
   };
 

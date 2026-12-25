@@ -746,6 +746,16 @@ export interface AdminStoreData {
   stockConversions?: StockConversionRecord[];
   categoryPoints?: Record<string, number>;
   loyaltyEarnPer100?: number;
+  posFinancialConfig?: {
+    cardSurchargePercent?: number;
+    lockCardSurcharge?: boolean;
+    maxCardSurchargePercent?: number;
+    maxDiscountPercent?: number;
+    maxDeliveryCharge?: number;
+    maxMiscAmount?: number;
+    loyaltyEnabled?: boolean;
+    loyaltyPointValue?: number;
+  };
   schemaVersion?: number;
   ownerWhatsapp: string;
 }
@@ -2830,7 +2840,9 @@ export function recordPosInvoiceToAdminStore(
     const prod = store.products.find(p => p.id === baseProdId || p.code === it.product.code);
     const factor = it.factorToBase ?? it.product.factorToBase ?? 1;
     const baseQtyDeducted = it.baseQtyDeducted ?? Number((it.quantity * factor).toFixed(4));
-    const unitCost = prod ? prod.purchasePrice : Number((it.rate * 0.78).toFixed(6));
+    const unitCost = prod
+      ? (typeof prod.purchasePrice === 'number' && Number.isFinite(prod.purchasePrice) ? prod.purchasePrice : 0)
+      : Number((it.rate * 0.78).toFixed(6));
     const stockMode = it.product.stockMode || 'master';
     const unitLabel = it.unit || it.product.unit;
     const rawName = it.product.name || '';
@@ -3111,7 +3123,9 @@ export function recordPosInvoiceToAdminStore(
   const ptsEarned = !existingBill && paymentMode !== 'CREDIT' && earnRate > 0
     ? Math.floor((inv.netAmount / 100) * earnRate)
     : 0;
-  const ptsRedeemed = !existingBill ? Math.max(0, inv.pointsRedeemed || 0) : 0;
+  const ptsRedeemed = existingBill
+    ? Number((Math.max(0, inv.pointsRedeemed || 0) - Math.max(0, existingBill.pointsRedeemed || 0)).toFixed(2))
+    : Math.max(0, inv.pointsRedeemed || 0);
 
   if (newCustCodeUp !== 'F1') {
     const exists = nextCustomers.some(c => c.code.toUpperCase() === newCustCodeUp);
