@@ -631,7 +631,7 @@ async function main() {
   const adminRec = await api('/api/delta.php?action=operation_receipt&operationId=p1-op-grn-1', { token: adminToken });
   assert.equal(adminRec.json.found, true, 'Admin must retrieve own GRN receipt');
   const shop1Rec = await api('/api/delta.php?action=operation_receipt&operationId=p1-op-grn-1', { token: shop1Token });
-  assert.equal(shop1Rec.json.found, false, 'SHOP1 must not see HQ operation receipt');
+  assert.equal(shop1Rec.status, 403, 'SHOP1 must not see HQ operation receipt (403)');
 
   // Allocate 60 Nos HQ -> SH1 (60 / 60 / Total 120)
   const p1AllocPayload = {
