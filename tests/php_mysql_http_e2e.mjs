@@ -1876,8 +1876,8 @@ async function main() {
       operationId: 'op-cr01-bill-f',
       id: 'bill-cr01-f', billNo: 'SH1-CR01-F', shopId: 'shop-1', date: '2026-12-24', time: '12:00 PM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 250, grossAmount: 42, discountAmount: 0, costTotal: 37.5, netAmount: 42, paidAmount: 42, pendingAmount: 0, paymentMode: 'CASH',
-      items: [{ productId: 'prod-cr01-manjal__cr01-v-250g', baseProductId: 'prod-cr01-manjal', variantId: 'cr01-v-250g', code: '6140-S1', name: 'CR01-MANJAL 250g', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.25, qty: 250, rate: 0.168, total: 42 }]
+      itemsCount: 1, totalQty: 1, grossAmount: 42, discountAmount: 0, costTotal: 37.5, netAmount: 42, paidAmount: 42, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'prod-cr01-manjal__cr01-v-250g', baseProductId: 'prod-cr01-manjal', variantId: 'cr01-v-250g', code: '6140-S1', name: 'CR01-MANJAL 250g', unit: 'g', factorToBase: 0.25, baseQtyDeducted: 0.25, qty: 1, rate: 42, total: 42 }]
     }
   })).status, 201);
 
