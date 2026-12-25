@@ -612,7 +612,7 @@ if ($method === 'POST' && $action === 'return_to_hq') {
     ensure_all_runtime_tables($pdo);
     $opStoreKey = resolve_authenticated_store_scope($auth);
     $rawOpId = extract_operation_id($body);
-    $operationId = $rawOpId !== '' ? $rawOpId : trim((string) ($body['id'] ?? ''));
+    $operationId = $rawOpId;
     $fpPayload = $body;
     unset($fpPayload['operationId'], $fpPayload['opId']);
     $fingerprint = $operationId !== '' ? compute_request_fingerprint('return_to_hq', $fpPayload) : '';
