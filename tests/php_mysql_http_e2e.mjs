@@ -1758,6 +1758,191 @@ async function main() {
     }
   })).status, 422, 'FIN-01-A: Tampering roundOff on edited invoice must reject 422');
 
+  // ── CR-01 (v1.20.7): REAL PHP 8.3 + MARIADB 12.3 ACCEPTANCE LIFECYCLE (FIXTURES A–H) ──
+  assert.equal((await api('/api/delta.php?action=upsert_vendor', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      vendor: {
+        id: 'ven-cr01', code: 'SUP-CR01', name: 'Ameer Spices CR01', phone: '9876501111',
+        category: 'Spices', totalPurchased: 0, totalPaid: 0, balanceDue: 0
+      }
+    }
+  })).status, 200);
+
+  // Create zero-stock shared product + Sub-Masters
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-create-zero',
+      product: {
+        id: 'prod-cr01-manjal', code: '6140', name: 'CR01-MANJAL', tamilName: 'மஞ்சள்',
+        category: 'Spices', unit: 'Kg', boxSize: 1, purchasePrice: 0, mrp: 180, rate: 160,
+        wholesaleRate: 150, branchRate: 155, centralStock: 0, shopStocks: {}, lowStockThreshold: 10,
+        taxSlabId: 'TAX-5', defaultVendorId: 'ven-cr01', defaultVendorName: 'Ameer Spices CR01',
+        variants: [{ id: 'cr01-v-250g', code: '6140-S1', label: 'CR01-MANJAL 250g', unit: 'g', factorToBase: 0.25, mrp: 45, rate: 42, wholesaleRate: 40, branchRate: 41, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+
+  // Amendment #2 guard: editing existing product to add HQ or Shop stock without purchase/transfer must reject 422
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      product: {
+        id: 'prod-cr01-manjal', code: '6140', name: 'CR01-MANJAL', unit: 'Kg', boxSize: 1,
+        purchasePrice: 150, mrp: 180, rate: 160, wholesaleRate: 150, branchRate: 155,
+        centralStock: 25, shopStocks: {}, lowStockThreshold: 10, taxSlabId: 'TAX-5', variants: []
+      }
+    }
+  })).status, 422, 'CR-01: Unpurchased HQ replenishment via upsert_product must reject 422');
+
+  // Fixture A: Receive 100 Kg to HQ @ ₹150/Kg, Paid ₹15,000 (Lot LOT-CR-A)
+  const purA = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-pur-a',
+      purchase: {
+        id: 'pur-cr01-a', invoiceNo: 'PINV-CR01-A', date: '2026-12-24',
+        vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 100, costPerSelectedUnit: 150,
+        paidAmount: 15000, paymentMode: 'CASH', targetLocation: 'Central', lotNo: 'LOT-CR-A', sourceScreen: 'Masters'
+      }
+    }
+  });
+  assert.equal(purA.status, 200);
+  assert.equal(purA.json.productBalance.centralStock, 100);
+  assert.equal(purA.json.productBalance.currentStock, 0);
+
+  // Fixture B: Direct Shop SH1 Receive 30 Kg @ ₹150/Kg, Paid ₹4,500 -> HQ remains 100, SH1 = 30
+  const purB = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-pur-b',
+      purchase: {
+        id: 'pur-cr01-b', invoiceNo: 'PINV-CR01-B', date: '2026-12-24',
+        vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 30, costPerSelectedUnit: 150,
+        paidAmount: 4500, paymentMode: 'UPI', targetLocation: 'shop-1', lotNo: 'LOT-CR-A', sourceScreen: 'Masters'
+      }
+    }
+  });
+  assert.equal(purB.status, 200);
+  assert.equal(purB.json.productBalance.centralStock, 100);
+  assert.equal(purB.json.productBalance.shopStocks['shop-1'], 30);
+
+  // Fixture C: Transfer 50 Kg HQ -> SH1 (HQ = 50, SH1 = 80)
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-alloc-c',
+      productId: 'prod-cr01-manjal',
+      allocations: [{ id: 'alloc-cr01-c', date: '2026-12-24', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 50, lotNo: 'LOT-CR-A', note: 'CR01 Fixture C' }]
+    }
+  })).status, 200);
+
+  // Fixture D: Direct Admin Shop-to-Shop Transfer 20 Kg SH1 -> SH2 (HQ = 50, SH1 = 60, SH2 = 20)
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-tr-d',
+      operation: 'direct',
+      transfer: {
+        id: 'ist-cr01-d', transferNo: 'IST-CR01-D', date: '2026-12-24',
+        fromShopId: 'shop-1', fromShopName: 'QA Store 1', toShopId: 'shop-2', toShopName: 'QA Store 2',
+        productId: 'prod-cr01-manjal', productName: 'CR01-MANJAL', qty: 20, unitLabel: 'Kg', reason: 'CR01 Fixture D'
+      }
+    }
+  })).status, 200);
+
+  // Non-Admin direct shop_transfer must reject 403
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operation: 'direct',
+      transfer: { id: 'ist-cr01-unauth', transferNo: 'IST-NO', date: '2026-12-24', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'prod-cr01-manjal', qty: 5 }
+    }
+  })).status, 403);
+
+  // Fixture E: Return 10 Kg SH2 -> HQ (HQ = 60, SH1 = 60, SH2 = 10)
+  assert.equal((await api('/api/delta.php?action=return_to_hq', {
+    method: 'POST', token: freshAdminToken,
+    body: { operationId: 'op-cr01-ret-e', id: 'ret-cr01-e', date: '2026-12-24', productId: 'prod-cr01-manjal', shopId: 'shop-2', qty: 10, note: 'CR01 Fixture E' }
+  })).status, 200);
+
+  // Fixture F: Bill 250g Sub-Master at SH1 (deducts 0.250 Kg => SH1 = 59.750, Total = 129.750)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cr01-bill-f',
+      id: 'bill-cr01-f', billNo: 'SH1-CR01-F', shopId: 'shop-1', date: '2026-12-24', time: '12:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 250, grossAmount: 42, discountAmount: 0, costTotal: 37.5, netAmount: 42, paidAmount: 42, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'prod-cr01-manjal__cr01-v-250g', baseProductId: 'prod-cr01-manjal', variantId: 'cr01-v-250g', code: '6140-S1', name: 'CR01-MANJAL 250g', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.25, qty: 250, rate: 0.168, total: 42 }]
+    }
+  })).status, 201);
+
+  // Fixture G & H: Purchase 50 Kg @ ₹150 (₹7,500), ₹2,500 Paid (due +₹5,000), + interrupted ack replay (same operationId) -> zero duplicate stock/due!
+  const purGPayload = {
+    operationId: 'op-cr01-pur-g',
+    purchase: {
+      id: 'pur-cr01-g', invoiceNo: 'PINV-CR01-G', date: '2026-12-24',
+      vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+      packType: 'Loose', selectedUnit: 'Kg', packCount: 50, costPerSelectedUnit: 150,
+      paidAmount: 2500, paymentMode: 'BANK', targetLocation: 'Central', sourceScreen: 'Purchase'
+    }
+  };
+  const purGRes1 = await api('/api/delta.php?action=purchase_inward', { method: 'POST', token: freshAdminToken, body: purGPayload });
+  assert.equal(purGRes1.status, 200);
+  const purGReplay = await api('/api/delta.php?action=purchase_inward', { method: 'POST', token: freshAdminToken, body: purGPayload });
+  assert.equal(purGReplay.status, 200);
+  assert.equal(purGReplay.json.idempotent, true, 'CR-01 Fixture H: interrupted ack / retry must replay idempotently');
+
+  // Overpayment > total rejected 422
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-overpay',
+      purchase: {
+        id: 'pur-cr01-overpay', invoiceNo: 'PINV-BAD', date: '2026-12-24',
+        vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 10, costPerSelectedUnit: 100,
+        paidAmount: 1000.01, targetLocation: 'Central'
+      }
+    }
+  })).status, 422, 'CR-01: purchase overpayment must reject 422');
+
+  // Reload / Reauth persistence check on GET /api/store.php
+  const crStoreReload = await api('/api/store.php', { token: freshAdminToken });
+  assert.equal(crStoreReload.status, 200);
+  const reloadedManjal = crStoreReload.json.store.products.find(p => p.id === 'prod-cr01-manjal');
+  const reloadedVen = crStoreReload.json.store.vendors.find(v => v.id === 'ven-cr01');
+  assert.equal(reloadedManjal.centralStock, 110, 'HQ should be 60 + 50 from G = 110 Kg');
+  assert.equal(reloadedManjal.shopStocks['shop-1'], 59.75, 'SH1 should be 59.750 Kg');
+  assert.equal(reloadedManjal.shopStocks['shop-2'], 10, 'SH2 should be 10 Kg');
+  assert.equal(reloadedVen.balanceDue, 5000, 'Vendor due balance must be exact ₹5,000 across A/B/G/H');
+  assert.equal(reloadedManjal.defaultVendorId, 'ven-cr01', 'defaultVendorId must survive reload');
+  assert.ok(crStoreReload.json.store.stockMovements.some(m => m.productId === 'prod-cr01-manjal' && m.lotNo === 'LOT-CR-A'), 'stockMovements with lotNo must hydrate on store.php');
+  assert.equal(crStoreReload.json.store.stockMovements.filter(m => m.referenceId === 'ist-cr01-d' && m.movementType === 'SHOP_TO_SHOP').length, 1, 'Direct SHOP_TO_SHOP transfer emits single clean SHOP_TO_SHOP movement row');
+
+  // Verify allocate_stock rejects fractional discrete quantity (1.5 Nos -> 422) & upsert_product price edit records PRICE_CHANGE audit log
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    body: { productId: 'qa-count-20', allocations: [{ id: 'alloc-frac-bad', toShopId: 'shop-1', qty: 1.5 }] }
+  })).status, 422, 'Fractional count allocation (1.5 Nos) must reject 422');
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      product: {
+        id: 'prod-cr01-manjal', code: '6140', name: 'CR01-MANJAL', unit: 'Kg', boxSize: 1,
+        purchasePrice: 150, mrp: 185, rate: 162, wholesaleRate: 152, branchRate: 157,
+        centralStock: 110, shopStocks: {}, lowStockThreshold: 10, taxSlabId: 'TAX-5', variants: []
+      },
+      preserveShopStocks: true
+    }
+  })).status, 200);
+  dbSnap = runSeeder('inspect');
+  assert.ok(dbSnap.admin_audit_logs.some(a => a.entity_id === 'prod-cr01-manjal' && a.action_type === 'PRICE_CHANGE'), 'Editing existing product price must persist PRICE_CHANGE audit log');
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

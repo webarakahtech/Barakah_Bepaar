@@ -19,8 +19,7 @@ function decode_json_col(?string $raw, array $fallback = []): array
 }
 
 if ($method === 'GET') {
-    ensure_bill_metadata_table($pdo);
-    ensure_shop_transfer_meta_table($pdo);
+    ensure_all_runtime_tables($pdo);
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     try {
@@ -39,43 +38,7 @@ if ($method === 'GET') {
 
     $shops = fetch_all_shops_with_biometrics($pdo);
 
-    $products = array_map(static function (array $r): array {
-        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
-        return [
-            'id' => $r['id'],
-            'code' => $r['code'],
-            'name' => $r['name'],
-            'tamilName' => $r['tamil_name'],
-            'category' => $r['category'],
-            'unit' => $r['unit'],
-            'boxSize' => (float) $r['box_size'],
-            'purchasePrice' => (float) $r['purchase_price'],
-            'mrp' => (float) $r['mrp'],
-            'rate' => (float) $r['rate'],
-            'wholesaleRate' => (float) $r['wholesale_rate'],
-            'branchRate' => (float) $r['branch_rate'],
-            'extraRates' => $meta['extraRates'],
-            'variants' => $meta['variants'],
-            'shopRates' => json_object_or_empty($meta['shopRates'] ?? null),
-            'hsnCode' => $meta['hsnCode'] ?? '',
-            ...(!empty($meta['baseUnitId']) ? ['baseUnitId' => $meta['baseUnitId']] : []),
-            'currentStock' => (float) $r['current_stock'],
-            'lowStockThreshold' => (float) $r['low_stock_threshold'],
-            'centralStock' => (float) $r['central_stock'],
-            'shopStocks' => json_object_or_empty(decode_json_col($r['shop_stocks_json'], [])),
-            'barcode' => $r['barcode'],
-            'taxSlabId' => $r['tax_slab_id'] ?: undefined_to_null(),
-            'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
-        ];
-    }, $pdo->query('SELECT * FROM products')->fetchAll());
-
-    // Remove null taxSlabId cleanly
-    foreach ($products as &$prodRef) {
-        if ($prodRef['taxSlabId'] === null) {
-            unset($prodRef['taxSlabId']);
-        }
-    }
-    unset($prodRef);
+    $products = fetch_all_products_hydrated($pdo);
 
     $customers = array_map(static function (array $r): array {
         $c = [
@@ -161,23 +124,7 @@ if ($method === 'GET') {
         'balanceDue' => (float) $r['balance_due'],
     ], $pdo->query('SELECT * FROM vendors')->fetchAll());
 
-    $purchases = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'invoiceNo' => $r['invoice_no'],
-        'date' => $r['date'],
-        'vendorId' => $r['vendor_id'],
-        'vendorName' => $r['vendor_name'],
-        'productId' => $r['product_id'],
-        'productName' => $r['product_name'],
-        'packType' => $r['pack_type'],
-        'packCount' => (float) $r['pack_count'],
-        'unitsPerPack' => (float) $r['units_per_pack'],
-        'totalUnitsAdded' => (float) $r['total_units_added'],
-        'costPerUnit' => (float) $r['cost_per_unit'],
-        'totalAmount' => (float) $r['total_amount'],
-        'paidAmount' => (float) $r['paid_amount'],
-        'targetLocation' => $r['target_location'],
-    ], $pdo->query('SELECT * FROM purchases ORDER BY date DESC')->fetchAll());
+    $purchases = fetch_all_purchases_hydrated($pdo);
 
     $expenses = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -275,16 +222,8 @@ if ($method === 'GET') {
         'reason' => $r['reason'],
     ], $pdo->query('SELECT * FROM purchase_returns ORDER BY date DESC')->fetchAll());
 
-    $vendorPayments = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'vendorId' => $r['vendor_id'],
-        'vendorName' => $r['vendor_name'],
-        'amount' => (float) $r['amount'],
-        'method' => $r['method'],
-        'balanceAfter' => (float) $r['balance_after'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM vendor_payments ORDER BY date DESC')->fetchAll());
+    $vendorPayments = fetch_all_vendor_payments_hydrated($pdo);
+    $stockMovements = fetch_all_stock_movements_hydrated($pdo, $auth);
 
     $denominationLogs = array_map(static function (array $r): array {
         $row = [
@@ -364,6 +303,7 @@ if ($method === 'GET') {
         'staff' => $staff,
         'attendanceLogs' => $attendanceLogs,
         'staffAdvances' => $staffAdvances,
+        'stockMovements' => $stockMovements,
         'ownerWhatsapp' => $settingsMap['ownerWhatsapp'] ?? '',
     ];
     foreach (['purchaseOrders', 'ewmBins', 'stockBatches', 'warehouseTasks', 'salesOrders', 'costCenters', 'journalEntries', 'schemes', 'baseUnits', 'ledgerGroups', 'ledgers', 'vouchers', 'stockConversions'] as $erpKey) {
@@ -609,14 +549,16 @@ if ($method === 'POST') {
 
         // Purchases
         $stmtPur = $pdo->prepare(
-            'INSERT INTO purchases (id, invoice_no, date, vendor_id, vendor_name, product_id, product_name, pack_type, pack_count, units_per_pack, total_units_added, cost_per_unit, total_amount, paid_amount, target_location)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO purchases (id, invoice_no, date, vendor_id, vendor_name, product_id, product_name, pack_type, selected_unit, pack_count, units_per_pack, total_units_added, cost_per_unit, selected_unit_cost, subtotal_amount, tax_amount, other_charges, total_amount, paid_amount, payment_mode, payment_status, target_location, lot_no, notes, created_by, source_screen, operation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['purchases'] ?? [] as $p) {
             $stmtPur->execute([
                 $p['id'], $p['invoiceNo'], $p['date'], $p['vendorId'], $p['vendorName'], $p['productId'], $p['productName'],
-                $p['packType'] ?? 'Loose', $p['packCount'] ?? 1, $p['unitsPerPack'] ?? 1, $p['totalUnitsAdded'] ?? 0,
-                $p['costPerUnit'] ?? 0, $p['totalAmount'] ?? 0, $p['paidAmount'] ?? 0, $p['targetLocation'] ?? 'Central',
+                $p['packType'] ?? 'Loose', $p['selectedUnit'] ?? null, $p['packCount'] ?? 1, $p['unitsPerPack'] ?? 1, $p['totalUnitsAdded'] ?? 0,
+                $p['costPerUnit'] ?? 0, $p['selectedUnitCost'] ?? null, $p['subtotalAmount'] ?? null, $p['taxAmount'] ?? 0, $p['otherCharges'] ?? 0,
+                $p['totalAmount'] ?? 0, $p['paidAmount'] ?? 0, $p['paymentMode'] ?? 'CASH', $p['paymentStatus'] ?? 'PAID',
+                $p['targetLocation'] ?? 'Central', $p['lotNo'] ?? null, $p['notes'] ?? null, $p['createdBy'] ?? null, $p['sourceScreen'] ?? null, $p['operationId'] ?? null,
             ]);
         }
 
@@ -697,13 +639,14 @@ if ($method === 'POST') {
 
         // Vendor Payments
         $stmtVP = $pdo->prepare(
-            'INSERT INTO vendor_payments (id, date, vendor_id, vendor_name, amount, method, balance_after, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO vendor_payments (id, date, vendor_id, vendor_name, purchase_id, amount, method, payment_phase, balance_after, note, created_by, operation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['vendorPayments'] ?? [] as $vp) {
             $stmtVP->execute([
                 $vp['id'], $vp['date'], $vp['vendorId'], $vp['vendorName'],
-                $vp['amount'] ?? 0, $vp['method'] ?? 'CASH', $vp['balanceAfter'] ?? 0, $vp['note'] ?? '',
+                $vp['purchaseId'] ?? null, $vp['amount'] ?? 0, $vp['method'] ?? 'CASH', $vp['paymentPhase'] ?? null,
+                $vp['balanceAfter'] ?? 0, $vp['note'] ?? '', $vp['createdBy'] ?? null, $vp['operationId'] ?? null,
             ]);
         }
 

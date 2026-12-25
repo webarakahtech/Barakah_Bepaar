@@ -292,6 +292,68 @@ async function main() {
   assert.ok(ledger.adminAuditLogs.some(a => a.actionType === 'HQ_CORRECTION'));
   assert.ok(ledger.adminAuditLogs.some(a => a.actionType === 'PRICE_CHANGE'));
 
+  // §11 CR-01 (v1.20.7) Stock Receiving, Unified Transfer & Guard Checks
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'op-cr01-qa-new',
+      product: {
+        id: 'prod-cr01-qa', code: '6141', name: 'CR01-QA-TURMERIC', unit: 'Kg', boxSize: 1,
+        purchasePrice: 0, mrp: 180, rate: 160, wholesaleRate: 150, branchRate: 155,
+        centralStock: 0, shopStocks: {}, lowStockThreshold: 10, variants: []
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: adminToken,
+    body: {
+      product: {
+        id: 'prod-cr01-qa', code: '6141', name: 'CR01-QA-TURMERIC', unit: 'Kg', boxSize: 1,
+        purchasePrice: 150, mrp: 180, rate: 160, wholesaleRate: 150, branchRate: 155,
+        centralStock: 10, shopStocks: {}, lowStockThreshold: 10, variants: []
+      }
+    }
+  })).status, 422, 'CR-01: unpurchased HQ replenishment on existing product rejected 422');
+  const crPur = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'op-cr01-qa-pur',
+      purchase: {
+        id: 'pur-cr01-qa-1', invoiceNo: 'PINV-QA-1', date: '2026-12-24',
+        vendorId: st.vendors[0].id, productId: 'prod-cr01-qa',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 50, costPerSelectedUnit: 150,
+        paidAmount: 2500, targetLocation: 'shop-1', lotNo: 'LOT-QA-1'
+      }
+    }
+  });
+  assert.equal(crPur.status, 200);
+  assert.equal(crPur.json.productBalance.centralStock, 0, 'Direct shop receipt leaves HQ unchanged');
+  assert.equal(crPur.json.productBalance.shopStocks['shop-1'], 50);
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'op-cr01-qa-pur',
+      purchase: {
+        id: 'pur-cr01-qa-1', invoiceNo: 'PINV-QA-1', date: '2026-12-24',
+        vendorId: st.vendors[0].id, productId: 'prod-cr01-qa',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 50, costPerSelectedUnit: 150,
+        paidAmount: 2500, targetLocation: 'shop-1', lotNo: 'LOT-QA-1'
+      }
+    }
+  })).json.idempotent, true, 'Repeated purchase_inward with same operationId replays idempotently');
+  const trDirect = await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: adminToken,
+    body: {
+      operationId: 'op-cr01-qa-direct', operation: 'direct',
+      transfer: {
+        id: 'ist-cr01-qa', transferNo: 'IST-CR01-QA', date: '2026-12-24',
+        fromShopId: 'shop-1', fromShopName: 'QA Store 1', toShopId: 'shop-2', toShopName: 'QA Store 2',
+        productId: 'prod-cr01-qa', productName: 'CR01-QA-TURMERIC', qty: 15, unitLabel: 'Kg', reason: 'Direct transfer QA'
+      }
+    }
+  });
+  assert.equal(trDirect.status, 200, `Direct shop_transfer failed: ${JSON.stringify(trDirect.json)}`);
+
   // Clean DB back to baseline for Playwright / manual QA
   await api('/api/qa_reset.php', { method: 'POST' });
 

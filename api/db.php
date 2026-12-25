@@ -170,7 +170,9 @@ function record_stock_movement(
     float $qty,
     ?string $referenceId,
     string $actor = 'SYSTEM',
-    string $note = ''
+    string $note = '',
+    ?string $lotNo = null,
+    ?string $movementDate = null
 ): void {
     ensure_relational_stock_tables($pdo);
     $cleanQty = from_milli(max(0, to_milli($qty)));
@@ -181,9 +183,13 @@ function record_stock_movement(
     $clip = static function (string $val, int $max): string {
         return function_exists('mb_substr') ? mb_substr($val, 0, $max, 'UTF-8') : substr($val, 0, $max);
     };
+    $cleanLot = $lotNo !== null && trim($lotNo) !== '' ? $clip(trim($lotNo), 64) : null;
+    $cleanDate = $movementDate !== null && trim($movementDate) !== ''
+        ? $clip(trim($movementDate), 32)
+        : gmdate('Y-m-d');
     $pdo->prepare(
-        'INSERT INTO stock_movements (id, movement_type, product_id, from_location, to_location, qty, reference_id, actor, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO stock_movements (id, movement_type, product_id, from_location, to_location, qty, reference_id, lot_no, actor, note, movement_date, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )->execute([
         $id,
         $clip($movementType, 32),
@@ -192,8 +198,10 @@ function record_stock_movement(
         $clip($toLoc, 64),
         $cleanQty,
         $referenceId !== null ? $clip($referenceId, 64) : null,
+        $cleanLot,
         $clip($actor, 64),
         $clip($note, 255),
+        $cleanDate,
         gmdate('c'),
     ]);
 }
@@ -1775,11 +1783,447 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_sync_operation_receipts_table($pdo);
     ensure_tax_slab_classification_column($pdo);
     ensure_financial_reconciliation_schema($pdo);
-    // Seed initial store_revision row outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
+    ensure_cr01_stock_workflow_schema($pdo);
+    // Seed initial store_revision and erp_state rows outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
     try {
         $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('erp_state', '{}')")->execute();
     } catch (PDOException) {
         // Initial pre-schema bootstrap creates app_settings right after connecting.
+    }
+}
+
+function ensure_cr01_stock_workflow_schema(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    try {
+        $purCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM purchases')->fetchAll() as $colRow) {
+            $purCols[(string) ($colRow['Field'] ?? '')] = $colRow;
+        }
+        $costType = strtolower((string) ($purCols['cost_per_unit']['Type'] ?? ''));
+        if ($costType !== '' && !str_contains($costType, '16,6')) {
+            $pdo->exec('ALTER TABLE purchases MODIFY COLUMN cost_per_unit DECIMAL(16,6) NOT NULL DEFAULT 0.000000');
+        }
+        $purAddMap = [
+            'selected_unit' => 'ADD COLUMN selected_unit VARCHAR(40) NULL AFTER pack_type',
+            'selected_unit_cost' => 'ADD COLUMN selected_unit_cost DECIMAL(16,6) NULL AFTER cost_per_unit',
+            'subtotal_amount' => 'ADD COLUMN subtotal_amount DECIMAL(12,2) NULL AFTER selected_unit_cost',
+            'tax_amount' => 'ADD COLUMN tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER subtotal_amount',
+            'other_charges' => 'ADD COLUMN other_charges DECIMAL(12,2) NOT NULL DEFAULT 0.00 AFTER tax_amount',
+            'payment_mode' => "ADD COLUMN payment_mode VARCHAR(32) NOT NULL DEFAULT 'CASH' AFTER paid_amount",
+            'payment_status' => "ADD COLUMN payment_status VARCHAR(24) NOT NULL DEFAULT 'PAID' AFTER payment_mode",
+            'lot_no' => 'ADD COLUMN lot_no VARCHAR(64) NULL AFTER target_location',
+            'notes' => 'ADD COLUMN notes VARCHAR(255) NULL AFTER lot_no',
+            'created_by' => 'ADD COLUMN created_by VARCHAR(64) NULL AFTER notes',
+            'source_screen' => 'ADD COLUMN source_screen VARCHAR(32) NULL AFTER created_by',
+            'operation_id' => 'ADD COLUMN operation_id VARCHAR(64) NULL AFTER source_screen',
+        ];
+        foreach ($purAddMap as $col => $ddl) {
+            if (!isset($purCols[$col])) {
+                $pdo->exec("ALTER TABLE purchases {$ddl}");
+            }
+        }
+        foreach ([
+            'ix_purchases_target_date' => '(target_location, date)',
+            'ix_purchases_product_date' => '(product_id, date)',
+            'ix_purchases_op' => '(operation_id)',
+        ] as $idxName => $idxCols) {
+            if (!$pdo->query("SHOW INDEX FROM purchases WHERE Key_name = '{$idxName}'")->fetch()) {
+                $pdo->exec("ALTER TABLE purchases ADD INDEX {$idxName} {$idxCols}");
+            }
+        }
+
+        $vpCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM vendor_payments')->fetchAll() as $colRow) {
+            $vpCols[(string) ($colRow['Field'] ?? '')] = $colRow;
+        }
+        $vpAddMap = [
+            'purchase_id' => 'ADD COLUMN purchase_id VARCHAR(64) NULL AFTER vendor_name',
+            'payment_phase' => 'ADD COLUMN payment_phase VARCHAR(16) NULL AFTER method',
+            'created_by' => 'ADD COLUMN created_by VARCHAR(64) NULL AFTER note',
+            'operation_id' => 'ADD COLUMN operation_id VARCHAR(64) NULL AFTER created_by',
+        ];
+        foreach ($vpAddMap as $col => $ddl) {
+            if (!isset($vpCols[$col])) {
+                $pdo->exec("ALTER TABLE vendor_payments {$ddl}");
+            }
+        }
+        foreach ([
+            'ix_vpay_purchase' => '(purchase_id)',
+            'ix_vpay_op' => '(operation_id)',
+        ] as $idxName => $idxCols) {
+            if (!$pdo->query("SHOW INDEX FROM vendor_payments WHERE Key_name = '{$idxName}'")->fetch()) {
+                $pdo->exec("ALTER TABLE vendor_payments ADD INDEX {$idxName} {$idxCols}");
+            }
+        }
+
+        $smCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM stock_movements')->fetchAll() as $colRow) {
+            $smCols[(string) ($colRow['Field'] ?? '')] = $colRow;
+        }
+        if (!isset($smCols['lot_no'])) {
+            $pdo->exec('ALTER TABLE stock_movements ADD COLUMN lot_no VARCHAR(64) NULL AFTER reference_id');
+        }
+        if (!isset($smCols['movement_date'])) {
+            $pdo->exec('ALTER TABLE stock_movements ADD COLUMN movement_date VARCHAR(32) NULL AFTER note');
+        }
+        if (!$pdo->query("SHOW INDEX FROM stock_movements WHERE Key_name = 'ix_sm_prod_date'")->fetch()) {
+            $pdo->exec('ALTER TABLE stock_movements ADD INDEX ix_sm_prod_date (product_id, movement_date)');
+        }
+        $checked = true;
+    } catch (PDOException) {
+        // Initial pre-schema bootstrap applies database/schema.sql directly.
+    }
+}
+
+function fetch_all_products_hydrated(PDO $pdo): array
+{
+    $products = array_map(static function (array $r): array {
+        $meta = decode_product_meta($r['extra_rates_json'] ?? null);
+        $decodedShopStocks = json_decode((string) ($r['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($decodedShopStocks)) {
+            $decodedShopStocks = [];
+        }
+        $p = [
+            'id' => $r['id'],
+            'code' => $r['code'],
+            'name' => $r['name'],
+            'tamilName' => $r['tamil_name'],
+            'category' => $r['category'],
+            'unit' => $r['unit'],
+            'boxSize' => (float) $r['box_size'],
+            'purchasePrice' => (float) $r['purchase_price'],
+            'mrp' => (float) $r['mrp'],
+            'rate' => (float) $r['rate'],
+            'wholesaleRate' => (float) $r['wholesale_rate'],
+            'branchRate' => (float) $r['branch_rate'],
+            'extraRates' => $meta['extraRates'],
+            'variants' => $meta['variants'],
+            'shopRates' => json_object_or_empty($meta['shopRates'] ?? null),
+            'hsnCode' => $meta['hsnCode'] ?? '',
+            'currentStock' => (float) $r['current_stock'],
+            'lowStockThreshold' => (float) $r['low_stock_threshold'],
+            'centralStock' => (float) $r['central_stock'],
+            'shopStocks' => json_object_or_empty($decodedShopStocks),
+            'barcode' => $r['barcode'],
+            'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
+        ];
+        if (!empty($meta['baseUnitId'])) {
+            $p['baseUnitId'] = $meta['baseUnitId'];
+        }
+        if (!empty($meta['defaultVendorId'])) {
+            $p['defaultVendorId'] = $meta['defaultVendorId'];
+        }
+        if (!empty($meta['defaultVendorName'])) {
+            $p['defaultVendorName'] = $meta['defaultVendorName'];
+        }
+        if (!empty($r['tax_slab_id'])) {
+            $p['taxSlabId'] = $r['tax_slab_id'];
+        }
+        return $p;
+    }, $pdo->query('SELECT * FROM products')->fetchAll());
+
+    return $products;
+}
+
+function fetch_all_purchases_hydrated(PDO $pdo): array
+{
+    return array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'invoiceNo' => $r['invoice_no'],
+            'date' => $r['date'],
+            'vendorId' => $r['vendor_id'],
+            'vendorName' => $r['vendor_name'],
+            'productId' => $r['product_id'],
+            'productName' => $r['product_name'],
+            'packType' => $r['pack_type'],
+            'packCount' => (float) $r['pack_count'],
+            'unitsPerPack' => (float) $r['units_per_pack'],
+            'totalUnitsAdded' => (float) $r['total_units_added'],
+            'costPerUnit' => (float) $r['cost_per_unit'],
+            'totalAmount' => (float) $r['total_amount'],
+            'paidAmount' => (float) $r['paid_amount'],
+            'targetLocation' => $r['target_location'],
+        ];
+        foreach ([
+            'selected_unit' => 'selectedUnit',
+            'payment_mode' => 'paymentMode',
+            'payment_status' => 'paymentStatus',
+            'lot_no' => 'lotNo',
+            'notes' => 'notes',
+            'created_by' => 'createdBy',
+            'source_screen' => 'sourceScreen',
+            'operation_id' => 'operationId',
+        ] as $col => $key) {
+            if (isset($r[$col]) && $r[$col] !== null && $r[$col] !== '') {
+                $row[$key] = (string) $r[$col];
+            }
+        }
+        foreach ([
+            'selected_unit_cost' => 'selectedUnitCost',
+            'subtotal_amount' => 'subtotalAmount',
+            'tax_amount' => 'taxAmount',
+            'other_charges' => 'otherCharges',
+        ] as $col => $key) {
+            if (isset($r[$col]) && $r[$col] !== null && $r[$col] !== '') {
+                $row[$key] = (float) $r[$col];
+            }
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM purchases ORDER BY date DESC')->fetchAll());
+}
+
+function fetch_all_vendor_payments_hydrated(PDO $pdo): array
+{
+    return array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'date' => $r['date'],
+            'vendorId' => $r['vendor_id'],
+            'vendorName' => $r['vendor_name'],
+            'amount' => (float) $r['amount'],
+            'method' => $r['method'],
+            'balanceAfter' => (float) $r['balance_after'],
+            'note' => $r['note'],
+        ];
+        if (!empty($r['purchase_id'])) {
+            $row['purchaseId'] = (string) $r['purchase_id'];
+        }
+        if (!empty($r['payment_phase'])) {
+            $row['paymentPhase'] = (string) $r['payment_phase'];
+        }
+        if (!empty($r['created_by'])) {
+            $row['createdBy'] = (string) $r['created_by'];
+        }
+        if (!empty($r['operation_id'])) {
+            $row['operationId'] = (string) $r['operation_id'];
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM vendor_payments ORDER BY date DESC')->fetchAll());
+}
+
+function fetch_all_stock_movements_hydrated(PDO $pdo, array $auth): array
+{
+    ensure_relational_stock_tables($pdo);
+    $isAdmin = (($auth['level'] ?? '') === 'Administrator');
+    $branchShopId = (string) ($auth['shopId'] ?? '');
+    $rows = $pdo->query('SELECT * FROM stock_movements ORDER BY created_at DESC LIMIT 2000')->fetchAll();
+    $out = [];
+    foreach ($rows as $r) {
+        $fromLoc = (string) ($r['from_location'] ?? '');
+        $toLoc = (string) ($r['to_location'] ?? '');
+        if (!$isAdmin && $fromLoc !== $branchShopId && $toLoc !== $branchShopId) {
+            continue;
+        }
+        $row = [
+            'id' => (string) $r['id'],
+            'movementType' => (string) $r['movement_type'],
+            'productId' => (string) $r['product_id'],
+            'fromLocation' => $fromLoc,
+            'toLocation' => $toLoc,
+            'qty' => (float) $r['qty'],
+            'referenceId' => isset($r['reference_id']) && $r['reference_id'] !== null ? (string) $r['reference_id'] : null,
+            'actor' => (string) ($r['actor'] ?? 'SYSTEM'),
+            'note' => (string) ($r['note'] ?? ''),
+            'createdAt' => (string) ($r['created_at'] ?? ''),
+        ];
+        if (!empty($r['lot_no'])) {
+            $row['lotNo'] = (string) $r['lot_no'];
+        }
+        if (!empty($r['movement_date'])) {
+            $row['movementDate'] = (string) $r['movement_date'];
+        } else {
+            $row['movementDate'] = substr((string) ($r['created_at'] ?? ''), 0, 10);
+        }
+        $out[] = $row;
+    }
+    return $out;
+}
+
+function load_erp_state_for_update(PDO $pdo): array
+{
+    $stmt = $pdo->prepare("SELECT setting_value FROM app_settings WHERE setting_key = 'erp_state' LIMIT 1 FOR UPDATE");
+    $stmt->execute();
+    $raw = $stmt->fetchColumn();
+    $decoded = is_string($raw) && $raw !== '' ? json_decode($raw, true) : [];
+    return is_array($decoded) ? $decoded : [];
+}
+
+function save_erp_state_in_tx(PDO $pdo, array $erpState): void
+{
+    $pdo->prepare(
+        "INSERT INTO app_settings (setting_key, setting_value) VALUES ('erp_state', ?)
+         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)"
+    )->execute([json_encode($erpState, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+}
+
+function record_erp_purchase_stock_batch(PDO $pdo, array $params): void
+{
+    $lotNo = trim((string) ($params['lotNo'] ?? ''));
+    $productId = trim((string) ($params['productId'] ?? ''));
+    if ($lotNo === '' || $productId === '') {
+        return;
+    }
+    $locationId = ((string) ($params['targetLocation'] ?? 'Central')) === 'HQ'
+        ? 'Central'
+        : ((string) ($params['targetLocation'] ?? 'Central'));
+    $qty = from_milli(max(0, to_milli((float) ($params['qty'] ?? 0))));
+    if ($qty <= 0) {
+        return;
+    }
+    $erpState = load_erp_state_for_update($pdo);
+    $batches = is_array($erpState['stockBatches'] ?? null) ? $erpState['stockBatches'] : [];
+    $foundIdx = null;
+    foreach ($batches as $i => $b) {
+        if (!is_array($b)) continue;
+        if (
+            (string) ($b['productId'] ?? '') === $productId
+            && (string) ($b['locationId'] ?? '') === $locationId
+            && strcasecmp((string) ($b['batchNo'] ?? ''), $lotNo) === 0
+            && (string) ($b['status'] ?? 'Active') !== 'Written Off'
+        ) {
+            $foundIdx = $i;
+            break;
+        }
+    }
+    if ($foundIdx !== null) {
+        $prevQtyMilli = to_milli((float) ($batches[$foundIdx]['qty'] ?? 0));
+        $batches[$foundIdx]['qty'] = from_milli($prevQtyMilli + to_milli($qty));
+        $batches[$foundIdx]['unitCost'] = round((float) ($params['unitCost'] ?? ($batches[$foundIdx]['unitCost'] ?? 0)), 6);
+        if (!empty($params['invoiceNo'])) {
+            $batches[$foundIdx]['sourceGrnNo'] = (string) $params['invoiceNo'];
+        }
+    } else {
+        $batches[] = [
+            'id' => 'batch-' . bin2hex(random_bytes(6)),
+            'batchNo' => $lotNo,
+            'productId' => $productId,
+            'productName' => (string) ($params['productName'] ?? ''),
+            'locationId' => $locationId,
+            'binCode' => $locationId === 'Central' ? 'HQ-RCV' : ($locationId . '-RCV'),
+            'qty' => $qty,
+            'unit' => (string) ($params['unit'] ?? 'Nos'),
+            'unitCost' => round((float) ($params['unitCost'] ?? 0), 6),
+            'sourceGrnNo' => (string) ($params['invoiceNo'] ?? ''),
+            'status' => 'Active',
+        ];
+    }
+    $erpState['stockBatches'] = $batches;
+    save_erp_state_in_tx($pdo, $erpState);
+}
+
+/**
+ * Deterministically transfers tracked stock batches between locations when real batch records exist.
+ * Never fabricates synthetic lots for unattributed legacy stock.
+ */
+function transfer_erp_stock_batches(
+    PDO $pdo,
+    string $productId,
+    string $fromLoc,
+    string $toLoc,
+    float $qtyBase,
+    ?string $lotNo = null
+): void {
+    $moveMilli = max(0, to_milli($qtyBase));
+    if ($productId === '' || $moveMilli <= 0 || $fromLoc === $toLoc) {
+        return;
+    }
+    $srcLoc = ($fromLoc === 'HQ Warehouse' || $fromLoc === 'HQ') ? 'Central' : $fromLoc;
+    $dstLoc = ($toLoc === 'HQ Warehouse' || $toLoc === 'HQ') ? 'Central' : $toLoc;
+    $erpState = load_erp_state_for_update($pdo);
+    $batches = is_array($erpState['stockBatches'] ?? null) ? $erpState['stockBatches'] : [];
+    if (empty($batches)) {
+        return;
+    }
+    $cleanLot = $lotNo !== null ? trim($lotNo) : '';
+
+    $eligibleIndices = [];
+    foreach ($batches as $i => $b) {
+        if (!is_array($b)) continue;
+        if ((string) ($b['productId'] ?? '') !== $productId) continue;
+        if ((string) ($b['locationId'] ?? '') !== $srcLoc) continue;
+        if ((string) ($b['status'] ?? 'Active') === 'Written Off') continue;
+        if (to_milli((float) ($b['qty'] ?? 0)) <= 0) continue;
+        if ($cleanLot !== '' && strcasecmp((string) ($b['batchNo'] ?? ''), $cleanLot) !== 0) continue;
+        $eligibleIndices[] = $i;
+    }
+    if ($cleanLot !== '' && empty($eligibleIndices)) {
+        throw new InvalidArgumentException(sprintf('Selected Lot/Batch "%s" has no available stock at %s.', $cleanLot, $srcLoc));
+    }
+    if ($cleanLot !== '') {
+        $lotAvailMilli = 0;
+        foreach ($eligibleIndices as $idx) {
+            $lotAvailMilli += to_milli((float) ($batches[$idx]['qty'] ?? 0));
+        }
+        if ($moveMilli > $lotAvailMilli) {
+            throw new InvalidArgumentException(
+                sprintf('Requested transfer %.3f exceeds available stock (%.3f) in Lot/Batch "%s".', from_milli($moveMilli), from_milli($lotAvailMilli), $cleanLot)
+            );
+        }
+    }
+    if (empty($eligibleIndices)) {
+        return;
+    }
+
+    // Deterministic order: earliest batchNo first (FIFO)
+    usort($eligibleIndices, static function (int $a, int $b) use ($batches): int {
+        return strcmp((string) ($batches[$a]['batchNo'] ?? ''), (string) ($batches[$b]['batchNo'] ?? ''));
+    });
+
+    $remainingMilli = $moveMilli;
+    $changed = false;
+    foreach ($eligibleIndices as $idx) {
+        if ($remainingMilli <= 0) break;
+        $availMilli = to_milli((float) ($batches[$idx]['qty'] ?? 0));
+        $takeMilli = min($availMilli, $remainingMilli);
+        if ($takeMilli <= 0) continue;
+        $batches[$idx]['qty'] = from_milli($availMilli - $takeMilli);
+        $remainingMilli -= $takeMilli;
+        $changed = true;
+
+        $bNo = trim((string) ($batches[$idx]['batchNo'] ?? ''));
+        $dstIdx = null;
+        foreach ($batches as $j => $db) {
+            if (!is_array($db)) continue;
+            if (
+                (string) ($db['productId'] ?? '') === $productId
+                && (string) ($db['locationId'] ?? '') === $dstLoc
+                && strcasecmp((string) ($db['batchNo'] ?? ''), $bNo) === 0
+                && (string) ($db['status'] ?? 'Active') !== 'Written Off'
+            ) {
+                $dstIdx = $j;
+                break;
+            }
+        }
+        if ($dstIdx !== null) {
+            $batches[$dstIdx]['qty'] = from_milli(to_milli((float) ($batches[$dstIdx]['qty'] ?? 0)) + $takeMilli);
+        } else {
+            $batches[] = [
+                'id' => 'batch-' . bin2hex(random_bytes(6)),
+                'batchNo' => $bNo,
+                'productId' => $productId,
+                'productName' => (string) ($batches[$idx]['productName'] ?? ''),
+                'locationId' => $dstLoc,
+                'binCode' => $dstLoc === 'Central' ? 'HQ-RET' : ($dstLoc . '-RCV'),
+                'qty' => from_milli($takeMilli),
+                'unit' => (string) ($batches[$idx]['unit'] ?? 'Nos'),
+                'unitCost' => (float) ($batches[$idx]['unitCost'] ?? 0),
+                'sourceGrnNo' => (string) ($batches[$idx]['sourceGrnNo'] ?? ''),
+                'status' => 'Active',
+                ...(!empty($batches[$idx]['mfgDate']) ? ['mfgDate' => $batches[$idx]['mfgDate']] : []),
+                ...(!empty($batches[$idx]['expiryDate']) ? ['expiryDate' => $batches[$idx]['expiryDate']] : []),
+            ];
+        }
+    }
+
+    if ($changed) {
+        $erpState['stockBatches'] = $batches;
+        save_erp_state_in_tx($pdo, $erpState);
     }
 }
 
@@ -2091,7 +2535,7 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
         foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
             $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
         }
-        $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit FROM products WHERE id = ? FOR UPDATE');
+        $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
         $selProd->execute([$productId]);
         $prodRow = $selProd->fetch();
         if (!$prodRow) {
@@ -2100,6 +2544,14 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
             $opMutex = '';
             json_error('Product not found.', 404);
         }
+
+        $allocMeta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
+        $allocBaseUnit = (string) ($prodRow['unit'] ?? 'Nos');
+        $allocBaseUnitId = !empty($allocMeta['baseUnitId']) ? (string) $allocMeta['baseUnitId'] : null;
+        $erpStateForAlloc = load_erp_state_for_update($pdo);
+        $allocBaseUnits = is_array($erpStateForAlloc['baseUnits'] ?? null) ? $erpStateForAlloc['baseUnits'] : [];
+        $allocBaseInfo = resolve_uom_semantic_php($allocBaseUnit, $allocBaseUnits, $allocBaseUnitId, $allocBaseUnit);
+        $isDiscreteAllocBase = (($allocBaseInfo['semanticType'] ?? 'count') === 'count');
 
         $centralMilli = to_milli((float) $prodRow['central_stock']);
         $selExistingAlloc = $pdo->prepare('SELECT id FROM stock_allocations WHERE id = ? LIMIT 1 FOR UPDATE');
@@ -2123,6 +2575,9 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
                 continue;
             }
             $qMilli = parse_supported_stock_milli($alloc['qty'] ?? 0, 'Allocation quantity', false);
+            if ($isDiscreteAllocBase && ($qMilli % 1000) !== 0) {
+                throw new InvalidArgumentException(sprintf('Fractional count allocation (%.3f %s) is not allowed.', from_milli($qMilli), $allocBaseUnit));
+            }
             $totalAllocMilli += $qMilli;
             if ($totalAllocMilli > MAX_SCHEMA_STOCK_MILLI) {
                 throw new InvalidArgumentException('Total allocation exceeds the supported limit (max 999,999,999.999).');
@@ -2184,7 +2639,10 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
                 (string) ($alloc['unitLabel'] ?? $prodRow['unit']),
                 (string) ($alloc['note'] ?? ''),
             ]);
-            record_stock_movement($pdo, 'ALLOCATE', $productId, 'HQ', $toShopId, $allocQty, $allocId, (string) $auth['username'], (string) ($alloc['note'] ?? 'HQ Allocation'));
+            $allocLotNo = isset($alloc['lotNo']) ? trim((string) $alloc['lotNo']) : null;
+            $allocDate = trim((string) ($alloc['date'] ?? date('Y-m-d')));
+            transfer_erp_stock_batches($pdo, $productId, 'Central', $toShopId, $allocQty, $allocLotNo);
+            record_stock_movement($pdo, 'ALLOCATE', $productId, 'HQ', $toShopId, $allocQty, $allocId, (string) $auth['username'], (string) ($alloc['note'] ?? 'HQ Allocation'), $allocLotNo, $allocDate);
             if ($onCheckpoint !== null) {
                 $onCheckpoint('after_first_item');
             }

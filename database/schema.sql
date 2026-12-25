@@ -174,15 +174,30 @@ CREATE TABLE IF NOT EXISTS purchases (
   product_id VARCHAR(64) NOT NULL,
   product_name VARCHAR(180) NOT NULL,
   pack_type VARCHAR(32) NOT NULL DEFAULT 'Loose',
+  selected_unit VARCHAR(40) NULL,
   pack_count DECIMAL(12,3) NOT NULL DEFAULT 1.000,
   units_per_pack DECIMAL(12,3) NOT NULL DEFAULT 1.000,
   total_units_added DECIMAL(12,3) NOT NULL DEFAULT 0.000,
-  cost_per_unit DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  cost_per_unit DECIMAL(16,6) NOT NULL DEFAULT 0.000000,
+  selected_unit_cost DECIMAL(16,6) NULL,
+  subtotal_amount DECIMAL(12,2) NULL,
+  tax_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  other_charges DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   total_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+  payment_mode VARCHAR(32) NOT NULL DEFAULT 'CASH',
+  payment_status VARCHAR(24) NOT NULL DEFAULT 'PAID',
   target_location VARCHAR(64) NOT NULL DEFAULT 'Central',
+  lot_no VARCHAR(64) NULL,
+  notes VARCHAR(255) NULL,
+  created_by VARCHAR(64) NULL,
+  source_screen VARCHAR(32) NULL,
+  operation_id VARCHAR(64) NULL,
   INDEX idx_purchases_date (date),
-  INDEX idx_purchases_vendor (vendor_id)
+  INDEX idx_purchases_vendor (vendor_id),
+  INDEX ix_purchases_target_date (target_location, date),
+  INDEX ix_purchases_product_date (product_id, date),
+  INDEX ix_purchases_op (operation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS purchase_returns (
@@ -204,12 +219,18 @@ CREATE TABLE IF NOT EXISTS vendor_payments (
   date VARCHAR(32) NOT NULL,
   vendor_id VARCHAR(64) NOT NULL,
   vendor_name VARCHAR(160) NOT NULL,
+  purchase_id VARCHAR(64) NULL,
   amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   method VARCHAR(32) NOT NULL DEFAULT 'CASH',
+  payment_phase VARCHAR(16) NULL,
   balance_after DECIMAL(12,2) NOT NULL DEFAULT 0.00,
   note VARCHAR(255) NOT NULL DEFAULT '',
+  created_by VARCHAR(64) NULL,
+  operation_id VARCHAR(64) NULL,
   INDEX idx_vpay_vendor (vendor_id),
-  INDEX idx_vpay_date (date)
+  INDEX idx_vpay_date (date),
+  INDEX ix_vpay_purchase (purchase_id),
+  INDEX ix_vpay_op (operation_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS sales_returns (
@@ -366,12 +387,15 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   to_location VARCHAR(64) NOT NULL,
   qty DECIMAL(12,3) NOT NULL DEFAULT 0.000,
   reference_id VARCHAR(64) NULL,
+  lot_no VARCHAR(64) NULL,
   actor VARCHAR(64) NOT NULL DEFAULT 'SYSTEM',
   note VARCHAR(255) NOT NULL DEFAULT '',
+  movement_date VARCHAR(32) NULL,
   created_at VARCHAR(40) NOT NULL,
   INDEX idx_sm_product (product_id),
   INDEX idx_sm_type (movement_type),
-  INDEX idx_sm_ref (reference_id)
+  INDEX idx_sm_ref (reference_id),
+  INDEX ix_sm_prod_date (product_id, movement_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS admin_audit_logs (

@@ -447,4 +447,56 @@ assert_true(
     'FIN-01-A: ₹100.30 + 2.5% -> ₹103 (+0.20, zero double rounding)'
 );
 
-echo "All PHP stock_rules tests passed (95 assertions).\n";
+// CR-01 (v1.20.7): Purchase pack->base normalized cost, overpayment rejection, and defaultVendorId metadata
+$crProd = [
+    'id' => 'p-cr01',
+    'defaultVendorId' => 'ven-1',
+    'defaultVendorName' => 'Ameer Spices',
+    'hsnCode' => '0904',
+];
+$crDecodedMeta = decode_product_meta_payload(encode_product_meta_payload($crProd));
+assert_true($crDecodedMeta['defaultVendorId'] === 'ven-1' && $crDecodedMeta['defaultVendorName'] === 'Ameer Spices', 'CR-01: defaultVendorId/Name preserved in product meta');
+
+$crBoxCalc = compute_purchase_receiving_totals([
+    'baseUnit' => 'Nos',
+    'boxSize' => 20,
+    'packCount' => 2,
+    'selectedUnit' => 'Box',
+    'costPerSelectedUnit' => 240,
+    'taxAmount' => 0,
+    'otherCharges' => 0,
+    'paidAmount' => 200,
+]);
+assert_true($crBoxCalc['totalUnitsAdded'] === 40.0, 'CR-01: 2 Box (20/Box) = 40 Nos');
+assert_true($crBoxCalc['costPerUnit'] === 12.0 && $crBoxCalc['selectedUnitCost'] === 240.0, 'CR-01: distinguishes ₹240/Box vs ₹12/Nos normalized cost');
+assert_true($crBoxCalc['totalAmount'] === 480.0 && $crBoxCalc['dueAmount'] === 280.0 && $crBoxCalc['paymentStatus'] === 'PARTIAL', 'CR-01: server computes exact due & partial status');
+
+$crOverpayCaught = false;
+try {
+    compute_purchase_receiving_totals([
+        'baseUnit' => 'Kg',
+        'packCount' => 50,
+        'selectedUnit' => 'Kg',
+        'costPerSelectedUnit' => 150,
+        'paidAmount' => 7500.01,
+    ]);
+} catch (InvalidArgumentException $e) {
+    $crOverpayCaught = true;
+}
+assert_true($crOverpayCaught, 'CR-01: overpayment rejected strictly');
+
+$crFracCountCaught = false;
+try {
+    compute_purchase_receiving_totals([
+        'baseUnit' => 'Nos',
+        'packCount' => 1.5,
+        'selectedUnit' => 'Nos',
+        'costPerSelectedUnit' => 12,
+        'paidAmount' => 0,
+    ]);
+} catch (InvalidArgumentException $e) {
+    $crFracCountCaught = true;
+}
+assert_true($crFracCountCaught, 'CR-01: fractional discrete stock receipt rejected');
+
+echo "All PHP stock_rules tests passed (102 assertions).\n";

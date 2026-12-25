@@ -19,8 +19,22 @@ import {
   Clock,
   Trash2,
   Upload,
-  Globe
+  Globe,
+  Layers,
+  Lock
 } from 'lucide-react';
+import {
+  applyPurchaseReceivingToStore,
+  computePurchaseReceivingPreview,
+  getReceivingUnitOptions
+} from '../../lib/cr01Workflow';
+import {
+  buildStockReportData,
+  DEFAULT_STOCK_REPORT_THRESHOLDS,
+  exportStockReportXlsx,
+  type StockReportFilters,
+  type StockVelocityFilter
+} from '../../lib/stockReport';
 import {
   AdminStoreData,
   AdminProduct,
@@ -951,7 +965,7 @@ export const AdminInventoryView: React.FC<{
                           setDetailProductId(p.id);
                         }}
                       >
-                        <ArrowRightLeft size={12} /> {isEnglish ? 'Send to Shop' : 'கடைக்கு அனுப்பு'}
+                        <ArrowRightLeft size={12} /> {isEnglish ? 'Send to Shop · Transfer' : 'கடைக்கு அனுப்பு'}
                       </button>
                     </div>
                   </td>
@@ -1845,7 +1859,7 @@ export const AdminPurchaseView: React.FC<{
   store: AdminStoreData;
   initialProductId?: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void | Promise<AdminDeltaResult>;
   onNotify?: AdminNotifyFn;
   isEnglish?: boolean;
 }> = ({ store, initialProductId, onUpdateStore, onDeltaUpdate, onNotify, isEnglish = true }) => {
@@ -1853,12 +1867,18 @@ export const AdminPurchaseView: React.FC<{
   const [productId, setProductId] = useState(initialProductId || store.products[0]?.id || '');
   const [packType, setPackType] = useState<'Box' | 'Bag' | 'Loose'>('Box');
   const initialPurProd = store.products.find(p => p.id === (initialProductId || store.products[0]?.id));
+  const [selectedUnit, setSelectedUnit] = useState<string>(initialPurProd?.unit || 'Nos');
+  const [variantId, setVariantId] = useState<string>('');
   const [packCount, setPackCount] = useState('2');
-  const [unitsPerPack, setUnitsPerPack] = useState(String(initialPurProd?.boxSize || 1));
   const [costPerUnit, setCostPerUnit] = useState(String(initialPurProd?.purchasePrice || 0));
-  const [paidAmount, setPaidAmount] = useState(
-    String(Math.round(2 * (initialPurProd?.boxSize || 1) * (initialPurProd?.purchasePrice || 0)))
-  );
+  const [taxAmount, setTaxAmount] = useState('0');
+  const [otherCharges, setOtherCharges] = useState('0');
+  const [paidAmount, setPaidAmount] = useState('0');
+  const [paymentMode, setPaymentMode] = useState<'CASH' | 'UPI' | 'BANK' | 'CREDIT'>('CASH');
+  const [invoiceNo, setInvoiceNo] = useState(() => `PINV-${100 + (store.purchases?.length || 0) + 1}`);
+  const [purDate, setPurDate] = useState(() => localTodayStr(0));
+  const [lotNo, setLotNo] = useState('');
+  const [notes, setNotes] = useState('');
   const [targetLoc, setTargetLoc] = useState<'Central' | string>('Central');
 
   useEffect(() => {
@@ -1870,13 +1890,20 @@ export const AdminPurchaseView: React.FC<{
   useEffect(() => {
     const selected = store.products.find(p => p.id === productId);
     if (!selected) return;
-    const perPack = packType === 'Loose' ? 1 : selected.boxSize || 1;
-    const unitCost = selected.purchasePrice || 0;
+    if (selected.defaultVendorId && store.vendors.some(v => v.id === selected.defaultVendorId)) {
+      setVendorId(selected.defaultVendorId);
+    }
+    const unitOpts = getReceivingUnitOptions(selected, store.baseUnits);
+    const chosenOpt = unitOpts[0];
+    setPackType(chosenOpt?.packType || 'Loose');
+    setSelectedUnit(chosenOpt?.unit || selected.unit);
+    setVariantId(chosenOpt?.variantId || '');
+    const factor = chosenOpt?.factorToBase || 1;
+    const selCost = Number(((selected.purchasePrice || 0) * factor).toFixed(2));
     const count = Number(packCount) || 1;
-    setUnitsPerPack(String(perPack));
-    setCostPerUnit(String(unitCost));
-    setPaidAmount(String(Math.round(count * perPack * unitCost)));
-  }, [productId, packType]);
+    setCostPerUnit(String(selCost));
+    setPaidAmount(String(Number((count * selCost).toFixed(2))));
+  }, [productId]);
 
   // Supplier Partial Payment Modal
   const [payVendorId, setPayVendorId] = useState<string | null>(null);
@@ -2011,7 +2038,8 @@ export const AdminPurchaseView: React.FC<{
     }
 
     setProductId(newProdId);
-    setUnitsPerPack(String(boxSizeNum));
+    setSelectedUnit(qcUnit);
+    setVariantId('');
     if (purchasePriceNum > 0) setCostPerUnit(String(purchasePriceNum));
     setQuickCreateOpen(false);
 
@@ -2022,86 +2050,66 @@ export const AdminPurchaseView: React.FC<{
     });
   };
 
-  const totalUnits = (Number(packCount) || 0) * (packType === 'Loose' ? 1 : Number(unitsPerPack) || 1);
-  const totalBill = totalUnits * (Number(costPerUnit) || 0);
+  const selectedPurProd = store.products.find(p => p.id === productId) || null;
+  const selectedPurVendor = store.vendors.find(v => v.id === vendorId) || null;
+  const purUnitOptions = selectedPurProd ? getReceivingUnitOptions(selectedPurProd, store.baseUnits) : [];
+  const purchasePreview = selectedPurProd
+    ? computePurchaseReceivingPreview({
+        product: selectedPurProd,
+        vendor: selectedPurVendor,
+        shops: store.shops,
+        baseUnits: store.baseUnits,
+        targetLocation: targetLoc,
+        qtyInput: packCount,
+        selectedUnit: selectedUnit || selectedPurProd.unit,
+        variantId,
+        costPerSelectedUnitInput: costPerUnit === '' ? 0 : costPerUnit,
+        taxAmountInput: taxAmount,
+        otherChargesInput: otherCharges,
+        paidAmountInput: paidAmount === '' ? 0 : paidAmount
+      })
+    : null;
 
-  const handleRecordPurchase = (e: React.FormEvent) => {
+  const handleRecordPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    const vendor = store.vendors.find(v => v.id === vendorId);
-    const prod = store.products.find(p => p.id === productId);
-    if (!vendor || !prod || totalUnits <= 0) return;
-
-    const paid = Number(paidAmount) || 0;
-    const due = Math.max(0, totalBill - paid);
-
-    let updatedProd: AdminProduct | undefined;
-    const updatedProducts = store.products.map(p => {
-      if (p.id !== prod.id) return p;
-      const isDirectShop = targetLoc !== 'Central';
-      const prevShopStock = isDirectShop ? (p.shopStocks[targetLoc] ?? 0) : 0;
-      const nextShops = isDirectShop
-        ? { ...p.shopStocks, [targetLoc]: addStock3(prevShopStock, totalUnits) }
-        : p.shopStocks;
-      updatedProd = {
-        ...p,
-        purchasePrice: Number(costPerUnit) || p.purchasePrice,
-        centralStock: !isDirectShop ? addStock3(p.centralStock, totalUnits) : p.centralStock,
-        currentStock: isDirectShop ? sumShopStocks(nextShops) : p.currentStock,
-        shopStocks: nextShops
-      };
-      return updatedProd;
-    });
-
-    let updatedVendor = vendor;
-    const updatedVendors = store.vendors.map(v => {
-      if (v.id !== vendor.id) return v;
-      updatedVendor = {
-        ...v,
-        totalPurchased: v.totalPurchased + totalBill,
-        totalPaid: v.totalPaid + paid,
-        balanceDue: v.balanceDue + due
-      };
-      return updatedVendor;
-    });
-
-    const newPurchase = {
-      id: `pur-${Date.now()}`,
-      invoiceNo: `PINV-${100 + store.purchases.length}`,
-      date: localTodayStr(0),
-      vendorId: vendor.id,
-      vendorName: vendor.name,
-      productId: prod.id,
-      productName: prod.name,
-      packType,
-      packCount: Number(packCount) || 1,
-      unitsPerPack: packType === 'Loose' ? 1 : Number(unitsPerPack) || 1,
-      totalUnitsAdded: totalUnits,
-      costPerUnit: Number(costPerUnit) || 0,
-      totalAmount: totalBill,
-      paidAmount: paid,
-      targetLocation: targetLoc
-    };
-
-    const nextStore: AdminStoreData = {
-      ...store,
-      products: updatedProducts,
-      vendors: updatedVendors,
-      purchases: [newPurchase, ...store.purchases]
-    };
-
-    if (onDeltaUpdate && updatedProd) {
-      onDeltaUpdate(nextStore, 'purchase_inward', {
-        product: updatedProd,
-        vendor: updatedVendor,
-        purchase: newPurchase
+    if (!selectedPurProd || !selectedPurVendor || !purchasePreview) return;
+    if (!purchasePreview.ok) {
+      onNotify?.({
+        type: 'warning',
+        title: isEnglish ? 'Invalid Purchase Entry' : 'தவறான கொள்முதல் விவரம்',
+        message: purchasePreview.error || 'Please check quantity, unit, cost, and paid amount.'
       });
+      return;
+    }
+
+    const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+      createProduct: false,
+      product: selectedPurProd,
+      vendor: selectedPurVendor,
+      preview: purchasePreview,
+      invoiceNo: invoiceNo || `PINV-${100 + store.purchases.length + 1}`,
+      date: purDate || localTodayStr(0),
+      lotNo,
+      paymentMode,
+      notes,
+      sourceScreen: 'Purchase'
+    });
+
+    if (onDeltaUpdate) {
+      const outcome = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+      if (outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === false) {
+        return;
+      }
     } else {
       onUpdateStore(nextStore);
     }
+    setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+    setLotNo('');
+    setNotes('');
     onNotify?.({
       type: 'success',
       title: 'Purchase Inward Recorded',
-      message: `Inwarded ${totalUnits} ${prod.unit} of ${prod.name} (${formatINR(totalBill)}).`
+      message: `Inwarded +${purchase.totalUnitsAdded} ${selectedPurProd.unit} of ${selectedPurProd.name} (${formatINR(purchase.totalAmount)}).`
     });
   };
 
@@ -2286,44 +2294,101 @@ export const AdminPurchaseView: React.FC<{
             </select>
           </div>
           <div>
-            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Pack Unit' : 'பேக் வகை'}</label>
-            <select value={packType} onChange={e => setPackType(e.target.value as 'Box' | 'Bag' | 'Loose')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
-              <option value="Box">{isEnglish ? 'Wholesale Box (e.g. 40 pcs)' : 'மொத்த பெட்டி (எ.கா. 40)'}</option>
-              <option value="Bag">{isEnglish ? 'Bulk Bag (e.g. 100 Kg)' : 'மூட்டை (எ.கா. 100 கிலோ)'}</option>
-              <option value="Loose">{isEnglish ? 'Loose / Individual' : 'சில்லறை / தனி'}</option>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Unit / Pack' : 'அலகு / பேக்'}</label>
+            <select
+              value={variantId ? `var:${variantId}` : selectedUnit}
+              onChange={e => {
+                const val = e.target.value;
+                const opt = purUnitOptions.find(o => (val.startsWith('var:') ? o.key === val : o.unit === val || o.key === val));
+                setSelectedUnit(opt?.unit || val);
+                setVariantId(opt?.variantId || '');
+                if (opt) {
+                  setPackType(opt.packType);
+                  if (selectedPurProd) {
+                    setCostPerUnit(String(Number(((selectedPurProd.purchasePrice || 0) * opt.factorToBase).toFixed(2))));
+                  }
+                }
+              }}
+              style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
+            >
+              {purUnitOptions.map(opt => (
+                <option key={opt.key} value={opt.variantId ? opt.key : opt.unit}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
           </div>
           <div>
-            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `${packType} Qty` : `${packType} எண்ணிக்கை`}</label>
-            <input type="number" min="1" value={packCount} onChange={e => setPackCount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Qty (${selectedUnit})` : `அளவு (${selectedUnit})`}</label>
+            <input type="number" step="0.001" min="0.001" value={packCount} onChange={e => setPackCount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
-          {packType !== 'Loose' && (
-            <div>
-              <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Units inside 1 ${packType}` : `1 ${packType}-ல் உள்ள அளவு`}</label>
-              <input type="number" min="1" value={unitsPerPack} onChange={e => setUnitsPerPack(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
-            </div>
-          )}
           <div>
-            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Cost / Unit (₹)' : 'அலகு விலை (₹)'}</label>
-            <input type="number" min="1" value={costPerUnit} onChange={e => setCostPerUnit(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Price / ${selectedUnit} (₹)` : `விலை / ${selectedUnit} (₹)`}</label>
+            <input type="number" step="0.01" min="0" value={costPerUnit} onChange={e => setCostPerUnit(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Tax (₹)' : 'வரி (₹)'}</label>
+            <input type="number" step="0.01" min="0" value={taxAmount} onChange={e => setTaxAmount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Other Charges (₹)' : 'இதர செலவு (₹)'}</label>
+            <input type="number" step="0.01" min="0" value={otherCharges} onChange={e => setOtherCharges(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Paid Now (₹)' : 'இப்போது செலுத்தியது (₹)'}</label>
-            <input type="number" min="0" value={paidAmount} onChange={e => setPaidAmount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+            <input type="number" step="0.01" min="0" value={paidAmount} onChange={e => setPaidAmount(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Payment Mode' : 'கட்டண முறை'}</label>
+            <select value={paymentMode} onChange={e => setPaymentMode(e.target.value as 'CASH' | 'UPI' | 'BANK' | 'CREDIT')} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+              <option value="CASH">Cash</option>
+              <option value="UPI">UPI</option>
+              <option value="BANK">Bank Transfer</option>
+              <option value="CREDIT">Supplier Credit</option>
+            </select>
           </div>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Destination' : 'இருப்பிடம்'}</label>
             <select value={targetLoc} onChange={e => setTargetLoc(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
               <option value="Central">{isEnglish ? 'HQ Central Warehouse' : 'தலைமை கிடங்கு'}</option>
-              {store.shops.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {store.shops.filter(s => s.status === 'Active').map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
             </select>
           </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Supplier Invoice Ref' : 'சப்ளையர் பில் எண்'}</label>
+            <input value={invoiceNo} onChange={e => setInvoiceNo(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Receipt Date' : 'தேதி'}</label>
+            <input type="date" value={purDate} onChange={e => setPurDate(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Lot / Batch Ref' : 'பேட்ச் எண்'}</label>
+            <input value={lotNo} onChange={e => setLotNo(e.target.value)} placeholder="Optional" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
+          <div>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Notes' : 'குறிப்பு'}</label>
+            <input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+          </div>
 
-          <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 6 }}>
-            <div style={{ fontSize: 13 }}>
-              {isEnglish ? 'Auto-Converted Inward:' : 'மொத்த உள்வரவு:'} <strong>{totalUnits} {isEnglish ? 'Base Units' : 'அலகுகள்'}</strong> · {isEnglish ? 'Invoice Total:' : 'மொத்த தொகை:'} <strong>{formatINR(totalBill)}</strong>
-            </div>
-            <button type="submit" className="bb-btn-primary">{isEnglish ? 'Save Purchase Inward' : 'கொள்முதல் சேமி'}</button>
+          <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', borderRadius: 8, background: 'var(--bb-surface-soft)', border: `1px solid ${purchasePreview?.ok ? 'var(--bb-border-soft)' : 'var(--bb-status-red)'}`, flexWrap: 'wrap', gap: 10 }}>
+            {purchasePreview?.ok ? (
+              <div style={{ fontSize: 12.5, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+                <span>Added: <strong>+{purchasePreview.totalUnitsAdded} {selectedPurProd?.unit}</strong></span>
+                <span>Base Cost: <strong>₹{purchasePreview.normalizedBaseCost}/{selectedPurProd?.unit}</strong></span>
+                <span>Total: <strong>{formatINR(purchasePreview.totalAmount)}</strong></span>
+                <span>Paid: <strong style={{ color: 'var(--bb-status-green)' }}>{formatINR(purchasePreview.paidAmount)}</strong></span>
+                <span>Due: <strong style={{ color: purchasePreview.dueAmount > 0 ? 'var(--bb-status-amber)' : 'var(--bb-status-green)' }}>{formatINR(purchasePreview.dueAmount)}</strong></span>
+                <span>Stock: <strong>{purchasePreview.destStockBefore} → {purchasePreview.destStockAfter} {selectedPurProd?.unit}</strong></span>
+              </div>
+            ) : (
+              <div style={{ fontSize: 12.5, color: 'var(--bb-status-red)', fontWeight: 600 }}>
+                {purchasePreview?.error || 'Select a product and supplier.'}
+              </div>
+            )}
+            <button type="submit" className="bb-btn-primary" disabled={!purchasePreview?.ok}>
+              {isEnglish ? 'Save Purchase Inward' : 'கொள்முதல் சேமி'}
+            </button>
           </div>
         </form>
       </div>
@@ -2755,7 +2820,11 @@ export const AdminPurchaseView: React.FC<{
 /* ============================================================================
    5. REPORTING & SKYWALK ANALYTICS / CSV + PDF EXPORT VIEW
    ============================================================================ */
-export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: boolean }> = ({ store, isEnglish = true }) => {
+export const AdminReportingView: React.FC<{
+  store: AdminStoreData;
+  isEnglish?: boolean;
+  canViewFinancialCosts?: boolean;
+}> = ({ store, isEnglish = true, canViewFinancialCosts = true }) => {
   // ── Date range filter ──────────────────────────────────────────────────────
   type PeriodMode = 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
   const [periodMode, setPeriodMode] = useState<PeriodMode>('monthly');
@@ -2763,8 +2832,21 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
   const [customTo, setCustomTo] = useState('');
   const [selectedShopId, setSelectedShopId] = useState<string>('all');
   // ── Report tab ──────────────────────────────────────────────────────────────
-  type ReportTab = 'overview' | 'products' | 'customers' | 'payments';
+  type ReportTab = 'overview' | 'products' | 'stock' | 'customers' | 'payments';
   const [reportTab, setReportTab] = useState<ReportTab>('overview');
+
+  // ── CR-01 Stock Report Sub-Filters ─────────────────────────────────────────
+  const [stockLocationId, setStockLocationId] = useState<'all' | 'Central' | string>('all');
+  const [stockSearch, setStockSearch] = useState('');
+  const [stockCategory, setStockCategory] = useState('all');
+  const [stockLotFilter, setStockLotFilter] = useState('');
+  const [stockMinCost, setStockMinCost] = useState('');
+  const [stockMaxCost, setStockMaxCost] = useState('');
+  const [stockMinPrice, setStockMinPrice] = useState('');
+  const [stockMaxPrice, setStockMaxPrice] = useState('');
+  const [stockVelocityFilter, setStockVelocityFilter] = useState<StockVelocityFilter>('all');
+  const [fastThresholdQty, setFastThresholdQty] = useState(String(DEFAULT_STOCK_REPORT_THRESHOLDS.fastMinSoldQty));
+  const [stockSubView, setStockSubView] = useState<'product' | 'movements' | 'lots'>('product');
 
   // Compute date bounds for the selected period
   const todayIso = localTodayStr(0);
@@ -3190,14 +3272,15 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
       {/* ── REPORT TABS ── */}
       <div className="bb-card" style={{ padding: '14px 20px' }}>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 18 }}>
-          {(['overview', 'products', 'customers', 'payments'] as ReportTab[]).map(t => {
+          {(['overview', 'products', 'stock', 'customers', 'payments'] as ReportTab[]).map(t => {
             const tLabel: Record<string, string> = isEnglish
-              ? { overview: 'Overview', products: 'Products', customers: 'Customers', payments: 'Payments' }
-              : { overview: 'மேலோட்டம்', products: 'பொருட்கள்', customers: 'வாடிக்கையாளர்கள்', payments: 'கட்டணங்கள்' };
+              ? { overview: 'Overview', products: 'Products', stock: 'Stock Report', customers: 'Customers', payments: 'Payments' }
+              : { overview: 'மேலோட்டம்', products: 'பொருட்கள்', stock: 'சரக்கு அறிக்கை', customers: 'வாடிக்கையாளர்கள்', payments: 'கட்டணங்கள்' };
             return (
               <button key={t} style={reportTab === t ? tabActive : tabIdle} onClick={() => setReportTab(t)}>
                 {t === 'overview' && <RefreshCw size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />}
                 {t === 'products' && <Tag size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />}
+                {t === 'stock' && <Layers size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />}
                 {t === 'customers' && <Store size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />}
                 {t === 'payments' && <FileText size={12} style={{ verticalAlign: 'middle', marginRight: 5 }} />}
                 {tLabel[t]}
@@ -3519,6 +3602,314 @@ export const AdminReportingView: React.FC<{ store: AdminStoreData; isEnglish?: b
             </div>
           </div>
         )}
+
+        {/* ── STOCK REPORT TAB (CR-01) ── */}
+        {reportTab === 'stock' && (() => {
+          const parsedFastMin = Math.max(0.001, Number(fastThresholdQty) || DEFAULT_STOCK_REPORT_THRESHOLDS.fastMinSoldQty);
+          const stockFilters: StockReportFilters = {
+            locationId: stockLocationId,
+            search: stockSearch,
+            category: stockCategory,
+            dateFrom: periodBounds.from,
+            dateTo: periodBounds.to,
+            lotNo: stockLotFilter,
+            minCost: stockMinCost.trim() !== '' ? Number(stockMinCost) : null,
+            maxCost: stockMaxCost.trim() !== '' ? Number(stockMaxCost) : null,
+            minPrice: stockMinPrice.trim() !== '' ? Number(stockMinPrice) : null,
+            maxPrice: stockMaxPrice.trim() !== '' ? Number(stockMaxPrice) : null,
+            movementStatus: stockVelocityFilter,
+            thresholds: { fastMinSoldQty: parsedFastMin }
+          };
+          const stockReport = buildStockReportData(store, stockFilters, {
+            canViewFinancialCosts,
+            baseUnits: store.baseUnits
+          });
+          const stockCategories = Array.from(new Set(store.products.map(p => p.category).filter(Boolean))).sort();
+          const unitSummaryText = stockReport.summary.stockByUnit.length > 0
+            ? stockReport.summary.stockByUnit.map(x => `${roundStock3(x.qty)} ${x.unit}`).join(' · ')
+            : '0';
+          const statusBadgeClass = (status: string) => {
+            if (status === 'Out of Stock') return 'bb-badge bb-badge-red';
+            if (status === 'Low Stock') return 'bb-badge bb-badge-amber';
+            if (status === 'Fast Moving') return 'bb-badge bb-badge-green';
+            if (status === 'Slow Moving') return 'bb-badge bb-badge-blue';
+            return 'bb-badge bb-badge-neutral';
+          };
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {/* Header + Export Excel (.xlsx) */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <strong style={{ fontSize: 15 }}>{isEnglish ? 'Unified Stock Report (HQ + Shops)' : 'ஒருங்கிணைந்த சரக்கு அறிக்கை'}</strong>
+                  <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
+                    {isEnglish
+                      ? `Period: ${periodBounds.from} to ${periodBounds.to} · Unit-safe stock reconciliation & Batch/Lot tracking`
+                      : `காலம்: ${periodBounds.from} – ${periodBounds.to}`}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }} className="bb-no-print">
+                  {!canViewFinancialCosts && (
+                    <span className="bb-badge bb-badge-neutral" title="Purchase cost columns require financial permission">
+                      <Lock size={11} /> Cost Columns Restricted
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="bb-btn-primary"
+                    onClick={() => exportStockReportXlsx(stockReport, stockFilters, { canViewFinancialCosts, companyName: store.company?.name })}
+                  >
+                    <Download size={14} /> {isEnglish ? 'Export Excel (.xlsx)' : 'Excel பதிவிறக்கம் (.xlsx)'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Filters Grid */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, padding: 12, borderRadius: 10, background: 'var(--bb-surface-soft)', border: '1px solid var(--bb-border-soft)' }} className="bb-no-print">
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Location' : 'இடம்'}</label>
+                  <select value={stockLocationId} onChange={e => setStockLocationId(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }}>
+                    <option value="all">{isEnglish ? 'All Locations (HQ + Shops)' : 'அனைத்தும் (HQ + கடைகள்)'}</option>
+                    <option value="Central">{isEnglish ? 'HQ Warehouse' : 'தலைமை கிடங்கு'}</option>
+                    {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Search Item / Code / Barcode' : 'தேடுக'}</label>
+                  <input value={stockSearch} onChange={e => setStockSearch(e.target.value)} placeholder="Name, Tamil, Code..." style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Category' : 'பிரிவு'}</label>
+                  <select value={stockCategory} onChange={e => setStockCategory(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }}>
+                    <option value="all">{isEnglish ? 'All Categories' : 'அனைத்தும்'}</option>
+                    {stockCategories.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Lot / Batch No' : 'பேட்ச் எண்'}</label>
+                  <input value={stockLotFilter} onChange={e => setStockLotFilter(e.target.value)} placeholder="e.g. LOT-01" style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Movement Status' : 'நகர்வு நிலை'}</label>
+                  <select value={stockVelocityFilter} onChange={e => setStockVelocityFilter(e.target.value as StockVelocityFilter)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }}>
+                    <option value="all">{isEnglish ? 'All Statuses' : 'அனைத்தும்'}</option>
+                    <option value="Fast Moving">Fast Moving</option>
+                    <option value="Slow Moving">Slow Moving</option>
+                    <option value="Non Moving">Non Moving</option>
+                    <option value="Low Stock">Low Stock</option>
+                    <option value="Out of Stock">Out of Stock</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Fast Min Sold Qty' : 'வேக விற்பனை அளவு'}</label>
+                  <input type="number" min="0.1" step="1" value={fastThresholdQty} onChange={e => setFastThresholdQty(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', marginTop: 3, fontSize: 12.5 }} />
+                </div>
+                {canViewFinancialCosts && (
+                  <div>
+                    <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Purchase Cost (Min–Max ₹)' : 'அடக்க விலை (₹)'}</label>
+                    <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+                      <input type="number" min="0" value={stockMinCost} onChange={e => setStockMinCost(e.target.value)} placeholder="Min" style={{ width: '50%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', fontSize: 12 }} />
+                      <input type="number" min="0" value={stockMaxCost} onChange={e => setStockMaxCost(e.target.value)} placeholder="Max" style={{ width: '50%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', fontSize: 12 }} />
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <label style={{ fontSize: 11.5, fontWeight: 600 }}>{isEnglish ? 'Selling Price (Min–Max ₹)' : 'விற்பனை விலை (₹)'}</label>
+                  <div style={{ display: 'flex', gap: 4, marginTop: 3 }}>
+                    <input type="number" min="0" value={stockMinPrice} onChange={e => setStockMinPrice(e.target.value)} placeholder="Min" style={{ width: '50%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', fontSize: 12 }} />
+                    <input type="number" min="0" value={stockMaxPrice} onChange={e => setStockMaxPrice(e.target.value)} placeholder="Max" style={{ width: '50%', boxSizing: 'border-box', padding: 7, borderRadius: 7, border: '1px solid var(--bb-border)', fontSize: 12 }} />
+                  </div>
+                </div>
+              </div>
+
+              {/* KPI Summary Cards */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10 }}>
+                <div className="bb-kpi-tile bb-kpi-tile--stack">
+                  <div className="bb-kpi-tile-label">{isEnglish ? 'Matching SKUs' : 'பொருட்கள்'}</div>
+                  <div className="bb-kpi-tile-value">{stockReport.summary.totalSkus}</div>
+                  <div className="bb-kpi-tile-sub">{unitSummaryText}</div>
+                </div>
+                {canViewFinancialCosts && (
+                  <div className="bb-kpi-tile bb-kpi-tile--stack">
+                    <div className="bb-kpi-tile-label">{isEnglish ? 'Stock Cost Value' : 'அடக்க மதிப்பு'}</div>
+                    <div className="bb-kpi-tile-value" style={{ color: 'var(--bb-accent-link)' }}>{formatINR(stockReport.summary.totalCostValuation ?? 0)}</div>
+                    <div className="bb-kpi-tile-sub">{isEnglish ? 'At base purchase cost' : 'கொள்முதல் விலையில்'}</div>
+                  </div>
+                )}
+                <div className="bb-kpi-tile bb-kpi-tile--stack">
+                  <div className="bb-kpi-tile-label">{isEnglish ? 'Selling Valuation' : 'விற்பனை மதிப்பு'}</div>
+                  <div className="bb-kpi-tile-value" style={{ color: 'var(--bb-status-green)' }}>{formatINR(stockReport.summary.totalSellingValuation)}</div>
+                  <div className="bb-kpi-tile-sub">{isEnglish ? 'At HQ retail rate' : 'சில்லறை விலையில்'}</div>
+                </div>
+                <div className="bb-kpi-tile bb-kpi-tile--stack">
+                  <div className="bb-kpi-tile-label">{isEnglish ? 'Alerts & Velocity' : 'எச்சரிக்கை & வேகம்'}</div>
+                  <div className="bb-kpi-tile-value" style={{ fontSize: 14 }}>
+                    <span style={{ color: 'var(--bb-status-red)' }}>{stockReport.summary.outOfStockSkus} Out</span> ·{' '}
+                    <span style={{ color: 'var(--bb-status-amber)' }}>{stockReport.summary.lowStockSkus} Low</span>
+                  </div>
+                  <div className="bb-kpi-tile-sub">
+                    {stockReport.summary.fastMovingSkus} Fast · {stockReport.summary.slowMovingSkus} Slow · {stockReport.summary.nonMovingSkus} Non-Moving
+                  </div>
+                </div>
+              </div>
+
+              {/* 3 Stock Report Sub-Tabs */}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {[
+                  { id: 'product', label: isEnglish ? `Product-Wise Stock (${stockReport.productRows.length})` : `பொருள் இருப்பு (${stockReport.productRows.length})` },
+                  { id: 'movements', label: isEnglish ? `Date-Wise Movements (${stockReport.movementRows.length})` : `தேதி நகர்வுகள் (${stockReport.movementRows.length})` },
+                  { id: 'lots', label: isEnglish ? `Lot / Batch Balances (${stockReport.lotRows.length})` : `பேட்ச் இருப்பு (${stockReport.lotRows.length})` }
+                ].map(st => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    className={stockSubView === st.id ? 'bb-btn-primary' : 'bb-btn-outline'}
+                    style={{ fontSize: 12.5, padding: '6px 12px' }}
+                    onClick={() => setStockSubView(st.id as typeof stockSubView)}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Sub-View 1: Product-Wise Stock */}
+              {stockSubView === 'product' && (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="bb-table">
+                    <thead>
+                      <tr>
+                        <th>Code</th>
+                        <th>{isEnglish ? 'Product' : 'பொருள்'}</th>
+                        <th>{isEnglish ? 'Opening' : 'ஆரம்பம்'}</th>
+                        <th>{isEnglish ? 'Inward' : 'உள்வரவு'}</th>
+                        <th>{isEnglish ? 'Transfers (In/Out)' : 'மாற்றம்'}</th>
+                        <th>{isEnglish ? 'Sold' : 'விற்பனை'}</th>
+                        <th>{isEnglish ? 'As-Of Close' : 'இறுதி'}</th>
+                        <th>{isEnglish ? 'Current Stock' : 'தற்போது'}</th>
+                        {canViewFinancialCosts && <th>{isEnglish ? 'Cost / Val' : 'அடக்கம்'}</th>}
+                        <th>{isEnglish ? 'Rate / Sell Val' : 'விற்பனை மதிப்பு'}</th>
+                        <th>{isEnglish ? 'Status' : 'நிலை'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stockReport.productRows.map(r => (
+                        <tr key={r.product.id}>
+                          <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>#{r.product.code}</td>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>{r.product.name}</div>
+                            <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>
+                              {r.product.category} · {r.lotsLabel}
+                            </div>
+                          </td>
+                          <td>{r.openingStock} {r.product.unit}</td>
+                          <td style={{ color: 'var(--bb-status-green)', fontWeight: 600 }}>+{r.inwardQty}</td>
+                          <td style={{ fontSize: 12 }}>+{r.transferInQty} / -{r.transferOutQty}</td>
+                          <td style={{ color: 'var(--bb-status-amber)', fontWeight: 600 }}>{r.soldQty}</td>
+                          <td style={{ fontWeight: 600 }}>{r.stockAsOfDateTo} {r.product.unit}</td>
+                          <td>
+                            <strong>{r.currentStock} {r.product.unit}</strong>
+                            {stockLocationId === 'all' && (
+                              <div style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>
+                                HQ: {r.hqStock} · Shops: {r.shopStock}
+                              </div>
+                            )}
+                          </td>
+                          {canViewFinancialCosts && (
+                            <td>
+                              <div>{formatINR(r.unitCost ?? 0)}</div>
+                              <div style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{formatINR(r.costValuation ?? 0)}</div>
+                            </td>
+                          )}
+                          <td>
+                            <div>{formatINR(r.sellingPrice)}</div>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--bb-status-green)' }}>{formatINR(r.sellingValuation)}</div>
+                          </td>
+                          <td>
+                            <span className={statusBadgeClass(r.movementStatus)}>{r.movementStatus}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Sub-View 2: Date-Wise Stock Movements */}
+              {stockSubView === 'movements' && (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="bb-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Product</th>
+                        <th>Type</th>
+                        <th>From → To</th>
+                        <th>Qty</th>
+                        <th>Lot / Batch</th>
+                        <th>Ref / Note</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stockReport.movementRows.length === 0 ? (
+                        <tr><td colSpan={7} style={{ textAlign: 'center', color: 'var(--bb-text-muted)', padding: 18 }}>No stock movements match the selected filters.</td></tr>
+                      ) : stockReport.movementRows.map(m => (
+                        <tr key={m.id}>
+                          <td>{m.date}</td>
+                          <td>
+                            <strong>#{m.productCode}</strong> · {m.productName}
+                          </td>
+                          <td><span className="bb-badge">{m.movementType}</span></td>
+                          <td>{m.fromLocation} → <strong>{m.toLocation}</strong></td>
+                          <td style={{ fontWeight: 700 }}>{m.qty} {m.unit}</td>
+                          <td style={{ fontSize: 12, color: m.lotNo === 'Unattributed Legacy Stock' ? 'var(--bb-text-muted)' : 'var(--bb-accent-link)' }}>{m.lotNo}</td>
+                          <td style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{m.note || m.referenceId} ({m.actor})</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Sub-View 3: Lot / Batch-Wise Balance */}
+              {stockSubView === 'lots' && (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="bb-table">
+                    <thead>
+                      <tr>
+                        <th>Lot / Batch No</th>
+                        <th>Product</th>
+                        <th>Location</th>
+                        <th>Qty</th>
+                        {canViewFinancialCosts && <th>Unit Cost / Val</th>}
+                        <th>Selling Val</th>
+                        <th>Source / Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {stockReport.lotRows.length === 0 ? (
+                        <tr><td colSpan={canViewFinancialCosts ? 7 : 6} style={{ textAlign: 'center', color: 'var(--bb-text-muted)', padding: 18 }}>No lot or stock balances match the selected filters.</td></tr>
+                      ) : stockReport.lotRows.map(l => (
+                        <tr key={l.id}>
+                          <td style={{ fontWeight: 700, color: l.isUnattributed ? 'var(--bb-text-muted)' : 'var(--bb-accent-link)' }}>
+                            {l.batchNo}
+                          </td>
+                          <td><strong>#{l.productCode}</strong> · {l.productName}</td>
+                          <td>{l.locationLabel} <span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>({l.binCode})</span></td>
+                          <td style={{ fontWeight: 700 }}>{l.qty} {l.unit}</td>
+                          {canViewFinancialCosts && (
+                            <td>{formatINR(l.unitCost ?? 0)} ({formatINR(l.costValuation ?? 0)})</td>
+                          )}
+                          <td style={{ color: 'var(--bb-status-green)', fontWeight: 600 }}>{formatINR(l.sellingValuation)}</td>
+                          <td style={{ fontSize: 12 }}>{l.sourceGrnNo} · <span className="bb-badge">{l.status}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* ── CUSTOMERS TAB ── */}
         {reportTab === 'customers' && (

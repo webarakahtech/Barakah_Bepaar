@@ -92,6 +92,8 @@ export interface AdminProduct {
   baseUnitId?: string;
   taxSlabId?: string;
   hsnCode?: string;
+  defaultVendorId?: string;
+  defaultVendorName?: string;
   isDecimal?: boolean;
   isRateAlter?: boolean;
   isWeighingMachine?: boolean;
@@ -102,6 +104,7 @@ export interface AdminProduct {
 
 export interface AdminBillLineItem {
   productId: string;
+  baseProductId?: string;
   shopId?: string;
   variantId?: string;
   variantLabel?: string;
@@ -208,13 +211,41 @@ export interface AdminPurchaseEntry {
   productId: string;
   productName: string;
   packType: 'Loose' | 'Box' | 'Bag';
+  selectedUnit?: string;
   packCount: number;
   unitsPerPack: number;
   totalUnitsAdded: number;
   costPerUnit: number;
+  selectedUnitCost?: number;
+  subtotalAmount?: number;
+  taxAmount?: number;
+  otherCharges?: number;
   totalAmount: number;
   paidAmount: number;
+  paymentMode?: 'CASH' | 'UPI' | 'BANK' | 'CREDIT';
+  paymentStatus?: 'PAID' | 'PARTIAL' | 'CREDIT';
   targetLocation: 'Central' | string; // 'Central' or shopId
+  lotNo?: string;
+  notes?: string;
+  createdBy?: string;
+  sourceScreen?: string;
+  operationId?: string;
+  variantId?: string;
+}
+
+export interface StockMovementRecord {
+  id: string;
+  movementType: string;
+  productId: string;
+  fromLocation: string;
+  toLocation: string;
+  qty: number;
+  referenceId?: string | null;
+  lotNo?: string | null;
+  actor: string;
+  note: string;
+  movementDate?: string;
+  createdAt: string;
 }
 
 export interface AdminExpense {
@@ -446,10 +477,14 @@ export interface VendorPaymentRecord {
   date: string;
   vendorId: string;
   vendorName: string;
+  purchaseId?: string;
   amount: number;
   method: 'CASH' | 'UPI' | 'BANK';
+  paymentPhase?: 'UPFRONT' | 'SETTLEMENT';
   balanceAfter: number;
   note: string;
+  createdBy?: string;
+  operationId?: string;
 }
 
 export interface CashDenominationLog {
@@ -696,6 +731,7 @@ export interface AdminStoreData {
   staff?: StaffMember[];
   attendanceLogs?: AttendancePunchRecord[];
   staffAdvances?: StaffAdvanceRecord[];
+  stockMovements?: StockMovementRecord[];
   purchaseOrders?: PurchaseOrderRecord[];
   ewmBins?: WarehouseBin[];
   stockBatches?: StockBatchRecord[];

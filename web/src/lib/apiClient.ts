@@ -363,6 +363,7 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     staff?: AdminStoreData['staff'];
     attendanceLogs?: AdminStoreData['attendanceLogs'];
     staffAdvances?: AdminStoreData['staffAdvances'];
+    stockMovements?: AdminStoreData['stockMovements'];
     company?: AdminStoreData['company'];
     purchaseOrders?: AdminStoreData['purchaseOrders'];
     ewmBins?: AdminStoreData['ewmBins'];
