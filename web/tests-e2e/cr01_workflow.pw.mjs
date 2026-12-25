@@ -9,6 +9,7 @@ import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import * as XLSX from 'xlsx';
 
 const QA_HOST = process.env.QA_BASE_URL || 'http://127.0.0.1:4173';
 const CREDS_PATH = process.env.QA_CREDS_PATH
@@ -131,6 +132,23 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     const dl = await downloadPromise;
     expect(dl.suggestedFilename()).toContain('.xlsx');
 
+    // Reopen downloaded .xlsx and verify sheets, filtered row & numeric cell types ('n')
+    const dlPath = await dl.path();
+    expect(dlPath).toBeTruthy();
+    const wb = XLSX.read(fs.readFileSync(dlPath), { type: 'buffer' });
+    expect(wb.SheetNames).toEqual(
+      expect.arrayContaining(['Product Stock', 'Date-Wise Movements', 'Lot-Batch Balances', 'Summary & Filters'])
+    );
+    const prodWs = wb.Sheets['Product Stock'];
+    const prodRows = XLSX.utils.sheet_to_json(prodWs);
+    const e2eRow = prodRows.find(r => String(r['Product Name'] || '').includes('CR01_UI_TURMERIC'));
+    expect(e2eRow).toBeTruthy();
+    expect(e2eRow['Current Stock']).toBe(50);
+    const hasNumericCellType = Object.keys(prodWs).some(
+      addr => !addr.startsWith('!') && prodWs[addr]?.t === 'n' && prodWs[addr]?.v === 50
+    );
+    expect(hasNumericCellType).toBe(true);
+
     // Light & Dark Mode Stock Report screenshots
     await page.screenshot({ path: testInfo.outputPath('cr01-stock-report-light.png') });
     await page.getByTitle('Toggle Light / Dark theme').click();
@@ -141,6 +159,33 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await expect(page.locator('td', { hasText: 'LOT-E2E-1' }).first()).toBeVisible();
     await page.getByRole('button', { name: /Lot \/ Batch Balances/i }).click();
     await expect(page.locator('td', { hasText: 'Unattributed Legacy Stock' }).first()).toBeVisible();
+
+    // 5. Purchase Module: CR01-IDEM-02 interrupted submission -> outcome_unknown lock across reload -> Verify/Retry resolution
+    await page.getByRole('button', { name: 'Purchase' }).click();
+    let failFirstPur = true;
+    await page.route('**/api/delta.php?action=purchase_inward*', async route => {
+      if (failFirstPur) {
+        failFirstPur = false;
+        await route.fulfill({ status: 504, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Simulated 504 gateway timeout' }) });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByRole('button', { name: /Save Purchase Inward/i }).click();
+    await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i })).toBeVisible();
+
+    // Reload browser and navigate back to Purchase -> outcome_unknown lock & disabled Save must persist
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByRole('button', { name: 'Purchase', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Purchase', exact: true }).click();
+    await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Purchase Inward/i })).toBeDisabled();
+
+    // Reconcile the exact pending purchase safely without duplicating
+    await page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i }).click();
+    await expect(page.getByText(/Pending Server Confirmation/i)).toBeHidden({ timeout: 10000 });
+    await page.unroute('**/api/delta.php?action=purchase_inward*');
 
     expect(errors).toEqual([]);
   });

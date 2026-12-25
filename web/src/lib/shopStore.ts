@@ -2840,7 +2840,9 @@ export function recordPosInvoiceToAdminStore(
     const prod = store.products.find(p => p.id === baseProdId || p.code === it.product.code);
     const factor = it.factorToBase ?? it.product.factorToBase ?? 1;
     const baseQtyDeducted = it.baseQtyDeducted ?? Number((it.quantity * factor).toFixed(4));
-    const unitCost = prod ? prod.purchasePrice : Number((it.rate * 0.78).toFixed(6));
+    const unitCost = prod
+      ? (typeof prod.purchasePrice === 'number' && Number.isFinite(prod.purchasePrice) ? prod.purchasePrice : 0)
+      : Number((it.rate * 0.78).toFixed(6));
     const stockMode = it.product.stockMode || 'master';
     const unitLabel = it.unit || it.product.unit;
     const rawName = it.product.name || '';

@@ -155,6 +155,8 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['posFinancialConfig']) && is_array($erpState['posFinancialConfig'])) {
         $catalogPayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
     }
+    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
+    $catalogPayload = redact_store_financial_costs($catalogPayload, $canViewFinancialCosts);
     $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -166,6 +168,7 @@ if ($method === 'GET' && $action === 'catalog') {
     json_ok([
         'serverTime' => gmdate('c'),
         'storeRevision' => $catalogRevision,
+        'canViewFinancialCosts' => $canViewFinancialCosts,
         'catalog' => $catalogPayload,
     ]);
 }

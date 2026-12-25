@@ -26,8 +26,19 @@ import {
 import {
   applyPurchaseReceivingToStore,
   computePurchaseReceivingPreview,
-  getReceivingUnitOptions
+  clearPurchaseIntent,
+  createFreshPurchaseIntent,
+  getReceivingUnitOptions,
+  loadPurchaseIntent,
+  preparePurchaseIntentForEdit,
+  type PurchaseIntentRecord,
+  savePurchaseIntent
 } from '../../lib/cr01Workflow';
+import {
+  reconcileOrRetryDeltaOp,
+  supersedeQueuedDeltaOp,
+  verifyDeltaOpReceipt
+} from '../../lib/offlineSync';
 import {
   buildStockReportData,
   DEFAULT_STOCK_REPORT_THRESHOLDS,
@@ -1880,6 +1891,40 @@ export const AdminPurchaseView: React.FC<{
   const [lotNo, setLotNo] = useState('');
   const [notes, setNotes] = useState('');
   const [targetLoc, setTargetLoc] = useState<'Central' | string>('Central');
+  const [purIntent, setPurIntent] = useState<PurchaseIntentRecord>(() =>
+    loadPurchaseIntent('purchase_module') || createFreshPurchaseIntent('purchase_module', 'Purchase', initialPurProd?.id || '')
+  );
+  const [purSubmitting, setPurSubmitting] = useState(false);
+  const skipNextProdResetRef = useRef(false);
+
+  // Hydrate unresolved draft fields after reload / reauth
+  useEffect(() => {
+    const saved = loadPurchaseIntent('purchase_module');
+    if (saved && (saved.state === 'outcome_unknown' || saved.state === 'rejected')) {
+      setPurIntent(saved);
+      skipNextProdResetRef.current = true;
+      const df = saved.draftFields || {};
+      if (typeof df.productId === 'string' && df.productId !== productId) {
+        setProductId(df.productId);
+      }
+      if (typeof df.vendorId === 'string') setVendorId(df.vendorId);
+      if (typeof df.selectedUnit === 'string') setSelectedUnit(df.selectedUnit);
+      if (typeof df.variantId === 'string') setVariantId(df.variantId);
+      if (typeof df.packCount === 'string') setPackCount(df.packCount);
+      if (typeof df.costPerUnit === 'string') setCostPerUnit(df.costPerUnit);
+      if (typeof df.taxAmount === 'string') setTaxAmount(df.taxAmount);
+      if (typeof df.otherCharges === 'string') setOtherCharges(df.otherCharges);
+      if (typeof df.paidAmount === 'string') setPaidAmount(df.paidAmount);
+      if (df.paymentMode === 'CASH' || df.paymentMode === 'UPI' || df.paymentMode === 'BANK' || df.paymentMode === 'CREDIT') setPaymentMode(df.paymentMode);
+      if (typeof df.invoiceNo === 'string') setInvoiceNo(df.invoiceNo);
+      if (typeof df.purDate === 'string') setPurDate(df.purDate);
+      if (typeof df.lotNo === 'string') setLotNo(df.lotNo);
+      if (typeof df.notes === 'string') setNotes(df.notes);
+      if (typeof df.targetLoc === 'string') setTargetLoc(df.targetLoc);
+    } else if (saved && saved.state === 'draft' && saved.productId) {
+      // keep existing initial selection cleanly
+    }
+  }, []);
 
   useEffect(() => {
     if (initialProductId && store.products.some(p => p.id === initialProductId)) {
@@ -1888,6 +1933,10 @@ export const AdminPurchaseView: React.FC<{
   }, [initialProductId, store.products]);
 
   useEffect(() => {
+    if (skipNextProdResetRef.current) {
+      skipNextProdResetRef.current = false;
+      return;
+    }
     const selected = store.products.find(p => p.id === productId);
     if (!selected) return;
     if (selected.defaultVendorId && store.vendors.some(v => v.id === selected.defaultVendorId)) {
@@ -2070,8 +2119,119 @@ export const AdminPurchaseView: React.FC<{
       })
     : null;
 
+  const purDraftSig = JSON.stringify({
+    vendorId,
+    productId,
+    selectedUnit,
+    variantId,
+    packCount,
+    costPerUnit,
+    taxAmount,
+    otherCharges,
+    paidAmount,
+    paymentMode,
+    invoiceNo,
+    purDate,
+    lotNo,
+    notes,
+    targetLoc
+  });
+
+  useEffect(() => {
+    if (purIntent.state === 'rejected' && purIntent.draftFields?.payloadSig && purIntent.draftFields.payloadSig !== purDraftSig) {
+      const prep = preparePurchaseIntentForEdit(purIntent);
+      if (prep.allowed) {
+        if (prep.supersededOperationId) void supersedeQueuedDeltaOp(prep.supersededOperationId);
+        const updated: PurchaseIntentRecord = {
+          ...prep.intent,
+          draftFields: { ...(prep.intent.draftFields || {}), payloadSig: purDraftSig }
+        };
+        savePurchaseIntent(updated);
+        setPurIntent(updated);
+      }
+    }
+  }, [purDraftSig, purIntent.state]);
+
+  const handleReconcilePurchase = async (action: 'verify_only' | 'verify_and_retry' | 'discard_uncommitted') => {
+    if (purSubmitting) return;
+    setPurSubmitting(true);
+    try {
+      if (action === 'verify_only') {
+        const rec = await verifyDeltaOpReceipt(purIntent.operationId);
+        if (rec.found) {
+          clearPurchaseIntent('purchase_module');
+          const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+          savePurchaseIntent(fresh);
+          setPurIntent(fresh);
+          setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+          setLotNo('');
+          setNotes('');
+          onNotify?.({ type: 'success', title: 'Server Receipt Confirmed', message: 'Pending purchase was already committed by server and synced.' });
+        } else {
+          const next = { ...purIntent, lastError: 'Not found in server receipts yet. Safely retry the exact operation or discard this draft.' };
+          savePurchaseIntent(next);
+          setPurIntent(next);
+          onNotify?.({ type: 'warning', title: 'No Server Receipt Found', message: 'Purchase was not committed on server yet. You may safely retry or discard.' });
+        }
+        return;
+      }
+      if (action === 'discard_uncommitted') {
+        const rec = await verifyDeltaOpReceipt(purIntent.operationId).catch(() => ({ found: false }));
+        if (rec.found) {
+          clearPurchaseIntent('purchase_module');
+          const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+          savePurchaseIntent(fresh);
+          setPurIntent(fresh);
+          onNotify?.({ type: 'success', title: 'Already Committed', message: 'Server confirmed purchase commit; refreshed.' });
+          return;
+        }
+        await supersedeQueuedDeltaOp(purIntent.operationId).catch(() => {});
+        clearPurchaseIntent('purchase_module');
+        const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+        savePurchaseIntent(fresh);
+        setPurIntent(fresh);
+        onNotify?.({ type: 'info', title: 'Draft Cleared', message: 'Confirmed uncommitted on server; ready for new purchase.' });
+        return;
+      }
+      const outcome = await reconcileOrRetryDeltaOp(purIntent.operationId);
+      if (outcome.ok) {
+        clearPurchaseIntent('purchase_module');
+        const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+        savePurchaseIntent(fresh);
+        setPurIntent(fresh);
+        setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+        setLotNo('');
+        setNotes('');
+        onNotify?.({
+          type: 'success',
+          title: outcome.recoveredFromReceipt ? 'Server Commit Verified' : 'Purchase Reconciled & Committed',
+          message: outcome.recoveredFromReceipt
+            ? 'Previous submission already existed on server and was reconciled without duplicate.'
+            : 'Exact pending purchase committed.'
+        });
+      } else if (outcome.status === 'rejected') {
+        const next: PurchaseIntentRecord = { ...purIntent, state: 'rejected', lastError: outcome.error };
+        savePurchaseIntent(next);
+        setPurIntent(next);
+        onNotify?.({ type: 'error', title: 'Server Rejected Purchase', message: outcome.error || 'Adjust values and retry.' });
+      } else {
+        const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: outcome.error };
+        savePurchaseIntent(next);
+        setPurIntent(next);
+        onNotify?.({ type: 'warning', title: 'Still Pending Confirmation', message: outcome.error || 'Server still unreachable.' });
+      }
+    } finally {
+      setPurSubmitting(false);
+    }
+  };
+
   const handleRecordPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (purSubmitting || purIntent.state === 'submitting') return;
+    if (purIntent.state === 'outcome_unknown') {
+      await handleReconcilePurchase('verify_and_retry');
+      return;
+    }
     if (!selectedPurProd || !selectedPurVendor || !purchasePreview) return;
     if (!purchasePreview.ok) {
       onNotify?.({
@@ -2082,35 +2242,118 @@ export const AdminPurchaseView: React.FC<{
       return;
     }
 
-    const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
-      createProduct: false,
-      product: selectedPurProd,
-      vendor: selectedPurVendor,
-      preview: purchasePreview,
-      invoiceNo: invoiceNo || `PINV-${100 + store.purchases.length + 1}`,
-      date: purDate || localTodayStr(0),
-      lotNo,
-      paymentMode,
-      notes,
-      sourceScreen: 'Purchase'
-    });
-
-    if (onDeltaUpdate) {
-      const outcome = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
-      if (outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === false) {
+    let activeIntent = purIntent;
+    if (activeIntent.state !== 'draft') {
+      const prep = preparePurchaseIntentForEdit(activeIntent);
+      if (!prep.allowed) {
+        onNotify?.({ type: 'warning', title: 'Pending Verification', message: prep.reason || 'Verify existing submission first.' });
         return;
       }
-    } else {
-      onUpdateStore(nextStore);
+      if (prep.supersededOperationId) void supersedeQueuedDeltaOp(prep.supersededOperationId);
+      activeIntent = prep.intent;
     }
-    setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
-    setLotNo('');
-    setNotes('');
-    onNotify?.({
-      type: 'success',
-      title: 'Purchase Inward Recorded',
-      message: `Inwarded +${purchase.totalUnitsAdded} ${selectedPurProd.unit} of ${selectedPurProd.name} (${formatINR(purchase.totalAmount)}).`
-    });
+    const draftFields = {
+      vendorId,
+      productId,
+      selectedUnit,
+      variantId,
+      packCount,
+      costPerUnit,
+      taxAmount,
+      otherCharges,
+      paidAmount,
+      paymentMode,
+      invoiceNo,
+      purDate,
+      lotNo,
+      notes,
+      targetLoc,
+      payloadSig: purDraftSig
+    };
+    const submittingIntent: PurchaseIntentRecord = {
+      ...activeIntent,
+      productId: selectedPurProd.id,
+      createProduct: false,
+      state: 'submitting',
+      draftFields
+    };
+    if (!savePurchaseIntent(submittingIntent)) {
+      setPurIntent({ ...submittingIntent, state: 'storage_failed', lastError: 'Browser local storage is full or unavailable.' });
+      onNotify?.({ type: 'error', title: 'Local Storage Error', message: 'Unable to save purchase intent safely before submitting.' });
+      return;
+    }
+    setPurIntent(submittingIntent);
+    setPurSubmitting(true);
+    try {
+      const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+        createProduct: false,
+        product: selectedPurProd,
+        vendor: selectedPurVendor,
+        preview: purchasePreview,
+        invoiceNo: invoiceNo || `PINV-${100 + store.purchases.length + 1}`,
+        date: purDate || localTodayStr(0),
+        lotNo,
+        paymentMode,
+        notes,
+        sourceScreen: 'Purchase',
+        purchaseId: activeIntent.purchaseId,
+        operationId: activeIntent.operationId
+      });
+
+      if (onDeltaUpdate) {
+        const outcome = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+        if (outcome?.status === 'outcome_unknown' || outcome?.status === 'auth_required') {
+          const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'outcome_unknown', lastError: outcome.error };
+          savePurchaseIntent(nextI);
+          setPurIntent(nextI);
+          return;
+        }
+        if (outcome?.status === 'rejected') {
+          const nextI: PurchaseIntentRecord = { ...submittingIntent, state: 'rejected', lastError: outcome.error };
+          savePurchaseIntent(nextI);
+          setPurIntent(nextI);
+          return;
+        }
+        if (outcome?.status === 'storage_failed') {
+          setPurIntent({ ...submittingIntent, state: 'storage_failed', lastError: outcome.error });
+          return;
+        }
+        if (outcome && typeof outcome === 'object' && 'ok' in outcome && outcome.ok === false) {
+          return;
+        }
+        if (outcome?.status === 'queued') {
+          clearPurchaseIntent('purchase_module');
+          const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+          savePurchaseIntent(fresh);
+          setPurIntent(fresh);
+          setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+          setLotNo('');
+          setNotes('');
+          onNotify?.({
+            type: 'info',
+            title: 'Purchase Queued Offline (Not Yet Committed)',
+            message: `Queued +${purchase.totalUnitsAdded} ${selectedPurProd.unit} (${purchase.id}) locally; sync will commit once online.`
+          });
+          return;
+        }
+      } else {
+        onUpdateStore(nextStore);
+      }
+      clearPurchaseIntent('purchase_module');
+      const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+      savePurchaseIntent(fresh);
+      setPurIntent(fresh);
+      setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+      setLotNo('');
+      setNotes('');
+      onNotify?.({
+        type: 'success',
+        title: 'Purchase Inward Recorded',
+        message: `Inwarded +${purchase.totalUnitsAdded} ${selectedPurProd.unit} of ${selectedPurProd.name} (${formatINR(purchase.totalAmount)}).`
+      });
+    } finally {
+      setPurSubmitting(false);
+    }
   };
 
   const handleConfirmVendorPayment = (e: React.FormEvent) => {
@@ -2269,7 +2512,45 @@ export const AdminPurchaseView: React.FC<{
           </button>
         </div>
 
+        {(purIntent.state === 'outcome_unknown' || purIntent.state === 'rejected' || purIntent.state === 'storage_failed') && (
+          <div
+            style={{
+              marginBottom: 12,
+              padding: '10px 12px',
+              borderRadius: 10,
+              border: `1px solid ${purIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)'}`,
+              background: 'var(--bb-surface-soft)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8
+            }}
+          >
+            <div style={{ fontWeight: 700, fontSize: 12.5, color: purIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)' }}>
+              {purIntent.state === 'outcome_unknown'
+                ? `Pending Server Confirmation · Purchase ${purIntent.purchaseId} (${purIntent.operationId})`
+                : `Submission ${purIntent.state === 'rejected' ? 'Rejected' : 'Not Saved'} · ${purIntent.lastError || 'Check inputs and retry.'}`}
+            </div>
+            {purIntent.lastError && purIntent.state === 'outcome_unknown' && (
+              <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{purIntent.lastError}</div>
+            )}
+            {purIntent.state === 'outcome_unknown' && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="bb-btn-primary" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('verify_and_retry'); }}>
+                  {purSubmitting ? 'Checking...' : 'Verify / Retry Existing Purchase'}
+                </button>
+                <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('verify_only'); }}>
+                  Check Server Receipt Only
+                </button>
+                <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('discard_uncommitted'); }}>
+                  Discard If Not On Server
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <form onSubmit={handleRecordPurchase} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
+          <fieldset disabled={purSubmitting || purIntent.state === 'submitting' || purIntent.state === 'outcome_unknown'} style={{ border: 'none', padding: 0, margin: 0, display: 'contents' }}>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Supplier' : 'சப்ளையர்'}</label>
             <select value={vendorId} onChange={e => setVendorId(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
@@ -2371,6 +2652,7 @@ export const AdminPurchaseView: React.FC<{
             <input value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional" style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
           </div>
 
+          </fieldset>
           <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', borderRadius: 8, background: 'var(--bb-surface-soft)', border: `1px solid ${purchasePreview?.ok ? 'var(--bb-border-soft)' : 'var(--bb-status-red)'}`, flexWrap: 'wrap', gap: 10 }}>
             {purchasePreview?.ok ? (
               <div style={{ fontSize: 12.5, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
@@ -2386,8 +2668,10 @@ export const AdminPurchaseView: React.FC<{
                 {purchasePreview?.error || 'Select a product and supplier.'}
               </div>
             )}
-            <button type="submit" className="bb-btn-primary" disabled={!purchasePreview?.ok}>
-              {isEnglish ? 'Save Purchase Inward' : 'கொள்முதல் சேமி'}
+            <button type="submit" className="bb-btn-primary" disabled={!purchasePreview?.ok || purSubmitting || purIntent.state === 'outcome_unknown'}>
+              {purSubmitting
+                ? (isEnglish ? 'Saving...' : 'சேமிக்கிறது...')
+                : (isEnglish ? 'Save Purchase Inward' : 'கொள்முதல் சேமி')}
             </button>
           </div>
         </form>
@@ -3485,10 +3769,10 @@ export const AdminReportingView: React.FC<{
                       <th>{isEnglish ? 'Product' : 'பொருள்'}</th>
                       <th>{isEnglish ? 'Category' : 'பிரிவு'}</th>
                       <th>{isEnglish ? 'Best Shop' : 'சிறந்த கடை'}</th>
-                      <th>{isEnglish ? 'Cost / Price' : 'அடக்கம் / விலை'}</th>
+                      <th>{canViewFinancialCosts ? (isEnglish ? 'Cost / Price' : 'அடக்கம் / விலை') : (isEnglish ? 'Selling Price' : 'விலை')}</th>
                       <th>{isEnglish ? 'Est. Units' : 'அளவு'}</th>
                       <th>{isEnglish ? 'Revenue' : 'வருவாய்'}</th>
-                      <th>{isEnglish ? 'Profit & Margin' : 'லாபம் & மார்ஜின்'}</th>
+                      {canViewFinancialCosts && <th>{isEnglish ? 'Profit & Margin' : 'லாபம் & மார்ஜின்'}</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -3498,10 +3782,10 @@ export const AdminReportingView: React.FC<{
                         <td style={{ fontWeight: 600 }}>{item.product.name}<br /><span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>{item.product.tamilName}</span></td>
                         <td>{item.product.category}</td>
                         <td>{item.bestShop}</td>
-                        <td>{formatINR(item.product.purchasePrice)} / <strong>{formatINR(item.product.rate)}</strong></td>
+                        <td>{canViewFinancialCosts ? <>{formatINR(item.product.purchasePrice || 0)} / <strong>{formatINR(item.product.rate)}</strong></> : <strong>{formatINR(item.product.rate)}</strong>}</td>
                         <td>{item.estUnitsSold} {item.product.unit}</td>
                         <td style={{ fontWeight: 600 }}>{formatINR(item.revenue)}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(item.profit)} <span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>({item.margin}%)</span></td>
+                        {canViewFinancialCosts && <td style={{ fontWeight: 700, color: 'var(--bb-status-green)' }}>{formatINR(item.profit)} <span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>({item.margin}%)</span></td>}
                       </tr>
                     ))}
                   </tbody>

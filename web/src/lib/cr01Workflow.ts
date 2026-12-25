@@ -278,6 +278,125 @@ export function computePurchaseReceivingPreview(params: {
   };
 }
 
+export type PurchaseIntentState =
+  | 'draft'
+  | 'submitting'
+  | 'queued'
+  | 'outcome_unknown'
+  | 'rejected'
+  | 'committed'
+  | 'storage_failed';
+
+export interface PurchaseIntentRecord {
+  intentKey: string;
+  purchaseId: string;
+  operationId: string;
+  productId: string;
+  createProduct: boolean;
+  sourceScreen: 'Masters' | 'Purchase';
+  state: PurchaseIntentState;
+  lastError?: string;
+  updatedAt: string;
+  draftFields?: Record<string, unknown>;
+}
+
+const PURCHASE_INTENT_STORAGE_PREFIX = 'barakah_cr01_purchase_intent_v1_';
+
+export function allocatePurchaseIdentities(): { purchaseId: string; operationId: string } {
+  const rand = Math.random().toString(36).slice(2, 8);
+  const purchaseId = `pur-${Date.now()}-${rand}`;
+  const operationId = `op-pur-${purchaseId}`;
+  return { purchaseId, operationId };
+}
+
+export function createFreshPurchaseIntent(
+  intentKey: string,
+  sourceScreen: 'Masters' | 'Purchase',
+  productId = '',
+  createProduct = false,
+  draftFields?: Record<string, unknown>
+): PurchaseIntentRecord {
+  const { purchaseId, operationId } = allocatePurchaseIdentities();
+  return {
+    intentKey,
+    purchaseId,
+    operationId,
+    productId,
+    createProduct,
+    sourceScreen,
+    state: 'draft',
+    updatedAt: new Date().toISOString(),
+    ...(draftFields ? { draftFields } : {})
+  };
+}
+
+export function loadPurchaseIntent(intentKey: string): PurchaseIntentRecord | null {
+  try {
+    const raw = localStorage.getItem(`${PURCHASE_INTENT_STORAGE_PREFIX}${intentKey}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.purchaseId === 'string' && typeof parsed.operationId === 'string') {
+      return parsed as PurchaseIntentRecord;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePurchaseIntent(intent: PurchaseIntentRecord): boolean {
+  try {
+    localStorage.setItem(
+      `${PURCHASE_INTENT_STORAGE_PREFIX}${intent.intentKey}`,
+      JSON.stringify({ ...intent, updatedAt: new Date().toISOString() })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearPurchaseIntent(intentKey: string): void {
+  try {
+    localStorage.removeItem(`${PURCHASE_INTENT_STORAGE_PREFIX}${intentKey}`);
+  } catch {}
+}
+
+export function canEditPurchaseIntent(intent: PurchaseIntentRecord): boolean {
+  return intent.state !== 'submitting' && intent.state !== 'outcome_unknown';
+}
+
+export function preparePurchaseIntentForEdit(intent: PurchaseIntentRecord): {
+  allowed: boolean;
+  intent: PurchaseIntentRecord;
+  supersededOperationId?: string;
+  reason?: string;
+} {
+  if (intent.state === 'submitting' || intent.state === 'outcome_unknown') {
+    return {
+      allowed: false,
+      intent,
+      reason: 'Previous purchase submission outcome is unknown or in flight. Verify or retry existing submission before modifying.'
+    };
+  }
+  if (intent.state === 'rejected' || intent.state === 'committed' || intent.state === 'queued' || intent.state === 'storage_failed') {
+    const nextIds = allocatePurchaseIdentities();
+    return {
+      allowed: true,
+      supersededOperationId: intent.operationId,
+      intent: {
+        ...intent,
+        purchaseId: nextIds.purchaseId,
+        operationId: nextIds.operationId,
+        state: 'draft',
+        lastError: undefined,
+        updatedAt: new Date().toISOString()
+      }
+    };
+  }
+  return { allowed: true, intent };
+}
+
 export function applyPurchaseReceivingToStore(
   store: AdminStoreData,
   params: {
@@ -292,6 +411,7 @@ export function applyPurchaseReceivingToStore(
     notes?: string;
     sourceScreen?: 'Masters' | 'Purchase';
     actor?: string;
+    purchaseId?: string;
     operationId?: string;
   }
 ): {
@@ -304,7 +424,7 @@ export function applyPurchaseReceivingToStore(
   const { product, vendor, preview } = params;
   const purDate = params.date?.trim() || localTodayStr(0);
   const stamp = Date.now();
-  const purId = `pur-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+  const purId = params.purchaseId?.trim() || `pur-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
   const invoiceNo = params.invoiceNo?.trim() || `PINV-${100 + (store.purchases?.length || 0) + 1}`;
   const operationId = params.operationId?.trim() || `op-pur-${purId}`;
   const lotNo = params.lotNo?.trim() || undefined;
@@ -469,10 +589,9 @@ export function applyPurchaseReceivingToStore(
     operationId,
     ...(params.createProduct ? { createProduct: true } : {}),
     sourceScreen: params.sourceScreen || 'Purchase',
-    product: params.createProduct
-      ? { ...baseProd, shopStocks: updatedProd.shopStocks, centralStock: updatedProd.centralStock }
-      : updatedProd,
-    vendor: updatedVendor,
+    ...(params.createProduct
+      ? { product: { ...baseProd, shopStocks: {}, centralStock: 0, currentStock: 0 } }
+      : {}),
     purchase
   };
 

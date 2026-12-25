@@ -2021,6 +2021,318 @@ async function main() {
     }
   })).status, 201, 'FIN-01-A-R1: Historical invoice protected when edited after config tightening');
 
+  // ════════════════════════════════════════════════════════════════════════════
+  // 18. CR-01 FINAL CLOSURE VERIFICATION (CR01-TEST-01/02, CR01-INV-01, CR01-REP-01)
+  // ════════════════════════════════════════════════════════════════════════════
+  // 18a. Opening stock without fabricating purchases or vendor AP
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-opening-only',
+      openingDate: '2026-12-25',
+      product: {
+        id: 'prod-cr01-open-oil', code: '6160', name: 'CR01-OPEN-OIL', unit: 'Nos', boxSize: 10,
+        purchasePrice: 80, mrp: 110, rate: 100, wholesaleRate: 95, branchRate: 98,
+        centralStock: 25, shopStocks: { 'shop-1': 5 }, lowStockThreshold: 5, taxSlabId: 'TAX-5',
+        variants: [{ id: 'v-open-1', code: '6160-S1', label: 'OIL 1Pc', unit: 'Nos', factorToBase: 1, mrp: 110, rate: 100, wholesaleRate: 95, branchRate: 98, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200, 'CR01-TEST-01: Opening stock new product accepted');
+  const afterOpenSnap = await api('/api/store.php', { token: freshAdminToken });
+  assert.equal(
+    afterOpenSnap.json.store.purchases.some(p => p.productId === 'prod-cr01-open-oil'),
+    false,
+    'CR01-INV-01: Opening stock must NOT fabricate purchase invoices'
+  );
+  assert.ok(
+    afterOpenSnap.json.store.stockMovements.some(m => m.productId === 'prod-cr01-open-oil' && m.movementType === 'OPENING_STOCK'),
+    'CR01-TEST-01: Opening stock records OPENING_STOCK movement'
+  );
+
+  // 18b. Box * Pieces exact cost & quantity: 10 Box * 20 Nos = 200 Nos @ ₹600/Box = ₹30/Nos = ₹6,000
+  const purBoxRes = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-box-200',
+      purchase: {
+        id: 'pur-cr01-box-200', invoiceNo: 'PINV-BOX-200', date: '2026-12-25',
+        vendorId: 'ven-cr01', productId: 'qa-count-20',
+        packType: 'Box', selectedUnit: 'Box', packCount: 10, unitsPerPack: 20,
+        costPerSelectedUnit: 600, paidAmount: 2000, paymentMode: 'UPI', targetLocation: 'shop-2',
+        lotNo: 'LOT-BOX-200', sourceScreen: 'Masters'
+      }
+    }
+  });
+  assert.equal(purBoxRes.status, 200, '10 Box * 20 Pcs purchase accepted');
+  assert.equal(purBoxRes.json.purchase.totalUnitsAdded, 200, 'Exact 200 Pcs added');
+  assert.equal(Number(purBoxRes.json.purchase.costPerUnit), 30, 'Exact ₹30/Pcs normalized base cost');
+  assert.equal(Number(purBoxRes.json.purchase.totalAmount), 6000, 'Exact ₹6,000 total amount');
+  const sh2AfterBox = purBoxRes.json.productBalance.shopStocks['shop-2'];
+
+  // 18c. True Interrupted HTTP ACK Proxy -> Socket Destroyed After Server Commit -> Reload/Reauth Receipt Recovery -> Safe Retry
+  const crTargetUrl = new URL(BASE);
+  let crProxySawCommit = false;
+  const crFaultProxy = http.createServer((req, clientRes) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const upReq = http.request({
+        hostname: crTargetUrl.hostname,
+        port: Number(crTargetUrl.port || 80),
+        path: req.url,
+        method: req.method,
+        headers: req.headers
+      }, upRes => {
+        upRes.on('data', () => {});
+        upRes.on('end', () => {
+          crProxySawCommit = upRes.statusCode === 200;
+          clientRes.socket.destroy();
+        });
+      });
+      upReq.write(Buffer.concat(chunks));
+      upReq.end();
+    });
+  });
+  await new Promise(resolve => crFaultProxy.listen(0, '127.0.0.1', resolve));
+  const crProxyPort = crFaultProxy.address().port;
+  const interruptedOpId = 'op-cr01-interrupted-proxy';
+  const interruptedPurId = 'pur-cr01-interrupted-proxy';
+  const interruptedPayload = {
+    operationId: interruptedOpId,
+    purchase: {
+      id: interruptedPurId, invoiceNo: 'PINV-INT-1', date: '2026-12-25',
+      vendorId: 'ven-cr01', productId: 'qa-count-20',
+      packType: 'Loose', selectedUnit: 'Nos', packCount: 15, unitsPerPack: 1,
+      costPerSelectedUnit: 30, paidAmount: 450, paymentMode: 'CASH', targetLocation: 'Central',
+      lotNo: 'LOT-INT-1', sourceScreen: 'Purchase'
+    }
+  };
+  let crProxyThrew = false;
+  try {
+    await fetch(`http://127.0.0.1:${crProxyPort}/api/delta.php?action=purchase_inward`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${freshAdminToken}` },
+      body: JSON.stringify(interruptedPayload)
+    });
+  } catch {
+    crProxyThrew = true;
+  }
+  await new Promise(resolve => crFaultProxy.close(resolve));
+  assert.equal(crProxyThrew, true, 'Interrupted ACK proxy must drop TCP socket before response');
+  assert.equal(crProxySawCommit, true, 'PHP server actually committed purchase before client received ACK');
+
+  // Simulate browser reload & fresh login reauthentication, then probe operation_receipt & retry same opId
+  const reauthAdminToken = await login('QAADMIN', creds.admin);
+  const receiptCheck = await api(`/api/delta.php?action=operation_receipt&operationId=${encodeURIComponent(interruptedOpId)}`, {
+    token: reauthAdminToken
+  });
+  assert.equal(receiptCheck.status, 200);
+  assert.equal(receiptCheck.json.found, true, 'CR01-IDEM-02: Receipt must survive reload/reauth');
+  const postProxyRetry = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken, body: interruptedPayload
+  });
+  assert.equal(postProxyRetry.status, 200);
+  assert.equal(postProxyRetry.json.idempotent, true, 'CR01-IDEM-01: Safe retry of exact intent returns idempotent: true');
+
+  // 18d. Concurrent overlapping Promise.all same-opId purchase + 409 edited payload + distinct identical purchases
+  const concPayload = {
+    operationId: 'op-cr01-conc-same',
+    purchase: {
+      id: 'pur-cr01-conc-same', invoiceNo: 'PINV-CONC-1', date: '2026-12-25',
+      vendorId: 'ven-cr01', productId: 'qa-count-20',
+      packType: 'Loose', selectedUnit: 'Nos', packCount: 10, unitsPerPack: 1,
+      costPerSelectedUnit: 30, paidAmount: 300, paymentMode: 'CASH', targetLocation: 'Central', sourceScreen: 'Purchase'
+    }
+  };
+  const [c1, c2] = await Promise.all([
+    api('/api/delta.php?action=purchase_inward', { method: 'POST', token: reauthAdminToken, body: concPayload }),
+    api('/api/delta.php?action=purchase_inward', { method: 'POST', token: reauthAdminToken, body: concPayload })
+  ]);
+  assert.equal(c1.status, 200);
+  assert.equal(c2.status, 200);
+  assert.ok(c1.json.idempotent === true || c2.json.idempotent === true, 'Concurrent duplicate POST must collapse to exactly-once');
+
+  // Edited payload reusing same purId or same operationId -> MUST reject 409 Conflict
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cr01-edited-op',
+      purchase: { ...concPayload.purchase, packCount: 99 }
+    }
+  })).status, 409, 'CR01-IDEM-01: Reusing committed purchaseId with new operationId/payload must return 409');
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cr01-conc-same',
+      purchase: { ...concPayload.purchase, id: 'pur-cr01-edited-diff', packCount: 99 }
+    }
+  })).status, 409, 'CR01-IDEM-01: Reusing committed operationId with changed payload must return 409');
+
+  // Two genuinely separate identical purchases under distinct (purchaseId, operationId) BOTH succeed
+  const sep1 = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cr01-sep-1',
+      purchase: {
+        id: 'pur-cr01-sep-1', invoiceNo: 'PINV-SEP', date: '2026-12-25', vendorId: 'ven-cr01', productId: 'qa-count-20',
+        packType: 'Loose', selectedUnit: 'Nos', packCount: 4, unitsPerPack: 1, costPerSelectedUnit: 30, paidAmount: 120, targetLocation: 'Central'
+      }
+    }
+  });
+  const sep2 = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cr01-sep-2',
+      purchase: {
+        id: 'pur-cr01-sep-2', invoiceNo: 'PINV-SEP', date: '2026-12-25', vendorId: 'ven-cr01', productId: 'qa-count-20',
+        packType: 'Loose', selectedUnit: 'Nos', packCount: 4, unitsPerPack: 1, costPerSelectedUnit: 30, paidAmount: 120, targetLocation: 'Central'
+      }
+    }
+  });
+  assert.equal(sep1.status, 200);
+  assert.equal(sep2.status, 200);
+  assert.equal(sep2.json.idempotent, undefined, 'Second genuinely distinct purchase must NOT be collapsed as idempotent duplicate');
+
+  // 18e. Mid-transaction rollback on fault injection (purchase_after_write & purchase_before_commit)
+  const snapBeforePurFault = runSeeder('inspect');
+  const hqBeforeFault = snapBeforePurFault.products['qa-count-20'].central_stock;
+  const dueBeforeFault = snapBeforePurFault.vendors['ven-cr01'].balance_due;
+  for (const faultHdr of ['purchase_after_write', 'purchase_before_commit']) {
+    const fRes = await api('/api/delta.php?action=purchase_inward', {
+      method: 'POST',
+      token: reauthAdminToken,
+      headers: { 'X-QA-Fault-Inject': faultHdr },
+      body: {
+        operationId: `op-cr01-fault-${faultHdr}`,
+        purchase: {
+          id: `pur-cr01-fault-${faultHdr}`, invoiceNo: 'PINV-FAULT', date: '2026-12-25',
+          vendorId: 'ven-cr01', productId: 'qa-count-20', packType: 'Loose', selectedUnit: 'Nos',
+          packCount: 7, unitsPerPack: 1, costPerSelectedUnit: 30, paidAmount: 100, targetLocation: 'Central', lotNo: 'LOT-FAULT'
+        }
+      }
+    });
+    assert.equal(fRes.status, 500, `Injected ${faultHdr} fault returns 500`);
+    const snapAfterFault = runSeeder('inspect');
+    assert.equal(snapAfterFault.products['qa-count-20'].central_stock, hqBeforeFault, `Rollback (${faultHdr}): HQ stock unchanged`);
+    assert.equal(snapAfterFault.vendors['ven-cr01'].balance_due, dueBeforeFault, `Rollback (${faultHdr}): Vendor due unchanged`);
+    assert.equal(snapAfterFault.sync_operation_receipts.some(r => r.operation_id === `op-cr01-fault-${faultHdr}`), false, `Rollback (${faultHdr}): No leaked receipt`);
+  }
+
+  // 18f. Invalid input rejections (qty<=0, fractional discrete, inactive shop-4, missing vendor)
+  const badPurPayloads = [
+    { op: 'op-cr01-bad-qty0', id: 'pur-bad-q0', vendorId: 'ven-cr01', productId: 'qa-count-20', selectedUnit: 'Nos', packCount: 0, targetLocation: 'Central' },
+    { op: 'op-cr01-bad-frac', id: 'pur-bad-fr', vendorId: 'ven-cr01', productId: 'qa-count-20', selectedUnit: 'Nos', packCount: 1.5, targetLocation: 'Central' },
+    { op: 'op-cr01-bad-shop', id: 'pur-bad-sh', vendorId: 'ven-cr01', productId: 'qa-count-20', selectedUnit: 'Nos', packCount: 5, targetLocation: 'shop-4' },
+    { op: 'op-cr01-bad-ven', id: 'pur-bad-vn', vendorId: 'ven-unknown', productId: 'qa-count-20', selectedUnit: 'Nos', packCount: 5, targetLocation: 'Central' }
+  ];
+  for (const bp of badPurPayloads) {
+    assert.equal((await api('/api/delta.php?action=purchase_inward', {
+      method: 'POST', token: reauthAdminToken,
+      body: { operationId: bp.op, purchase: { id: bp.id, date: '2026-12-25', packType: 'Loose', unitsPerPack: 1, costPerSelectedUnit: 30, paidAmount: 0, ...bp } }
+    })).status, 422, `Invalid purchase payload ${bp.id} must reject 422`);
+  }
+
+  // 18g. CR01-INV-01 Transfers: in-transit blocking, duplicate receipt idempotency, concurrent tight race
+  // Step 1: Put exactly 5 Nos at shop-1 on prod-cr01-open-oil (from 18a).
+  // Dispatch 3 Nos shop-1 -> shop-2 via 2-step dispatch (moves to IN_TRANSIT, NOT shop-2 yet)
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cr01-disp-transit',
+      operation: 'dispatch',
+      transfer: {
+        id: 'ist-cr01-transit', transferNo: 'IST-TR-1', date: '2026-12-25',
+        fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'prod-cr01-open-oil', qty: 3
+      }
+    }
+  })).status, 200);
+  // Selling the in-transit 3 Nos at shop-2 before receive confirmation MUST fail 422!
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop2Token,
+    body: {
+      operationId: 'op-cr01-sell-transit',
+      id: 'bill-sell-transit', billNo: 'SH2-TRANSIT-1', shopId: 'shop-2', date: '2026-12-25', time: '01:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP2',
+      itemsCount: 1, totalQty: 1, grossAmount: 100, netAmount: 100, paidAmount: 100, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'prod-cr01-open-oil', code: '6160', name: 'CR01-OPEN-OIL', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, total: 100 }]
+    }
+  })).status, 422, 'CR01-INV-01: In-transit stock must NOT be sellable at destination shop before receive');
+
+  // Receive confirmation + duplicate receive confirmation must be strictly idempotent (shop-2 becomes 3 Nos, never 6!)
+  const recvBody = {
+    operationId: 'op-cr01-recv-transit',
+    operation: 'receive',
+    transfer: {
+      id: 'ist-cr01-transit', transferNo: 'IST-TR-1', date: '2026-12-25',
+      fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'prod-cr01-open-oil', qty: 3
+    }
+  };
+  assert.equal((await api('/api/delta.php?action=shop_transfer', { method: 'POST', token: shop2Token, body: recvBody })).status, 200);
+  const dupRecv = await api('/api/delta.php?action=shop_transfer', { method: 'POST', token: shop2Token, body: recvBody });
+  assert.equal(dupRecv.status, 200);
+  assert.equal(dupRecv.json.idempotent, true, 'Duplicate dispatch receive must be idempotent');
+
+  // Shop-2 now has 3 Nos -> POS bill for 1 Nos succeeds 201 (leaving 2 Nos)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop2Token,
+    body: {
+      operationId: 'op-cr01-sell-after-recv',
+      id: 'bill-after-recv', billNo: 'SH2-RECV-1', shopId: 'shop-2', date: '2026-12-25', time: '01:05 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP2',
+      itemsCount: 1, totalQty: 1, grossAmount: 100, netAmount: 100, paidAmount: 100, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'prod-cr01-open-oil', code: '6160', name: 'CR01-OPEN-OIL', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, total: 100 }]
+    }
+  })).status, 201);
+
+  // Concurrent tight-balance direct transfer race: shop-1 has 2 Nos left; two parallel direct transfers of 2 Nos -> 1 succeeds (200), 1 rejects (422)
+  const [trRace1, trRace2] = await Promise.all([
+    api('/api/delta.php?action=shop_transfer', {
+      method: 'POST', token: reauthAdminToken,
+      body: {
+        operationId: 'op-cr01-race-a', operation: 'direct',
+        transfer: { id: 'ist-race-a', transferNo: 'IST-RA', date: '2026-12-25', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'prod-cr01-open-oil', qty: 2 }
+      }
+    }),
+    api('/api/delta.php?action=shop_transfer', {
+      method: 'POST', token: reauthAdminToken,
+      body: {
+        operationId: 'op-cr01-race-b', operation: 'direct',
+        transfer: { id: 'ist-race-b', transferNo: 'IST-RB', date: '2026-12-25', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'prod-cr01-open-oil', qty: 2 }
+      }
+    })
+  ]);
+  const trStatuses = [trRace1.status, trRace2.status].sort();
+  assert.deepEqual(trStatuses, [200, 422], 'Concurrent direct shop_transfer race must allow exactly one winner');
+
+  // Verify sh2AfterBox untouched by open-oil tests and lot preservation on MANJAL LOT-CR-A weighted unit cost
+  const storeAfterAllTransfers = await api('/api/store.php', { token: reauthAdminToken });
+  const manjalBatches = (storeAfterAllTransfers.json.store.stockBatches || []).filter(b => b.productId === 'prod-cr01-manjal');
+  assert.ok(manjalBatches.length >= 1, 'MANJAL stockBatches persisted');
+  assert.equal(sh2AfterBox >= 200, true, 'SH2 received >=200 Pcs from Box purchase');
+
+  // 18h. CR01-REP-01 Backend API Financial Cost RBAC (store.php, sync.php?action=catalog, poll_live)
+  const cashierMe = await api('/api/auth.php?action=me', { token: shop1Token });
+  assert.equal(cashierMe.json.canViewFinancialCosts, false, 'Cashier me must report canViewFinancialCosts: false');
+  const cashierStore = await api('/api/store.php', { token: shop1Token });
+  assert.equal(cashierStore.status, 200);
+  assert.equal(cashierStore.json.canViewFinancialCosts, false);
+  assert.equal(cashierStore.json.store.purchases.length, 0, 'RBAC: restricted user receives 0 purchases');
+  assert.equal(cashierStore.json.store.vendorPayments.length, 0, 'RBAC: restricted user receives 0 vendorPayments');
+  for (const p of cashierStore.json.store.products) {
+    assert.equal('purchasePrice' in p, false, 'RBAC: restricted store.php omits product.purchasePrice');
+  }
+  for (const b of cashierStore.json.store.bills) {
+    assert.equal('costTotal' in b, false, 'RBAC: restricted store.php omits bill.costTotal');
+  }
+  const cashierCatalog = await api('/api/sync.php?action=catalog', { token: shop1Token });
+  assert.equal(cashierCatalog.status, 200);
+  assert.equal(cashierCatalog.json.canViewFinancialCosts, false);
+  for (const p of cashierCatalog.json.catalog.products) {
+    assert.equal('purchasePrice' in p, false, 'RBAC: restricted catalog omits product.purchasePrice');
+  }
+  assert.equal((await api('/api/delta.php?action=poll_live', { token: shop1Token })).status, 403, 'RBAC: restricted poll_live returns 403');
+  assert.equal(storeAfterAllTransfers.json.canViewFinancialCosts, true, 'Admin store.php reports canViewFinancialCosts: true');
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

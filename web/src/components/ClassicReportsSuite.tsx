@@ -980,7 +980,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
         activeBills.forEach(b => (b.items || []).forEach(it => soldMap.set(it.productId, (soldMap.get(it.productId) || 0) + Number(it.baseQtyDeducted ?? it.qty))));
         rawRows = (store.products || []).map(p => {
           const allShop = Object.values(p.shopStocks || {}).reduce((s, qVal) => s + Number(qVal || 0), 0);
-          return [p.code, p.name, (purMap.get(p.id) || 0).toFixed(2), (soldMap.get(p.id) || 0).toFixed(2), (p.centralStock || 0).toFixed(2), allShop.toFixed(2), ((p.centralStock + allShop) * p.purchasePrice).toFixed(2)];
+          return [p.code, p.name, (purMap.get(p.id) || 0).toFixed(2), (soldMap.get(p.id) || 0).toFixed(2), (p.centralStock || 0).toFixed(2), allShop.toFixed(2), ((p.centralStock + allShop) * (Number(p.purchasePrice) || 0)).toFixed(2)];
         });
         break;
       }
@@ -988,7 +988,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'product_list': {
         headers = ['Code', 'Barcode', 'Product Name', 'Category', 'Unit', 'Purchase Rate', 'MRP', 'Retail Rate', 'Wholesale Rate', 'Branch Rate'];
         rawRows = (store.products || []).map(p => [
-          p.code, p.barcode, p.name, p.category, `${p.unit}/${p.boxSize || 1}`, p.purchasePrice.toFixed(2), p.mrp.toFixed(2), p.rate.toFixed(2), p.wholesaleRate.toFixed(2), p.branchRate.toFixed(2)
+          p.code, p.barcode, p.name, p.category, `${p.unit}/${p.boxSize || 1}`, (Number(p.purchasePrice) || 0).toFixed(2), p.mrp.toFixed(2), p.rate.toFixed(2), p.wholesaleRate.toFixed(2), p.branchRate.toFixed(2)
         ]);
         break;
       }
@@ -1138,12 +1138,13 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'profit_full': {
         headers = ['Date', 'Bill No', 'Shop', 'Customer', 'Net Sales', 'Cost (COGS)', 'Gross Profit', 'Margin %'];
         rawRows = activeBills.map(b => {
-          const gp = b.netAmount - b.costTotal;
+          const ct = Number(b.costTotal) || 0;
+          const gp = b.netAmount - ct;
           const pct = b.netAmount > 0 ? (gp / b.netAmount) * 100 : 0;
-          return [b.date, b.billNo, b.shopName, b.customerName, b.netAmount.toFixed(2), b.costTotal.toFixed(2), gp.toFixed(2), `${pct.toFixed(1)}%`];
+          return [b.date, b.billNo, b.shopName, b.customerName, b.netAmount.toFixed(2), ct.toFixed(2), gp.toFixed(2), `${pct.toFixed(1)}%`];
         });
         const totRev = activeBills.reduce((s, b) => s + b.netAmount, 0);
-        const totCost = activeBills.reduce((s, b) => s + b.costTotal, 0);
+        const totCost = activeBills.reduce((s, b) => s + (Number(b.costTotal) || 0), 0);
         const totExp = (store.expenses || [])
           .filter(e => inRange(e.date) && inShop(e.shopId))
           .reduce((s, e) => s + e.amount, 0);

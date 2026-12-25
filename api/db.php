@@ -983,7 +983,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     // Acquire product & shop_stock_balances row locks in canonical sorted master-ID order to prevent multi-line AB-BA deadlocks
     $sortedMasterIds = array_keys($lockMasterSet);
     sort($sortedMasterIds, SORT_STRING);
-    $selProdFloor = $pdo->prepare('SELECT id, code, name, category, rate, branch_rate, wholesale_rate, central_stock, unit, box_size, tax_slab_id, shop_stocks_json, extra_rates_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE');
+    $selProdFloor = $pdo->prepare('SELECT id, code, name, category, purchase_price, rate, branch_rate, wholesale_rate, central_stock, unit, box_size, tax_slab_id, shop_stocks_json, extra_rates_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE');
     $selBalStrict = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
     $prodRowByMaster = [];
     foreach ($sortedMasterIds as $mId) {
@@ -1356,8 +1356,21 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             }
         }
         $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
+        if ((float) ($it['cost'] ?? 0) <= 0.0 && (float) ($pRow['purchase_price'] ?? 0) > 0.0) {
+            $unitCostFactor = $soldQty > 0 ? ($lineBaseQty / $soldQty) : 1.0;
+            $it['cost'] = round(((float) $pRow['purchase_price']) * $unitCostFactor, 6);
+        }
     }
     unset($it);
+
+    if (to_paise($costTotal) === 0 && !empty($cleanItems)) {
+        $computedCostSum = 0.0;
+        foreach ($cleanItems as $ciCost) {
+            $computedCostSum += ((float) ($ciCost['cost'] ?? 0)) * ((float) ($ciCost['qty'] ?? 0));
+        }
+        $costTotal = round($computedCostSum, 2);
+        $b['costTotal'] = $costTotal;
+    }
 
     $pointsRedeemed = max(0.0, (float) ($b['pointsRedeemed'] ?? 0.0));
     $apportionRes = apportion_bill_discount_and_tax_php($cleanItems, $discountAmount, $pointsRedeemed, $isGstBill);
@@ -2037,7 +2050,9 @@ function fetch_all_vendor_payments_hydrated(PDO $pdo): array
 
 function fetch_all_stock_movements_hydrated(PDO $pdo, array $auth): array
 {
-    ensure_relational_stock_tables($pdo);
+    if (!$pdo->inTransaction()) {
+        ensure_relational_stock_tables($pdo);
+    }
     $isAdmin = (($auth['level'] ?? '') === 'Administrator');
     $branchShopId = (string) ($auth['shopId'] ?? '');
     $rows = $pdo->query('SELECT * FROM stock_movements ORDER BY created_at DESC LIMIT 2000')->fetchAll();
@@ -2155,7 +2170,8 @@ function transfer_erp_stock_batches(
     string $fromLoc,
     string $toLoc,
     float $qtyBase,
-    ?string $lotNo = null
+    ?string $lotNo = null,
+    ?string $fallbackFromLoc = null
 ): void {
     $moveMilli = max(0, to_milli($qtyBase));
     if ($productId === '' || $moveMilli <= 0 || $fromLoc === $toLoc) {
@@ -2163,6 +2179,9 @@ function transfer_erp_stock_batches(
     }
     $srcLoc = ($fromLoc === 'HQ Warehouse' || $fromLoc === 'HQ') ? 'Central' : $fromLoc;
     $dstLoc = ($toLoc === 'HQ Warehouse' || $toLoc === 'HQ') ? 'Central' : $toLoc;
+    $fbLoc = ($fallbackFromLoc !== null && $fallbackFromLoc !== '')
+        ? (($fallbackFromLoc === 'HQ Warehouse' || $fallbackFromLoc === 'HQ') ? 'Central' : $fallbackFromLoc)
+        : null;
     $erpState = load_erp_state_for_update($pdo);
     $batches = is_array($erpState['stockBatches'] ?? null) ? $erpState['stockBatches'] : [];
     if (empty($batches)) {
@@ -2170,15 +2189,23 @@ function transfer_erp_stock_batches(
     }
     $cleanLot = $lotNo !== null ? trim($lotNo) : '';
 
-    $eligibleIndices = [];
-    foreach ($batches as $i => $b) {
-        if (!is_array($b)) continue;
-        if ((string) ($b['productId'] ?? '') !== $productId) continue;
-        if ((string) ($b['locationId'] ?? '') !== $srcLoc) continue;
-        if ((string) ($b['status'] ?? 'Active') === 'Written Off') continue;
-        if (to_milli((float) ($b['qty'] ?? 0)) <= 0) continue;
-        if ($cleanLot !== '' && strcasecmp((string) ($b['batchNo'] ?? ''), $cleanLot) !== 0) continue;
-        $eligibleIndices[] = $i;
+    $findEligible = static function (string $locToCheck) use ($batches, $productId, $cleanLot): array {
+        $list = [];
+        foreach ($batches as $i => $b) {
+            if (!is_array($b)) continue;
+            if ((string) ($b['productId'] ?? '') !== $productId) continue;
+            if ((string) ($b['locationId'] ?? '') !== $locToCheck) continue;
+            if ((string) ($b['status'] ?? 'Active') === 'Written Off') continue;
+            if (to_milli((float) ($b['qty'] ?? 0)) <= 0) continue;
+            if ($cleanLot !== '' && strcasecmp((string) ($b['batchNo'] ?? ''), $cleanLot) !== 0) continue;
+            $list[] = $i;
+        }
+        return $list;
+    };
+
+    $eligibleIndices = $findEligible($srcLoc);
+    if (empty($eligibleIndices) && $fbLoc !== null && $fbLoc !== $srcLoc) {
+        $eligibleIndices = $findEligible($fbLoc);
     }
     if ($cleanLot !== '' && empty($eligibleIndices)) {
         throw new InvalidArgumentException(sprintf('Selected Lot/Batch "%s" has no available stock at %s.', $cleanLot, $srcLoc));
@@ -2215,6 +2242,7 @@ function transfer_erp_stock_batches(
         $changed = true;
 
         $bNo = trim((string) ($batches[$idx]['batchNo'] ?? ''));
+        $srcUnitCost = (float) ($batches[$idx]['unitCost'] ?? 0);
         $dstIdx = null;
         foreach ($batches as $j => $db) {
             if (!is_array($db)) continue;
@@ -2229,7 +2257,16 @@ function transfer_erp_stock_batches(
             }
         }
         if ($dstIdx !== null) {
-            $batches[$dstIdx]['qty'] = from_milli(to_milli((float) ($batches[$dstIdx]['qty'] ?? 0)) + $takeMilli);
+            $prevDstMilli = to_milli((float) ($batches[$dstIdx]['qty'] ?? 0));
+            $prevDstCost = (float) ($batches[$dstIdx]['unitCost'] ?? 0);
+            $mergedMilli = $prevDstMilli + $takeMilli;
+            $batches[$dstIdx]['qty'] = from_milli($mergedMilli);
+            if ($mergedMilli > 0 && ($prevDstCost > 0 || $srcUnitCost > 0)) {
+                $batches[$dstIdx]['unitCost'] = round(
+                    ((($prevDstMilli / 1000.0) * $prevDstCost) + (($takeMilli / 1000.0) * $srcUnitCost)) / ($mergedMilli / 1000.0),
+                    6
+                );
+            }
         } else {
             $batches[] = [
                 'id' => 'batch-' . bin2hex(random_bytes(6)),
@@ -2237,10 +2274,12 @@ function transfer_erp_stock_batches(
                 'productId' => $productId,
                 'productName' => (string) ($batches[$idx]['productName'] ?? ''),
                 'locationId' => $dstLoc,
-                'binCode' => $dstLoc === 'Central' ? 'HQ-RET' : ($dstLoc . '-RCV'),
+                'binCode' => $dstLoc === 'Central'
+                    ? 'HQ-RET'
+                    : (str_starts_with($dstLoc, 'IN_TRANSIT:') ? 'IN-TRANSIT' : ($dstLoc . '-RCV')),
                 'qty' => from_milli($takeMilli),
                 'unit' => (string) ($batches[$idx]['unit'] ?? 'Nos'),
-                'unitCost' => (float) ($batches[$idx]['unitCost'] ?? 0),
+                'unitCost' => round($srcUnitCost, 6),
                 'sourceGrnNo' => (string) ($batches[$idx]['sourceGrnNo'] ?? ''),
                 'status' => 'Active',
                 ...(!empty($batches[$idx]['mfgDate']) ? ['mfgDate' => $batches[$idx]['mfgDate']] : []),
@@ -2734,4 +2773,499 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
     }
 
     return array_merge(['action' => 'allocate_stock', 'operationId' => $opId ?: null], $receiptResult);
+}
+
+/**
+ * Authoritative RBAC check for whether an authenticated session may receive financial/cost prices,
+ * purchase inward ledgers, vendor AP balances, and batch unit costs in API read responses.
+ */
+function can_view_financial_costs_for_auth(PDO $pdo, array $auth): bool
+{
+    if (($auth['level'] ?? '') === 'Administrator') {
+        return true;
+    }
+    $perms = get_user_permissions($pdo, (string) ($auth['username'] ?? ''), (string) ($auth['level'] ?? 'User'));
+    return !empty($perms['accountsReports']) || !empty($perms['purchaseReport']) || !empty($perms['purchaseInformation']);
+}
+
+/**
+ * Server-side cost & ledger redaction for restricted users across store, sync, and live poll endpoints.
+ */
+function redact_store_financial_costs(array $payload, bool $canViewCosts): array
+{
+    if ($canViewCosts) {
+        return $payload;
+    }
+    if (isset($payload['products']) && is_array($payload['products'])) {
+        foreach ($payload['products'] as &$prod) {
+            if (!is_array($prod)) continue;
+            unset($prod['purchasePrice'], $prod['extraBarcodes']);
+        }
+        unset($prod);
+    }
+    if (isset($payload['bills']) && is_array($payload['bills'])) {
+        foreach ($payload['bills'] as &$bill) {
+            if (!is_array($bill)) continue;
+            unset($bill['costTotal']);
+            if (isset($bill['items']) && is_array($bill['items'])) {
+                foreach ($bill['items'] as &$it) {
+                    if (is_array($it)) {
+                        unset($it['cost']);
+                    }
+                }
+                unset($it);
+            }
+        }
+        unset($bill);
+    }
+    if (isset($payload['vendors']) && is_array($payload['vendors'])) {
+        foreach ($payload['vendors'] as &$ven) {
+            if (!is_array($ven)) continue;
+            unset($ven['totalPurchased'], $ven['totalPaid'], $ven['balanceDue']);
+        }
+        unset($ven);
+    }
+    if (isset($payload['stockBatches']) && is_array($payload['stockBatches'])) {
+        foreach ($payload['stockBatches'] as &$sb) {
+            if (!is_array($sb)) continue;
+            unset($sb['unitCost'], $sb['sourceGrnNo']);
+        }
+        unset($sb);
+    }
+    $payload['purchases'] = [];
+    $payload['purchaseReturns'] = [];
+    $payload['vendorPayments'] = [];
+    $payload['purchaseOrders'] = [];
+    $payload['journalEntries'] = [];
+    $payload['ledgers'] = [];
+    $payload['vouchers'] = [];
+    $payload['costCenters'] = [];
+    return $payload;
+}
+
+/**
+ * Atomic CR-01 purchase_inward transaction shared by production api/delta.php and CI fault-injection router.
+ */
+function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callable $onCheckpoint = null): array
+{
+    $prod = $body['product'] ?? null;
+    $vendor = $body['vendor'] ?? null;
+    $pur = $body['purchase'] ?? null;
+    $createProduct = !empty($body['createProduct']);
+    if (!is_array($pur)) {
+        json_error('Invalid purchase inward payload.', 400);
+    }
+
+    $productId = trim((string) ($pur['productId'] ?? (is_array($prod) ? ($prod['id'] ?? '') : '')));
+    $vendorId = trim((string) ($pur['vendorId'] ?? (is_array($vendor) ? ($vendor['id'] ?? '') : '')));
+    $purId = trim((string) ($pur['id'] ?? ''));
+    if ($productId === '') {
+        json_error('Product ID is required for stock receiving.', 400);
+    }
+    if ($vendorId === '') {
+        json_error('A valid supplier from Supplier Masters is required for stock receiving.', 422);
+    }
+    if ($createProduct && (!is_array($prod) || empty($prod['id']) || trim((string) ($prod['name'] ?? '')) === '')) {
+        json_error('Complete product details are required when creating a new product with stock receiving.', 422);
+    }
+    if ($createProduct && ($auth['level'] ?? '') !== 'Administrator') {
+        json_error('Only Administrator can create new shared Master products.', 403);
+    }
+
+    ensure_all_runtime_tables($pdo);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $rawOpId = extract_operation_id($body);
+    $operationId = $rawOpId !== ''
+        ? $rawOpId
+        : ($purId !== '' ? substr('pur:' . $purId, 0, 64) : '');
+    $fpPayload = $body;
+    unset($fpPayload['operationId'], $fpPayload['opId'], $fpPayload['vendor']);
+    if (!$createProduct) {
+        unset($fpPayload['product']);
+    }
+    $fingerprint = $operationId !== '' ? compute_request_fingerprint('purchase_inward', $fpPayload) : '';
+    $opMutex = $operationId !== '' ? acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}") : '';
+
+    $resPayload = [];
+    $pdo->beginTransaction();
+    try {
+        if ($operationId !== '') {
+            $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'purchase_inward', $fingerprint);
+            if ($replayed !== null) {
+                $curRev = get_store_revision($pdo);
+                $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
+                $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'purchase_inward'];
+                $replayRes['idempotent'] = true;
+                $replayRes['duplicate'] = true;
+                $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+                return $replayRes;
+            }
+        }
+
+        if ($purId === '') {
+            $purId = $operationId !== ''
+                ? ('pur-' . substr(hash('sha256', $operationId), 0, 20))
+                : ('pur-' . time() . '-' . random_int(100, 999));
+        }
+        $selExistingPur = $pdo->prepare(
+            'SELECT id, operation_id, vendor_id, product_id, pack_count, total_amount, paid_amount, target_location
+             FROM purchases WHERE id = ? LIMIT 1 FOR UPDATE'
+        );
+        $selExistingPur->execute([$purId]);
+        $existingPurRow = $selExistingPur->fetch();
+        if ($existingPurRow) {
+            $existingPurOpId = trim((string) ($existingPurRow['operation_id'] ?? ''));
+            if ($operationId !== '' && $existingPurOpId !== '' && hash_equals($existingPurOpId, $operationId)) {
+                $curRev = get_store_revision($pdo);
+                $pdo->commit();
+                release_operation_mutex($pdo, $opMutex);
+                return ['action' => 'purchase_inward', 'duplicate' => true, 'idempotent' => true, 'storeRevision' => $curRev];
+            }
+            throw new DomainException("Purchase ID '{$purId}' already exists with a conflicting operation or payload.");
+        }
+
+        $rawTarget = trim((string) ($pur['targetLocation'] ?? 'Central'));
+        $targetLocation = ($rawTarget === '' || strcasecmp($rawTarget, 'HQ') === 0 || strcasecmp($rawTarget, 'Central') === 0)
+            ? 'Central'
+            : $rawTarget;
+
+        $shopsById = [];
+        foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
+            $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
+        }
+        if ($targetLocation !== 'Central') {
+            validate_allocation_target_shop($shopsById, $targetLocation);
+            if (($auth['level'] ?? '') !== 'Administrator' && $targetLocation !== (string) ($auth['shopId'] ?? '')) {
+                $pdo->rollBack();
+                release_operation_mutex($pdo, $opMutex);
+                json_error('Shop staff can only receive supplier stock into their assigned branch.', 403);
+            }
+        } elseif (($auth['level'] ?? '') !== 'Administrator') {
+            $pdo->rollBack();
+            release_operation_mutex($pdo, $opMutex);
+            json_error('Only Administrator can receive supplier stock into HQ Warehouse.', 403);
+        }
+
+        $selVen = $pdo->prepare('SELECT id, name, total_purchased, total_paid, balance_due FROM vendors WHERE id = ? LIMIT 1 FOR UPDATE');
+        $selVen->execute([$vendorId]);
+        $venRow = $selVen->fetch();
+        if (!$venRow) {
+            throw new InvalidArgumentException(sprintf('Supplier "%s" not found in Supplier Masters.', $vendorId));
+        }
+
+        if ($createProduct) {
+            $selDupProd = $pdo->prepare('SELECT id FROM products WHERE id = ? OR (code <> \'\' AND code = ?) LIMIT 1 FOR UPDATE');
+            $selDupProd->execute([$productId, trim((string) ($prod['code'] ?? ''))]);
+            if ($selDupProd->fetchColumn()) {
+                throw new DomainException('Product ID or code already exists. Use Existing Product mode to receive stock.');
+            }
+            validate_shop_rates_against_base($prod);
+            $newBoxSize = parse_supported_decimal($prod['boxSize'] ?? 1, 'Pack / Box size', 2, 99999999.99, true);
+            if ($newBoxSize <= 0.0) $newBoxSize = 1.0;
+            $newPurchasePrice = round(parse_supported_decimal($prod['purchasePrice'] ?? 0, 'Purchase cost', 4, 9999999999.99, true), 2);
+            $newMrp = round(parse_supported_decimal($prod['mrp'] ?? 0, 'MRP', 4, 9999999999.99, true), 2);
+            $newRate = round(parse_supported_decimal($prod['rate'] ?? 0, 'HQ retail rate', 4, 9999999999.99, true), 2);
+            $newWsRate = round(parse_supported_decimal($prod['wholesaleRate'] ?? 0, 'Wholesale rate', 4, 9999999999.99, true), 2);
+            $newBrRate = round(parse_supported_decimal($prod['branchRate'] ?? 0, 'Branch rate', 4, 9999999999.99, true), 2);
+            $newLowThresh = from_milli(parse_supported_stock_milli($prod['lowStockThreshold'] ?? 10, 'Low stock threshold', true));
+            $prodForMeta = $prod;
+            if (empty($prodForMeta['defaultVendorId'])) {
+                $prodForMeta['defaultVendorId'] = $vendorId;
+                $prodForMeta['defaultVendorName'] = (string) $venRow['name'];
+            }
+            $pdo->prepare(
+                'INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?, ?, 0)'
+            )->execute([
+                $productId,
+                trim((string) ($prod['code'] ?? '')),
+                trim((string) ($prod['name'] ?? '')),
+                trim((string) ($prod['tamilName'] ?? '')),
+                trim((string) ($prod['category'] ?? 'Groceries')) ?: 'Groceries',
+                trim((string) ($prod['unit'] ?? 'Nos')) ?: 'Nos',
+                $newBoxSize,
+                $newPurchasePrice,
+                $newMrp,
+                $newRate,
+                $newWsRate,
+                $newBrRate,
+                encode_product_meta($prodForMeta),
+                $newLowThresh,
+                '{}',
+                trim((string) ($prod['barcode'] ?? '')),
+                !empty($prod['taxSlabId']) ? (string) $prod['taxSlabId'] : null,
+            ]);
+        }
+
+        $selProd = $pdo->prepare(
+            'SELECT id, code, name, unit, box_size, purchase_price, extra_rates_json, central_stock, current_stock, shop_stocks_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE'
+        );
+        $selProd->execute([$productId]);
+        $prodRow = $selProd->fetch();
+        if (!$prodRow) {
+            throw new InvalidArgumentException(sprintf('Product "%s" not found in Product Masters.', $productId));
+        }
+
+        $erpState = load_erp_state_for_update($pdo);
+        $baseUnits = is_array($erpState['baseUnits'] ?? null) ? $erpState['baseUnits'] : [];
+        $prodMeta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
+
+        $calc = compute_purchase_receiving_totals([
+            'baseUnit' => (string) ($prodRow['unit'] ?? 'Nos'),
+            'baseUnitId' => $prodMeta['baseUnitId'] ?? null,
+            'baseUnits' => $baseUnits,
+            'boxSize' => (float) ($prodRow['box_size'] ?? 1.0),
+            'variants' => $prodMeta['variants'] ?? [],
+            'variantId' => $pur['variantId'] ?? '',
+            'packType' => $pur['packType'] ?? 'Loose',
+            'selectedUnit' => $pur['selectedUnit'] ?? '',
+            'packCount' => $pur['packCount'] ?? 0,
+            'unitsPerPack' => $pur['unitsPerPack'] ?? null,
+            'costPerSelectedUnit' => $pur['costPerSelectedUnit'] ?? null,
+            'costPerUnit' => $pur['costPerUnit'] ?? 0,
+            'taxAmount' => $pur['taxAmount'] ?? 0,
+            'otherCharges' => $pur['otherCharges'] ?? 0,
+            'paidAmount' => $pur['paidAmount'] ?? 0,
+        ]);
+
+        $shopStocks = json_decode((string) ($prodRow['shop_stocks_json'] ?? '{}'), true);
+        if (!is_array($shopStocks)) {
+            $shopStocks = [];
+        }
+        $nextCentralMilli = to_milli((float) $prodRow['central_stock']);
+        if ($targetLocation === 'Central') {
+            $nextCentralMilli += $calc['addedBaseMilli'];
+            if ($nextCentralMilli > MAX_SCHEMA_STOCK_MILLI) {
+                throw new InvalidArgumentException('Resulting HQ stock exceeds maximum supported limit (999,999,999.999).');
+            }
+        } else {
+            $selBal = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? LIMIT 1 FOR UPDATE');
+            $selBal->execute([$targetLocation, $productId]);
+            $balRow = $selBal->fetch();
+            $prevShopMilli = to_milli($balRow ? (float) $balRow['qty'] : (float) ($shopStocks[$targetLocation] ?? 0));
+            $nextShopMilli = $prevShopMilli + $calc['addedBaseMilli'];
+            if ($nextShopMilli > MAX_SCHEMA_STOCK_MILLI) {
+                throw new InvalidArgumentException('Resulting shop stock exceeds maximum supported limit (999,999,999.999).');
+            }
+            $nextShopFloat = from_milli($nextShopMilli);
+            $shopStocks[$targetLocation] = $nextShopFloat;
+            sync_relational_shop_balance($pdo, $targetLocation, $productId, $nextShopFloat);
+        }
+        $nextCentral = from_milli($nextCentralMilli);
+        $nextAllShop = sum_shop_stocks($shopStocks);
+        $nextProdPurchasePrice = $calc['costPerUnit'] > 0
+            ? round((float) $calc['costPerUnit'], 2)
+            : (float) $prodRow['purchase_price'];
+
+        $pdo->prepare(
+            'UPDATE products SET purchase_price = ?, central_stock = ?, current_stock = ?, shop_stocks_json = ? WHERE id = ?'
+        )->execute([
+            $nextProdPurchasePrice,
+            $nextCentral,
+            $nextAllShop,
+            json_encode(!empty($shopStocks) ? $shopStocks : new stdClass(), JSON_UNESCAPED_UNICODE),
+            $productId,
+        ]);
+
+        $nextVendorPurchased = from_paise(to_paise($venRow['total_purchased'] ?? 0) + $calc['totalPaise']);
+        $nextVendorPaid = from_paise(to_paise($venRow['total_paid'] ?? 0) + $calc['paidPaise']);
+        $nextVendorDue = from_paise(max(0, to_paise($venRow['balance_due'] ?? 0) + $calc['duePaise']));
+        $pdo->prepare(
+            'UPDATE vendors SET total_purchased = ?, total_paid = ?, balance_due = ? WHERE id = ?'
+        )->execute([$nextVendorPurchased, $nextVendorPaid, $nextVendorDue, $vendorId]);
+
+        $clip = static fn(string $v, int $m): string => function_exists('mb_substr') ? mb_substr($v, 0, $m, 'UTF-8') : substr($v, 0, $m);
+        $purDate = trim((string) ($pur['date'] ?? '')) ?: date('Y-m-d');
+        $invoiceNo = $clip(trim((string) ($pur['invoiceNo'] ?? ('PINV-' . time()))), 64);
+        $payModeRaw = strtoupper(trim((string) ($pur['paymentMode'] ?? ($calc['duePaise'] > 0 && $calc['paidPaise'] === 0 ? 'CREDIT' : 'CASH'))));
+        $paymentMode = in_array($payModeRaw, ['CASH', 'UPI', 'BANK', 'CREDIT'], true) ? $payModeRaw : 'CASH';
+        $lotNo = $clip(trim((string) ($pur['lotNo'] ?? '')), 64);
+        $notes = $clip(trim((string) ($pur['notes'] ?? '')), 255);
+        $sourceScreen = $clip(trim((string) ($pur['sourceScreen'] ?? ($body['sourceScreen'] ?? 'Purchase'))), 32);
+        $actor = (string) ($auth['username'] ?? 'SYSTEM');
+        $vendorName = (string) ($venRow['name'] ?? ($pur['vendorName'] ?? ''));
+        $prodName = (string) ($prodRow['name'] ?? ($pur['productName'] ?? ''));
+        $packType = in_array((string) ($pur['packType'] ?? 'Loose'), ['Loose', 'Box', 'Bag'], true)
+            ? (string) $pur['packType']
+            : 'Loose';
+
+        $pdo->prepare(
+            'INSERT INTO purchases (id, invoice_no, date, vendor_id, vendor_name, product_id, product_name, pack_type, selected_unit, pack_count, units_per_pack, total_units_added, cost_per_unit, selected_unit_cost, subtotal_amount, tax_amount, other_charges, total_amount, paid_amount, payment_mode, payment_status, target_location, lot_no, notes, created_by, source_screen, operation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $purId, $invoiceNo, $purDate, $vendorId, $clip($vendorName, 160),
+            $productId, $clip($prodName, 180),
+            $packType, $clip($calc['selectedUnit'], 40),
+            $calc['packCount'], $calc['unitsPerPack'], $calc['totalUnitsAdded'],
+            $calc['costPerUnit'], $calc['selectedUnitCost'],
+            $calc['subtotalAmount'], $calc['taxAmount'], $calc['otherCharges'],
+            $calc['totalAmount'], $calc['paidAmount'], $paymentMode, $calc['paymentStatus'],
+            $targetLocation, $lotNo !== '' ? $lotNo : null, $notes !== '' ? $notes : null,
+            $clip($actor, 64), $sourceScreen, $operationId !== '' ? $operationId : null,
+        ]);
+
+        if ($onCheckpoint !== null) {
+            $onCheckpoint('after_purchase_write');
+        }
+
+        $recordedUpfrontVp = null;
+        if ($calc['paidPaise'] > 0) {
+            $vpId = 'vpay-' . substr(hash('sha256', 'upfront:' . $purId), 0, 16);
+            $vpMethod = in_array($paymentMode, ['CASH', 'UPI', 'BANK'], true) ? $paymentMode : 'CASH';
+            $vpNote = $clip('Upfront payment against purchase ' . $invoiceNo, 255);
+            $pdo->prepare(
+                'INSERT INTO vendor_payments (id, date, vendor_id, vendor_name, purchase_id, amount, method, payment_phase, balance_after, note, created_by, operation_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            )->execute([
+                $vpId, $purDate, $vendorId, $clip($vendorName, 160),
+                $purId, $calc['paidAmount'], $vpMethod, 'UPFRONT', $nextVendorDue, $vpNote, $clip($actor, 64), $operationId !== '' ? $operationId : null,
+            ]);
+            $recordedUpfrontVp = [
+                'id' => $vpId,
+                'date' => $purDate,
+                'vendorId' => $vendorId,
+                'vendorName' => $vendorName,
+                'purchaseId' => $purId,
+                'amount' => $calc['paidAmount'],
+                'method' => $vpMethod,
+                'paymentPhase' => 'UPFRONT',
+                'balanceAfter' => $nextVendorDue,
+                'note' => $vpNote,
+                'createdBy' => $actor,
+                ...($operationId !== '' ? ['operationId' => $operationId] : []),
+            ];
+        }
+
+        if ($lotNo !== '') {
+            record_erp_purchase_stock_batch($pdo, [
+                'lotNo' => $lotNo,
+                'productId' => $productId,
+                'productName' => $prodName,
+                'targetLocation' => $targetLocation,
+                'qty' => $calc['totalUnitsAdded'],
+                'unit' => (string) ($prodRow['unit'] ?? 'Nos'),
+                'unitCost' => $calc['costPerUnit'],
+                'invoiceNo' => $invoiceNo,
+            ]);
+        }
+
+        $mvDest = $targetLocation === 'Central' ? 'HQ' : $targetLocation;
+        $mvNote = $notes !== ''
+            ? $notes
+            : sprintf('Purchase Inward #%s (%s)', $invoiceNo, $sourceScreen);
+        record_stock_movement(
+            $pdo,
+            'PURCHASE_INWARD',
+            $productId,
+            'SUPPLIER:' . $vendorId,
+            $mvDest,
+            $calc['totalUnitsAdded'],
+            $purId,
+            $actor,
+            $mvNote,
+            $lotNo !== '' ? $lotNo : null,
+            $purDate
+        );
+        record_admin_audit_log(
+            $pdo,
+            'purchase',
+            $purId,
+            'PURCHASE_INWARD',
+            $actor,
+            sprintf('%s: +%.3g %s from %s -> %s (Total ₹%.2f, Paid ₹%.2f)', $prodName, $calc['totalUnitsAdded'], (string) ($prodRow['unit'] ?? 'Nos'), $vendorName, $mvDest, $calc['totalAmount'], $calc['paidAmount']),
+            ['centralStock' => (float) $prodRow['central_stock'], 'currentStock' => (float) $prodRow['current_stock']],
+            ['centralStock' => $nextCentral, 'currentStock' => $nextAllShop, 'totalAmount' => $calc['totalAmount'], 'paidAmount' => $calc['paidAmount']]
+        );
+
+        $rev = bump_store_revision($pdo);
+        $resPayload = [
+            'action' => 'purchase_inward',
+            'storeRevision' => $rev,
+            'purchase' => [
+                'id' => $purId,
+                'invoiceNo' => $invoiceNo,
+                'date' => $purDate,
+                'vendorId' => $vendorId,
+                'vendorName' => $vendorName,
+                'productId' => $productId,
+                'productName' => $prodName,
+                'packType' => $packType,
+                'selectedUnit' => $calc['selectedUnit'],
+                'packCount' => $calc['packCount'],
+                'unitsPerPack' => $calc['unitsPerPack'],
+                'totalUnitsAdded' => $calc['totalUnitsAdded'],
+                'costPerUnit' => $calc['costPerUnit'],
+                'selectedUnitCost' => $calc['selectedUnitCost'],
+                'subtotalAmount' => $calc['subtotalAmount'],
+                'taxAmount' => $calc['taxAmount'],
+                'otherCharges' => $calc['otherCharges'],
+                'totalAmount' => $calc['totalAmount'],
+                'paidAmount' => $calc['paidAmount'],
+                'paymentMode' => $paymentMode,
+                'paymentStatus' => $calc['paymentStatus'],
+                'targetLocation' => $targetLocation,
+                ...($lotNo !== '' ? ['lotNo' => $lotNo] : []),
+                ...($notes !== '' ? ['notes' => $notes] : []),
+                'createdBy' => $actor,
+                'sourceScreen' => $sourceScreen,
+            ],
+            'productBalance' => [
+                'id' => $productId,
+                'purchasePrice' => $nextProdPurchasePrice,
+                'centralStock' => $nextCentral,
+                'currentStock' => $nextAllShop,
+                'shopStocks' => $shopStocks,
+            ],
+            'vendorBalance' => [
+                'id' => $vendorId,
+                'totalPurchased' => $nextVendorPurchased,
+                'totalPaid' => $nextVendorPaid,
+                'balanceDue' => $nextVendorDue,
+            ],
+            ...($recordedUpfrontVp ? ['vendorPayment' => $recordedUpfrontVp] : []),
+        ];
+        if ($operationId !== '') {
+            record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'purchase_inward', $fingerprint, $purId, $resPayload);
+        }
+        if ($onCheckpoint !== null) {
+            $onCheckpoint('before_commit');
+        }
+        $pdo->commit();
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
+    } catch (InvalidArgumentException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 422);
+    } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        if ($operationId !== '' && (int) ($e->errorInfo[1] ?? 0) === 1062) {
+            try {
+                $won = read_sync_operation_receipt_readonly($pdo, $opStoreKey, $operationId, 'purchase_inward', $fingerprint);
+                if ($won !== null) {
+                    $replayRes = is_array($won['result'] ?? null) ? $won['result'] : ['action' => 'purchase_inward'];
+                    $replayRes['idempotent'] = true;
+                    $replayRes['duplicate'] = true;
+                    $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? get_store_revision($pdo));
+                    return $replayRes;
+                }
+            } catch (DomainException $de) {
+                json_error($de->getMessage(), 409);
+            }
+            json_error("Operation ID '{$operationId}' collided with an existing purchase transaction.", 409);
+        }
+        error_log('Barakah purchase inward PDO error: ' . $e->getMessage());
+        json_error('Failed to record purchase inward.', 500);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        error_log('Barakah purchase inward error: ' . $e->getMessage());
+        json_error('Failed to record purchase inward.', 500);
+    }
+    release_operation_mutex($pdo, $opMutex);
+    return $resPayload;
 }

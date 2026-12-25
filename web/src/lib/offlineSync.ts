@@ -517,13 +517,20 @@ export async function enqueueAdminDeltaOp(
   let committedOpId = requestedOpId;
   let committedGen = 0;
 
+  let blockedError: string | null = null;
   const res = await mutateOutboxLockedAsync(current => {
     const existingIdx = (current.deltaOps || []).findIndex(op => op.operationId === requestedOpId);
     const prevOp = existingIdx >= 0 ? (current.deltaOps || [])[existingIdx] : undefined;
     const prevHash = prevOp
       ? (prevOp.payloadHash || computeDeltaPayloadIdentity(prevOp.action, prevOp.data))
       : undefined;
-    // Changed payloads MUST receive a distinct operation identity & immutable generation.
+    // Block silent mutation or fresh minting if an existing op with this identity is outcome_unknown or in flight
+    const prevInFlight = Boolean(prevOp?.inFlightUntil && Date.parse(prevOp.inFlightUntil) > Date.now());
+    if (prevOp && prevHash !== payloadHash && (prevOp.status === 'outcome_unknown' || prevInFlight)) {
+      blockedError = 'Previous submission outcome is still unknown or in flight. Verify or reconcile it before modifying this submission.';
+      return null;
+    }
+    // Changed payloads (e.g. after rejection) receive a distinct operation identity & immutable generation.
     const sameOpAndPayload = Boolean(prevOp && prevHash === payloadHash);
     const nextGenCounter = Math.max(current.nextGeneration || 0, prevOp?.generation || 0) + 1;
     const finalOpId = prevOp && !sameOpAndPayload ? generateOperationId('op') : requestedOpId;
@@ -563,9 +570,11 @@ export async function enqueueAdminDeltaOp(
     };
   });
   return {
-    ok: res.ok,
+    ok: res.ok && !blockedError,
     operationId: committedOpId,
-    ...(res.ok ? { generation: committedGen, payloadHash } : { error: res.error || 'Failed to save operation to local queue.' })
+    ...(res.ok && !blockedError
+      ? { generation: committedGen, payloadHash }
+      : { error: blockedError || res.error || 'Failed to save operation to local queue.' })
   };
 }
 
@@ -673,6 +682,198 @@ export async function dismissRejectedDeltaOp(
       (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
     );
     if (!target || target.status !== 'rejected') return null;
+    const authz = isAuthorizedToDismiss(target.ownerUsername, target.ownerShopId);
+    if (!authz.ok) {
+      authorizedOk = false;
+      return null;
+    }
+    matched = true;
+    const nextOps = existing.map(op =>
+      op.operationId === target.operationId &&
+      (op.generation || 0) === (target.generation || 0) &&
+      op.payloadHash === target.payloadHash
+        ? {
+            ...op,
+            status: 'dismissed' as const,
+            resolution: {
+              kind: 'dismissed' as const,
+              at: new Date().toISOString(),
+              actor: authz.actor,
+              ...(expected?.reason ? { reason: expected.reason } : {})
+            }
+          }
+        : op
+    );
+    return { ...current, deltaOps: nextOps };
+  });
+  return matched && authorizedOk && res.ok;
+}
+
+export async function supersedeQueuedDeltaOp(
+  operationId: string,
+  expected?: { generation?: number; payloadHash?: string }
+): Promise<{ ok: boolean; error?: string }> {
+  let blockedReason: string | null = null;
+  const res = await mutateOutboxLockedAsync(current => {
+    const existing = current.deltaOps || [];
+    const target = existing.find(
+      op =>
+        op.operationId === operationId &&
+        (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
+        (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
+    );
+    if (!target) return null;
+    const inFlight = Boolean(target.inFlightUntil && Date.parse(target.inFlightUntil) > Date.now());
+    if (target.status === 'outcome_unknown' || inFlight) {
+      blockedReason = 'Operation outcome is unknown or in flight. Reconcile or verify receipt before superseding.';
+      return null;
+    }
+    if (target.status === 'pending' && (target.attempts || 0) > 0) {
+      blockedReason = 'Operation has already been attempted over the network. Verify receipt before superseding.';
+      return null;
+    }
+    return {
+      ...current,
+      deltaOps: existing.map(op =>
+        op.operationId === operationId ? { ...op, status: 'superseded' as const } : op
+      )
+    };
+  });
+  return {
+    ok: !blockedReason && res.ok,
+    ...(blockedReason ? { error: blockedReason } : !res.ok ? { error: res.error } : {})
+  };
+}
+
+export async function verifyDeltaOpReceipt(
+  operationId: string
+): Promise<{ found: boolean; committed: boolean; storeRevision?: number; result?: Record<string, unknown>; error?: string }> {
+  const receipt = await fetchOperationReceiptFromApi(operationId);
+  if (receipt?.found) {
+    const rev = typeof receipt.result?.storeRevision === 'number' ? (receipt.result.storeRevision as number) : undefined;
+    if (rev !== undefined) {
+      setPersistedStoreRevision(rev);
+    }
+    await acknowledgeQueuedDeltaOp(operationId);
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: null }));
+    }
+    return { found: true, committed: true, storeRevision: rev, result: receipt.result };
+  }
+  return { found: false, committed: false };
+}
+
+export async function reconcileOrRetryDeltaOp(
+  operationId: string
+): Promise<{
+  ok: boolean;
+  status: 'committed' | 'queued' | 'rejected' | 'auth_required' | 'outcome_unknown';
+  operationId: string;
+  recoveredFromReceipt?: boolean;
+  storeRevision?: number;
+  error?: string;
+}> {
+  const target = (readOutbox().deltaOps || []).find(op => op.operationId === operationId);
+  if (!target) {
+    // Even if purged locally, verify receipt directly against server before declaring missing
+    try {
+      const rec = await verifyDeltaOpReceipt(operationId);
+      if (rec.found) {
+        return { ok: true, status: 'committed', operationId, recoveredFromReceipt: true, storeRevision: rec.storeRevision };
+      }
+    } catch {
+      // ignore
+    }
+    return { ok: false, status: 'rejected', operationId, error: 'Queued operation not found.' };
+  }
+
+  try {
+    const rec = await verifyDeltaOpReceipt(target.operationId);
+    if (rec.found) {
+      return { ok: true, status: 'committed', operationId: target.operationId, recoveredFromReceipt: true, storeRevision: rec.storeRevision };
+    }
+  } catch (err) {
+    const st = err instanceof ApiError ? err.status : 0;
+    const msg = err instanceof Error ? err.message : 'Receipt verification failed';
+    if (st === 401) {
+      return { ok: false, status: 'auth_required', operationId: target.operationId, error: msg };
+    }
+    return { ok: false, status: 'outcome_unknown', operationId: target.operationId, error: msg };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, status: 'queued', operationId: target.operationId, error: 'Device is still offline.' };
+  }
+
+  // Receipt confirmed not committed yet -> replay the exact same immutable operationId
+  await updateQueuedDeltaOpStatus(target.operationId, 'pending', {
+    nextRetryAt: undefined,
+    expectedGeneration: target.generation,
+    expectedPayloadHash: target.payloadHash,
+    clearInFlight: false
+  });
+  try {
+    const res = await sendAdminDeltaToApi(target.action, target.data, target.operationId);
+    const rev = typeof res?.storeRevision === 'number' ? res.storeRevision : undefined;
+    if (rev !== undefined) {
+      setPersistedStoreRevision(rev);
+    }
+    await acknowledgeQueuedDeltaOp(target.operationId, {
+      generation: target.generation,
+      payloadHash: target.payloadHash
+    });
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: null }));
+    }
+    return { ok: true, status: 'committed', operationId: target.operationId, storeRevision: rev };
+  } catch (err) {
+    const status = err instanceof ApiError ? err.status : 0;
+    const msg = err instanceof Error ? err.message : 'Retry failed';
+    if (status === 401) {
+      await updateQueuedDeltaOpStatus(target.operationId, 'pending', {
+        lastError: 'Session expired. Sign in again to resume.',
+        lastHttpStatus: 401,
+        expectedGeneration: target.generation,
+        expectedPayloadHash: target.payloadHash
+      });
+      return { ok: false, status: 'auth_required', operationId: target.operationId, error: msg };
+    }
+    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      await updateQueuedDeltaOpStatus(target.operationId, 'rejected', {
+        lastError: msg,
+        lastHttpStatus: status,
+        attempts: (target.attempts || 0) + 1,
+        expectedGeneration: target.generation,
+        expectedPayloadHash: target.payloadHash
+      });
+      return { ok: false, status: 'rejected', operationId: target.operationId, error: msg };
+    }
+    await updateQueuedDeltaOpStatus(target.operationId, 'outcome_unknown', {
+      lastError: msg,
+      lastHttpStatus: status,
+      attempts: (target.attempts || 0) + 1,
+      expectedGeneration: target.generation,
+      expectedPayloadHash: target.payloadHash
+    });
+    return { ok: false, status: 'outcome_unknown', operationId: target.operationId, error: msg };
+  }
+}
+
+export async function dismissOutcomeUnknownDeltaOp(
+  operationId: string,
+  expected?: { generation?: number; payloadHash?: string; reason?: string }
+): Promise<boolean> {
+  let authorizedOk = true;
+  let matched = false;
+  const res = await mutateOutboxLockedAsync(current => {
+    const existing = current.deltaOps || [];
+    const target = existing.find(
+      op =>
+        op.operationId === operationId &&
+        (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
+        (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
+    );
+    if (!target || target.status !== 'outcome_unknown') return null;
     const authz = isAuthorizedToDismiss(target.ownerUsername, target.ownerShopId);
     if (!authz.ok) {
       authorizedOk = false;

@@ -378,7 +378,19 @@ async function handleApi(req, res, urlObj) {
 
   if (apiName === 'auth.php') {
     if (method === 'POST' && action === 'login') {
-      const body = await readJsonBody(req);
+      if (method === 'GET' && action === 'operation_receipt') {
+      const db = loadOrInitDb();
+      const { user } = requireAuth(req, db);
+      const qOpId = String(urlObj.searchParams.get('operationId') || '').trim();
+      const opKey = qOpId ? `${user.shopId || '__hq__'}::${qOpId}` : '';
+      const receipt = (opKey && db.opReceipts && db.opReceipts[opKey]) ? db.opReceipts[opKey] : null;
+      return sendJson(res, 200, receipt
+        ? { found: true, operationId: qOpId, operationType: receipt.action || 'purchase_inward', entityId: receipt.purchase?.id || '', result: receipt }
+        : { found: false, operationId: qOpId }
+      );
+    }
+
+    const body = await readJsonBody(req);
       return withDbTransaction(async db => {
         const uname = String(body.username || '').trim().toUpperCase();
         const pass = String(body.password || '');
@@ -432,20 +444,62 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
+  const redactFinancialCosts = (storeObj, canView) => {
+    if (canView) return storeObj;
+    const clone = structuredClone(storeObj);
+    clone.products = (clone.products || []).map(p => {
+      const { purchasePrice: _pp, ...rest } = p;
+      return rest;
+    });
+    clone.bills = (clone.bills || []).map(b => {
+      const { costTotal: _ct, ...bRest } = b;
+      return {
+        ...bRest,
+        items: (b.items || []).map(it => {
+          const { cost: _c, ...iRest } = it;
+          return iRest;
+        })
+      };
+    });
+    clone.stockBatches = (clone.stockBatches || []).map(sb => {
+      const { unitCost: _uc, sourceGrnNo: _grn, ...sRest } = sb;
+      return sRest;
+    });
+    clone.purchases = [];
+    clone.purchaseReturns = [];
+    clone.vendorPayments = [];
+    return clone;
+  };
+
   if (apiName === 'store.php') {
     if (method === 'GET') {
       const db = loadOrInitDb();
-      requireAuth(req, db);
+      const { user } = requireAuth(req, db);
+      const canView = user.level === 'Administrator';
+      const rawStore = {
+        ...db.store,
+        stockMovements: db.stockMovements || []
+      };
       return sendJson(res, 200, {
         empty: false,
-        store: {
-          ...db.store,
-          stockMovements: db.stockMovements || []
-        }
+        canViewFinancialCosts: canView,
+        store: redactFinancialCosts(rawStore, canView)
       });
     }
     if (method === 'POST') {
-      const body = await readJsonBody(req);
+      if (method === 'GET' && action === 'operation_receipt') {
+      const db = loadOrInitDb();
+      const { user } = requireAuth(req, db);
+      const qOpId = String(urlObj.searchParams.get('operationId') || '').trim();
+      const opKey = qOpId ? `${user.shopId || '__hq__'}::${qOpId}` : '';
+      const receipt = (opKey && db.opReceipts && db.opReceipts[opKey]) ? db.opReceipts[opKey] : null;
+      return sendJson(res, 200, receipt
+        ? { found: true, operationId: qOpId, operationType: receipt.action || 'purchase_inward', entityId: receipt.purchase?.id || '', result: receipt }
+        : { found: false, operationId: qOpId }
+      );
+    }
+
+    const body = await readJsonBody(req);
       return withDbTransaction(async db => {
         const { user } = requireAuth(req, db);
         if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator permission required'), { status: 403 });
@@ -461,16 +515,19 @@ async function handleApi(req, res, urlObj) {
   if (apiName === 'sync.php') {
     if (method === 'GET' && action === 'catalog') {
       const db = loadOrInitDb();
-      requireAuth(req, db);
+      const { user } = requireAuth(req, db);
+      const canView = user.level === 'Administrator';
+      const redactedStore = redactFinancialCosts(db.store, canView);
       return sendJson(res, 200, {
         serverTime: new Date().toISOString(),
+        canViewFinancialCosts: canView,
         catalog: {
           shops: db.store.shops,
           categories: db.store.categories,
           taxSlabs: db.store.taxSlabs,
-          products: db.store.products,
+          products: redactedStore.products,
           customers: db.store.customers,
-          vendors: db.store.vendors,
+          vendors: canView ? db.store.vendors : (db.store.vendors || []).map(v => ({ id: v.id, code: v.code, name: v.name, category: v.category })),
           shopTransfers: db.store.shopTransfers,
           shifts: db.store.shifts,
           staff: db.store.staff,
@@ -483,7 +540,19 @@ async function handleApi(req, res, urlObj) {
       });
     }
     if (method === 'POST') {
-      const body = await readJsonBody(req);
+      if (method === 'GET' && action === 'operation_receipt') {
+      const db = loadOrInitDb();
+      const { user } = requireAuth(req, db);
+      const qOpId = String(urlObj.searchParams.get('operationId') || '').trim();
+      const opKey = qOpId ? `${user.shopId || '__hq__'}::${qOpId}` : '';
+      const receipt = (opKey && db.opReceipts && db.opReceipts[opKey]) ? db.opReceipts[opKey] : null;
+      return sendJson(res, 200, receipt
+        ? { found: true, operationId: qOpId, operationType: receipt.action || 'purchase_inward', entityId: receipt.purchase?.id || '', result: receipt }
+        : { found: false, operationId: qOpId }
+      );
+    }
+
+    const body = await readJsonBody(req);
       return withDbTransaction(async db => {
         const { user } = requireAuth(req, db);
         let synced = 0;
@@ -537,6 +606,18 @@ async function handleApi(req, res, urlObj) {
           ownerWhatsapp: db.store.ownerWhatsapp
         }
       });
+    }
+
+    if (method === 'GET' && action === 'operation_receipt') {
+      const db = loadOrInitDb();
+      const { user } = requireAuth(req, db);
+      const qOpId = String(urlObj.searchParams.get('operationId') || '').trim();
+      const opKey = qOpId ? `${user.shopId || '__hq__'}::${qOpId}` : '';
+      const receipt = (opKey && db.opReceipts && db.opReceipts[opKey]) ? db.opReceipts[opKey] : null;
+      return sendJson(res, 200, receipt
+        ? { found: true, operationId: qOpId, operationType: receipt.action || 'purchase_inward', entityId: receipt.purchase?.id || '', result: receipt }
+        : { found: false, operationId: qOpId }
+      );
     }
 
     const body = await readJsonBody(req);
@@ -698,8 +779,12 @@ async function handleApi(req, res, urlObj) {
           return { ...db.opReceipts[opKey], idempotent: true, duplicate: true };
         }
         const purId = String(pur.id || `pur-${Date.now()}`);
-        if (db.store.purchases.some(x => x.id === purId)) {
-          return { action: 'purchase_inward', idempotent: true, duplicate: true };
+        const existingPur = db.store.purchases.find(x => x.id === purId);
+        if (existingPur) {
+          if (existingPur.operationId && body.operationId && existingPur.operationId === body.operationId) {
+            return { action: 'purchase_inward', idempotent: true, duplicate: true, purchase: existingPur };
+          }
+          throw Object.assign(new Error(`Purchase ID '${purId}' already exists with a different operation identity.`), { status: 409 });
         }
         if (body.createProduct && prodPayload) {
           if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator required to create products.'), { status: 403 });
@@ -755,6 +840,7 @@ async function handleApi(req, res, urlObj) {
         const savedPur = {
           ...pur,
           id: purId,
+          ...(body.operationId ? { operationId: String(body.operationId) } : {}),
           productId: prod.id,
           productName: prod.name,
           vendorId: vendor.id,

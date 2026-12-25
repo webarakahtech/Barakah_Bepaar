@@ -9,6 +9,7 @@ export interface AuthSessionIdentity {
   role: UserLevel;
   shopId?: string;
   expiresAt?: string;
+  canViewFinancialCosts?: boolean;
 }
 
 export class ApiError extends Error {
@@ -90,11 +91,25 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  const controller = typeof AbortController !== 'undefined' && !options.signal ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 30_000) : null;
+
   let res: Response;
   try {
-    res = await fetch(path, { ...options, headers });
-  } catch {
+    res = await fetch(path, {
+      ...options,
+      headers,
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') {
+      throw new ApiError(408, 'Request timed out waiting for server confirmation', 'TIMEOUT');
+    }
     throw new ApiError(0, 'Network error contacting backend API', 'NETWORK_ERROR');
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
 
   const text = await res.text();
@@ -119,8 +134,9 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
 export interface LoginApiResult {
   token: string;
   expiresAt: string;
-  user: { username: string; role: UserLevel; shopId?: string };
+  user: { username: string; role: UserLevel; shopId?: string; canViewFinancialCosts?: boolean };
   permissions: UserPermissions;
+  canViewFinancialCosts?: boolean;
 }
 
 export async function loginWithApi(
@@ -133,18 +149,26 @@ export async function loginWithApi(
     body: JSON.stringify({ username, password, loginMode })
   });
   setApiToken(res.token);
+  const canViewCosts =
+    typeof res.canViewFinancialCosts === 'boolean'
+      ? res.canViewFinancialCosts
+      : typeof res.user.canViewFinancialCosts === 'boolean'
+        ? res.user.canViewFinancialCosts
+        : res.user.role === 'Administrator';
   setApiSessionIdentity({
     username: res.user.username,
     role: res.user.role,
     shopId: res.user.shopId,
-    expiresAt: res.expiresAt
+    expiresAt: res.expiresAt,
+    canViewFinancialCosts: canViewCosts
   });
   return res;
 }
 
 export async function fetchMeApi(): Promise<{
-  user: { username: string; role: UserLevel; shopId?: string };
+  user: { username: string; role: UserLevel; shopId?: string; canViewFinancialCosts?: boolean };
   permissions: UserPermissions;
+  canViewFinancialCosts?: boolean;
 }> {
   return apiRequest('/api/auth.php?action=me', { method: 'GET' });
 }
@@ -164,6 +188,7 @@ export async function logoutApi(): Promise<void> {
 export async function fetchStoreFromApi(): Promise<{
   empty: boolean;
   storeRevision?: number;
+  canViewFinancialCosts?: boolean;
   store: AdminStoreData | null;
 }> {
   return apiRequest('/api/store.php', { method: 'GET' });
@@ -212,6 +237,7 @@ export async function syncBatchToApi(payload: {
 export async function fetchCatalogFromApi(): Promise<{
   serverTime: string;
   storeRevision?: number;
+  canViewFinancialCosts?: boolean;
   catalog: {
     shops: AdminStoreData['shops'];
     categories: NonNullable<AdminStoreData['categories']>;

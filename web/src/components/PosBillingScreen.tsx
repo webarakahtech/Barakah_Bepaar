@@ -300,8 +300,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
     const adminProd = loadAdminStore().products.find(p => p.id === (prod.baseProductId || prod.id) || p.code === prod.code);
     const prodFactor = prod.factorToBase || 1;
+    const adminPurchasePrice = adminProd && typeof adminProd.purchasePrice === 'number' ? adminProd.purchasePrice : 0;
     const pCost = adminProd
-      ? roundRate6(adminProd.purchasePrice * prodFactor)
+      ? roundRate6(adminPurchasePrice * prodFactor)
       : roundRate6(prod.rate * 0.85);
     const floor = prod.hqBaseRate ?? prod.rate;
     const slabs: { mrp: number; rate: number; prate: number }[] = [];

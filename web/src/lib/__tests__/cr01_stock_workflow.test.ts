@@ -1,13 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import type { AdminProduct, AdminStoreData, AdminVendor, ShopProfile } from '../shopStore';
 import {
   applyPurchaseReceivingToStore,
   applyUnifiedTransferToStore,
+  canEditPurchaseIntent,
   computePurchaseReceivingPreview,
-  computeUnifiedTransferPlan
+  computeUnifiedTransferPlan,
+  createFreshPurchaseIntent,
+  loadPurchaseIntent,
+  preparePurchaseIntentForEdit,
+  savePurchaseIntent
 } from '../cr01Workflow';
 import { computeFinancialStatements, getAllJournalEntries } from '../erpEngine';
+import {
+  enqueueAdminDeltaOp,
+  getOutcomeUnknownDeltaOps,
+  readOutboxSafe,
+  supersedeQueuedDeltaOp,
+  updateQueuedDeltaOpStatus
+} from '../offlineSync';
+import { setApiSessionIdentity, setApiToken } from '../apiClient';
 import { buildStockReportData, buildStockReportWorkbook } from '../stockReport';
 
 function buildFixtureStore(): AdminStoreData {
@@ -508,5 +521,156 @@ describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Repor
         inputMode: 'BASE'
       }).ok
     ).toBe(false);
+  });
+
+  it('CR01-IDEM-01/02: enforces durable PurchaseIntentRecord states, blocks editing outcome_unknown, and verifies XLSX numeric cells & RBAC omission', async () => {
+    const storeMap = new Map<string, string>();
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storeMap.set(k, String(v)); },
+      removeItem: (k: string) => { storeMap.delete(k); },
+      clear: () => { storeMap.clear(); },
+      key: (i: number) => Array.from(storeMap.keys())[i] ?? null,
+      get length() { return storeMap.size; }
+    };
+    const sessMap = new Map<string, string>();
+    (globalThis as unknown as { sessionStorage: Storage }).sessionStorage = {
+      getItem: (k: string) => sessMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { sessMap.set(k, String(v)); },
+      removeItem: (k: string) => { sessMap.delete(k); },
+      clear: () => { sessMap.clear(); },
+      key: (i: number) => Array.from(sessMap.keys())[i] ?? null,
+      get length() { return sessMap.size; }
+    };
+    setApiToken('tok-test-admin');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator', canViewFinancialCosts: true });
+
+    // 1. Pre-allocated PurchaseIntentRecord survives reload & blocks edit while outcome_unknown
+    const intent = createFreshPurchaseIntent('masters_receiving', 'Masters', 'prod-manjal-cr01', false);
+    expect(intent.purchaseId.startsWith('pur-')).toBe(true);
+    expect(intent.operationId).toBe(`op-pur-${intent.purchaseId}`);
+    const unknownIntent = { ...intent, state: 'outcome_unknown' as const, lastError: 'Timeout after 30s' };
+    expect(savePurchaseIntent(unknownIntent)).toBe(true);
+
+    const reloaded = loadPurchaseIntent('masters_receiving');
+    expect(reloaded?.purchaseId).toBe(intent.purchaseId);
+    expect(reloaded?.operationId).toBe(intent.operationId);
+    expect(canEditPurchaseIntent(reloaded!)).toBe(false);
+    const blockedEdit = preparePurchaseIntentForEdit(reloaded!);
+    expect(blockedEdit.allowed).toBe(false);
+
+    // 2. Outbox blocks silent mutation/fresh opId while operation is outcome_unknown, but rotates cleanly after rejection
+    const enq = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: intent.purchaseId, packCount: 5 } }, { operationId: intent.operationId });
+    expect(enq.ok).toBe(true);
+    await updateQueuedDeltaOpStatus(enq.operationId, 'outcome_unknown', {
+      lastError: 'Gateway 504 timeout',
+      lastHttpStatus: 504,
+      expectedGeneration: enq.generation,
+      expectedPayloadHash: enq.payloadHash
+    });
+    expect(getOutcomeUnknownDeltaOps().some(o => o.operationId === intent.operationId)).toBe(true);
+
+    const blockedChangedEnqueue = await enqueueAdminDeltaOp(
+      'purchase_inward',
+      { purchase: { id: intent.purchaseId, packCount: 99 } },
+      { operationId: intent.operationId }
+    );
+    expect(blockedChangedEnqueue.ok).toBe(false);
+
+    // Transition to rejected -> editing rotates BOTH purchaseId & operationId + supersedes rejected outbox row
+    await updateQueuedDeltaOpStatus(enq.operationId, 'rejected', {
+      lastError: '422 check field',
+      lastHttpStatus: 422,
+      expectedGeneration: enq.generation,
+      expectedPayloadHash: enq.payloadHash
+    });
+    const rejIntent = { ...reloaded!, state: 'rejected' as const };
+    const rejEdit = preparePurchaseIntentForEdit(rejIntent);
+    expect(rejEdit.allowed).toBe(true);
+    expect(rejEdit.intent.operationId).not.toBe(intent.operationId);
+    expect(rejEdit.intent.purchaseId).not.toBe(intent.purchaseId);
+    const supRes = await supersedeQueuedDeltaOp(rejEdit.supersededOperationId!);
+    expect(supRes.ok).toBe(true);
+    expect(readOutboxSafe().outbox?.deltaOps?.find(o => o.operationId === intent.operationId)?.status).toBe('superseded');
+
+    // 3. Two distinct purchase intents allocate completely separate identities even for identical items
+    const p1 = createFreshPurchaseIntent('purchase_module', 'Purchase', 'prod-manjal-cr01', false);
+    const p2 = createFreshPurchaseIntent('purchase_module', 'Purchase', 'prod-manjal-cr01', false);
+    expect(p1.purchaseId).not.toBe(p2.purchaseId);
+    expect(p1.operationId).not.toBe(p2.operationId);
+
+    // 4. CR01-REP-01 Workbook readback checks: numeric cell types ('n'), exact totals matching UI, and zero cost leak when restricted
+    const store = buildFixtureStore();
+    const manjal = store.products.find(p => p.id === 'prod-manjal-cr01')!;
+    const purPreview = computePurchaseReceivingPreview({
+      product: manjal,
+      vendor: store.vendors[0],
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'Central',
+      qtyInput: '10',
+      selectedUnit: 'Kg',
+      costPerSelectedUnitInput: '120',
+      paidAmountInput: '1200'
+    });
+    expect(purPreview.ok).toBe(true);
+    const { nextStore } = applyPurchaseReceivingToStore(store, {
+      product: manjal,
+      vendor: store.vendors[0],
+      preview: purPreview,
+      lotNo: 'LOT-XLSX-1'
+    });
+    const fullReport = buildStockReportData(nextStore, {
+      locationId: 'all',
+      search: 'MANJAL',
+      category: 'all',
+      dateFrom: '2026-01-01',
+      dateTo: '2026-12-31',
+      lotNo: '',
+      movementStatus: 'all'
+    }, { canViewFinancialCosts: true, baseUnits: nextStore.baseUnits });
+
+    const wbFull = buildStockReportWorkbook(fullReport, {
+      locationId: 'all',
+      search: 'MANJAL',
+      category: 'all',
+      dateFrom: '2026-01-01',
+      dateTo: '2026-12-31',
+      lotNo: '',
+      movementStatus: 'all'
+    }, { canViewFinancialCosts: true, companyName: 'Barakah QA' });
+    const parsedFull = XLSX.read(XLSX.write(wbFull, { type: 'array', bookType: 'xlsx' }), { type: 'array' });
+    const wsProd = parsedFull.Sheets['Product Stock'];
+    const prodJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(wsProd);
+    expect(prodJson.length).toBe(1);
+    expect(prodJson[0]['Current Stock']).toBe(10);
+    expect(prodJson[0]['Stock As-Of (2026-12-31)']).toBe(10);
+    expect(prodJson[0]['Cost Valuation (INR)']).toBe(fullReport.summary.totalCostValuation);
+    expect(prodJson[0]['Selling Valuation (INR)']).toBe(fullReport.summary.totalSellingValuation);
+    // Verify numeric cells in worksheet actually use Excel numeric type 'n' (not string formatting)
+    const numericCellFound = Object.keys(wsProd).some(
+      addr => !addr.startsWith('!') && wsProd[addr]?.t === 'n' && wsProd[addr]?.v === 10
+    );
+    expect(numericCellFound).toBe(true);
+
+    // Restricted export omits Cost columns on ALL tabs (Product Stock, Lot-Batch Balances, Summary & Filters)
+    const restrictedWb = buildStockReportWorkbook(fullReport, {
+      locationId: 'all',
+      search: 'MANJAL',
+      category: 'all',
+      dateFrom: '2026-01-01',
+      dateTo: '2026-12-31',
+      lotNo: '',
+      movementStatus: 'all'
+    }, { canViewFinancialCosts: false, companyName: 'Barakah QA' });
+    const parsedRestr = XLSX.read(XLSX.write(restrictedWb, { type: 'array', bookType: 'xlsx' }), { type: 'array' });
+    const restrProdJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsedRestr.Sheets['Product Stock']);
+    const restrLotJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsedRestr.Sheets['Lot-Batch Balances']);
+    const restrSummaryJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsedRestr.Sheets['Summary & Filters']);
+    expect(Object.keys(restrProdJson[0])).not.toContain('Unit Cost (INR)');
+    expect(Object.keys(restrProdJson[0])).not.toContain('Cost Valuation (INR)');
+    expect(Object.keys(restrLotJson[0])).not.toContain('Unit Cost (INR)');
+    expect(Object.keys(restrLotJson[0])).not.toContain('Cost Value (INR)');
+    expect(restrSummaryJson.some(r => r.Metric === 'Total Cost Valuation (INR)')).toBe(false);
   });
 });
