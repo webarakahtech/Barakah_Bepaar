@@ -643,7 +643,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     // Validate bill header numeric bounds and sanitize customer/sale fields up front before locking rows
     $hasExplicitGross = array_key_exists('grossAmount', $b) && $b['grossAmount'] !== null;
     $grossAmount = round(parse_supported_decimal($b['grossAmount'] ?? 0, 'Gross amount', 4, 9999999999.99, true), 2);
-    $discountAmount = round(parse_supported_decimal($b['discountAmount'] ?? 0, 'Discount amount', 4, 9999999999.99, true), 2);
+    $discountAmount = round(parse_supported_decimal($b['discountAmount'] ?? 0, 'Discount amount', 2, 9999999999.99, true), 2);
     $pointsRedeemedHeader = round(parse_supported_decimal($b['pointsRedeemed'] ?? 0, 'Points redeemed', 2, 9999999999.99, true), 2);
     $deliveryChargeHeader = round(parse_supported_decimal($b['deliveryCharge'] ?? 0, 'Delivery charge', 2, 9999999999.99, true), 2);
     $miscAmountHeader = round(parse_supported_decimal($b['miscAmount'] ?? 0, 'Misc amount', 2, 9999999999.99, true), 2);
@@ -654,9 +654,9 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         ? round(parse_supported_decimal($b['cardSurchargeAmount'], 'Card surcharge amount', 2, 9999999999.99, true), 2)
         : null;
     $costTotal = round(parse_supported_decimal($b['costTotal'] ?? 0, 'Cost total', 4, 9999999999.99, true), 2);
-    $netAmount = round(parse_supported_decimal($b['netAmount'] ?? 0, 'Net amount', 4, 9999999999.99, true), 2);
-    $paidAmount = round(parse_supported_decimal($b['paidAmount'] ?? 0, 'Paid amount', 4, 9999999999.99, true), 2);
-    $pendingAmount = round(parse_supported_decimal($b['pendingAmount'] ?? 0, 'Pending amount', 4, 9999999999.99, true), 2);
+    $netAmount = round(parse_supported_decimal($b['netAmount'] ?? 0, 'Net amount', 2, 9999999999.99, true), 2);
+    $paidAmount = round(parse_supported_decimal($b['paidAmount'] ?? 0, 'Paid amount', 2, 9999999999.99, true), 2);
+    $pendingAmount = round(parse_supported_decimal($b['pendingAmount'] ?? 0, 'Pending amount', 2, 9999999999.99, true), 2);
     $totalQtyHeader = to_milli(parse_supported_decimal($b['totalQty'] ?? 0, 'Bill total quantity', 4, MAX_SCHEMA_STOCK_QTY, true));
     $saleTypeRaw = trim((string) ($b['saleType'] ?? 'Retail'));
     $saleTypeClean = in_array($saleTypeRaw, ['Retail', 'Wholesale'], true) ? $saleTypeRaw : 'Retail';
@@ -720,8 +720,16 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     }
 
     $custCode = strtoupper(trim((string) ($b['customerCode'] ?? 'F1')));
+    $custExists = false;
+    $custAvailablePoints = 0.0;
     if ($custCode !== '' && $custCode !== 'F1') {
-        $pdo->prepare('SELECT code FROM customers WHERE code = ? LIMIT 1 FOR UPDATE')->execute([$custCode]);
+        $selCustPre = $pdo->prepare('SELECT code, points FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
+        $selCustPre->execute([$custCode]);
+        $custPreRow = $selCustPre->fetch();
+        if ($custPreRow) {
+            $custExists = true;
+            $custAvailablePoints = (float) ($custPreRow['points'] ?? 0.0);
+        }
     }
 
     $selExisting = $pdo->prepare(
@@ -874,6 +882,26 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             || to_paise($pendingAmount) !== $oldPendingPaiseRow
             || strtoupper(trim((string) ($b['paymentMode'] ?? 'CASH'))) !== strtoupper(trim((string) ($existingRow['payment_mode'] ?? 'CASH')));
     }
+
+    $erpStateForFin = load_app_setting_json($pdo, 'erp_state');
+    $finAuthRes = validate_and_resolve_pos_financial_inputs(
+        $b,
+        $erpStateForFin,
+        $auth,
+        $isNewBill,
+        is_array($existingRow) ? $existingRow : [],
+        $oldMeta,
+        $itemsSumPaise,
+        $custAvailablePoints,
+        $custExists
+    );
+    $discountAmount = $finAuthRes['discountAmount'];
+    $pointsRedeemedHeader = $finAuthRes['pointsRedeemed'];
+    $deliveryChargeHeader = $finAuthRes['deliveryCharge'];
+    $miscAmountHeader = $finAuthRes['miscAmount'];
+    $cardSurchargePercent = $finAuthRes['cardSurchargePercent'];
+    $cardSurchargeAmountSubmitted = $finAuthRes['cardSurchargeAmountSubmitted'];
+    $pointsDeltaUsed = (float) ($finAuthRes['pointsDeltaUsed'] ?? 0.0);
 
     if ($financialModified) {
         $preSurchargeRawPaise = $itemsSumPaise
@@ -1558,7 +1586,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $ptsEarned = ($isNewBill && (string) ($b['paymentMode'] ?? '') !== 'CREDIT' && $earnRate > 0 && $newNet > 0)
             ? (int) floor(($newNet / 100.0) * $earnRate)
             : 0;
-        $ptsRedeemed = $isNewBill ? max(0.0, (float) ($b['pointsRedeemed'] ?? 0)) : 0.0;
+        $ptsRedeemedDelta = $pointsDeltaUsed;
 
         if (!$custExists) {
             $insCust = $pdo->prepare(
@@ -1571,12 +1599,12 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 (string) ($b['customerPhone'] ?? ''),
                 max(0.0, $newPending),
                 (string) ($b['date'] ?? date('Y-m-d')),
-                max(0.0, (float) $ptsEarned - $ptsRedeemed),
+                max(0.0, (float) $ptsEarned - max(0.0, $ptsRedeemedDelta)),
                 $saleTypeClean,
                 $orderInc,
                 max(0.0, $newNet),
             ]);
-        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.001 || abs($spentDelta) > 0.001 || $ptsEarned > 0 || $ptsRedeemed > 0) {
+        } elseif ($orderInc > 0 || abs($pendingDelta) > 0.001 || abs($spentDelta) > 0.001 || $ptsEarned > 0 || abs($ptsRedeemedDelta) > 0.001) {
             $updCust = $pdo->prepare(
                 'UPDATE customers
                  SET balance = GREATEST(0, balance + ?),
@@ -1590,7 +1618,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 $pendingDelta,
                 $orderInc,
                 $spentDelta,
-                $ptsRedeemed,
+                $ptsRedeemedDelta,
                 (float) $ptsEarned,
                 (string) ($b['date'] ?? date('Y-m-d')),
                 $custCode,

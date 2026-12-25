@@ -233,6 +233,7 @@ export async function fetchCatalogFromApi(): Promise<{
     categoryPoints?: AdminStoreData['categoryPoints'];
     ownerWhatsapp?: string;
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
+    posFinancialConfig?: AdminStoreData['posFinancialConfig'];
     company?: AdminStoreData['company'];
   };
 }> {
@@ -381,6 +382,7 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     categoryPoints?: AdminStoreData['categoryPoints'];
     ownerWhatsapp?: string;
     loyaltyEarnPer100?: AdminStoreData['loyaltyEarnPer100'];
+    posFinancialConfig?: AdminStoreData['posFinancialConfig'];
   };
 }> {
   return apiRequest('/api/delta.php?action=poll_live', { method: 'GET' });

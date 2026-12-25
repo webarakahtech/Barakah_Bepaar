@@ -785,6 +785,157 @@ export function computeInvoiceNetRoundOff(rawNetTotal: number): { netAmount: num
   };
 }
 
+export interface PosFinancialInputValidationParams {
+  grossAmount: number;
+  discountAmount: number;
+  pointsRedeemed: number;
+  deliveryCharge: number;
+  miscAmount: number;
+  paymentMode: string;
+  cardSurchargePercent: number;
+  cardAmount?: number;
+  customerCode: string;
+  customerAvailablePoints: number;
+  customerExists: boolean;
+  isAdmin: boolean;
+  isNewBill: boolean;
+  historical?: {
+    discountAmount?: number;
+    pointsRedeemed?: number;
+    deliveryCharge?: number;
+    miscAmount?: number;
+    cardSurchargePercent?: number;
+    paymentMode?: string;
+  };
+  posFinancialConfig?: {
+    cardSurchargePercent?: number;
+    lockCardSurcharge?: boolean;
+    maxCardSurchargePercent?: number;
+    maxDiscountPercent?: number;
+    maxDeliveryCharge?: number;
+    maxMiscAmount?: number;
+    loyaltyEnabled?: boolean;
+    loyaltyPointValue?: number;
+  };
+}
+
+export function validatePosFinancialInputs(
+  params: PosFinancialInputValidationParams
+): { ok: boolean; error?: string } {
+  const fields: Array<[string, number]> = [
+    ['Discount amount', params.discountAmount],
+    ['Loyalty points redeemed', params.pointsRedeemed],
+    ['Delivery charge', params.deliveryCharge],
+    ['Misc charge', params.miscAmount],
+    ['Card surcharge percent', params.cardSurchargePercent]
+  ];
+  for (const [label, val] of fields) {
+    if (!Number.isFinite(val) || val < 0) {
+      return { ok: false, error: `${label} cannot be negative or invalid.` };
+    }
+  }
+  const hasMoreThan2Dec = (n: number) => Math.abs(Math.round(n * 100) - n * 100) > 0.001;
+  if (
+    hasMoreThan2Dec(params.discountAmount) ||
+    hasMoreThan2Dec(params.pointsRedeemed) ||
+    hasMoreThan2Dec(params.deliveryCharge) ||
+    hasMoreThan2Dec(params.miscAmount)
+  ) {
+    return { ok: false, error: 'Discount, points, delivery, and misc charges support at most 2 decimal places.' };
+  }
+
+  const grossPaise = Math.round(Math.max(0, params.grossAmount) * 100);
+  const discPaise = Math.round(params.discountAmount * 100);
+  const ptsPaise = Math.round(params.pointsRedeemed * 100);
+  const delivPaise = Math.round(params.deliveryCharge * 100);
+  const miscPaise = Math.round(params.miscAmount * 100);
+
+  if (discPaise + ptsPaise > grossPaise) {
+    return { ok: false, error: 'Discount and loyalty points redeemed cannot exceed cart items gross total.' };
+  }
+
+  const mode = String(params.paymentMode || 'CASH').toUpperCase();
+  if (params.cardSurchargePercent > 0) {
+    if (mode !== 'CARD' && mode !== 'SPLIT') {
+      return { ok: false, error: 'Card surcharge percent is only permitted on CARD or SPLIT card payments.' };
+    }
+    if (mode === 'SPLIT' && Number(params.cardAmount || 0) <= 0) {
+      return { ok: false, error: 'Card surcharge on SPLIT payment requires cardAmount greater than zero.' };
+    }
+  }
+
+  const cfg = params.posFinancialConfig || {};
+  const hist = params.historical || {};
+  const oldDiscPaise = params.isNewBill ? 0 : Math.round((hist.discountAmount || 0) * 100);
+  const oldPtsPaise = params.isNewBill ? 0 : Math.round((hist.pointsRedeemed || 0) * 100);
+  const oldDelivPaise = params.isNewBill ? 0 : Math.round((hist.deliveryCharge || 0) * 100);
+  const oldMiscPaise = params.isNewBill ? 0 : Math.round((hist.miscAmount || 0) * 100);
+  const oldSurPct = params.isNewBill ? 0 : Number((hist.cardSurchargePercent || 0).toFixed(4));
+  const oldMode = params.isNewBill ? '' : String(hist.paymentMode || 'CASH').toUpperCase();
+
+  if (typeof cfg.maxDiscountPercent === 'number' && !params.isAdmin && (params.isNewBill || discPaise > oldDiscPaise)) {
+    const maxDiscPct = Math.max(0, Math.min(100, cfg.maxDiscountPercent));
+    const maxDiscPaise = Math.round((grossPaise * maxDiscPct) / 100) + 1;
+    if (discPaise > maxDiscPaise) {
+      return { ok: false, error: `Bill discount ₹${params.discountAmount.toFixed(2)} exceeds configured cashier maximum ${maxDiscPct}%.` };
+    }
+  }
+
+  if (typeof cfg.maxDeliveryCharge === 'number' && !params.isAdmin && (params.isNewBill || delivPaise > oldDelivPaise)) {
+    if (delivPaise > Math.round(Math.max(0, cfg.maxDeliveryCharge) * 100)) {
+      return { ok: false, error: `Delivery charge ₹${params.deliveryCharge.toFixed(2)} exceeds configured maximum ₹${cfg.maxDeliveryCharge.toFixed(2)}.` };
+    }
+  }
+
+  if (typeof cfg.maxMiscAmount === 'number' && !params.isAdmin && (params.isNewBill || miscPaise > oldMiscPaise)) {
+    if (miscPaise > Math.round(Math.max(0, cfg.maxMiscAmount) * 100)) {
+      return { ok: false, error: `Misc charge ₹${params.miscAmount.toFixed(2)} exceeds configured maximum ₹${cfg.maxMiscAmount.toFixed(2)}.` };
+    }
+  }
+
+  const surchargeChangedOrNewCard =
+    params.isNewBill ||
+    Math.abs(params.cardSurchargePercent - oldSurPct) > 0.0001 ||
+    (mode === 'CARD' && oldMode !== 'CARD');
+  if (surchargeChangedOrNewCard) {
+    if (cfg.lockCardSurcharge && typeof cfg.cardSurchargePercent === 'number' && !params.isAdmin && mode === 'CARD') {
+      const expected = Number(Math.max(0, cfg.cardSurchargePercent).toFixed(4));
+      if (Math.abs(params.cardSurchargePercent - expected) > 0.0001) {
+        return { ok: false, error: `Card surcharge ${params.cardSurchargePercent.toFixed(2)}% does not match configured terminal surcharge ${expected.toFixed(2)}%.` };
+      }
+    }
+    if (typeof cfg.maxCardSurchargePercent === 'number' && !params.isAdmin) {
+      const maxSur = Math.max(0, Math.min(100, cfg.maxCardSurchargePercent));
+      if (params.cardSurchargePercent > maxSur + 0.0001) {
+        return { ok: false, error: `Card surcharge ${params.cardSurchargePercent.toFixed(2)}% exceeds configured maximum ${maxSur.toFixed(2)}%.` };
+      }
+    }
+  }
+
+  const pointValue = typeof cfg.loyaltyPointValue === 'number' && cfg.loyaltyPointValue > 0 ? cfg.loyaltyPointValue : 1;
+  const newPtsNeeded = params.pointsRedeemed > 0 ? round2(params.pointsRedeemed / pointValue) : 0;
+  const oldPtsNeeded = (hist.pointsRedeemed || 0) > 0 ? round2((hist.pointsRedeemed || 0) / pointValue) : 0;
+  const addPtsNeeded = round2(newPtsNeeded - oldPtsNeeded);
+
+  if (params.pointsRedeemed > 0 && (params.isNewBill || ptsPaise > oldPtsPaise)) {
+    const custCode = String(params.customerCode || 'F1').trim().toUpperCase();
+    if (!custCode || custCode === 'F1') {
+      return { ok: false, error: 'Walk-In customer (F1) cannot redeem loyalty points.' };
+    }
+    if (!params.customerExists) {
+      return { ok: false, error: `Customer '${custCode}' not found for loyalty point redemption.` };
+    }
+    if (cfg.loyaltyEnabled === false) {
+      return { ok: false, error: 'Loyalty point redemption is currently disabled by Admin settings.' };
+    }
+    if (Math.round(addPtsNeeded * 100) > Math.round(Math.max(0, params.customerAvailablePoints) * 100)) {
+      return { ok: false, error: `Loyalty points redeemed (${addPtsNeeded.toFixed(2)} pts) exceed available balance (${params.customerAvailablePoints.toFixed(2)} pts).` };
+    }
+  }
+
+  return { ok: true };
+}
+
 export function computeInvoiceSurchargeBreakdown(
   preSurchargeRaw: number,
   surchargePercent: number

@@ -317,6 +317,9 @@ if ($method === 'GET') {
     if (isset($erpState['loyaltyEarnPer100'])) {
         $storePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
+    if (isset($erpState['posFinancialConfig']) && is_array($erpState['posFinancialConfig'])) {
+        $storePayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
+    }
     $snapshotRevision = get_store_revision($pdo);
 
     $pdo->exec('COMMIT');
@@ -398,6 +401,9 @@ if ($method === 'POST') {
         }
         if (isset($store['loyaltyEarnPer100'])) {
             $erpStateToSave['loyaltyEarnPer100'] = (float) $store['loyaltyEarnPer100'];
+        }
+        if (isset($store['posFinancialConfig']) && is_array($store['posFinancialConfig'])) {
+            $erpStateToSave['posFinancialConfig'] = $store['posFinancialConfig'];
         }
         if (!empty($erpStateToSave)) {
             $stmtSetting->execute(['erp_state', json_encode($erpStateToSave, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);

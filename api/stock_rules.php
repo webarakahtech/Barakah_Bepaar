@@ -428,6 +428,192 @@ function compute_card_surcharge_paise(int $preSurchargeRawPaise, float $surcharg
     ];
 }
 
+/**
+ * FIN-01-A-R1: Authoritative validation & historical protection for bill financial inputs
+ * (discounts, configured card surcharges, charges, and loyalty point redemptions).
+ */
+function validate_and_resolve_pos_financial_inputs(
+    array $b,
+    array $erpState,
+    array $auth,
+    bool $isNewBill,
+    array $existingRow,
+    array $oldMeta,
+    int $itemsSumPaise,
+    float $customerAvailablePoints,
+    bool $customerExists
+): array {
+    $isAdmin = (($auth['level'] ?? '') === 'Administrator');
+    $custCode = strtoupper(trim((string) ($b['customerCode'] ?? 'F1')));
+    $paymentModeClean = strtoupper(trim((string) ($b['paymentMode'] ?? 'CASH')));
+
+    $discountAmount = round(parse_supported_decimal($b['discountAmount'] ?? 0, 'Discount amount', 2, 9999999999.99, true), 2);
+    $pointsRedeemed = round(parse_supported_decimal($b['pointsRedeemed'] ?? 0, 'Points redeemed', 2, 9999999999.99, true), 2);
+    $deliveryCharge = round(parse_supported_decimal($b['deliveryCharge'] ?? 0, 'Delivery charge', 2, 9999999999.99, true), 2);
+    $miscAmount = round(parse_supported_decimal($b['miscAmount'] ?? 0, 'Misc amount', 2, 9999999999.99, true), 2);
+    $cardSurchargePercent = isset($b['cardSurchargePercent']) && $b['cardSurchargePercent'] !== ''
+        ? parse_supported_decimal($b['cardSurchargePercent'], 'Card surcharge percent', 4, 100.0, true)
+        : 0.0;
+    $cardSurchargeAmountSubmitted = (array_key_exists('cardSurchargeAmount', $b) && $b['cardSurchargeAmount'] !== null && $b['cardSurchargeAmount'] !== '')
+        ? round(parse_supported_decimal($b['cardSurchargeAmount'], 'Card surcharge amount', 2, 9999999999.99, true), 2)
+        : null;
+
+    $discPaise = to_paise($discountAmount);
+    $ptsPaise = to_paise($pointsRedeemed);
+    $delivPaise = to_paise($deliveryCharge);
+    $miscPaise = to_paise($miscAmount);
+
+    if (($discPaise + $ptsPaise) > $itemsSumPaise) {
+        throw new InvalidArgumentException('Discount and loyalty points redeemed cannot exceed cart items gross total.');
+    }
+
+    if (($cardSurchargePercent > 0.0 || ($cardSurchargeAmountSubmitted ?? 0.0) > 0.0)) {
+        if (!in_array($paymentModeClean, ['CARD', 'SPLIT'], true)) {
+            throw new InvalidArgumentException('Card surcharge percent is only permitted on CARD or SPLIT card payments.');
+        }
+        if ($paymentModeClean === 'SPLIT') {
+            $pb = is_array($b['paymentBreakdown'] ?? null) ? $b['paymentBreakdown'] : [];
+            $pbCardPaise = to_paise(parse_supported_decimal($pb['cardAmount'] ?? 0, 'SPLIT cardAmount', 2, 9999999999.99, true));
+            if ($pbCardPaise <= 0) {
+                throw new InvalidArgumentException('Card surcharge on SPLIT payment requires cardAmount greater than zero.');
+            }
+        }
+    }
+
+    $oldDiscPaise = $isNewBill ? 0 : to_paise($existingRow['discount_amount'] ?? 0);
+    $oldPtsPaise = $isNewBill ? 0 : to_paise($oldMeta['pointsRedeemed'] ?? 0);
+    $oldDelivPaise = $isNewBill ? 0 : to_paise($oldMeta['deliveryCharge'] ?? 0);
+    $oldMiscPaise = $isNewBill ? 0 : to_paise($oldMeta['miscAmount'] ?? 0);
+    $oldSurchargePct = $isNewBill ? 0.0 : round((float) ($oldMeta['cardSurchargePercent'] ?? 0), 4);
+    $oldPaymentMode = $isNewBill ? '' : strtoupper(trim((string) ($existingRow['payment_mode'] ?? 'CASH')));
+
+    $finCfg = is_array($erpState['posFinancialConfig'] ?? null) ? $erpState['posFinancialConfig'] : [];
+
+    // Discount cap check (only for new bills or non-Admin increases beyond historical recorded discount)
+    if (
+        isset($finCfg['maxDiscountPercent']) &&
+        $finCfg['maxDiscountPercent'] !== '' &&
+        is_numeric($finCfg['maxDiscountPercent']) &&
+        !$isAdmin &&
+        ($isNewBill || $discPaise > $oldDiscPaise)
+    ) {
+        $maxDiscPct = max(0.0, min(100.0, (float) $finCfg['maxDiscountPercent']));
+        $maxDiscPaise = (int) round(($itemsSumPaise * $maxDiscPct) / 100.0, 0, PHP_ROUND_HALF_UP) + 1;
+        if ($discPaise > $maxDiscPaise) {
+            throw new InvalidArgumentException(sprintf(
+                'Bill discount ₹%.2f exceeds configured cashier maximum %.2f%%.',
+                $discountAmount,
+                $maxDiscPct
+            ));
+        }
+    }
+
+    // Delivery / Misc charge bounds (only for new bills or non-Admin increases beyond historical recorded charges)
+    if (
+        isset($finCfg['maxDeliveryCharge']) &&
+        $finCfg['maxDeliveryCharge'] !== '' &&
+        is_numeric($finCfg['maxDeliveryCharge']) &&
+        !$isAdmin &&
+        ($isNewBill || $delivPaise > $oldDelivPaise)
+    ) {
+        $maxDeliv = max(0.0, (float) $finCfg['maxDeliveryCharge']);
+        if ($delivPaise > to_paise($maxDeliv)) {
+            throw new InvalidArgumentException(sprintf('Delivery charge ₹%.2f exceeds configured maximum ₹%.2f.', $deliveryCharge, $maxDeliv));
+        }
+    }
+    if (
+        isset($finCfg['maxMiscAmount']) &&
+        $finCfg['maxMiscAmount'] !== '' &&
+        is_numeric($finCfg['maxMiscAmount']) &&
+        !$isAdmin &&
+        ($isNewBill || $miscPaise > $oldMiscPaise)
+    ) {
+        $maxMisc = max(0.0, (float) $finCfg['maxMiscAmount']);
+        if ($miscPaise > to_paise($maxMisc)) {
+            throw new InvalidArgumentException(sprintf('Misc charge ₹%.2f exceeds configured maximum ₹%.2f.', $miscAmount, $maxMisc));
+        }
+    }
+
+    // Configured Card Surcharge Authority (preserves historical invoice surcharge % if unchanged)
+    $surchargeChangedOrNewCard = $isNewBill
+        || abs($cardSurchargePercent - $oldSurchargePct) > 0.0001
+        || ($paymentModeClean === 'CARD' && $oldPaymentMode !== 'CARD');
+    if ($surchargeChangedOrNewCard) {
+        if (
+            !empty($finCfg['lockCardSurcharge']) &&
+            isset($finCfg['cardSurchargePercent']) &&
+            $finCfg['cardSurchargePercent'] !== '' &&
+            is_numeric($finCfg['cardSurchargePercent']) &&
+            !$isAdmin &&
+            $paymentModeClean === 'CARD'
+        ) {
+            $expectedPct = round(max(0.0, (float) $finCfg['cardSurchargePercent']), 4);
+            if (abs($cardSurchargePercent - $expectedPct) > 0.0001) {
+                throw new InvalidArgumentException(sprintf(
+                    'Card surcharge %.2f%% does not match configured terminal surcharge %.2f%%.',
+                    $cardSurchargePercent,
+                    $expectedPct
+                ));
+            }
+        }
+        if (
+            isset($finCfg['maxCardSurchargePercent']) &&
+            $finCfg['maxCardSurchargePercent'] !== '' &&
+            is_numeric($finCfg['maxCardSurchargePercent']) &&
+            !$isAdmin
+        ) {
+            $maxSurPct = max(0.0, min(100.0, (float) $finCfg['maxCardSurchargePercent']));
+            if ($cardSurchargePercent > $maxSurPct + 0.0001) {
+                throw new InvalidArgumentException(sprintf(
+                    'Card surcharge %.2f%% exceeds configured maximum %.2f%%.',
+                    $cardSurchargePercent,
+                    $maxSurPct
+                ));
+            }
+        }
+    }
+
+    // Loyalty Points Authority (preserves historical invoice points if unchanged or decreased)
+    $pointValue = isset($finCfg['loyaltyPointValue']) && is_numeric($finCfg['loyaltyPointValue']) && (float) $finCfg['loyaltyPointValue'] > 0
+        ? (float) $finCfg['loyaltyPointValue']
+        : 1.0;
+    $newPointsNeeded = $pointsRedeemed > 0 ? round($pointsRedeemed / $pointValue, 2) : 0.0;
+    $oldPtsVal = from_paise($oldPtsPaise);
+    $oldPointsNeeded = $oldPtsVal > 0 ? round($oldPtsVal / $pointValue, 2) : 0.0;
+    $additionalPointsNeeded = round($newPointsNeeded - $oldPointsNeeded, 2);
+
+    if ($pointsRedeemed > 0 && ($isNewBill || $ptsPaise > $oldPtsPaise)) {
+        if ($custCode === '' || $custCode === 'F1') {
+            throw new InvalidArgumentException('Walk-In customer (F1) cannot redeem loyalty points.');
+        }
+        if (!$customerExists) {
+            throw new InvalidArgumentException(sprintf("Customer '%s' not found for loyalty point redemption.", $custCode));
+        }
+        if (array_key_exists('loyaltyEnabled', $finCfg) && $finCfg['loyaltyEnabled'] === false) {
+            throw new InvalidArgumentException('Loyalty point redemption is currently disabled by Admin settings.');
+        }
+        $availPtsCent = (int) round(max(0.0, $customerAvailablePoints) * 100.0);
+        $reqPtsCent = (int) round(max(0.0, $additionalPointsNeeded) * 100.0);
+        if ($reqPtsCent > $availPtsCent) {
+            throw new InvalidArgumentException(sprintf(
+                'Loyalty points redeemed (%.2f pts) exceed customer available balance (%.2f pts).',
+                $additionalPointsNeeded,
+                $customerAvailablePoints
+            ));
+        }
+    }
+
+    return [
+        'discountAmount' => $discountAmount,
+        'pointsRedeemed' => $pointsRedeemed,
+        'deliveryCharge' => $deliveryCharge,
+        'miscAmount' => $miscAmount,
+        'cardSurchargePercent' => $cardSurchargePercent,
+        'cardSurchargeAmountSubmitted' => $cardSurchargeAmountSubmitted,
+        'pointsDeltaUsed' => $isNewBill ? $newPointsNeeded : $additionalPointsNeeded,
+    ];
+}
+
 function sum_shop_stocks(array $shopStocks): float
 {
     $totalMilli = 0;

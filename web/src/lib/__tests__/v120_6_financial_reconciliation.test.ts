@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { computeInvoiceNetRoundOff, computeInvoiceSurchargeBreakdown } from '../posBillingHelpers';
+import { computeInvoiceNetRoundOff, computeInvoiceSurchargeBreakdown, validatePosFinancialInputs } from '../posBillingHelpers';
 import { getAllJournalEntries } from '../erpEngine';
 import {
   type AdminBill,
@@ -583,5 +583,67 @@ describe('v1.20.6 Phase 2 Financial Reconciliation Regression Suite', () => {
     expect(allRec.todayPaidOut).toBe(75);
     expect(allRec.expectedNetCash).toBe(4025);
     expect(allRec.todayTally?.closingNet).toBe(3700);
+  });
+
+  it('FIN-01-A-R1: enforces discounts, configured card surcharge locks, charges, loyalty point balances, and historical protection', () => {
+    const cfg = {
+      cardSurchargePercent: 2.5,
+      lockCardSurcharge: true,
+      maxDiscountPercent: 10,
+      maxDeliveryCharge: 50,
+      maxMiscAmount: 20,
+      loyaltyEnabled: true,
+      loyaltyPointValue: 1
+    };
+    expect(
+      validatePosFinancialInputs({
+        grossAmount: 100, discountAmount: 10, pointsRedeemed: 0, deliveryCharge: 50, miscAmount: 20,
+        paymentMode: 'CARD', cardSurchargePercent: 2.5, customerCode: 'F1', customerAvailablePoints: 0,
+        customerExists: false, isAdmin: false, isNewBill: true, posFinancialConfig: cfg
+      }).ok
+    ).toBe(true);
+
+    expect(
+      validatePosFinancialInputs({
+        grossAmount: 100, discountAmount: 0, pointsRedeemed: 5, deliveryCharge: 0, miscAmount: 0,
+        paymentMode: 'CASH', cardSurchargePercent: 0, customerCode: 'F1', customerAvailablePoints: 100,
+        customerExists: false, isAdmin: false, isNewBill: true, posFinancialConfig: cfg
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validatePosFinancialInputs({
+        grossAmount: 100, discountAmount: 0, pointsRedeemed: 30, deliveryCharge: 0, miscAmount: 0,
+        paymentMode: 'CASH', cardSurchargePercent: 0, customerCode: 'C1', customerAvailablePoints: 20,
+        customerExists: true, isAdmin: false, isNewBill: true, posFinancialConfig: cfg
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validatePosFinancialInputs({
+        grossAmount: 100, discountAmount: 0, pointsRedeemed: 0, deliveryCharge: 0, miscAmount: 0,
+        paymentMode: 'CARD', cardSurchargePercent: 0, customerCode: 'F1', customerAvailablePoints: 0,
+        customerExists: false, isAdmin: false, isNewBill: true, posFinancialConfig: cfg
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validatePosFinancialInputs({
+        grossAmount: 100, discountAmount: 0, pointsRedeemed: 0, deliveryCharge: 0, miscAmount: 0,
+        paymentMode: 'SPLIT', cardSurchargePercent: 2.5, cardAmount: 0, customerCode: 'F1', customerAvailablePoints: 0,
+        customerExists: false, isAdmin: false, isNewBill: true, posFinancialConfig: cfg
+      }).ok
+    ).toBe(false);
+
+    // Historical invoice with prior 20% discount, ₹40 pts, ₹100 delivery, and 1.5% card surcharge stays protected
+    expect(
+      validatePosFinancialInputs({
+        grossAmount: 100, discountAmount: 20, pointsRedeemed: 40, deliveryCharge: 100, miscAmount: 0,
+        paymentMode: 'CARD', cardSurchargePercent: 1.5, customerCode: 'C1', customerAvailablePoints: 0,
+        customerExists: true, isAdmin: false, isNewBill: false,
+        historical: { discountAmount: 20, pointsRedeemed: 40, deliveryCharge: 100, miscAmount: 0, cardSurchargePercent: 1.5, paymentMode: 'CARD' },
+        posFinancialConfig: cfg
+      }).ok
+    ).toBe(true);
   });
 });

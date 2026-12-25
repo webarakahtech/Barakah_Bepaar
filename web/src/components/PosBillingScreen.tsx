@@ -16,6 +16,7 @@ import {
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import { getApiSessionIdentity } from '../lib/apiClient';
 import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
@@ -38,7 +39,8 @@ import {
   resolvePosRateAndFloorForTier,
   round2,
   roundRate6,
-  validateEntireCartStrictStock
+  validateEntireCartStrictStock,
+  validatePosFinancialInputs
 } from '../lib/posBillingHelpers';
 import { formatPackAndPiecesBreakdown } from '../lib/masterHelpers';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
@@ -1348,9 +1350,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         setSaveSplitCard('0');
       }
     } else {
+      const cfgSurcharge = loadAdminStore().posFinancialConfig?.cardSurchargePercent ?? 0;
       setSavePayMode('CASH');
       setSaveUpiSlot(upiAccounts[0]?.id || 'UPI_1');
-      setSaveCardSurchargePct('0');
+      setSaveCardSurchargePct(String(cfgSurcharge));
       setSaveSplitCash('0');
       setSaveSplitUpi(String(roundedTarget));
       setSaveSplitCard('0');
@@ -1401,6 +1404,43 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     const adminStoreForSave = loadAdminStore();
     const adminAllForSave = adminStoreForSave.products;
+    const rawPtsInput = parseFloat(pointsUsed) || 0;
+    const custExistsInStore = !isWalkIn && adminStoreForSave.customers.some(
+      c => c.code.toUpperCase() === activeCustomer.code.toUpperCase()
+    );
+    const finInputCheck = validatePosFinancialInputs({
+      grossAmount: totalGrossAmt,
+      discountAmount: billDiscNum,
+      pointsRedeemed: rawPtsInput,
+      deliveryCharge: deliveryNum,
+      miscAmount: Number((miscNum + otherNum).toFixed(2)),
+      paymentMode: finalPayment.mode,
+      cardSurchargePercent: surchargePct,
+      cardAmount: finalPayment.split?.cardAmount ?? (finalPayment.mode === 'CARD' ? roundedNet : 0),
+      customerCode: activeCustomer.code,
+      customerAvailablePoints: activeCustomer.points || 0,
+      customerExists: custExistsInStore,
+      isAdmin: getApiSessionIdentity()?.role === 'Administrator',
+      isNewBill: !editingBillId,
+      historical: editingOriginalInv
+        ? {
+            discountAmount: editingOriginalInv.discountAmount || 0,
+            pointsRedeemed: editingOriginalInv.pointsRedeemed || 0,
+            deliveryCharge: editingOriginalInv.deliveryCharge || 0,
+            miscAmount: editingOriginalInv.miscAmount || 0,
+            cardSurchargePercent: editingOriginalInv.payment.cardSurchargePercent ?? editingOriginalInv.cardSurchargePercent ?? 0,
+            paymentMode: editingOriginalInv.payment.mode
+          }
+        : undefined,
+      posFinancialConfig: adminStoreForSave.posFinancialConfig
+    });
+    if (!finInputCheck.ok) {
+      void posAlert(
+        finInputCheck.error || (isEnglishOnly ? 'Invalid invoice discount, surcharge, charges, or loyalty points.' : 'தவறான தள்ளுபடி, கட்டணம் அல்லது புள்ளிகள்.'),
+        { title: isEnglishOnly ? 'Financial Validation Error' : 'நிதி சரிபார்ப்பு பிழை', tone: 'warning' }
+      );
+      return;
+    }
     const origHasAnyUnattributed = Boolean(
       editingOriginalInv &&
       editingOriginalInv.items.some(
@@ -1742,7 +1782,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
   }, [billDiscPct, totalGrossAmt]);
   const billDiscNum = parseFloat(billDiscAmt) || 0;
-  const redeemedPtsNum = Math.max(0, Math.min(parseFloat(pointsUsed) || 0, activeCustomer.points || 0));
+  const origBillPtsForCustomer =
+    editingOriginalInv && editingOriginalInv.customer.code.toUpperCase() === activeCustomer.code.toUpperCase()
+      ? (editingOriginalInv.pointsRedeemed || 0)
+      : 0;
+  const rawPtsVal = Math.max(0, parseFloat(pointsUsed) || 0);
+  const maxAllowedPtsCap = (activeCustomer.points || 0) + origBillPtsForCustomer;
+  const redeemedPtsNum = editingOriginalInv && Math.abs(rawPtsVal - origBillPtsForCustomer) < 0.005
+    ? origBillPtsForCustomer
+    : Math.min(rawPtsVal, maxAllowedPtsCap);
   const deliveryNum = parseFloat(deliveryCharge) || 0;
   const miscNum = parseFloat(miscAmt) || 0;
   const otherNum = parseFloat(otherAmt) || 0;

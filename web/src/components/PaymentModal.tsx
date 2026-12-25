@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PaymentDetails, PosPaymentMode, UpiSlotId } from '../types';
-import { getConfiguredUpiAccounts, UpiAccountConfig } from '../lib/shopStore';
+import { getConfiguredUpiAccounts, loadAdminStore, UpiAccountConfig } from '../lib/shopStore';
+import { getApiSessionIdentity } from '../lib/apiClient';
 import { computeInvoiceNetRoundOff, computeInvoiceSurchargeBreakdown, round2 } from '../lib/posBillingHelpers';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
@@ -58,9 +59,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         setSplitUpi(netAmount.toFixed(2));
         setSplitCard('0');
       }
+      const cfgSurcharge = loadAdminStore().posFinancialConfig?.cardSurchargePercent ?? 0;
       setCardNumber(initialPayment?.cardNumber || '');
       setCardBank(initialPayment?.bankName || '');
-      setCardSurcharge(String(initialPayment?.cardSurchargePercent ?? '0.0'));
+      setCardSurcharge(String(initialPayment?.cardSurchargePercent ?? cfgSurcharge));
       setCoupons(
         initialPayment?.sodexhoCoupons
           ? { 5: 0, 10: 0, 20: 0, 30: 0, 50: 0, 100: 0, 150: 0, 500: 0, ...initialPayment.sodexhoCoupons }
@@ -296,14 +298,27 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                       <input type="text" className="win-input-classic" style={{ background: '#F8D0F0', fontWeight: 'bold' }} readOnly value={netAmount.toFixed(2)} />
                       <span style={{ color: '#800000', fontWeight: 'bold', fontSize: 10.5 }}>{isEnglish ? 'Total Amount' : 'மொத்த தொகை'}</span>
                     </div>
-                    {tenderMode === 'CARD' && (
+                    {tenderMode === 'CARD' && (() => {
+                      const finCfg = loadAdminStore().posFinancialConfig;
+                      const ident = getApiSessionIdentity();
+                      const isAdminUser = ident?.role === 'Administrator';
+                      const surchargeLocked = Boolean(finCfg?.lockCardSurcharge && typeof finCfg?.cardSurchargePercent === 'number' && !isAdminUser);
+                      return (
                       <div style={{ display: 'grid', gridTemplateColumns: '65px 45px 45px 1fr', gap: 4, alignItems: 'center' }}>
                         <span style={{ color: '#800000', fontWeight: 'bold' }}>{isEnglish ? 'Card %' : 'கார்டு %'}</span>
-                        <input type="text" className="win-input-classic" style={{ background: '#F8D0F0' }} value={cardSurcharge} onChange={(e) => setCardSurcharge(e.target.value)} />
+                        <input
+                          type="text"
+                          className="win-input-classic"
+                          style={{ background: surchargeLocked ? '#E2E8F0' : '#F8D0F0' }}
+                          readOnly={surchargeLocked}
+                          value={cardSurcharge}
+                          onChange={(e) => { if (!surchargeLocked) setCardSurcharge(e.target.value); }}
+                        />
                         <input type="text" className="win-input-classic" style={{ background: '#F8D0F0' }} readOnly value={surchargeAmt.toFixed(2)} />
                         <input type="text" className="win-input-classic" style={{ background: '#F8D0F0', fontWeight: 'bold' }} readOnly value={cardTotal.toFixed(2)} />
                       </div>
-                    )}
+                      );
+                    })()}
                   </>
                 )}
               </div>
