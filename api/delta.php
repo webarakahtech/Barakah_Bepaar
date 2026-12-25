@@ -333,6 +333,9 @@ if ($method === 'GET' && $action === 'poll_live') {
     if (isset($erpState['loyaltyEarnPer100'])) {
         $livePayload['loyaltyEarnPer100'] = (float) $erpState['loyaltyEarnPer100'];
     }
+    if (isset($erpState['posFinancialConfig']) && is_array($erpState['posFinancialConfig'])) {
+        $livePayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
+    }
     $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {

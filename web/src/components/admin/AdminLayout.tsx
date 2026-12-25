@@ -635,7 +635,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               ...(res.live.stockConversions ? { stockConversions: res.live.stockConversions } : {}),
               ...(res.live.categoryPoints ? { categoryPoints: res.live.categoryPoints } : {}),
               ...(typeof res.live.ownerWhatsapp === 'string' ? { ownerWhatsapp: res.live.ownerWhatsapp } : {}),
-              ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {})
+              ...(typeof res.live.loyaltyEarnPer100 === 'number' ? { loyaltyEarnPer100: res.live.loyaltyEarnPer100 } : {}),
+              ...(res.live.posFinancialConfig ? { posFinancialConfig: res.live.posFinancialConfig } : {})
             };
             if (saveAdminStore(merged)) {
               applyAcceptedRevision(res.storeRevision);
