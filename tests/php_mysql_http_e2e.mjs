@@ -1776,7 +1776,7 @@ async function main() {
       items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
     }
   })).status, 201, 'FIN-01-A-R1: Initial bill with valid 5pt loyalty redemption accepted 201');
-  assert.equal(runSeeder('inspect').customers['C907'].points, 21, 'FIN-01-A-R1: C907 points updated 25 - 5 + 1 = 21');
+  assert.equal(runSeeder('inspect').customers['C907'].points, 22, 'FIN-01-A-R1: C907 points updated 25 - 5 + 2 (loyaltyEarnPer100=2) = 22');
 
   // Admin enables locked 2.5% card surcharge, 10% cashier discount cap, ₹50 delivery cap
   assert.equal((await api('/api/delta.php?action=save_erp_state', {
@@ -1796,13 +1796,14 @@ async function main() {
     }
   })).status, 200);
 
-  // Reject Walk-In loyalty, excess points (>21), >10% cashier discount, >₹50 delivery, waived locked card surcharge, SPLIT surcharge with 0 cardAmount, >2-dec discount
+  // Reject Walk-In loyalty, excess points (>22), >10% cashier discount, >₹50 delivery, waived locked card surcharge, SPLIT surcharge with 0 cardAmount, >2-dec discount
   const r1RejectPayloads = [
     { op: 'op-r1-f1-pts', id: 'bill-r1-f1-pts', cust: 'F1', disc: 0, pts: 5, deliv: 0, misc: 0, mode: 'CASH', surPct: 0, raw: 100, ro: 0, net: 95 },
-    { op: 'op-r1-ex-pts', id: 'bill-r1-ex-pts', cust: 'C907', disc: 0, pts: 22, deliv: 0, misc: 0, mode: 'CASH', surPct: 0, raw: 100, ro: 0, net: 78 },
+    { op: 'op-r1-ex-pts', id: 'bill-r1-ex-pts', cust: 'C907', disc: 0, pts: 23, deliv: 0, misc: 0, mode: 'CASH', surPct: 0, raw: 100, ro: 0, net: 77 },
     { op: 'op-r1-disc', id: 'bill-r1-disc', cust: 'F1', disc: 15, pts: 0, deliv: 0, misc: 0, mode: 'CASH', surPct: 0, raw: 100, ro: 0, net: 85 },
     { op: 'op-r1-deliv', id: 'bill-r1-deliv', cust: 'F1', disc: 0, pts: 0, deliv: 60, misc: 0, mode: 'CASH', surPct: 0, raw: 100, ro: 0, net: 160 },
     { op: 'op-r1-sur0', id: 'bill-r1-sur0', cust: 'F1', disc: 0, pts: 0, deliv: 0, misc: 0, mode: 'CARD', surPct: 0, raw: 100, ro: 0, net: 100 },
+    { op: 'op-r1-split-sur', id: 'bill-r1-split-sur', cust: 'F1', disc: 0, pts: 0, deliv: 0, misc: 0, mode: 'SPLIT', surPct: 2.5, pb: { cashAmount: 50, upiAmount: 53, cardAmount: 0, creditAmount: 0 }, raw: 100, ro: 0, net: 103 },
     { op: 'op-r1-dec3', id: 'bill-r1-dec3', cust: 'F1', disc: 5.125, pts: 0, deliv: 0, misc: 0, mode: 'CASH', surPct: 0, raw: 100, ro: 0.13, net: 95 }
   ];
   for (const rp of r1RejectPayloads) {
@@ -1812,13 +1813,14 @@ async function main() {
         operationId: rp.op, id: rp.id, billNo: `SH1-${rp.id}`, shopId: 'shop-1', date: '2026-12-24', time: '11:35 AM',
         customerCode: rp.cust, customerName: rp.cust === 'F1' ? 'Cash' : 'FIN-R1 Loyalty Cust', cashier: 'QASHOP1',
         itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: rp.disc, pointsRedeemed: rp.pts, deliveryCharge: rp.deliv, miscAmount: rp.misc,
-        ...(rp.mode === 'CARD' ? { cardSurchargePercent: rp.surPct, cardSurchargeAmount: 0 } : {}),
+        ...(rp.mode === 'CARD' || rp.surPct > 0 ? { cardSurchargePercent: rp.surPct, cardSurchargeAmount: rp.surPct > 0 ? 2.5 : 0 } : {}),
+        ...(rp.pb ? { paymentBreakdown: rp.pb } : {}),
         costTotal: 70, roundOff: rp.ro, netAmount: rp.net, paidAmount: rp.net, pendingAmount: 0, paymentMode: rp.mode,
         items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
       }
     })).status, 422, `FIN-01-A-R1 invalid payload ${rp.id} must reject 422`);
   }
-  assert.equal(runSeeder('inspect').customers['C907'].points, 21, 'FIN-01-A-R1: Rejected redemptions must leave C907 points untouched');
+  assert.equal(runSeeder('inspect').customers['C907'].points, 22, 'FIN-01-A-R1: Rejected redemptions must leave C907 points untouched');
 
   // Historical bill edit preserving original 1.5% surcharge, ₹20 discount, ₹5 pts must still succeed 201 after config tightened
   assert.equal((await api('/api/pos_bill.php', {
