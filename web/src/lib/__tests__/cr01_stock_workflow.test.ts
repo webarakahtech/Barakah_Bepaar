@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import type { AdminProduct, AdminStoreData, AdminVendor, ShopProfile } from '../shopStore';
 import {
@@ -524,24 +524,56 @@ describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Repor
   });
 
   it('CR01-IDEM-01/02: enforces durable PurchaseIntentRecord states, blocks editing outcome_unknown, and verifies XLSX numeric cells & RBAC omission', async () => {
-    const storeMap = new Map<string, string>();
-    (globalThis as unknown as { localStorage: Storage }).localStorage = {
-      getItem: (k: string) => storeMap.get(k) ?? null,
-      setItem: (k: string, v: string) => { storeMap.set(k, String(v)); },
-      removeItem: (k: string) => { storeMap.delete(k); },
-      clear: () => { storeMap.clear(); },
-      key: (i: number) => Array.from(storeMap.keys())[i] ?? null,
-      get length() { return storeMap.size; }
+    const createMemoryStorage = (): Storage => {
+      const map = new Map<string, string>();
+      return {
+        getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+        setItem: (k: string, v: string) => { map.set(k, String(v)); },
+        removeItem: (k: string) => { map.delete(k); },
+        clear: () => { map.clear(); },
+        key: (i: number) => Array.from(map.keys())[i] ?? null,
+        get length() { return map.size; }
+      };
     };
-    const sessMap = new Map<string, string>();
-    (globalThis as unknown as { sessionStorage: Storage }).sessionStorage = {
-      getItem: (k: string) => sessMap.get(k) ?? null,
-      setItem: (k: string, v: string) => { sessMap.set(k, String(v)); },
-      removeItem: (k: string) => { sessMap.delete(k); },
-      clear: () => { sessMap.clear(); },
-      key: (i: number) => Array.from(sessMap.keys())[i] ?? null,
-      get length() { return sessMap.size; }
+    const queues = new Map<string, Promise<void>>();
+    const locksMock = {
+      request<T>(name: string, optionsOrCb: LockOptions | ((lock: Lock | null) => Promise<T> | T), maybeCb?: (lock: Lock | null) => Promise<T> | T): Promise<T> {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb!;
+        const opts = typeof optionsOrCb === 'function' ? {} : optionsOrCb;
+        const prev = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>(r => { release = r; });
+        queues.set(name, gate);
+        return prev.then(async () => {
+          try {
+            return await cb({ name, mode: opts.mode || 'exclusive' } as Lock);
+          } finally {
+            release();
+          }
+        });
+      }
     };
+    Object.defineProperty(globalThis, 'localStorage', { value: createMemoryStorage(), configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: createMemoryStorage(), configurable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: { dispatchEvent: () => true, addEventListener: () => undefined, removeEventListener: () => undefined },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'CustomEvent', {
+      value: class CustomEvent {
+        type: string;
+        detail: unknown;
+        constructor(type: string, init?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true, locks: locksMock },
+      configurable: true
+    });
     setApiToken('tok-test-admin');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator', canViewFinancialCosts: true });
 
