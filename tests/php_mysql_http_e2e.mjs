@@ -1772,7 +1772,7 @@ async function main() {
       id: 'bill-fin-r1-hist', billNo: 'SH1-FIN-HIST', shopId: 'shop-1', date: '2026-12-24', time: '11:30 AM',
       customerCode: 'C907', customerName: 'FIN-R1 Loyalty Cust', cashier: 'QASHOP1',
       itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: 20, pointsRedeemed: 5, deliveryCharge: 25, miscAmount: 0,
-      cardSurchargePercent: 1.5, cardSurchargeAmount: 1.5, costTotal: 70, roundOff: -0.5, netAmount: 101, paidAmount: 101, pendingAmount: 0, paymentMode: 'CARD',
+      cardSurchargePercent: 1.5, cardSurchargeAmount: 1.5, costTotal: 70, roundOff: 0.5, netAmount: 102, paidAmount: 102, pendingAmount: 0, paymentMode: 'CARD',
       items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
     }
   })).status, 201, 'FIN-01-A-R1: Initial bill with valid 5pt loyalty redemption accepted 201');
@@ -1829,7 +1829,7 @@ async function main() {
       customerCode: 'C907', customerName: 'FIN-R1 Loyalty Cust', cashier: 'QASHOP1', isEdited: true,
       notes: 'Historical phone note updated cleanly',
       itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: 20, pointsRedeemed: 5, deliveryCharge: 25, miscAmount: 0,
-      cardSurchargePercent: 1.5, cardSurchargeAmount: 1.5, costTotal: 70, roundOff: -0.5, netAmount: 101, paidAmount: 101, pendingAmount: 0, paymentMode: 'CARD',
+      cardSurchargePercent: 1.5, cardSurchargeAmount: 1.5, costTotal: 70, roundOff: 0.5, netAmount: 102, paidAmount: 102, pendingAmount: 0, paymentMode: 'CARD',
       items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
     }
   })).status, 201, 'FIN-01-A-R1: Historical invoice protected when edited after config tightening');
