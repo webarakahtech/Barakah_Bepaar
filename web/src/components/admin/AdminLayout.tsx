@@ -619,6 +619,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               ...(res.live.staff ? { staff: res.live.staff } : {}),
               ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {}),
               ...(res.live.staffAdvances ? { staffAdvances: res.live.staffAdvances } : {}),
+              ...(res.live.stockMovements ? { stockMovements: res.live.stockMovements } : {}),
               ...(res.live.company ? { company: res.live.company } : {}),
               ...(res.live.purchaseOrders ? { purchaseOrders: res.live.purchaseOrders } : {}),
               ...(res.live.ewmBins ? { ewmBins: res.live.ewmBins } : {}),
@@ -1009,7 +1010,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             />
           )}
 
-          {activeTab === 'reporting' && <AdminReportingView store={store} isEnglish={isEnglish} />}
+          {activeTab === 'reporting' && (
+            <AdminReportingView
+              store={store}
+              isEnglish={isEnglish}
+              canViewFinancialCosts={currentUser.role === 'Administrator' || currentUser.username.toUpperCase() === 'ADMIN'}
+            />
+          )}
 
           {activeTab === 'staff' && (
             <AdminStaffView

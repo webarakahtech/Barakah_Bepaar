@@ -1074,11 +1074,15 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'customer_ledger': {
         headers = ['Date', 'Ref No', 'Customer', 'Particulars', 'Debit (Bill)', 'Credit (Paid)'];
         activeBills.forEach(b => {
-          rawRows.push([b.date, b.billNo, b.customerName, `Sales (${b.paymentMode})`, b.netAmount.toFixed(2), b.paidAmount.toFixed(2)]);
+          const attr = getBillOriginalPaymentAttribution(b);
+          const upfrontPaid = Number((attr.cash + attr.upi + attr.card + attr.unattributedPaid).toFixed(2));
+          rawRows.push([b.date, b.billNo, b.customerName, `Sales (${b.paymentMode})`, b.netAmount.toFixed(2), upfrontPaid.toFixed(2)]);
         });
-        (store.customerPayments || []).filter(cp => inRange(cp.date)).forEach(cp => {
-          rawRows.push([cp.date, cp.billNo || 'RECEIPT', cp.customerName, `Receipt (${cp.method})`, '0.00', cp.amount.toFixed(2)]);
-        });
+        (store.customerPayments || [])
+          .filter(cp => inRange(cp.date) && inPaymentShop(cp) && cp.receiptPhase !== 'UPFRONT')
+          .forEach(cp => {
+            rawRows.push([cp.date, cp.billNo || 'RECEIPT', cp.customerName, `Receipt (${cp.method})`, '0.00', cp.amount.toFixed(2)]);
+          });
         rawRows.sort((a, b) => String(b[0]).localeCompare(String(a[0])));
         break;
       }
@@ -1086,7 +1090,7 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
       case 'receipt_details': {
         headers = ['Date', 'Time', 'Customer Code', 'Customer Name', 'Bill Ref', 'Method', 'Amount', 'Balance After'];
         rawRows = (store.customerPayments || [])
-          .filter(cp => inRange(cp.date))
+          .filter(cp => inRange(cp.date) && inPaymentShop(cp) && cp.receiptPhase !== 'UPFRONT')
           .map(cp => [cp.date, cp.time, cp.customerCode, cp.customerName, cp.billNo, cp.method, cp.amount.toFixed(2), cp.balanceAfter.toFixed(2)]);
         break;
       }

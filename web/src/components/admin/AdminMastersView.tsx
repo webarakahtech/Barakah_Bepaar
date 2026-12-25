@@ -33,9 +33,15 @@ import {
   getAvailableBaseUnits,
   getDefaultCountUnitName,
   getHqBaseRateForSubMaster,
+  localTodayStr,
   resolveShopSubMasterRate,
   validateShopRateOverride
 } from '../../lib/shopStore';
+import {
+  applyPurchaseReceivingToStore,
+  computePurchaseReceivingPreview,
+  getReceivingUnitOptions
+} from '../../lib/cr01Workflow';
 import {
   ALL_BASE_UNITS,
   generateCode39Bars,
@@ -91,8 +97,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<'products' | 'shop_pricing' | 'categories' | 'base_units' | 'suppliers' | 'taxes' | 'schemes'>('products');
 
-  // Product CRUD modal state
+  // Product CRUD & Stock Receiving modal state
   const [prodModalOpen, setProdModalOpen] = useState(false);
+  const [modalEntryMode, setModalEntryMode] = useState<'new' | 'existing'>('new');
   const [editingProdId, setEditingProdId] = useState<string | null>(null);
   const [pCode, setPCode] = useState('');
   const [pName, setPName] = useState('');
@@ -106,11 +113,39 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pBarcode, setPBarcode] = useState('');
   const [pHsnCode, setPHsnCode] = useState('');
   const [pTaxSlabId, setPTaxSlabId] = useState('');
+  const [pDefaultVendorId, setPDefaultVendorId] = useState('');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
   const [sizeDrafts, setSizeDrafts] = useState<Record<string, string>>({});
   const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
   const [expandedSubRates, setExpandedSubRates] = useState<Record<string, boolean>>({});
   const [showArchivedSubs, setShowArchivedSubs] = useState(false);
+
+  // CR-01 New Product Initial Stock Mode & Unified Supplier Receiving State
+  const [newStockMode, setNewStockMode] = useState<'catalogue' | 'opening' | 'purchase'>('catalogue');
+  const [openingTargetLoc, setOpeningTargetLoc] = useState<'Central' | string>('Central');
+  const [openingQtyInput, setOpeningQtyInput] = useState('');
+  const [openingCostInput, setOpeningCostInput] = useState('');
+  const [openingDateInput, setOpeningDateInput] = useState(() => localTodayStr(0));
+
+  const [existingSearchQuery, setExistingSearchQuery] = useState('');
+  const [selectedExistingProdId, setSelectedExistingProdId] = useState('');
+  const [recvVendorId, setRecvVendorId] = useState('');
+  const [recvTargetLoc, setRecvTargetLoc] = useState<'Central' | string>('Central');
+  const [recvSelectedUnit, setRecvSelectedUnit] = useState('');
+  const [recvVariantId, setRecvVariantId] = useState('');
+  const [recvQty, setRecvQty] = useState('');
+  const [recvCostPerUnit, setRecvCostPerUnit] = useState('');
+  const [recvTaxAmount, setRecvTaxAmount] = useState('0');
+  const [recvOtherCharges, setRecvOtherCharges] = useState('0');
+  const [recvPaidAmount, setRecvPaidAmount] = useState('');
+  const [recvPaymentMode, setRecvPaymentMode] = useState<'CASH' | 'UPI' | 'BANK' | 'CREDIT'>('CASH');
+  const [recvInvoiceNo, setRecvInvoiceNo] = useState('');
+  const [recvDate, setRecvDate] = useState(() => localTodayStr(0));
+  const [recvLotNo, setRecvLotNo] = useState('');
+  const [recvNotes, setRecvNotes] = useState('');
+  const [inlineSupOpen, setInlineSupOpen] = useState(false);
+  const [inlineSupName, setInlineSupName] = useState('');
+  const [inlineSupPhone, setInlineSupPhone] = useState('');
   const [pricingShopId, setPricingShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [shopPriceDrafts, setShopPriceDrafts] = useState<Record<string, string>>({});
 
@@ -250,12 +285,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     );
     let nextNum = 502 + store.products.length;
     while (used.has(String(nextNum))) nextNum += 1;
+    const defUnit = getDefaultCountUnitName(store);
+    setModalEntryMode('new');
     setEditingProdId(null);
     setPCode(String(nextNum));
     setPName('');
     setTamilKbOpen(false);
     setPCategory(categories[0]?.name || '');
-    setPUnit(getDefaultCountUnitName(store));
+    setPUnit(defUnit);
     setPBoxSize('1');
     setPPurchasePrice('');
     setPCentralStock('');
@@ -263,15 +300,43 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPBarcode(`890100000${nextNum}`);
     setPHsnCode('');
     setPTaxSlabId('');
+    setPDefaultVendorId('');
     setPVariants([]);
     setSizeDrafts({});
     setRateDrafts({});
     setExpandedSubRates({});
     setShowArchivedSubs(false);
+    // Reset CR-01 receiving & opening defaults
+    setNewStockMode('catalogue');
+    setOpeningTargetLoc('Central');
+    setOpeningQtyInput('');
+    setOpeningCostInput('');
+    setOpeningDateInput(localTodayStr(0));
+    setExistingSearchQuery('');
+    const firstProd = store.products[0];
+    setSelectedExistingProdId(firstProd?.id || '');
+    setRecvVendorId(firstProd?.defaultVendorId || store.vendors[0]?.id || '');
+    setRecvTargetLoc('Central');
+    setRecvSelectedUnit(firstProd?.unit || defUnit);
+    setRecvVariantId('');
+    setRecvQty('');
+    setRecvCostPerUnit(firstProd && firstProd.purchasePrice > 0 ? String(firstProd.purchasePrice) : '');
+    setRecvTaxAmount('0');
+    setRecvOtherCharges('0');
+    setRecvPaidAmount('');
+    setRecvPaymentMode('CASH');
+    setRecvInvoiceNo(`PINV-${100 + (store.purchases?.length || 0) + 1}`);
+    setRecvDate(localTodayStr(0));
+    setRecvLotNo('');
+    setRecvNotes('');
+    setInlineSupOpen(false);
+    setInlineSupName('');
+    setInlineSupPhone('');
     setProdModalOpen(true);
   };
 
   const openEditProductModal = (p: AdminProduct) => {
+    setModalEntryMode('new');
     setEditingProdId(p.id);
     setPCode(p.code);
     setPName(formatUnifiedProductName(p.name, p.tamilName));
@@ -285,12 +350,45 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPBarcode(p.barcode);
     setPHsnCode(p.hsnCode || '');
     setPTaxSlabId(p.taxSlabId || '');
+    setPDefaultVendorId(p.defaultVendorId || '');
     setPVariants(p.variants ? p.variants.map(v => ({ ...v })) : []);
     setSizeDrafts({});
     setRateDrafts({});
     setExpandedSubRates({});
     setShowArchivedSubs(false);
+    setNewStockMode('catalogue');
     setProdModalOpen(true);
+  };
+
+  const handleQuickCreateVendorInModal = async () => {
+    const cleanName = inlineSupName.trim();
+    if (!cleanName) {
+      onNotify({ type: 'warning', title: 'Supplier Name Required', message: 'Enter supplier name before saving.' });
+      return;
+    }
+    const created: AdminVendor = {
+      id: `ven-${Date.now()}`,
+      code: `SUP-${String(store.vendors.length + 1).padStart(2, '0')}`,
+      name: cleanName,
+      phone: inlineSupPhone.trim(),
+      category: pCategory || categories[0]?.name || 'Groceries',
+      totalPurchased: 0,
+      totalPaid: 0,
+      balanceDue: 0
+    };
+    const nextStore: AdminStoreData = { ...store, vendors: [...store.vendors, created] };
+    if (onDeltaUpdate) {
+      const res = await onDeltaUpdate(nextStore, 'upsert_vendor', { vendor: created });
+      if (res && !res.ok) return;
+    } else {
+      onUpdateStore(nextStore);
+    }
+    setPDefaultVendorId(created.id);
+    setRecvVendorId(created.id);
+    setInlineSupOpen(false);
+    setInlineSupName('');
+    setInlineSupPhone('');
+    onNotify({ type: 'success', title: 'Supplier Added', message: `${created.name} saved to Supplier Masters.` });
   };
 
   const createEmptySubMaster = (
@@ -369,6 +467,64 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    // ── EXISTING PRODUCT STOCK RECEIVING MODE ────────────────────────────────
+    if (!editingProdId && modalEntryMode === 'existing') {
+      const targetProd = store.products.find(x => x.id === selectedExistingProdId);
+      const targetVen = store.vendors.find(v => v.id === recvVendorId);
+      if (!targetProd) {
+        onNotify({ type: 'error', title: 'Select Existing Product', message: 'Choose a stored Master product before receiving stock.' });
+        return;
+      }
+      if (!targetVen) {
+        onNotify({ type: 'error', title: 'Select Supplier', message: 'Choose a valid supplier from Supplier Masters.' });
+        return;
+      }
+      const preview = computePurchaseReceivingPreview({
+        product: targetProd,
+        vendor: targetVen,
+        shops: store.shops,
+        baseUnits: store.baseUnits,
+        targetLocation: recvTargetLoc,
+        qtyInput: recvQty,
+        selectedUnit: recvSelectedUnit || targetProd.unit,
+        variantId: recvVariantId,
+        costPerSelectedUnitInput: recvCostPerUnit === '' ? 0 : recvCostPerUnit,
+        taxAmountInput: recvTaxAmount,
+        otherChargesInput: recvOtherCharges,
+        paidAmountInput: recvPaidAmount === '' ? 0 : recvPaidAmount
+      });
+      if (!preview.ok) {
+        onNotify({ type: 'error', title: 'Invalid Stock Receiving', message: preview.error || 'Verify receiving fields.' });
+        return;
+      }
+      const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+        createProduct: false,
+        product: targetProd,
+        vendor: targetVen,
+        preview,
+        invoiceNo: recvInvoiceNo,
+        date: recvDate,
+        lotNo: recvLotNo,
+        paymentMode: recvPaymentMode,
+        notes: recvNotes,
+        sourceScreen: 'Masters'
+      });
+      if (onDeltaUpdate) {
+        const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+        if (res && !res.ok) return;
+      } else {
+        onUpdateStore(nextStore);
+      }
+      onNotify({
+        type: 'success',
+        title: isEnglish ? 'Stock Received to Location' : 'சரக்கு சேர்க்கப்பட்டது',
+        message: `+${purchase.totalUnitsAdded} ${targetProd.unit} of ${targetProd.name} received at ${preview.targetLocation === 'Central' ? 'HQ Warehouse' : (store.shops.find(s => s.id === preview.targetLocation)?.code || preview.targetLocation)} (${formatINR(purchase.totalAmount)}).`
+      });
+      setProdModalOpen(false);
+      return;
+    }
+
     if (!pName.trim() || !pCode.trim()) {
       onNotify({ type: 'error', title: 'Missing Product Details', message: 'Product Code and Name are required.' });
       return;
@@ -377,10 +533,16 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const trimmedCode = pCode.trim();
     const cleanName = pName.trim();
     const derivedTamil = extractTamilSegment(cleanName) || cleanName;
-    const hqQty = Math.max(0, roundStock3(Number(pCentralStock) || 0));
+    const hqQty = editingProdId
+      ? Number(store.products.find(x => x.id === editingProdId)?.centralStock ?? 0)
+      : (newStockMode === 'opening' && openingTargetLoc === 'Central'
+          ? Math.max(0, roundStock3(Number(openingQtyInput) || 0))
+          : 0);
     const lowThresholdVal = pLowThresh.trim() === '' ? 10 : Math.max(0, Number(pLowThresh) || 0);
     const boxSizeVal = Math.max(1, Number(pBoxSize) || 1);
-    const purchaseVal = Math.max(0, Number(pPurchasePrice) || 0);
+    const purchaseVal = !editingProdId && newStockMode === 'opening' && openingCostInput.trim() !== ''
+      ? Math.max(0, Number(openingCostInput) || 0)
+      : Math.max(0, Number(pPurchasePrice) || 0);
 
     // Check explicit duplicate codes/barcodes BEFORE auto-filling blanks
     const collisionCheck = validateCatalogCodeAndBarcodeCollisions({
@@ -473,6 +635,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         const matchedBaseUnit = (store.baseUnits || []).find(
           u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
         );
+        const prefVendor = store.vendors.find(v => v.id === pDefaultVendorId);
         updatedProd = {
           ...p,
           code: trimmedCode,
@@ -492,6 +655,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           lowStockThreshold: saveLowThresh,
           barcode: pBarcode.trim() || p.barcode,
           hsnCode: pHsnCode.trim() || undefined,
+          defaultVendorId: prefVendor?.id || undefined,
+          defaultVendorName: prefVendor?.name || undefined,
           taxSlabId: pTaxSlabId,
           shopStocks: keptShopStocks,
           shopRates: nextShopRates,
@@ -515,12 +680,28 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({
         type: 'success',
         title: 'Product Master Updated',
-        message: `${cleanName} (#${trimmedCode}) synced (${saveHqQty} ${saveUnit} HQ).${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
+        message: `${cleanName} (#${trimmedCode}) synced.${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
       });
     } else {
       const matchedNewBaseUnit = (store.baseUnits || []).find(
         u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
       );
+      const prefVendor = store.vendors.find(v => v.id === (newStockMode === 'purchase' ? (recvVendorId || pDefaultVendorId) : pDefaultVendorId));
+      const openingShopStocks: Record<string, number> = {};
+      let openingShopTotal = 0;
+      if (newStockMode === 'opening') {
+        const opQtyNum = Number(openingQtyInput);
+        if (!Number.isFinite(opQtyNum) || opQtyNum <= 0) {
+          onNotify({ type: 'error', title: 'Invalid Opening Quantity', message: 'Enter an Opening Stock quantity greater than 0 (or choose Catalogue Only).' });
+          return;
+        }
+        const scaledOpQty = autoNormalizedPack ? roundStock3(opQtyNum * boxSizeVal) : roundStock3(opQtyNum);
+        if (openingTargetLoc !== 'Central') {
+          openingShopStocks[openingTargetLoc] = scaledOpQty;
+          openingShopTotal = scaledOpQty;
+        }
+      }
+
       const newProd: AdminProduct = {
         id: `prod-${Date.now()}`,
         code: pCode.trim(),
@@ -540,38 +721,99 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           { id: 'r2', label: 'Wholesale Rate', rate: wsVal, unitNote: 'Wholesale Buyer' },
           { id: 'r3', label: 'Branch / Bulk', rate: brVal, unitNote: 'Bulk Pack' }
         ],
-        currentStock: 0,
+        currentStock: openingShopTotal,
         lowStockThreshold: saveLowThresh,
         centralStock: saveHqQty,
-        shopStocks: {},
+        shopStocks: openingShopStocks,
         shopRates: {},
         barcode: pBarcode.trim() || `89010000${pCode.trim()}`,
         hsnCode: pHsnCode.trim() || undefined,
+        ...(prefVendor ? { defaultVendorId: prefVendor.id, defaultVendorName: prefVendor.name } : {}),
         taxSlabId: pTaxSlabId,
         variants: saveVariants,
         lastSoldDaysAgo: 0
       };
-      const nextStore = { ...store, products: [newProd, ...store.products] };
-      let resStatus: string = 'committed';
-      if (onDeltaUpdate) {
-        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: newProd, operationId: `prod-${newProd.id}` });
-        if (res && !res.ok) return;
-        resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
-      } else {
-        onUpdateStore(nextStore);
-      }
-      if (resStatus === 'committed') {
+
+      if (newStockMode === 'purchase') {
+        const purVendor = store.vendors.find(v => v.id === recvVendorId);
+        if (!purVendor) {
+          onNotify({ type: 'error', title: 'Select Supplier', message: 'A valid supplier from Supplier Masters is required for Supplier Stock Receiving.' });
+          return;
+        }
+        const preview = computePurchaseReceivingPreview({
+          product: newProd,
+          vendor: purVendor,
+          shops: store.shops,
+          baseUnits: store.baseUnits,
+          targetLocation: recvTargetLoc,
+          qtyInput: recvQty,
+          selectedUnit: recvSelectedUnit || newProd.unit,
+          variantId: recvVariantId,
+          costPerSelectedUnitInput: recvCostPerUnit === '' ? 0 : recvCostPerUnit,
+          taxAmountInput: recvTaxAmount,
+          otherChargesInput: recvOtherCharges,
+          paidAmountInput: recvPaidAmount === '' ? 0 : recvPaidAmount
+        });
+        if (!preview.ok) {
+          onNotify({ type: 'error', title: 'Invalid Purchase Receiving', message: preview.error || 'Verify receiving details.' });
+          return;
+        }
+        const { nextStore, deltaAction, deltaPayload, purchase } = applyPurchaseReceivingToStore(store, {
+          createProduct: true,
+          product: newProd,
+          vendor: purVendor,
+          preview,
+          invoiceNo: recvInvoiceNo,
+          date: recvDate,
+          lotNo: recvLotNo,
+          paymentMode: recvPaymentMode,
+          notes: recvNotes,
+          sourceScreen: 'Masters'
+        });
+        if (onDeltaUpdate) {
+          const res = await onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+          if (res && !res.ok) return;
+        } else {
+          onUpdateStore(nextStore);
+        }
         onNotify({
           type: 'success',
-          title: 'New Product Added to HQ',
-          message: `${newProd.name} created with ${saveHqQty} ${newProd.unit} in HQ Warehouse (0 in shops until allocated under Shops).${autoNormalizedPack ? ` Auto-normalized ${hqQty} ${pUnit} × ${boxSizeVal} = ${saveHqQty} Nos.` : ''}`
+          title: 'Product Created & Stock Received',
+          message: `${newProd.name} created and +${purchase.totalUnitsAdded} ${newProd.unit} received (${formatINR(purchase.totalAmount)}).`
         });
       } else {
-        onNotify({
-          type: 'warning',
-          title: resStatus === 'outcome_unknown' ? 'Product Saved Locally — Confirming Server' : 'Product Queued Offline',
-          message: `${newProd.name} is saved locally and will sync to HQ when connection & auth are verified.`
-        });
+        const nextStore = { ...store, products: [newProd, ...store.products] };
+        let resStatus: string = 'committed';
+        if (onDeltaUpdate) {
+          const res = await onDeltaUpdate(nextStore, 'upsert_product', {
+            product: newProd,
+            operationId: `prod-${newProd.id}`,
+            ...(newStockMode === 'opening' ? { openingDate: openingDateInput || localTodayStr(0) } : {})
+          });
+          if (res && !res.ok) return;
+          resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
+        } else {
+          onUpdateStore(nextStore);
+        }
+        if (resStatus === 'committed') {
+          const openingLabel =
+            newStockMode === 'opening'
+              ? (openingTargetLoc === 'Central'
+                  ? ` with ${saveHqQty} ${newProd.unit} Opening Stock in HQ`
+                  : ` with ${openingShopTotal} ${newProd.unit} Opening Stock at ${store.shops.find(s => s.id === openingTargetLoc)?.code || openingTargetLoc}`)
+              : ' (Catalogue Only · 0 Stock)';
+          onNotify({
+            type: 'success',
+            title: 'New Product Saved',
+            message: `${newProd.name} created${openingLabel}.`
+          });
+        } else {
+          onNotify({
+            type: 'warning',
+            title: resStatus === 'outcome_unknown' ? 'Product Saved Locally — Confirming Server' : 'Product Queued Offline',
+            message: `${newProd.name} is saved locally and will sync when connection is ready.`
+          });
+        }
       }
     }
     setSizeDrafts({});
@@ -878,7 +1120,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <FileSpreadsheet size={15} /> {isEnglish ? 'Import Excel / CSV' : 'Excel / CSV இறக்குமதி'}
               </button>
               <button className="bb-btn-primary" onClick={openNewProductModal}>
-                <Plus size={15} /> {isEnglish ? 'Add New Product' : 'புதிய பொருள் சேர்'}
+                <Plus size={15} /> {isEnglish ? 'Add Product / Receive Stock' : 'பொருள் சேர் / சரக்கு பெறுக'}
               </button>
             </div>
           )}
@@ -1777,27 +2019,389 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         </div>
       )}
 
-      {/* ADD / EDIT PRODUCT MODAL */}
-      {prodModalOpen && (
+      {/* ADD PRODUCT / RECEIVE STOCK / EDIT MODAL */}
+      {prodModalOpen && (() => {
+        const selectedExistingProd = !editingProdId && modalEntryMode === 'existing'
+          ? (store.products.find(x => x.id === selectedExistingProdId) || null)
+          : null;
+        const matchedExistingList = store.products.filter(p => {
+          const q = existingSearchQuery.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            p.name.toLowerCase().includes(q) ||
+            (p.tamilName || '').toLowerCase().includes(q) ||
+            p.code.toLowerCase().includes(q) ||
+            (p.barcode || '').toLowerCase().includes(q)
+          );
+        });
+        const newBoxVal = Math.max(1, Number(pBoxSize) || 1);
+        const willNormalizeNewPack = !editingProdId && shouldAutoNormalizePackToNos({
+          unit: pUnit,
+          boxSize: newBoxVal,
+          variants: pVariants
+        });
+        const receivingProductPreviewObj: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'centralStock' | 'shopStocks' | 'variants'> =
+          selectedExistingProd
+            ? selectedExistingProd
+            : {
+                unit: willNormalizeNewPack ? getDefaultCountUnitName(store) : pUnit,
+                boxSize: newBoxVal,
+                centralStock: 0,
+                shopStocks: {},
+                variants: pVariants
+              };
+        const receivingUnitOptions = getReceivingUnitOptions(receivingProductPreviewObj, store.baseUnits);
+        const activeRecvUnit = recvSelectedUnit || receivingProductPreviewObj.unit || 'Nos';
+        const activeRecvVendor = store.vendors.find(v => v.id === recvVendorId) || null;
+        const receivingPreview =
+          modalEntryMode === 'existing' || newStockMode === 'purchase'
+            ? computePurchaseReceivingPreview({
+                product: receivingProductPreviewObj,
+                vendor: activeRecvVendor,
+                shops: store.shops,
+                baseUnits: store.baseUnits,
+                targetLocation: recvTargetLoc,
+                qtyInput: recvQty,
+                selectedUnit: activeRecvUnit,
+                variantId: recvVariantId,
+                costPerSelectedUnitInput: recvCostPerUnit === '' ? 0 : recvCostPerUnit,
+                taxAmountInput: recvTaxAmount,
+                otherChargesInput: recvOtherCharges,
+                paidAmountInput: recvPaidAmount === '' ? 0 : recvPaidAmount
+              })
+            : null;
+
+        const renderSupplierReceivingSection = () => (
+          <div style={{ gridColumn: '1 / -1', border: '1px solid var(--bb-border)', borderRadius: 10, padding: 14, background: 'var(--bb-surface-soft)', display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(260px, 1fr)', gap: 14 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, alignContent: 'start' }}>
+              <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--bb-text-primary)' }}>
+                  {isEnglish ? 'Supplier Stock Receiving Details' : 'சப்ளையர் சரக்கு பெறுதல் விவரம்'}
+                </div>
+                <button
+                  type="button"
+                  className="bb-btn-outline"
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() => setInlineSupOpen(v => !v)}
+                >
+                  <Plus size={12} /> {isEnglish ? 'Quick Add Supplier' : 'புதிய சப்ளையர்'}
+                </button>
+              </div>
+
+              {inlineSupOpen && (
+                <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, flexWrap: 'wrap', padding: 10, borderRadius: 8, background: 'var(--bb-surface)', border: '1px dashed var(--bb-border)' }}>
+                  <input
+                    value={inlineSupName}
+                    onChange={e => setInlineSupName(e.target.value)}
+                    placeholder={isEnglish ? 'Supplier Name *' : 'சப்ளையர் பெயர் *'}
+                    style={{ flex: 1, minWidth: 160, padding: 7, borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
+                  />
+                  <input
+                    value={inlineSupPhone}
+                    onChange={e => setInlineSupPhone(e.target.value)}
+                    placeholder={isEnglish ? 'Phone (Optional)' : 'தொலைபேசி'}
+                    style={{ width: 140, padding: 7, borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12.5 }}
+                  />
+                  <button type="button" className="bb-btn-primary" style={{ padding: '6px 12px', fontSize: 12 }} onClick={handleQuickCreateVendorInModal}>
+                    {isEnglish ? 'Save Supplier' : 'சேமி'}
+                  </button>
+                </div>
+              )}
+
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Supplier *' : 'சப்ளையர் *'}</label>
+                <select value={recvVendorId} onChange={e => setRecvVendorId(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  <option value="">{isEnglish ? '— Select Supplier —' : '— சப்ளையர் தேர்வு —'}</option>
+                  {store.vendors.map(v => <option key={v.id} value={v.id}>{v.name} ({v.code})</option>)}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Stock Destination *' : 'இருப்பிடம் *'}</label>
+                <select value={recvTargetLoc} onChange={e => setRecvTargetLoc(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  <option value="Central">{isEnglish ? 'HQ Warehouse (Central)' : 'தலைமை கிடங்கு (HQ)'}</option>
+                  {store.shops.filter(s => s.status === 'Active').map(s => (
+                    <option key={s.id} value={s.id}>{s.code} — {s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Unit / Pack *' : 'அலகு / பேக் *'}</label>
+                <select
+                  value={recvVariantId ? `var:${recvVariantId}` : activeRecvUnit}
+                  onChange={e => {
+                    const val = e.target.value;
+                    if (val.startsWith('var:')) {
+                      const opt = receivingUnitOptions.find(o => o.key === val);
+                      setRecvVariantId(opt?.variantId || '');
+                      setRecvSelectedUnit(opt?.unit || receivingProductPreviewObj.unit);
+                    } else {
+                      const opt = receivingUnitOptions.find(o => o.unit === val || o.key === val);
+                      setRecvVariantId('');
+                      setRecvSelectedUnit(opt?.unit || val);
+                    }
+                  }}
+                  style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
+                >
+                  {receivingUnitOptions.map(opt => (
+                    <option key={opt.key} value={opt.variantId ? opt.key : opt.unit}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Receiving Qty (${activeRecvUnit}) *` : `அளவு (${activeRecvUnit}) *`}</label>
+                <input type="number" step="0.001" min="0.001" value={recvQty} onChange={e => setRecvQty(e.target.value)} placeholder="e.g. 50" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Purchase Price / ${activeRecvUnit} (₹) *` : `விலை / ${activeRecvUnit} (₹) *`}</label>
+                <input type="number" step="0.01" min="0" value={recvCostPerUnit} onChange={e => setRecvCostPerUnit(e.target.value)} placeholder="e.g. 150.00" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Tax Amount (₹)' : 'வரி தொகை (₹)'}</label>
+                <input type="number" step="0.01" min="0" value={recvTaxAmount} onChange={e => setRecvTaxAmount(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Other Charges (₹)' : 'இதர செலவு (₹)'}</label>
+                <input type="number" step="0.01" min="0" value={recvOtherCharges} onChange={e => setRecvOtherCharges(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Paid Now (₹)' : 'செலுத்தியது (₹)'}</label>
+                <input type="number" step="0.01" min="0" value={recvPaidAmount} onChange={e => setRecvPaidAmount(e.target.value)} placeholder="0.00" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Payment Mode' : 'கட்டண முறை'}</label>
+                <select value={recvPaymentMode} onChange={e => setRecvPaymentMode(e.target.value as 'CASH' | 'UPI' | 'BANK' | 'CREDIT')} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  <option value="CASH">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="BANK">Bank Transfer</option>
+                  <option value="CREDIT">Supplier Credit</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Supplier Invoice Ref' : 'சப்ளையர் பில் எண்'}</label>
+                <input value={recvInvoiceNo} onChange={e => setRecvInvoiceNo(e.target.value)} placeholder="PINV-101" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Purchase / Receipt Date' : 'தேதி'}</label>
+                <input type="date" value={recvDate} onChange={e => setRecvDate(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Lot / Batch Ref' : 'பேட்ச் எண்'}</label>
+                <input value={recvLotNo} onChange={e => setRecvLotNo(e.target.value)} placeholder="e.g. LOT-2026-01" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Notes (Optional)' : 'குறிப்பு'}</label>
+                <input value={recvNotes} onChange={e => setRecvNotes(e.target.value)} placeholder={isEnglish ? 'e.g. Direct unloading at SH1 or HQ main bay' : 'குறிப்பு'} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+              </div>
+            </div>
+
+            {/* Live Calculation Summary Card */}
+            <div style={{ padding: 14, borderRadius: 10, background: 'var(--bb-surface)', border: `1px solid ${receivingPreview?.ok ? 'var(--bb-border)' : 'var(--bb-status-amber)'}`, display: 'flex', flexDirection: 'column', gap: 8, alignContent: 'start' }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--bb-accent-link)' }}>
+                {isEnglish ? 'Live Stock & Cost Calculation' : 'நேரடி கணக்கீடு முன்னோட்டம்'}
+              </div>
+              {receivingPreview ? (
+                receivingPreview.ok ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12.5 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>Normalized Stock Added:</span>
+                      <strong>+{receivingPreview.totalUnitsAdded} {receivingProductPreviewObj.unit}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>Cost / {receivingPreview.selectedUnit}:</span>
+                      <span>{formatINR(receivingPreview.costPerSelectedUnit)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>Normalized Cost / {receivingProductPreviewObj.unit}:</span>
+                      <strong>₹{receivingPreview.normalizedBaseCost}</strong>
+                    </div>
+                    <div style={{ borderTop: '1px dashed var(--bb-border-soft)', paddingTop: 6, display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>Subtotal + Tax + Charges:</span>
+                      <span>{formatINR(receivingPreview.subtotalAmount)} + {formatINR(receivingPreview.taxAmount + receivingPreview.otherCharges)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13.5, fontWeight: 800 }}>
+                      <span>Total Purchase Amount:</span>
+                      <span style={{ color: 'var(--bb-accent-link)' }}>{formatINR(receivingPreview.totalAmount)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>Paid Now ({receivingPreview.paymentStatus}):</span>
+                      <span style={{ color: 'var(--bb-status-green)', fontWeight: 700 }}>{formatINR(receivingPreview.paidAmount)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: 'var(--bb-text-muted)' }}>Supplier Payable (This Bill):</span>
+                      <span style={{ color: receivingPreview.dueAmount > 0 ? 'var(--bb-status-amber)' : 'var(--bb-status-green)', fontWeight: 700 }}>
+                        {formatINR(receivingPreview.dueAmount)}
+                      </span>
+                    </div>
+                    <div style={{ borderTop: '1px dashed var(--bb-border-soft)', paddingTop: 6, fontSize: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span style={{ color: 'var(--bb-text-muted)' }}>Destination Stock:</span>
+                        <strong>{receivingPreview.destStockBefore} → {receivingPreview.destStockAfter} {receivingProductPreviewObj.unit}</strong>
+                      </div>
+                      {receivingPreview.targetLocation !== 'Central' && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 2 }}>
+                          <span style={{ color: 'var(--bb-text-muted)' }}>HQ Stock (Unchanged):</span>
+                          <span>{receivingPreview.hqStockBefore} {receivingProductPreviewObj.unit}</span>
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 2 }}>
+                        <span style={{ color: 'var(--bb-text-muted)' }}>Vendor Due Balance:</span>
+                        <span>{formatINR(receivingPreview.vendorDueBefore)} → <strong>{formatINR(receivingPreview.vendorDueAfter)}</strong></span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12.5, color: 'var(--bb-status-red)', fontWeight: 600 }}>
+                    {receivingPreview.error}
+                  </div>
+                )
+              ) : null}
+            </div>
+          </div>
+        );
+
+        return (
         <div
           style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90, padding: 16 }}
           onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }}
         >
-          <div className="bb-card" style={{ width: 'min(1060px, 96vw)', maxHeight: '92vh', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <div className="bb-card" style={{ width: 'min(1080px, 96vw)', maxHeight: '92vh', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>
-                  {editingProdId ? (isEnglish ? 'Edit Product Master & POS Sub-Masters' : 'முதன்மை பொருள் & துணை-பட்டியல் திருத்து') : (isEnglish ? 'Add Master Product & POS Sub-Masters' : 'புதிய முதன்மை பொருள் & துணை-பொருட்கள் சேர்')}
+                  {editingProdId
+                    ? (isEnglish ? 'Edit Product Master & POS Sub-Masters' : 'முதன்மை பொருள் & துணை-பட்டியல் திருத்து')
+                    : (isEnglish ? 'Add Product / Receive Stock' : 'புதிய பொருள் / சரக்கு பெறுக')}
                 </h3>
                 <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
                   {isEnglish
-                    ? 'Master tracks HQ warehouse inventory & alerts only. Add sellable Sub-Masters below (MRP + 3 Rates) for Shop POS billing.'
-                    : 'முதன்மை கிடங்கு இருப்பை மட்டுமே கண்காணிக்கும். கடை POS விற்பனைக்கு கீழே உள்ள துணை-பொருட்களில் MRP மற்றும் 3 விலைகளை அமைக்கவும்.'}
+                    ? 'Create a shared catalogue product (with optional Opening/Supplier stock) or receive stock into HQ or any Shop for an existing product.'
+                    : 'பொதுவான பொருள் பட்டியலை உருவாக்கவும் அல்லது ஏற்கனவே உள்ள பொருளுக்கு HQ / கடைக்கு சரக்கு பெறவும்.'}
                 </div>
               </div>
               <button type="button" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
             </div>
+
+            {!editingProdId && (
+              <div style={{ display: 'flex', gap: 8, marginBottom: 14, borderBottom: '1px solid var(--bb-border-soft)', paddingBottom: 10 }}>
+                <button
+                  type="button"
+                  className={modalEntryMode === 'new' ? 'bb-btn-primary' : 'bb-btn-outline'}
+                  onClick={() => setModalEntryMode('new')}
+                >
+                  <Plus size={14} /> {isEnglish ? 'New Product' : 'புதிய பொருள்'}
+                </button>
+                <button
+                  type="button"
+                  className={modalEntryMode === 'existing' ? 'bb-btn-primary' : 'bb-btn-outline'}
+                  onClick={() => {
+                    setModalEntryMode('existing');
+                    const first = store.products.find(x => x.id === selectedExistingProdId) || store.products[0];
+                    if (first) {
+                      setSelectedExistingProdId(first.id);
+                      setRecvSelectedUnit(first.unit);
+                      setRecvVariantId('');
+                      if (first.defaultVendorId) setRecvVendorId(first.defaultVendorId);
+                      setRecvCostPerUnit(first.purchasePrice > 0 ? String(first.purchasePrice) : '');
+                    }
+                  }}
+                >
+                  <Truck size={14} /> {isEnglish ? 'Existing Product (Receive Stock)' : 'உள்ள பொருளுக்கு சரக்கு பெறுக'}
+                </button>
+              </div>
+            )}
+
             <form onSubmit={handleSaveProduct} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+              {!editingProdId && modalEntryMode === 'existing' ? (
+                <>
+                  <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: 'minmax(220px, 1fr) minmax(280px, 1.5fr)', gap: 10 }}>
+                    <div>
+                      <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Search Master Product (Name / தமிழ் / Code / Barcode)' : 'பொருளைத் தேடு'}</label>
+                      <input
+                        value={existingSearchQuery}
+                        onChange={e => {
+                          const q = e.target.value;
+                          setExistingSearchQuery(q);
+                          const ql = q.trim().toLowerCase();
+                          const firstMatch = store.products.find(p =>
+                            !ql || p.name.toLowerCase().includes(ql) || (p.tamilName || '').toLowerCase().includes(ql) || p.code.toLowerCase().includes(ql) || (p.barcode || '').toLowerCase().includes(ql)
+                          );
+                          if (firstMatch) {
+                            setSelectedExistingProdId(firstMatch.id);
+                            setRecvSelectedUnit(firstMatch.unit);
+                            setRecvVariantId('');
+                            if (firstMatch.defaultVendorId) setRecvVendorId(firstMatch.defaultVendorId);
+                            setRecvCostPerUnit(firstMatch.purchasePrice > 0 ? String(firstMatch.purchasePrice) : '');
+                          }
+                        }}
+                        placeholder="Type MANJAL, 614, 8901..."
+                        style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Selected Master Product *' : 'தேர்ந்தெடுக்கப்பட்ட பொருள் *'}</label>
+                      <select
+                        value={selectedExistingProdId}
+                        onChange={e => {
+                          const pid = e.target.value;
+                          setSelectedExistingProdId(pid);
+                          const prod = store.products.find(x => x.id === pid);
+                          if (prod) {
+                            setRecvSelectedUnit(prod.unit);
+                            setRecvVariantId('');
+                            if (prod.defaultVendorId) setRecvVendorId(prod.defaultVendorId);
+                            setRecvCostPerUnit(prod.purchasePrice > 0 ? String(prod.purchasePrice) : '');
+                          }
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
+                      >
+                        <option value="">{isEnglish ? '— Select Stored Product —' : '— பொருளைத் தேர்ந்தெடுக்கவும் —'}</option>
+                        {matchedExistingList.map(p => (
+                          <option key={p.id} value={p.id}>
+                            #{p.code} · {p.name} ({p.unit}) — HQ: {roundStock3(p.centralStock)} · Shops: {sumShopStocks(p.shopStocks)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {selectedExistingProd && (
+                    <div style={{ gridColumn: '1 / -1', padding: 12, borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)', fontSize: 12.5 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                        <div>
+                          <strong style={{ fontSize: 14, color: 'var(--bb-accent-link)' }}>#{selectedExistingProd.code} — {formatUnifiedProductName(selectedExistingProd.name, selectedExistingProd.tamilName)}</strong>
+                          <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>
+                            Barcode: {selectedExistingProd.barcode || '—'} · Category: {selectedExistingProd.category} · Base Unit: <strong>{selectedExistingProd.unit}</strong> · Box Size: {selectedExistingProd.boxSize}
+                            {selectedExistingProd.defaultVendorName ? ` · Preferred Supplier: ${selectedExistingProd.defaultVendorName}` : ''}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span className="bb-badge bb-badge-blue">HQ: {roundStock3(selectedExistingProd.centralStock)} {selectedExistingProd.unit}</span>
+                          {store.shops.filter(s => s.status === 'Active').map(sh => (
+                            <span key={sh.id} className="bb-badge bb-badge-neutral">
+                              {sh.code}: {roundStock3(selectedExistingProd.shopStocks?.[sh.id] ?? 0)} {selectedExistingProd.unit}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      {(selectedExistingProd.variants || []).filter(v => !v.archived).length > 0 && (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5 }}>
+                          <span style={{ color: 'var(--bb-text-muted)', fontWeight: 600 }}>Read-Only POS Sub-Masters:</span>
+                          {(selectedExistingProd.variants || []).filter(v => !v.archived).map(v => (
+                            <span key={v.id} className="bb-badge">
+                              {v.label} ({v.factorToBase} {selectedExistingProd.unit}) · MRP {formatINR(v.mrp)} · Rate {formatINR(v.rate)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {renderSupplierReceivingSection()}
+                </>
+              ) : (
+                <>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Product Code *' : 'பொருள் எண் *'}</label>
                 <input value={pCode} onChange={e => setPCode(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
@@ -1858,30 +2462,18 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               </div>
               <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>
-                  {isEnglish ? 'Unit of Measurement & HQ Received Qty *' : 'அலகு & தலைமை கிடங்கு அளவு *'}
+                  {isEnglish ? 'Base Unit of Measurement *' : 'அடிப்படை அலகு *'}
                 </label>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                  <select value={pUnit} onChange={e => setPUnit(e.target.value)} style={{ width: 112, flexShrink: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}>
+                  <select value={pUnit} onChange={e => setPUnit(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}>
                     {Array.from(new Set([...availableBaseUnits, ...(pUnit ? [pUnit] : [])])).map(u => (
                       <option key={u} value={u}>{u}</option>
                     ))}
                   </select>
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0"
-                    value={pCentralStock}
-                    onChange={e => setPCentralStock(e.target.value)}
-                    placeholder={isEnglish ? `Qty in ${pUnit} (e.g. 240)` : `அளவு (${pUnit})`}
-                    title="Total warehouse quantity received at HQ in this unit"
-                    style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
-                  />
                 </div>
-                {['box', 'bag', 'pack', 'dozen'].includes(pUnit.trim().toLowerCase()) && Number(pBoxSize) > 1 && (Number(pCentralStock) || 0) > 0 && (
+                {['box', 'bag', 'pack', 'dozen'].includes(pUnit.trim().toLowerCase()) && Number(pBoxSize) > 1 && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 5, fontSize: 11, color: 'var(--bb-accent-link)' }}>
-                    <span>
-                      {roundStock3(Number(pCentralStock) || 0)} {pUnit} × {Number(pBoxSize)} = <strong>{roundStock3((Number(pCentralStock) || 0) * (Number(pBoxSize) || 1))} Nos</strong>
-                    </span>
+                    <span>1 {pUnit} = {Number(pBoxSize)} Nos</span>
                     <button
                       type="button"
                       className="bb-btn-outline"
@@ -1913,8 +2505,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 <input type="number" min="0" value={pLowThresh} onChange={e => setPLowThresh(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
               </div>
               <div style={{ minWidth: 0 }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Preferred Supplier (Optional)' : 'விருப்ப சப்ளையர் (விருப்பம்)'}</label>
+                <select value={pDefaultVendorId} onChange={e => setPDefaultVendorId(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                  <option value="">{isEnglish ? '— Optional (Any Supplier Allowed Later) —' : '— விருப்பம் —'}</option>
+                  {store.vendors.map(v => <option key={v.id} value={v.id}>{v.name} ({v.code})</option>)}
+                </select>
+              </div>
+              <div style={{ minWidth: 0 }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>
-                  {isEnglish ? `Purchase Cost / ${pUnit} (₹) [Admin P&L Only]` : `கொள்முதல் விலை / ${pUnit} (₹)`}
+                  {isEnglish ? `Base Purchase Cost / ${pUnit} (₹) [Admin]` : `கொள்முதல் விலை / ${pUnit} (₹)`}
                 </label>
                 <input
                   type="number"
@@ -1951,6 +2550,94 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                   style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
                 />
               </div>
+
+              {editingProdId ? (
+                <div style={{ gridColumn: '1 / -1', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}>
+                  <div>
+                    <strong>{isEnglish ? 'Current Inventory (Read-Only Here):' : 'தற்போதைய இருப்பு:'}</strong>{' '}
+                    HQ: <strong>{roundStock3(Number(pCentralStock) || 0)} {pUnit}</strong> · Shops:{' '}
+                    <strong>{sumShopStocks(store.products.find(x => x.id === editingProdId)?.shopStocks)} {pUnit}</strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="bb-btn-outline"
+                    style={{ padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => {
+                      const pid = editingProdId;
+                      const prod = store.products.find(x => x.id === pid);
+                      setEditingProdId(null);
+                      setModalEntryMode('existing');
+                      setSelectedExistingProdId(pid);
+                      if (prod) {
+                        setRecvSelectedUnit(prod.unit);
+                        setRecvVendorId(prod.defaultVendorId || store.vendors[0]?.id || '');
+                        setRecvCostPerUnit(prod.purchasePrice > 0 ? String(prod.purchasePrice) : '');
+                      }
+                    }}
+                  >
+                    <Truck size={12} /> {isEnglish ? 'Receive More Stock' : 'சரக்கு பெறுக'}
+                  </button>
+                </div>
+              ) : (
+                <div style={{ gridColumn: '1 / -1', border: '1px solid var(--bb-border)', borderRadius: 10, padding: 12, background: 'var(--bb-surface-soft)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ fontSize: 13, fontWeight: 700 }}>
+                      {isEnglish ? 'Initial Stock Handling (HQ or Shop)' : 'ஆரம்ப இருப்பு (தலைமையகம் அல்லது கடை)'}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {[
+                        { id: 'catalogue', label: isEnglish ? 'Catalogue Only (0 Stock)' : 'பட்டியல் மட்டும் (0 இருப்பு)' },
+                        { id: 'opening', label: isEnglish ? 'Opening Stock (No Payable)' : 'ஆரம்ப இருப்பு' },
+                        { id: 'purchase', label: isEnglish ? 'Receive Stock from Supplier (Purchase)' : 'சப்ளையர் கொள்முதல்' }
+                      ].map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={newStockMode === opt.id ? 'bb-btn-primary' : 'bb-btn-outline'}
+                          style={{ padding: '5px 10px', fontSize: 11.5 }}
+                          onClick={() => setNewStockMode(opt.id as typeof newStockMode)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {newStockMode === 'catalogue' && (
+                    <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
+                      {isEnglish
+                        ? 'Saves the shared product description & Sub-Masters with 0 stock in HQ and all Shops. You can receive stock later via Existing Product or Purchase.'
+                        : '0 இருப்புடன் பொருளைச் சேமிக்கும். பின்னர் சரக்கு பெறலாம்.'}
+                    </div>
+                  )}
+
+                  {newStockMode === 'opening' && (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Opening Location *' : 'இருப்பிடம் *'}</label>
+                        <select value={openingTargetLoc} onChange={e => setOpeningTargetLoc(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                          <option value="Central">{isEnglish ? 'HQ Warehouse (Central)' : 'தலைமை கிடங்கு'}</option>
+                          {store.shops.filter(s => s.status === 'Active').map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Opening Qty (${pUnit}) *` : `ஆரம்ப அளவு (${pUnit}) *`}</label>
+                        <input type="number" step="0.001" min="0.001" value={openingQtyInput} onChange={e => setOpeningQtyInput(e.target.value)} placeholder={`e.g. 50 ${pUnit}`} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Valuation Cost / ${pUnit} (₹)` : `மதிப்பு / ${pUnit} (₹)`}</label>
+                        <input type="number" step="0.01" min="0" value={openingCostInput} onChange={e => setOpeningCostInput(e.target.value)} placeholder="Optional" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Opening Date' : 'தேதி'}</label>
+                        <input type="date" value={openingDateInput} onChange={e => setOpeningDateInput(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+                      </div>
+                    </div>
+                  )}
+
+                  {newStockMode === 'purchase' && renderSupplierReceivingSection()}
+                </div>
+              )}
 
               {/* SUB-MASTERS (Sellable SKUs shown in POS Search — parent Master hidden when Sub-Masters exist) */}
               <div style={{ gridColumn: '1 / -1', border: '1px solid var(--bb-border)', borderRadius: 10, padding: 14, background: 'var(--bb-surface-soft)', boxSizing: 'border-box' }}>
@@ -2346,14 +3033,26 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 )}
               </div>
 
+              </>
+              )}
+
               <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
                 <button type="button" className="bb-btn-outline" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
-                <button type="submit" className="bb-btn-primary">{editingProdId ? (isEnglish ? 'Update Product' : 'பொருளைப் புதுப்பி') : (isEnglish ? 'Save New Product' : 'புதிய பொருள் சேமி')}</button>
+                <button type="submit" className="bb-btn-primary">
+                  {editingProdId
+                    ? (isEnglish ? 'Update Product' : 'பொருளைப் புதுப்பி')
+                    : modalEntryMode === 'existing'
+                      ? (isEnglish ? 'Save Stock Entry' : 'சரக்கு வரவைச் சேமி')
+                      : newStockMode === 'purchase'
+                        ? (isEnglish ? 'Save Product & Receive Stock' : 'பொருள் சேர்த்து சரக்கு பெறுக')
+                        : (isEnglish ? 'Save New Product' : 'புதிய பொருள் சேமி')}
+                </button>
               </div>
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* BARCODE STICKER GENERATOR MODAL */}
       {barcodeProd && (() => {

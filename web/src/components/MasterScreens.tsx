@@ -1740,8 +1740,8 @@ export const DenominationScreen: React.FC<DenomScreenProps> = ({
       cashier: cashierUsername || 'SHOP1',
       shopId,
       notesTotal: total,
-      paidIn: shiftSummary.paidIn,
-      paidOut: shiftSummary.expenses,
+      paidIn: 0,
+      paidOut: 0,
       closingNet: total,
       note: `POS Shift Z-Report (Expected ₹${shiftSummary.expectedCash.toFixed(2)}, Variance ${shiftSummary.variance >= 0 ? '+' : ''}₹${shiftSummary.variance.toFixed(2)})`
     });

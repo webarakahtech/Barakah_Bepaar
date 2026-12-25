@@ -191,8 +191,9 @@ export function getAllJournalEntries(store: AdminStoreData): FiJournalEntry[] {
     }
   }
 
-  // 2. MM: Vendor Payment Vouchers
+  // 2. MM: Vendor Payment Vouchers (skip UPFRONT phase already posted on purchase entry to avoid double counting)
   for (const vp of store.vendorPayments || []) {
+    if (String(vp.paymentPhase || '').toUpperCase() === 'UPFRONT') continue;
     const amt = round2(vp.amount);
     if (amt <= 0) continue;
     const creditAcc = vp.method === 'CASH' ? '1000' : '1010';

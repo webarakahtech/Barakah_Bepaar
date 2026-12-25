@@ -358,6 +358,76 @@ function from_milli(int $milli): float
     return round($milli / 1000, 3);
 }
 
+function to_paise(float|int|string $amount): int
+{
+    if (is_string($amount)) {
+        $trim = trim($amount);
+        if (preg_match('/^(-?)(\d+)(?:\.(\d+))?$/', $trim, $m)) {
+            $sign = $m[1] === '-' ? -1 : 1;
+            $whole = (int) $m[2];
+            $frac = $m[3] ?? '';
+            $two = str_pad(substr($frac, 0, 2), 2, '0', STR_PAD_RIGHT);
+            $third = isset($frac[2]) ? (int) $frac[2] : 0;
+            $paise = ($whole * 100) + (int) $two + ($third >= 5 ? 1 : 0);
+            return $sign * $paise;
+        }
+    }
+    return (int) round(((float) $amount) * 100.0, 0, PHP_ROUND_HALF_UP);
+}
+
+function from_paise(int $paise): float
+{
+    return round($paise / 100.0, 2);
+}
+
+/**
+ * Authoritative FIN-01 invoice rounding in integer paise:
+ * - Preserves paise precision below ₹1.00 (1..99 paise) with 0 roundOff
+ * - Rounds amounts >= ₹1.00 (>= 100 paise) once to the nearest rupee (HALF_UP)
+ */
+function compute_invoice_round_off_paise(int $rawPaise): array
+{
+    if ($rawPaise <= 0) {
+        return ['netPaise' => 0, 'roundOffPaise' => 0];
+    }
+    if ($rawPaise < 100) {
+        return ['netPaise' => $rawPaise, 'roundOffPaise' => 0];
+    }
+    $rem = $rawPaise % 100;
+    $roundedRupees = intdiv($rawPaise, 100) + ($rem >= 50 ? 1 : 0);
+    $netPaise = $roundedRupees * 100;
+    return [
+        'netPaise' => $netPaise,
+        'roundOffPaise' => $netPaise - $rawPaise,
+    ];
+}
+
+/**
+ * Authoritative FIN-01-A Card surcharge computation preserving the commercial policy:
+ * surcharge % applies to the post-round pre-surcharge net amount, is added to the
+ * pre-round pre-surcharge raw total, and the grand total is rounded once.
+ */
+function compute_card_surcharge_paise(int $preSurchargeRawPaise, float $surchargePercent): array
+{
+    $preRound = compute_invoice_round_off_paise($preSurchargeRawPaise);
+    if ($surchargePercent <= 0.0 || $preSurchargeRawPaise <= 0) {
+        return [
+            'preSurchargeNetPaise' => $preRound['netPaise'],
+            'surchargePaise' => 0,
+            'netPaise' => $preRound['netPaise'],
+            'roundOffPaise' => $preRound['roundOffPaise'],
+        ];
+    }
+    $surchargePaise = (int) round(($preRound['netPaise'] * $surchargePercent) / 100.0, 0, PHP_ROUND_HALF_UP);
+    $finalRound = compute_invoice_round_off_paise($preSurchargeRawPaise + $surchargePaise);
+    return [
+        'preSurchargeNetPaise' => $preRound['netPaise'],
+        'surchargePaise' => $surchargePaise,
+        'netPaise' => $finalRound['netPaise'],
+        'roundOffPaise' => $finalRound['roundOffPaise'],
+    ];
+}
+
 function sum_shop_stocks(array $shopStocks): float
 {
     $totalMilli = 0;
@@ -374,6 +444,8 @@ function encode_product_meta_payload(array $p): string
     $shopRates = is_array($p['shopRates'] ?? null) ? $p['shopRates'] : [];
     $hsnCode = trim((string) ($p['hsnCode'] ?? ''));
     $baseUnitId = trim((string) ($p['baseUnitId'] ?? ''));
+    $defaultVendorId = trim((string) ($p['defaultVendorId'] ?? ''));
+    $defaultVendorName = trim((string) ($p['defaultVendorName'] ?? ''));
 
     $cleanShopRates = [];
     foreach ($shopRates as $sid => $subMap) {
@@ -383,7 +455,14 @@ function encode_product_meta_payload(array $p): string
         $cleanShopRates[(string) $sid] = $subMap;
     }
 
-    if (!empty($variants) || $hsnCode !== '' || $baseUnitId !== '' || !empty($cleanShopRates)) {
+    if (
+        !empty($variants)
+        || $hsnCode !== ''
+        || $baseUnitId !== ''
+        || !empty($cleanShopRates)
+        || $defaultVendorId !== ''
+        || $defaultVendorName !== ''
+    ) {
         $payload = ['extraRates' => $extraRates, 'variants' => $variants];
         if ($hsnCode !== '') {
             $payload['hsnCode'] = $hsnCode;
@@ -394,6 +473,12 @@ function encode_product_meta_payload(array $p): string
         if (!empty($cleanShopRates)) {
             $payload['shopRates'] = $cleanShopRates;
         }
+        if ($defaultVendorId !== '') {
+            $payload['defaultVendorId'] = $defaultVendorId;
+        }
+        if ($defaultVendorName !== '') {
+            $payload['defaultVendorName'] = $defaultVendorName;
+        }
         return json_encode($payload, JSON_UNESCAPED_UNICODE);
     }
     return json_encode($extraRates, JSON_UNESCAPED_UNICODE);
@@ -401,7 +486,15 @@ function encode_product_meta_payload(array $p): string
 
 function decode_product_meta_payload(?string $raw): array
 {
-    $empty = ['extraRates' => [], 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => []];
+    $empty = [
+        'extraRates' => [],
+        'variants' => [],
+        'hsnCode' => '',
+        'baseUnitId' => '',
+        'shopRates' => [],
+        'defaultVendorId' => '',
+        'defaultVendorName' => '',
+    ];
     if (!is_string($raw) || $raw === '') {
         return $empty;
     }
@@ -415,6 +508,8 @@ function decode_product_meta_payload(?string $raw): array
         || array_key_exists('hsnCode', $decoded)
         || array_key_exists('baseUnitId', $decoded)
         || array_key_exists('shopRates', $decoded)
+        || array_key_exists('defaultVendorId', $decoded)
+        || array_key_exists('defaultVendorName', $decoded)
     ) {
         return [
             'extraRates' => is_array($decoded['extraRates'] ?? null) ? $decoded['extraRates'] : [],
@@ -422,9 +517,11 @@ function decode_product_meta_payload(?string $raw): array
             'hsnCode' => (string) ($decoded['hsnCode'] ?? ''),
             'baseUnitId' => (string) ($decoded['baseUnitId'] ?? ''),
             'shopRates' => is_array($decoded['shopRates'] ?? null) ? $decoded['shopRates'] : [],
+            'defaultVendorId' => (string) ($decoded['defaultVendorId'] ?? ''),
+            'defaultVendorName' => (string) ($decoded['defaultVendorName'] ?? ''),
         ];
     }
-    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => []];
+    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => [], 'defaultVendorId' => '', 'defaultVendorName' => ''];
 }
 
 function get_submaster_hq_rate(array $prod, array $meta, string $subMasterId = '__base__'): float
@@ -1261,5 +1358,133 @@ function reconcile_pos_bill_edit_revision(
         'editHistory' => $mergedHistory,
         'lastEditedAt' => $nowIso,
         'lastEditedBy' => $actor,
+    ];
+}
+
+/**
+ * Authoritative server calculation for supplier stock receiving (CR-01).
+ * Distinguishes costPerSelectedUnit vs normalized base-unit purchase cost and rejects overpayment / precision corruption.
+ */
+function compute_purchase_receiving_totals(array $params): array
+{
+    $baseUnit = trim((string) ($params['baseUnit'] ?? 'Nos')) ?: 'Nos';
+    $baseUnitId = isset($params['baseUnitId']) && $params['baseUnitId'] !== '' ? (string) $params['baseUnitId'] : null;
+    $baseUnits = is_array($params['baseUnits'] ?? null) ? $params['baseUnits'] : [];
+    $boxSize = max(1.0, (float) ($params['boxSize'] ?? 1.0));
+    $packCountRaw = $params['packCount'] ?? ($params['qty'] ?? 0);
+    $packCountMilli = parse_supported_stock_milli($packCountRaw, 'Purchase quantity', false);
+    $packCount = from_milli($packCountMilli);
+
+    $selectedUnit = trim((string) ($params['selectedUnit'] ?? ''));
+    $packType = trim((string) ($params['packType'] ?? ''));
+    if ($selectedUnit === '') {
+        $selectedUnit = ($packType === 'Box' || $packType === 'Bag') ? $packType : $baseUnit;
+    }
+
+    $variants = is_array($params['variants'] ?? null) ? $params['variants'] : [];
+    $variantId = trim((string) ($params['variantId'] ?? ''));
+    $ratioNum = 1.0;
+    $ratioDen = 1.0;
+    $matchedVariant = false;
+    if ($variantId !== '') {
+        foreach ($variants as $v) {
+            if (is_array($v) && (string) ($v['id'] ?? '') === $variantId) {
+                $vFactor = (float) ($v['factorToBase'] ?? 1.0);
+                if ($vFactor <= 0) {
+                    throw new InvalidArgumentException('Selected variant conversion factor must be positive.');
+                }
+                $ratioNum = $vFactor;
+                $ratioDen = 1.0;
+                $selectedUnit = trim((string) ($v['unit'] ?? $selectedUnit)) ?: $selectedUnit;
+                $matchedVariant = true;
+                break;
+            }
+        }
+    }
+    if (!$matchedVariant) {
+        $ratio = get_unit_factor_ratio_php($selectedUnit, $baseUnit, $boxSize, $baseUnits, $baseUnitId);
+        $ratioNum = (float) $ratio['num'];
+        $ratioDen = max(1.0, (float) $ratio['den']);
+        if ($ratioNum === 1.0 && $ratioDen === 1.0 && isset($params['unitsPerPack']) && is_numeric($params['unitsPerPack'])) {
+            $upp = (float) $params['unitsPerPack'];
+            if (
+                $upp > 0
+                && ($packType === 'Box' || $packType === 'Bag' || strtolower($selectedUnit) === 'box' || strtolower($selectedUnit) === 'bag')
+                && abs($upp - $boxSize) < 0.0001
+            ) {
+                $ratioNum = $upp;
+                $ratioDen = 1.0;
+            }
+        }
+    }
+
+    $unitsPerPack = round($ratioNum / $ratioDen, 6);
+    if ($unitsPerPack <= 0) {
+        throw new InvalidArgumentException('Unit conversion factor must be greater than 0.');
+    }
+
+    $rawAdded = ($packCountMilli * $ratioNum) / $ratioDen;
+    $addedBaseMilli = (int) round($rawAdded);
+    if (abs($rawAdded - (float) $addedBaseMilli) > 0.0001) {
+        throw new InvalidArgumentException('Normalized base stock quantity exceeds supported 3-decimal precision.');
+    }
+    if ($addedBaseMilli <= 0 || $addedBaseMilli > MAX_SCHEMA_STOCK_MILLI) {
+        throw new InvalidArgumentException('Normalized stock quantity must be between 0.001 and 999,999,999.999.');
+    }
+
+    $baseInfo = resolve_uom_semantic_php($baseUnit, $baseUnits, $baseUnitId, $baseUnit);
+    if (($baseInfo['semanticType'] ?? 'count') === 'count' && ($addedBaseMilli % 1000) !== 0) {
+        throw new InvalidArgumentException(sprintf('Fractional count stock (%.3f %s) is not allowed for discrete inventory.', from_milli($addedBaseMilli), $baseUnit));
+    }
+
+    $totalUnitsAdded = from_milli($addedBaseMilli);
+
+    $hasSelectedUnitCost = array_key_exists('costPerSelectedUnit', $params) && $params['costPerSelectedUnit'] !== null && $params['costPerSelectedUnit'] !== '';
+    if ($hasSelectedUnitCost) {
+        $selectedUnitCost = round(parse_supported_decimal($params['costPerSelectedUnit'], 'Purchase price per unit', 6, 9999999999.99, true), 6);
+        $subtotalPaise = to_paise(round($packCount * $selectedUnitCost, 2));
+        $normalizedBaseCost = $totalUnitsAdded > 0 ? round(($packCount * $selectedUnitCost) / $totalUnitsAdded, 6) : 0.0;
+    } else {
+        $legacyBaseCost = round(parse_supported_decimal($params['costPerUnit'] ?? 0, 'Cost per base unit', 6, 9999999999.99, true), 6);
+        $normalizedBaseCost = $legacyBaseCost;
+        $selectedUnitCost = round($legacyBaseCost * $unitsPerPack, 6);
+        $subtotalPaise = to_paise(round($totalUnitsAdded * $legacyBaseCost, 2));
+    }
+
+    $taxPaise = to_paise(round(parse_supported_decimal($params['taxAmount'] ?? 0, 'Purchase tax', 2, 9999999999.99, true), 2));
+    $chargesPaise = to_paise(round(parse_supported_decimal($params['otherCharges'] ?? 0, 'Other charges', 2, 9999999999.99, true), 2));
+    $totalPaise = $subtotalPaise + $taxPaise + $chargesPaise;
+    if ($totalPaise > to_paise(9999999999.99)) {
+        throw new InvalidArgumentException('Total purchase amount exceeds maximum supported value.');
+    }
+
+    $paidPaise = to_paise(round(parse_supported_decimal($params['paidAmount'] ?? 0, 'Paid amount', 2, 9999999999.99, true), 2));
+    if ($paidPaise > $totalPaise) {
+        throw new InvalidArgumentException(sprintf('Paid amount ₹%.2f cannot exceed total purchase ₹%.2f.', from_paise($paidPaise), from_paise($totalPaise)));
+    }
+    $duePaise = $totalPaise - $paidPaise;
+    $paymentStatus = $duePaise === 0 ? 'PAID' : ($paidPaise > 0 ? 'PARTIAL' : 'CREDIT');
+
+    return [
+        'selectedUnit' => $selectedUnit,
+        'packCount' => $packCount,
+        'unitsPerPack' => $unitsPerPack,
+        'addedBaseMilli' => $addedBaseMilli,
+        'totalUnitsAdded' => $totalUnitsAdded,
+        'selectedUnitCost' => $selectedUnitCost,
+        'costPerUnit' => $normalizedBaseCost,
+        'subtotalPaise' => $subtotalPaise,
+        'subtotalAmount' => from_paise($subtotalPaise),
+        'taxPaise' => $taxPaise,
+        'taxAmount' => from_paise($taxPaise),
+        'chargesPaise' => $chargesPaise,
+        'otherCharges' => from_paise($chargesPaise),
+        'totalPaise' => $totalPaise,
+        'totalAmount' => from_paise($totalPaise),
+        'paidPaise' => $paidPaise,
+        'paidAmount' => from_paise($paidPaise),
+        'duePaise' => $duePaise,
+        'dueAmount' => from_paise($duePaise),
+        'paymentStatus' => $paymentStatus,
     ];
 }

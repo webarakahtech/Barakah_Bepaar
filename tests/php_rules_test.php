@@ -424,4 +424,79 @@ assert_true(normalize_stored_tax_classification_php('UNCLASSIFIED', 0.0) === 'UN
 assert_true(normalize_stored_tax_classification_php('REQUIRES_REVIEW', 0.0) === 'UNCLASSIFIED', 'REQUIRES_REVIEW normalizes to UNCLASSIFIED for stored slabs');
 assert_true(normalize_explicit_tax_classification_php('UNCLASSIFIED', 0.0) === null, 'Strict POS/upsert explicit classification rejects UNCLASSIFIED');
 
-echo "All PHP stock_rules tests passed (82 assertions).\n";
+// Phase 2 Closure: FIN-01-A integer-paisa rounding & commercial Card surcharge boundaries
+assert_true(to_paise('100.30') === 10030, 'to_paise string exactness for 100.30');
+assert_true(to_paise(100.01) > to_paise(100.00), 'CON-01-A: to_paise must reject 1 paisa overpayment strictly');
+assert_true(from_paise(10030) === 100.30, 'from_paise round-trip');
+assert_true(compute_invoice_round_off_paise(25) === ['netPaise' => 25, 'roundOffPaise' => 0], 'FIN-01-A: ₹0.25 retains paise precision');
+assert_true(compute_invoice_round_off_paise(99) === ['netPaise' => 99, 'roundOffPaise' => 0], 'FIN-01-A: ₹0.99 retains paise precision');
+assert_true(compute_invoice_round_off_paise(100) === ['netPaise' => 100, 'roundOffPaise' => 0], 'FIN-01-A: ₹1.00 is exact');
+assert_true(compute_invoice_round_off_paise(2249) === ['netPaise' => 2200, 'roundOffPaise' => -49], 'FIN-01-A: ₹22.49 -> ₹22 (-0.49)');
+assert_true(compute_invoice_round_off_paise(2250) === ['netPaise' => 2300, 'roundOffPaise' => 50], 'FIN-01-A: ₹22.50 -> ₹23 (+0.50)');
+assert_true(compute_invoice_round_off_paise(2251) === ['netPaise' => 2300, 'roundOffPaise' => 49], 'FIN-01-A: ₹22.51 -> ₹23 (+0.49)');
+assert_true(
+    compute_card_surcharge_paise(3950, 2.5) === ['preSurchargeNetPaise' => 4000, 'surchargePaise' => 100, 'netPaise' => 4100, 'roundOffPaise' => 50],
+    'FIN-01-A: ₹39.50 + 2.5% (post-round base ₹40 -> ₹1.00 surcharge) -> ₹41 (+0.50)'
+);
+assert_true(
+    compute_card_surcharge_paise(4049, 2.5) === ['preSurchargeNetPaise' => 4000, 'surchargePaise' => 100, 'netPaise' => 4100, 'roundOffPaise' => -49],
+    'FIN-01-A: ₹40.49 + 2.5% (post-round base ₹40 -> ₹1.00 surcharge) -> ₹41 (-0.49)'
+);
+assert_true(
+    compute_card_surcharge_paise(10030, 2.5) === ['preSurchargeNetPaise' => 10000, 'surchargePaise' => 250, 'netPaise' => 10300, 'roundOffPaise' => 20],
+    'FIN-01-A: ₹100.30 + 2.5% -> ₹103 (+0.20, zero double rounding)'
+);
+
+// CR-01 (v1.20.7): Purchase pack->base normalized cost, overpayment rejection, and defaultVendorId metadata
+$crProd = [
+    'id' => 'p-cr01',
+    'defaultVendorId' => 'ven-1',
+    'defaultVendorName' => 'Ameer Spices',
+    'hsnCode' => '0904',
+];
+$crDecodedMeta = decode_product_meta_payload(encode_product_meta_payload($crProd));
+assert_true($crDecodedMeta['defaultVendorId'] === 'ven-1' && $crDecodedMeta['defaultVendorName'] === 'Ameer Spices', 'CR-01: defaultVendorId/Name preserved in product meta');
+
+$crBoxCalc = compute_purchase_receiving_totals([
+    'baseUnit' => 'Nos',
+    'boxSize' => 20,
+    'packCount' => 2,
+    'selectedUnit' => 'Box',
+    'costPerSelectedUnit' => 240,
+    'taxAmount' => 0,
+    'otherCharges' => 0,
+    'paidAmount' => 200,
+]);
+assert_true($crBoxCalc['totalUnitsAdded'] === 40.0, 'CR-01: 2 Box (20/Box) = 40 Nos');
+assert_true($crBoxCalc['costPerUnit'] === 12.0 && $crBoxCalc['selectedUnitCost'] === 240.0, 'CR-01: distinguishes ₹240/Box vs ₹12/Nos normalized cost');
+assert_true($crBoxCalc['totalAmount'] === 480.0 && $crBoxCalc['dueAmount'] === 280.0 && $crBoxCalc['paymentStatus'] === 'PARTIAL', 'CR-01: server computes exact due & partial status');
+
+$crOverpayCaught = false;
+try {
+    compute_purchase_receiving_totals([
+        'baseUnit' => 'Kg',
+        'packCount' => 50,
+        'selectedUnit' => 'Kg',
+        'costPerSelectedUnit' => 150,
+        'paidAmount' => 7500.01,
+    ]);
+} catch (InvalidArgumentException $e) {
+    $crOverpayCaught = true;
+}
+assert_true($crOverpayCaught, 'CR-01: overpayment rejected strictly');
+
+$crFracCountCaught = false;
+try {
+    compute_purchase_receiving_totals([
+        'baseUnit' => 'Nos',
+        'packCount' => 1.5,
+        'selectedUnit' => 'Nos',
+        'costPerSelectedUnit' => 12,
+        'paidAmount' => 0,
+    ]);
+} catch (InvalidArgumentException $e) {
+    $crFracCountCaught = true;
+}
+assert_true($crFracCountCaught, 'CR-01: fractional discrete stock receipt rejected');
+
+echo "All PHP stock_rules tests passed (102 assertions).\n";

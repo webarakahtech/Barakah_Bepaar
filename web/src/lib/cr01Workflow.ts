@@ -1,0 +1,903 @@
+/**
+ * CR-01 Unified Stock Receiving & Inter-Location Transfer Engine.
+ * Shared across Masters (New/Existing Product), Purchase, and Inventory Transfer Dialog.
+ */
+import type { AdminDeltaAction } from './apiClient';
+import type {
+  AdminBaseUnit,
+  AdminProduct,
+  AdminPurchaseEntry,
+  AdminStoreData,
+  AdminVendor,
+  ShopProfile,
+  ShopTransferRecord,
+  StockAllocationRecord,
+  StockBatchRecord,
+  StockMovementRecord,
+  VendorPaymentRecord
+} from './shopStore';
+import { localTodayStr } from './shopStore';
+import { isDecimalUnit, supportsPackMode } from './hqAllocation';
+import {
+  addStock3,
+  fromMilliUnits,
+  getUnitFactorRatio,
+  getUomFamily,
+  MAX_SCHEMA_STOCK_MILLI,
+  resolveUomDefinition,
+  roundStock3,
+  subStock3,
+  sumShopStocks,
+  toMilliUnits
+} from './uom';
+
+export interface ReceivingUnitOption {
+  key: string;
+  label: string;
+  unit: string;
+  packType: 'Loose' | 'Box' | 'Bag';
+  factorToBase: number;
+  variantId?: string;
+}
+
+export function getReceivingUnitOptions(
+  product: Pick<AdminProduct, 'unit' | 'boxSize' | 'baseUnitId' | 'variants'>,
+  baseUnits?: AdminBaseUnit[]
+): ReceivingUnitOption[] {
+  const baseUnit = (product.unit || 'Nos').trim() || 'Nos';
+  const boxSize = Number(product.boxSize) || 1;
+  const options: ReceivingUnitOption[] = [
+    {
+      key: `base:${baseUnit}`,
+      label: `${baseUnit} (Base ×1)`,
+      unit: baseUnit,
+      packType: 'Loose',
+      factorToBase: 1
+    }
+  ];
+
+  const baseLower = baseUnit.toLowerCase();
+  if (boxSize > 1 && baseLower !== 'box' && baseLower !== 'bag') {
+    const packLabel = getUomFamily(baseUnit, baseUnits, product.baseUnitId, baseUnit) === 'weight' ? 'Bag' : 'Box';
+    options.push({
+      key: `pack:${packLabel}`,
+      label: `${packLabel} (${boxSize} ${baseUnit})`,
+      unit: packLabel,
+      packType: packLabel === 'Bag' ? 'Bag' : 'Box',
+      factorToBase: boxSize
+    });
+  }
+
+  // Compatible derived weight/volume units
+  if (baseLower === 'kg') {
+    options.push({ key: 'uom:g', label: 'g (0.001 Kg)', unit: 'g', packType: 'Loose', factorToBase: 0.001 });
+  } else if (baseLower === 'l' || baseLower === 'ltr' || baseLower === 'litre') {
+    options.push({ key: 'uom:ml', label: 'ml (0.001 L)', unit: 'ml', packType: 'Loose', factorToBase: 0.001 });
+  }
+
+  // Sub-Masters with valid positive conversions
+  for (const v of product.variants || []) {
+    if (v.archived) continue;
+    const f = Number(v.factorToBase) || 1;
+    if (f <= 0) continue;
+    const dup = options.some(o => o.unit.toLowerCase() === (v.unit || '').trim().toLowerCase() && Math.abs(o.factorToBase - f) < 1e-6);
+    if (dup) continue;
+    options.push({
+      key: `var:${v.id}`,
+      label: `${v.label} (${f} ${baseUnit})`,
+      unit: v.unit || baseUnit,
+      packType: (v.unit || '').toLowerCase() === 'bag' ? 'Bag' : f > 1 ? 'Box' : 'Loose',
+      factorToBase: f,
+      variantId: v.id
+    });
+  }
+
+  return options;
+}
+
+export interface PurchasePreviewResult {
+  ok: boolean;
+  error?: string;
+  selectedUnit: string;
+  packType: 'Loose' | 'Box' | 'Bag';
+  variantId?: string;
+  packCount: number;
+  unitsPerPack: number;
+  totalUnitsAdded: number;
+  costPerSelectedUnit: number;
+  normalizedBaseCost: number;
+  subtotalAmount: number;
+  taxAmount: number;
+  otherCharges: number;
+  totalAmount: number;
+  paidAmount: number;
+  dueAmount: number;
+  paymentStatus: 'PAID' | 'PARTIAL' | 'CREDIT';
+  targetLocation: 'Central' | string;
+  destStockBefore: number;
+  destStockAfter: number;
+  hqStockBefore: number;
+  hqStockAfter: number;
+  vendorDueBefore: number;
+  vendorDueAfter: number;
+}
+
+const toPaise = (v: number): number => Math.round((Number(v) + Number.EPSILON) * 100);
+const fromPaise = (p: number): number => Number((p / 100).toFixed(2));
+
+export function computePurchaseReceivingPreview(params: {
+  product: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'centralStock' | 'shopStocks' | 'variants'>;
+  vendor?: AdminVendor | null;
+  shops: ShopProfile[];
+  baseUnits?: AdminBaseUnit[];
+  targetLocation: 'Central' | string;
+  qtyInput: string | number;
+  selectedUnit: string;
+  variantId?: string;
+  costPerSelectedUnitInput: string | number;
+  taxAmountInput?: string | number;
+  otherChargesInput?: string | number;
+  paidAmountInput?: string | number;
+}): PurchasePreviewResult {
+  const { product, vendor, shops, baseUnits } = params;
+  const baseUnit = (product.unit || 'Nos').trim() || 'Nos';
+  const boxSize = Math.max(1, Number(product.boxSize) || 1);
+  const rawLoc = String(params.targetLocation || 'Central').trim();
+  const targetLocation = !rawLoc || /^hq$/i.test(rawLoc) || /^central$/i.test(rawLoc) ? 'Central' : rawLoc;
+
+  const qtyNum = Number(params.qtyInput);
+  const selectedUnit = (params.selectedUnit || baseUnit).trim() || baseUnit;
+  const matchedVariant = params.variantId
+    ? (product.variants || []).find(v => v.id === params.variantId && !v.archived)
+    : undefined;
+
+  let factorToBase = 1;
+  if (matchedVariant && Number(matchedVariant.factorToBase) > 0) {
+    factorToBase = Number(matchedVariant.factorToBase);
+  } else {
+    const ratio = getUnitFactorRatio(selectedUnit, baseUnit, boxSize, baseUnits, product.baseUnitId);
+    factorToBase = ratio.num / Math.max(1, ratio.den);
+  }
+
+  const selLower = selectedUnit.toLowerCase();
+  const packType: 'Loose' | 'Box' | 'Bag' =
+    selLower === 'bag' ? 'Bag' : (selLower === 'box' || factorToBase > 1) ? 'Box' : 'Loose';
+
+  const hqBefore = roundStock3(Number(product.centralStock) || 0);
+  const destBefore =
+    targetLocation === 'Central'
+      ? hqBefore
+      : roundStock3(Number(product.shopStocks?.[targetLocation]) || 0);
+  const vendorDueBefore = Number((vendor?.balanceDue || 0).toFixed(2));
+
+  const costPerSel = Number(params.costPerSelectedUnitInput);
+  const taxAmt = Math.max(0, Number(params.taxAmountInput || 0) || 0);
+  const otherChg = Math.max(0, Number(params.otherChargesInput || 0) || 0);
+  const paidRaw = Number(params.paidAmountInput ?? 0);
+
+  const buildError = (error: string): PurchasePreviewResult => ({
+    ok: false,
+    error,
+    selectedUnit,
+    packType,
+    variantId: matchedVariant?.id,
+    packCount: Number.isFinite(qtyNum) ? qtyNum : 0,
+    unitsPerPack: factorToBase,
+    totalUnitsAdded: 0,
+    costPerSelectedUnit: Number.isFinite(costPerSel) ? costPerSel : 0,
+    normalizedBaseCost: 0,
+    subtotalAmount: 0,
+    taxAmount: fromPaise(toPaise(taxAmt)),
+    otherCharges: fromPaise(toPaise(otherChg)),
+    totalAmount: 0,
+    paidAmount: Number.isFinite(paidRaw) ? paidRaw : 0,
+    dueAmount: 0,
+    paymentStatus: 'CREDIT',
+    targetLocation,
+    destStockBefore: destBefore,
+    destStockAfter: destBefore,
+    hqStockBefore: hqBefore,
+    hqStockAfter: hqBefore,
+    vendorDueBefore,
+    vendorDueAfter: vendorDueBefore
+  });
+
+  if (!vendor) {
+    return buildError('Select a Supplier from Supplier Masters.');
+  }
+  if (targetLocation !== 'Central') {
+    const sh = shops.find(s => s.id === targetLocation);
+    if (!sh) return buildError('Select a valid active Shop destination.');
+    if (String(sh.status || 'Active').toLowerCase() !== 'active') {
+      return buildError(`${sh.code} is inactive. Choose an active shop or HQ.`);
+    }
+  }
+  if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+    return buildError('Enter a receiving quantity greater than 0.');
+  }
+  if (!Number.isFinite(costPerSel) || costPerSel < 0) {
+    return buildError('Purchase price per selected unit must be 0 or greater.');
+  }
+  if (!Number.isFinite(paidRaw) || paidRaw < 0) {
+    return buildError('Paid amount must be 0 or greater.');
+  }
+
+  const rawAdded = qtyNum * factorToBase;
+  const addedMilli = Math.round(rawAdded * 1000);
+  if (Math.abs(rawAdded * 1000 - addedMilli) > 0.001 || addedMilli <= 0 || addedMilli > MAX_SCHEMA_STOCK_MILLI) {
+    return buildError(`Converted stock (${rawAdded}) exceeds 3-decimal inventory limits.`);
+  }
+  const baseDef = resolveUomDefinition(baseUnit, baseUnits, product.baseUnitId, baseUnit);
+  if (baseDef.semanticType === 'count' && addedMilli % 1000 !== 0) {
+    return buildError(`Fractional count stock (${fromMilliUnits(addedMilli)} ${baseUnit}) is not allowed.`);
+  }
+
+  const totalUnitsAdded = fromMilliUnits(addedMilli);
+  const destAfterMilli = toMilliUnits(destBefore) + addedMilli;
+  if (destAfterMilli > MAX_SCHEMA_STOCK_MILLI) {
+    return buildError('Post-receiving destination stock exceeds maximum supported limit.');
+  }
+
+  const subtotalPaise = toPaise(Number((qtyNum * costPerSel).toFixed(2)));
+  const taxPaise = toPaise(Number(taxAmt.toFixed(2)));
+  const chargesPaise = toPaise(Number(otherChg.toFixed(2)));
+  const totalPaise = subtotalPaise + taxPaise + chargesPaise;
+  const paidPaise = toPaise(Number(paidRaw.toFixed(2)));
+  if (paidPaise > totalPaise) {
+    return buildError(`Paid amount ₹${fromPaise(paidPaise)} cannot exceed total ₹${fromPaise(totalPaise)}.`);
+  }
+  const duePaise = totalPaise - paidPaise;
+  const totalAmount = fromPaise(totalPaise);
+  const normalizedBaseCost = totalUnitsAdded > 0 ? Number(((qtyNum * costPerSel) / totalUnitsAdded).toFixed(6)) : 0;
+  const destAfter = fromMilliUnits(destAfterMilli);
+
+  return {
+    ok: true,
+    selectedUnit,
+    packType,
+    variantId: matchedVariant?.id,
+    packCount: roundStock3(qtyNum),
+    unitsPerPack: Number(factorToBase.toFixed(6)),
+    totalUnitsAdded,
+    costPerSelectedUnit: Number(costPerSel.toFixed(6)),
+    normalizedBaseCost,
+    subtotalAmount: fromPaise(subtotalPaise),
+    taxAmount: fromPaise(taxPaise),
+    otherCharges: fromPaise(chargesPaise),
+    totalAmount,
+    paidAmount: fromPaise(paidPaise),
+    dueAmount: fromPaise(duePaise),
+    paymentStatus: duePaise === 0 ? 'PAID' : paidPaise > 0 ? 'PARTIAL' : 'CREDIT',
+    targetLocation,
+    destStockBefore: destBefore,
+    destStockAfter: destAfter,
+    hqStockBefore: hqBefore,
+    hqStockAfter: targetLocation === 'Central' ? destAfter : hqBefore,
+    vendorDueBefore,
+    vendorDueAfter: fromPaise(toPaise(vendorDueBefore) + duePaise)
+  };
+}
+
+export function applyPurchaseReceivingToStore(
+  store: AdminStoreData,
+  params: {
+    createProduct?: boolean;
+    product: AdminProduct;
+    vendor: AdminVendor;
+    preview: PurchasePreviewResult;
+    invoiceNo?: string;
+    date?: string;
+    lotNo?: string;
+    paymentMode?: 'CASH' | 'UPI' | 'BANK' | 'CREDIT';
+    notes?: string;
+    sourceScreen?: 'Masters' | 'Purchase';
+    actor?: string;
+    operationId?: string;
+  }
+): {
+  nextStore: AdminStoreData;
+  deltaAction: AdminDeltaAction;
+  deltaPayload: Record<string, unknown>;
+  purchase: AdminPurchaseEntry;
+  vendorPayment?: VendorPaymentRecord;
+} {
+  const { product, vendor, preview } = params;
+  const purDate = params.date?.trim() || localTodayStr(0);
+  const stamp = Date.now();
+  const purId = `pur-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+  const invoiceNo = params.invoiceNo?.trim() || `PINV-${100 + (store.purchases?.length || 0) + 1}`;
+  const operationId = params.operationId?.trim() || `op-pur-${purId}`;
+  const lotNo = params.lotNo?.trim() || undefined;
+  const notes = params.notes?.trim() || undefined;
+  const paymentMode =
+    params.paymentMode || (preview.dueAmount > 0 && preview.paidAmount === 0 ? 'CREDIT' : 'CASH');
+  const isDirectShop = preview.targetLocation !== 'Central';
+
+  // Ensure new product starts from 0 stock before adding received purchase qty cleanly
+  const baseProd: AdminProduct = params.createProduct
+    ? {
+        ...product,
+        centralStock: 0,
+        shopStocks: {},
+        currentStock: 0,
+        defaultVendorId: product.defaultVendorId || vendor.id,
+        defaultVendorName: product.defaultVendorName || vendor.name
+      }
+    : product;
+
+  const updatedShopStocks = isDirectShop
+    ? {
+        ...(baseProd.shopStocks || {}),
+        [preview.targetLocation]: addStock3(baseProd.shopStocks?.[preview.targetLocation] || 0, preview.totalUnitsAdded)
+      }
+    : { ...(baseProd.shopStocks || {}) };
+
+  const updatedProd: AdminProduct = {
+    ...baseProd,
+    purchasePrice: preview.normalizedBaseCost > 0 ? Number(preview.normalizedBaseCost.toFixed(2)) : baseProd.purchasePrice,
+    centralStock: !isDirectShop ? addStock3(baseProd.centralStock || 0, preview.totalUnitsAdded) : (baseProd.centralStock || 0),
+    shopStocks: updatedShopStocks,
+    currentStock: sumShopStocks(updatedShopStocks)
+  };
+
+  const nextProducts = params.createProduct
+    ? [...store.products, updatedProd]
+    : store.products.map(p => (p.id === updatedProd.id ? updatedProd : p));
+
+  const updatedVendor: AdminVendor = {
+    ...vendor,
+    totalPurchased: fromPaise(toPaise(vendor.totalPurchased || 0) + toPaise(preview.totalAmount)),
+    totalPaid: fromPaise(toPaise(vendor.totalPaid || 0) + toPaise(preview.paidAmount)),
+    balanceDue: fromPaise(toPaise(vendor.balanceDue || 0) + toPaise(preview.dueAmount))
+  };
+
+  const purchase: AdminPurchaseEntry = {
+    id: purId,
+    invoiceNo,
+    date: purDate,
+    vendorId: vendor.id,
+    vendorName: vendor.name,
+    productId: updatedProd.id,
+    productName: updatedProd.name,
+    packType: preview.packType,
+    selectedUnit: preview.selectedUnit,
+    packCount: preview.packCount,
+    unitsPerPack: preview.unitsPerPack,
+    totalUnitsAdded: preview.totalUnitsAdded,
+    costPerUnit: preview.normalizedBaseCost,
+    selectedUnitCost: preview.costPerSelectedUnit,
+    subtotalAmount: preview.subtotalAmount,
+    taxAmount: preview.taxAmount,
+    otherCharges: preview.otherCharges,
+    totalAmount: preview.totalAmount,
+    paidAmount: preview.paidAmount,
+    paymentMode,
+    paymentStatus: preview.paymentStatus,
+    targetLocation: preview.targetLocation,
+    ...(lotNo ? { lotNo } : {}),
+    ...(notes ? { notes } : {}),
+    ...(params.actor ? { createdBy: params.actor } : {}),
+    sourceScreen: params.sourceScreen || 'Purchase',
+    operationId,
+    ...(preview.variantId ? { variantId: preview.variantId } : {})
+  };
+
+  let vendorPayment: VendorPaymentRecord | undefined;
+  if (preview.paidAmount > 0) {
+    const vpMethod: VendorPaymentRecord['method'] =
+      paymentMode === 'UPI' || paymentMode === 'BANK' ? paymentMode : 'CASH';
+    vendorPayment = {
+      id: `vpay-${purId}`,
+      date: purDate,
+      vendorId: vendor.id,
+      vendorName: vendor.name,
+      purchaseId: purId,
+      amount: preview.paidAmount,
+      method: vpMethod,
+      paymentPhase: 'UPFRONT',
+      balanceAfter: updatedVendor.balanceDue,
+      note: `Upfront payment against purchase ${invoiceNo}`,
+      ...(params.actor ? { createdBy: params.actor } : {}),
+      operationId
+    };
+  }
+
+  let nextBatches = store.stockBatches || [];
+  if (lotNo) {
+    const existingBatchIdx = nextBatches.findIndex(
+      b =>
+        b.productId === updatedProd.id &&
+        b.locationId === preview.targetLocation &&
+        b.batchNo.toLowerCase() === lotNo.toLowerCase() &&
+        b.status !== 'Written Off'
+    );
+    if (existingBatchIdx >= 0) {
+      nextBatches = nextBatches.map((b, i) =>
+        i === existingBatchIdx
+          ? {
+              ...b,
+              qty: addStock3(b.qty, preview.totalUnitsAdded),
+              unitCost: preview.normalizedBaseCost,
+              sourceGrnNo: invoiceNo
+            }
+          : b
+      );
+    } else {
+      const batchRec: StockBatchRecord = {
+        id: `batch-${stamp}-${Math.random().toString(36).slice(2, 5)}`,
+        batchNo: lotNo,
+        productId: updatedProd.id,
+        productName: updatedProd.name,
+        locationId: preview.targetLocation,
+        binCode: preview.targetLocation === 'Central' ? 'HQ-RCV' : `${preview.targetLocation}-RCV`,
+        qty: preview.totalUnitsAdded,
+        unit: updatedProd.unit,
+        unitCost: preview.normalizedBaseCost,
+        sourceGrnNo: invoiceNo,
+        status: 'Active'
+      };
+      nextBatches = [batchRec, ...nextBatches];
+    }
+  }
+
+  const mvRec: StockMovementRecord = {
+    id: `mv-local-${stamp}`,
+    movementType: 'PURCHASE_INWARD',
+    productId: updatedProd.id,
+    fromLocation: `SUPPLIER:${vendor.id}`,
+    toLocation: preview.targetLocation === 'Central' ? 'HQ' : preview.targetLocation,
+    qty: preview.totalUnitsAdded,
+    referenceId: purId,
+    ...(lotNo ? { lotNo } : {}),
+    actor: params.actor || 'ADMIN',
+    note: notes || `Purchase Inward #${invoiceNo}`,
+    movementDate: purDate,
+    createdAt: new Date().toISOString()
+  };
+
+  const nextStore: AdminStoreData = {
+    ...store,
+    products: nextProducts,
+    vendors: store.vendors.map(v => (v.id === updatedVendor.id ? updatedVendor : v)),
+    purchases: [purchase, ...(store.purchases || [])],
+    ...(vendorPayment ? { vendorPayments: [vendorPayment, ...(store.vendorPayments || [])] } : {}),
+    stockBatches: nextBatches,
+    stockMovements: [mvRec, ...(store.stockMovements || [])]
+  };
+
+  const deltaPayload: Record<string, unknown> = {
+    operationId,
+    ...(params.createProduct ? { createProduct: true } : {}),
+    sourceScreen: params.sourceScreen || 'Purchase',
+    product: params.createProduct
+      ? { ...baseProd, shopStocks: updatedProd.shopStocks, centralStock: updatedProd.centralStock }
+      : updatedProd,
+    vendor: updatedVendor,
+    purchase
+  };
+
+  return {
+    nextStore,
+    deltaAction: 'purchase_inward',
+    deltaPayload,
+    purchase,
+    vendorPayment
+  };
+}
+
+export type TransferRouteKind = 'HQ_TO_SHOP' | 'SHOP_TO_SHOP' | 'SHOP_TO_HQ';
+
+export interface UnifiedTransferPlan {
+  ok: boolean;
+  error?: string;
+  routeKind?: TransferRouteKind;
+  fromLocation: 'Central' | string;
+  toLocation: 'Central' | string;
+  fromLabel: string;
+  toLabel: string;
+  qtyBase: number;
+  selectedQty: number;
+  selectedUnit: string;
+  sourceBefore: number;
+  sourceAfter: number;
+  destBefore: number;
+  destAfter: number;
+  totalBefore: number;
+  totalAfter: number;
+  lotNo?: string;
+}
+
+export function computeUnifiedTransferPlan(params: {
+  product: AdminProduct;
+  shops: ShopProfile[];
+  baseUnits?: AdminBaseUnit[];
+  batches?: StockBatchRecord[];
+  fromLocation: 'Central' | string;
+  toLocation: 'Central' | string;
+  qtyInput: string | number;
+  inputMode: 'BASE' | 'PACK';
+  lotNo?: string;
+}): UnifiedTransferPlan {
+  const { product, shops, fromLocation, toLocation, inputMode } = params;
+  const baseUnit = (product.unit || 'Nos').trim() || 'Nos';
+  const usePack = inputMode === 'PACK' && supportsPackMode(product);
+  const selectedUnit = usePack ? (getUomFamily(baseUnit, params.baseUnits, product.baseUnitId, baseUnit) === 'weight' ? 'Bag' : 'Box') : baseUnit;
+  const packFactor = usePack ? Math.max(1, Number(product.boxSize) || 1) : 1;
+
+  const locLabel = (loc: string) => {
+    if (loc === 'Central' || loc === 'HQ') return 'HQ Warehouse';
+    const sh = shops.find(s => s.id === loc);
+    return sh ? `${sh.code} · ${sh.name}` : loc;
+  };
+  const getLocStock = (loc: string) =>
+    loc === 'Central' || loc === 'HQ'
+      ? roundStock3(Number(product.centralStock) || 0)
+      : roundStock3(Number(product.shopStocks?.[loc]) || 0);
+
+  const srcBefore = getLocStock(fromLocation);
+  const dstBefore = getLocStock(toLocation);
+  const totalBefore = addStock3(Number(product.centralStock) || 0, sumShopStocks(product.shopStocks));
+
+  const fail = (error: string): UnifiedTransferPlan => ({
+    ok: false,
+    error,
+    fromLocation,
+    toLocation,
+    fromLabel: locLabel(fromLocation),
+    toLabel: locLabel(toLocation),
+    qtyBase: 0,
+    selectedQty: Number(params.qtyInput) || 0,
+    selectedUnit,
+    sourceBefore: srcBefore,
+    sourceAfter: srcBefore,
+    destBefore: dstBefore,
+    destAfter: dstBefore,
+    totalBefore,
+    totalAfter: totalBefore,
+    lotNo: params.lotNo?.trim() || undefined
+  });
+
+  if (fromLocation === toLocation) {
+    return fail('Source and destination locations must be different.');
+  }
+  const validateLoc = (loc: string, role: string): string | null => {
+    if (loc === 'Central') return null;
+    const sh = shops.find(s => s.id === loc);
+    if (!sh) return `Select a valid ${role} location.`;
+    if (String(sh.status || 'Active').toLowerCase() !== 'active') {
+      return `${sh.code} (${role}) is inactive.`;
+    }
+    return null;
+  };
+  const srcErr = validateLoc(fromLocation, 'source');
+  if (srcErr) return fail(srcErr);
+  const dstErr = validateLoc(toLocation, 'destination');
+  if (dstErr) return fail(dstErr);
+
+  const rawNum = Number(params.qtyInput);
+  if (!Number.isFinite(rawNum) || rawNum <= 0) {
+    return fail('Enter a transfer quantity greater than 0.');
+  }
+  if (!isDecimalUnit(selectedUnit) && Math.abs(rawNum - Math.round(rawNum)) >= 1e-6) {
+    return fail(`${selectedUnit} must be transferred in whole numbers.`);
+  }
+  const qtyBaseRaw = rawNum * packFactor;
+  const qtyBaseMilli = Math.round(qtyBaseRaw * 1000);
+  if (Math.abs(qtyBaseRaw * 1000 - qtyBaseMilli) > 0.001 || qtyBaseMilli <= 0) {
+    return fail(`Transfer quantity exceeds 3-decimal ${baseUnit} precision.`);
+  }
+  const qtyBase = fromMilliUnits(qtyBaseMilli);
+  if (!isDecimalUnit(baseUnit) && qtyBaseMilli % 1000 !== 0) {
+    return fail(`Fractional ${baseUnit} transfers are not allowed.`);
+  }
+  if (qtyBaseMilli > toMilliUnits(srcBefore)) {
+    return fail(`Insufficient stock at ${locLabel(fromLocation)}: available ${srcBefore} ${baseUnit}, requested ${qtyBase} ${baseUnit}.`);
+  }
+
+  const lotClean = params.lotNo?.trim() || '';
+  if (lotClean) {
+    const matchingLots = (params.batches || []).filter(
+      b =>
+        b.productId === product.id &&
+        b.locationId === fromLocation &&
+        b.batchNo.toLowerCase() === lotClean.toLowerCase() &&
+        b.status !== 'Written Off' &&
+        toMilliUnits(b.qty) > 0
+    );
+    const lotAvail = matchingLots.reduce((s, b) => addStock3(s, b.qty), 0);
+    if (matchingLots.length === 0 || qtyBaseMilli > toMilliUnits(lotAvail)) {
+      return fail(`Lot/Batch "${lotClean}" only has ${lotAvail} ${baseUnit} at ${locLabel(fromLocation)}.`);
+    }
+  }
+
+  const routeKind: TransferRouteKind =
+    fromLocation === 'Central'
+      ? 'HQ_TO_SHOP'
+      : toLocation === 'Central'
+        ? 'SHOP_TO_HQ'
+        : 'SHOP_TO_SHOP';
+
+  const srcAfter = subStock3(srcBefore, qtyBase);
+  const dstAfter = addStock3(dstBefore, qtyBase);
+  return {
+    ok: true,
+    routeKind,
+    fromLocation,
+    toLocation,
+    fromLabel: locLabel(fromLocation),
+    toLabel: locLabel(toLocation),
+    qtyBase,
+    selectedQty: roundStock3(rawNum),
+    selectedUnit,
+    sourceBefore: srcBefore,
+    sourceAfter: srcAfter,
+    destBefore: dstBefore,
+    destAfter: dstAfter,
+    totalBefore,
+    totalAfter: totalBefore,
+    ...(lotClean ? { lotNo: lotClean } : {})
+  };
+}
+
+export function applyUnifiedTransferToStore(
+  store: AdminStoreData,
+  params: {
+    product: AdminProduct;
+    plan: UnifiedTransferPlan;
+    date?: string;
+    note?: string;
+    actor?: string;
+  }
+): {
+  nextStore: AdminStoreData;
+  deltaAction: AdminDeltaAction;
+  deltaPayload: Record<string, unknown>;
+  refNo: string;
+} {
+  const { product, plan } = params;
+  const date = params.date?.trim() || localTodayStr(0);
+  const stamp = Date.now();
+  const note = params.note?.trim() || '';
+  const actor = params.actor || 'ADMIN';
+
+  // Update local stock balances
+  let nextCentral = Number(product.centralStock) || 0;
+  const nextShops = { ...(product.shopStocks || {}) };
+  if (plan.fromLocation === 'Central') {
+    nextCentral = plan.sourceAfter;
+  } else {
+    nextShops[plan.fromLocation] = plan.sourceAfter;
+  }
+  if (plan.toLocation === 'Central') {
+    nextCentral = plan.destAfter;
+  } else {
+    nextShops[plan.toLocation] = plan.destAfter;
+  }
+  const updatedProduct: AdminProduct = {
+    ...product,
+    centralStock: nextCentral,
+    shopStocks: nextShops,
+    currentStock: sumShopStocks(nextShops)
+  };
+
+  // Deterministically move tracked lots only if present
+  let nextBatches = [...(store.stockBatches || [])];
+  if (nextBatches.length > 0) {
+    let remMilli = toMilliUnits(plan.qtyBase);
+    const eligible = nextBatches
+      .map((b, idx) => ({ b, idx }))
+      .filter(
+        ({ b }) =>
+          b.productId === product.id &&
+          b.locationId === plan.fromLocation &&
+          b.status !== 'Written Off' &&
+          toMilliUnits(b.qty) > 0 &&
+          (!plan.lotNo || b.batchNo.toLowerCase() === plan.lotNo.toLowerCase())
+      )
+      .sort((a, b) => a.b.batchNo.localeCompare(b.b.batchNo));
+
+    for (const { idx } of eligible) {
+      if (remMilli <= 0) break;
+      const srcBatch = nextBatches[idx];
+      const availMilli = toMilliUnits(srcBatch.qty);
+      const takeMilli = Math.min(availMilli, remMilli);
+      if (takeMilli <= 0) continue;
+      nextBatches[idx] = { ...srcBatch, qty: fromMilliUnits(availMilli - takeMilli) };
+      remMilli -= takeMilli;
+
+      const dstIdx = nextBatches.findIndex(
+        db =>
+          db.productId === product.id &&
+          db.locationId === plan.toLocation &&
+          db.batchNo.toLowerCase() === srcBatch.batchNo.toLowerCase() &&
+          db.status !== 'Written Off'
+      );
+      if (dstIdx >= 0) {
+        nextBatches[dstIdx] = {
+          ...nextBatches[dstIdx],
+          qty: addStock3(nextBatches[dstIdx].qty, fromMilliUnits(takeMilli))
+        };
+      } else {
+        nextBatches.push({
+          ...srcBatch,
+          id: `batch-${stamp}-${Math.random().toString(36).slice(2, 5)}`,
+          locationId: plan.toLocation,
+          binCode: plan.toLocation === 'Central' ? 'HQ-RET' : `${plan.toLocation}-RCV`,
+          qty: fromMilliUnits(takeMilli),
+          status: 'Active'
+        });
+      }
+    }
+  }
+
+  if (plan.routeKind === 'HQ_TO_SHOP') {
+    const destShop = store.shops.find(s => s.id === plan.toLocation);
+    const allocId = `alloc-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+    const alloc: StockAllocationRecord = {
+      id: allocId,
+      date,
+      fromLocation: 'HQ Warehouse',
+      toShopId: plan.toLocation,
+      toShopName: destShop?.name || plan.toLabel,
+      productId: product.id,
+      productName: product.name,
+      qty: plan.qtyBase,
+      unitLabel: product.unit,
+      note: note || 'HQ Warehouse Transfer'
+    };
+    const mvRec: StockMovementRecord = {
+      id: `mv-alloc-${stamp}`,
+      movementType: 'ALLOCATE',
+      productId: product.id,
+      fromLocation: 'HQ',
+      toLocation: plan.toLocation,
+      qty: plan.qtyBase,
+      referenceId: allocId,
+      ...(plan.lotNo ? { lotNo: plan.lotNo } : {}),
+      actor,
+      note: alloc.note,
+      movementDate: date,
+      createdAt: new Date().toISOString()
+    };
+    const nextStore: AdminStoreData = {
+      ...store,
+      products: store.products.map(p => (p.id === product.id ? updatedProduct : p)),
+      allocations: [alloc, ...(store.allocations || [])],
+      stockBatches: nextBatches,
+      stockMovements: [mvRec, ...(store.stockMovements || [])]
+    };
+    return {
+      nextStore,
+      deltaAction: 'allocate_stock',
+      deltaPayload: {
+        operationId: `op-${allocId}`,
+        productId: product.id,
+        centralStock: updatedProduct.centralStock,
+        currentStock: updatedProduct.currentStock,
+        shopStocks: updatedProduct.shopStocks,
+        allocations: [{ ...alloc, ...(plan.lotNo ? { lotNo: plan.lotNo } : {}) }]
+      },
+      refNo: `ALLOC-${allocId.slice(-6).toUpperCase()}`
+    };
+  }
+
+  if (plan.routeKind === 'SHOP_TO_HQ') {
+    const retId = `ret-hq-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+    const alloc: StockAllocationRecord = {
+      id: retId,
+      date,
+      fromLocation: plan.fromLocation,
+      toShopId: 'Central',
+      toShopName: 'HQ Warehouse',
+      productId: product.id,
+      productName: product.name,
+      qty: plan.qtyBase,
+      unitLabel: product.unit,
+      note: note || 'Shop → HQ stock return'
+    };
+    const mvRec: StockMovementRecord = {
+      id: `mv-ret-${stamp}`,
+      movementType: 'SHOP_TO_HQ_RETURN',
+      productId: product.id,
+      fromLocation: plan.fromLocation,
+      toLocation: 'HQ',
+      qty: plan.qtyBase,
+      referenceId: retId,
+      ...(plan.lotNo ? { lotNo: plan.lotNo } : {}),
+      actor,
+      note: alloc.note,
+      movementDate: date,
+      createdAt: new Date().toISOString()
+    };
+    const nextStore: AdminStoreData = {
+      ...store,
+      products: store.products.map(p => (p.id === product.id ? updatedProduct : p)),
+      allocations: [alloc, ...(store.allocations || [])],
+      stockBatches: nextBatches,
+      stockMovements: [mvRec, ...(store.stockMovements || [])]
+    };
+    return {
+      nextStore,
+      deltaAction: 'return_to_hq',
+      deltaPayload: {
+        operationId: `op-${retId}`,
+        id: retId,
+        date,
+        productId: product.id,
+        shopId: plan.fromLocation,
+        qty: plan.qtyBase,
+        note: alloc.note,
+        ...(plan.lotNo ? { lotNo: plan.lotNo } : {})
+      },
+      refNo: `RET-${retId.slice(-6).toUpperCase()}`
+    };
+  }
+
+  // SHOP_TO_SHOP direct Admin transfer
+  const fromShop = store.shops.find(s => s.id === plan.fromLocation);
+  const toShop = store.shops.find(s => s.id === plan.toLocation);
+  const trId = `ist-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+  const trNo = `IST-${100 + (store.shopTransfers?.length || 0) + 1}`;
+  const tr: ShopTransferRecord = {
+    id: trId,
+    transferNo: trNo,
+    date,
+    fromShopId: plan.fromLocation,
+    fromShopName: fromShop?.name || plan.fromLabel,
+    toShopId: plan.toLocation,
+    toShopName: toShop?.name || plan.toLabel,
+    productId: product.id,
+    productName: product.name,
+    qty: plan.qtyBase,
+    unitLabel: product.unit,
+    status: 'Received',
+    reason: note || 'Direct Admin Shop-to-Shop Transfer',
+    items: [
+      {
+        productId: product.id,
+        code: product.code,
+        productName: product.name,
+        qty: plan.qtyBase,
+        receivedQty: plan.qtyBase,
+        unitLabel: product.unit,
+        unitRate: product.rate || 0,
+        lineValue: Number(((product.rate || 0) * plan.qtyBase).toFixed(2))
+      }
+    ],
+    dispatchedBy: actor,
+    dispatchedAt: new Date().toISOString(),
+    receivedBy: actor,
+    receivedAt: new Date().toISOString()
+  };
+  const mvShopTransfer: StockMovementRecord = {
+    id: `mv-st-${stamp}`,
+    movementType: 'SHOP_TO_SHOP',
+    productId: product.id,
+    fromLocation: plan.fromLocation,
+    toLocation: plan.toLocation,
+    qty: plan.qtyBase,
+    referenceId: trId,
+    ...(plan.lotNo ? { lotNo: plan.lotNo } : {}),
+    actor,
+    note: tr.reason,
+    movementDate: date,
+    createdAt: new Date().toISOString()
+  };
+  const nextStore: AdminStoreData = {
+    ...store,
+    products: store.products.map(p => (p.id === product.id ? updatedProduct : p)),
+    shopTransfers: [tr, ...(store.shopTransfers || [])],
+    stockBatches: nextBatches,
+    stockMovements: [mvShopTransfer, ...(store.stockMovements || [])]
+  };
+  return {
+    nextStore,
+    deltaAction: 'shop_transfer',
+    deltaPayload: {
+      operationId: `op-${trId}`,
+      operation: 'direct',
+      transfer: { ...tr, ...(plan.lotNo ? { lotNo: plan.lotNo } : {}) }
+    },
+    refNo: trNo
+  };
+}

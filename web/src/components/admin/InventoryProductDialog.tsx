@@ -11,7 +11,8 @@ import {
   isDecimalUnit,
   supportsPackMode
 } from '../../lib/hqAllocation';
-import { roundStock3 } from '../../lib/uom';
+import { roundStock3, toMilliUnits } from '../../lib/uom';
+import { applyUnifiedTransferToStore, computeUnifiedTransferPlan } from '../../lib/cr01Workflow';
 import { AdminDeltaAction } from '../../lib/apiClient';
 import { AdminDeltaResult, AdminNotifyFn, DispatchSlipData } from './AdminNotifications';
 
@@ -86,7 +87,9 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   }, [product.boxSize, product.unit, isNativePackUnit, isEnglish]);
 
   const [activeTab, setActiveTab] = useState<'send' | 'details'>('send');
+  const [fromLocation, setFromLocation] = useState<'Central' | string>('Central');
   const [targetShopId, setTargetShopId] = useState<string>(activeShops[0]?.id || 'shop-1');
+  const [selectedLotNo, setSelectedLotNo] = useState<string>('');
   const [inputMode, setInputMode] = useState<AllocationInputMode>(packAvailable ? 'PACK' : 'BASE');
   const [qtyInput, setQtyInput] = useState<string>('1');
   const [noteInput, setNoteInput] = useState<string>('');
@@ -131,19 +134,26 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
     }
   }, [packAvailable, inputMode]);
 
-  // Keep targetShopId pointed at a valid Active shop when shops hydrate or deactivate
+  // Keep targetShopId pointed at a valid distinct destination when shops or fromLocation change
   useEffect(() => {
-    if (targetShopId === ALL_SHOPS_TARGET) {
-      if (activeShops.length === 1) {
+    if (fromLocation === 'Central') {
+      if (targetShopId === ALL_SHOPS_TARGET) {
+        if (activeShops.length === 1) {
+          setTargetShopId(activeShops[0].id);
+        }
+        return;
+      }
+      const stillActive = activeShops.some(s => s.id === targetShopId && targetShopId !== 'Central');
+      if (!stillActive && activeShops[0]) {
         setTargetShopId(activeShops[0].id);
       }
       return;
     }
-    const stillActive = activeShops.some(s => s.id === targetShopId);
-    if (!stillActive && activeShops[0]) {
-      setTargetShopId(activeShops[0].id);
+    if (targetShopId === ALL_SHOPS_TARGET || targetShopId === fromLocation) {
+      const alt = activeShops.find(s => s.id !== fromLocation)?.id || 'Central';
+      setTargetShopId(alt);
     }
-  }, [activeShops, targetShopId]);
+  }, [activeShops, targetShopId, fromLocation]);
 
   // Accessible modal containment: initial focus, Tab/Shift+Tab trap, Escape handling, background inert, focus restoration
   useEffect(() => {
@@ -265,6 +275,24 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   const hqFmt = formatPackAndPiecesBreakdown(product.centralStock, product.unit, product.boxSize, packUnitLabel);
   const activeVariants = (product.variants || []).filter(v => !v.archived);
 
+  const availableLotsAtSource = useMemo(() => {
+    return (store.stockBatches || []).filter(
+      b =>
+        b.productId === product.id &&
+        b.locationId === fromLocation &&
+        b.status !== 'Written Off' &&
+        toMilliUnits(b.qty) > 0
+    );
+  }, [store.stockBatches, product.id, fromLocation]);
+
+  useEffect(() => {
+    if (selectedLotNo && !availableLotsAtSource.some(b => b.batchNo === selectedLotNo)) {
+      setSelectedLotNo('');
+    }
+  }, [availableLotsAtSource, selectedLotNo]);
+
+  const isHqToShopMode = fromLocation === 'Central';
+
   const plan = useMemo(
     () =>
       computeAllocationPlan({
@@ -276,6 +304,28 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
       }),
     [product, store.shops, targetShopId, qtyInput, inputMode]
   );
+
+  const unifiedPlan = useMemo(
+    () =>
+      isHqToShopMode
+        ? null
+        : computeUnifiedTransferPlan({
+            product,
+            shops: store.shops,
+            baseUnits: store.baseUnits,
+            batches: store.stockBatches,
+            fromLocation,
+            toLocation: targetShopId,
+            qtyInput,
+            inputMode: packAvailable && inputMode === 'PACK' ? 'PACK' : 'BASE',
+            lotNo: selectedLotNo || undefined
+          }),
+    [isHqToShopMode, product, store.shops, store.baseUnits, store.stockBatches, fromLocation, targetShopId, qtyInput, packAvailable, inputMode, selectedLotNo]
+  );
+
+  const canConfirmTransfer = isHqToShopMode
+    ? plan.ok && (!selectedLotNo || availableLotsAtSource.some(b => b.batchNo === selectedLotNo && toMilliUnits(b.qty) >= toMilliUnits(plan.totalBaseQty)))
+    : Boolean(unifiedPlan?.ok);
 
   const recentMovements = useMemo(() => {
     const allocRows = store.allocations
@@ -308,13 +358,71 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
 
   const handleConfirmSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitLockRef.current || isSubmitting || !plan.ok) return;
+    if (submitLockRef.current || isSubmitting || !canConfirmTransfer) return;
 
     submitLockRef.current = true;
     closeBtnRef.current?.focus({ preventScroll: true });
     setIsSubmitting(true);
     try {
       const today = localTodayStr(0);
+
+      if (!isHqToShopMode && unifiedPlan && unifiedPlan.ok) {
+        const { nextStore, deltaAction, deltaPayload, refNo } = applyUnifiedTransferToStore(store, {
+          product,
+          plan: unifiedPlan,
+          date: today,
+          note: noteInput
+        });
+        let result: AdminDeltaResult = { ok: true };
+        if (onDeltaUpdate) {
+          const maybePromise = onDeltaUpdate(nextStore, deltaAction, deltaPayload);
+          if (maybePromise && typeof (maybePromise as Promise<AdminDeltaResult>).then === 'function') {
+            result = await maybePromise;
+          }
+        } else {
+          onUpdateStore(nextStore);
+        }
+        if (!result.ok) return;
+
+        const slip: DispatchSlipData = {
+          refNo,
+          date: today,
+          fromLocation: unifiedPlan.fromLabel,
+          toLocation: unifiedPlan.toLabel,
+          productName: product.name,
+          qty: unifiedPlan.qtyBase,
+          unit: product.unit,
+          beforeFrom: unifiedPlan.sourceBefore,
+          afterFrom: unifiedPlan.sourceAfter,
+          beforeTo: unifiedPlan.destBefore,
+          afterTo: unifiedPlan.destAfter,
+          note: noteInput.trim() || `${unifiedPlan.routeKind === 'SHOP_TO_HQ' ? 'Shop → HQ Return' : 'Shop-to-Shop Transfer'}`
+        };
+        onNotify?.({
+          type: result.queued ? 'info' : 'success',
+          title: result.queued
+            ? (isEnglish ? 'Offline — Transfer Queued' : 'ஆஃப்லைன் — வரிசையில்')
+            : (isEnglish ? `Transferred ${unifiedPlan.qtyBase} ${product.unit}` : 'சரக்கு மாற்றம் முடிந்தது'),
+          message: `${unifiedPlan.qtyBase} ${product.unit} of ${product.name}: ${unifiedPlan.fromLabel} → ${unifiedPlan.toLabel}.`,
+          meta: `${unifiedPlan.fromLabel}: ${unifiedPlan.sourceBefore} → ${unifiedPlan.sourceAfter} | ${unifiedPlan.toLabel}: ${unifiedPlan.destBefore} → ${unifiedPlan.destAfter}`,
+          action: onOpenDispatchSlip
+            ? { label: isEnglish ? 'Print Dispatch Slip' : 'அனுப்புதல் சீட்டு', icon: 'print', onClick: () => onOpenDispatchSlip(slip) }
+            : undefined
+        });
+        setNoteInput('');
+        setQtyInput('1');
+        window.requestAnimationFrame(() => {
+          const qtyEl = document.getElementById('inv-alloc-qty') as HTMLInputElement | null;
+          if (qtyEl && !qtyEl.disabled && dialogRef.current?.contains(qtyEl)) {
+            qtyEl.focus({ preventScroll: true });
+          } else {
+            closeBtnRef.current?.focus({ preventScroll: true });
+          }
+        });
+        return;
+      }
+
+      if (!plan.ok) return;
       const { store: nextStore, updatedProduct, allocations } = applyAllocationPlanToStore(store, product, plan, {
         date: today,
         note: noteInput
@@ -326,7 +434,9 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
         centralStock: updatedProduct.centralStock,
         currentStock: updatedProduct.currentStock,
         shopStocks: updatedProduct.shopStocks,
-        allocations
+        allocations: selectedLotNo
+          ? allocations.map(a => ({ ...a, lotNo: selectedLotNo }))
+          : allocations
       };
 
       let result: AdminDeltaResult = { ok: true };
@@ -574,7 +684,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
             style={{ fontSize: 12.5, padding: '6px 12px' }}
             onClick={() => setActiveTab('send')}
           >
-            <ArrowRightLeft size={13} /> {isEnglish ? 'Send to Shop (HQ → Branch)' : 'கடைக்கு அனுப்பு (தலைமை → கிளை)'}
+            <ArrowRightLeft size={13} /> {isEnglish ? 'Transfer Stock · Send to Shop' : 'சரக்கு மாற்றம் · கடைக்கு அனுப்பு'}
           </button>
           <button
             type="button"
@@ -589,7 +699,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
 
         {activeTab === 'send' ? (
           <form onSubmit={handleConfirmSend} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {product.centralStock <= 0 ? (
+            {isHqToShopMode && product.centralStock <= 0 ? (
               <div
                 style={{
                   padding: '12px 14px',
@@ -606,33 +716,59 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                 <AlertCircle size={16} style={{ color: 'var(--bb-status-red)', flexShrink: 0 }} />
                 <span>
                   {isEnglish
-                    ? 'HQ Warehouse stock is 0. Record a Purchase Inward to restock HQ before sending to shops.'
-                    : 'தலைமை கிடங்கில் இருப்பு 0 உள்ளது. கடைகளுக்கு அனுப்புவதற்கு முன் Purchase-ல் சரக்கு சேர்க்கவும்.'}
+                    ? 'HQ Warehouse stock is 0. Record a Purchase Inward in Masters/Purchase or choose a Shop with stock as From Location.'
+                    : 'தலைமை கிடங்கில் இருப்பு 0 உள்ளது.'}
                 </span>
               </div>
             ) : null}
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(220px, 1.4fr) minmax(165px, 1fr) minmax(150px, 1fr)', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 10 }}>
+              <div>
+                <label htmlFor="inv-alloc-from" style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                  {isEnglish ? 'From Location' : 'அனுப்பும் இடம்'}
+                </label>
+                <select
+                  id="inv-alloc-from"
+                  value={fromLocation}
+                  onChange={e => setFromLocation(e.target.value)}
+                  disabled={isSubmitting}
+                  style={{ width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+                >
+                  <option value="Central">
+                    {isEnglish ? `HQ Warehouse (${roundStock3(product.centralStock)})` : `தலைமையகம் (${roundStock3(product.centralStock)})`}
+                  </option>
+                  {activeShops.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.code} — {s.name} ({roundStock3(product.shopStocks?.[s.id] ?? 0)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label htmlFor="inv-alloc-shop" style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
-                  {isEnglish ? 'Target Shop' : 'பெறும் கடை'}
+                  {isEnglish ? 'To Destination' : 'பெறும் இடம்'}
                 </label>
                 <select
                   id="inv-alloc-shop"
                   value={targetShopId}
                   onChange={e => setTargetShopId(e.target.value)}
-                  disabled={isSubmitting || activeShops.length === 0}
+                  disabled={isSubmitting || (isHqToShopMode && activeShops.length === 0)}
                   style={{ width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
                 >
-                  {activeShops.length === 0 && (
-                    <option value="">{isEnglish ? 'No active shops' : 'செயலில் கடை இல்லை'}</option>
-                  )}
-                  {activeShops.map(s => (
-                    <option key={s.id} value={s.id}>
-                      {s.code} — {s.name}
+                  {!isHqToShopMode && (
+                    <option value="Central">
+                      {isEnglish ? `HQ Warehouse (${roundStock3(product.centralStock)})` : 'தலைமை கிடங்கு'}
                     </option>
-                  ))}
-                  {activeShops.length > 1 && (
+                  )}
+                  {activeShops
+                    .filter(s => s.id !== fromLocation)
+                    .map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.code} — {s.name} ({roundStock3(product.shopStocks?.[s.id] ?? 0)})
+                      </option>
+                    ))}
+                  {isHqToShopMode && activeShops.length > 1 && (
                     <option value={ALL_SHOPS_TARGET}>
                       {isEnglish ? `Split Equally Across ${activeShops.length} Active Shops` : `${activeShops.length} கடைகளுக்கும் சம பங்கு`}
                     </option>
@@ -680,6 +816,28 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                 />
               </div>
 
+              {availableLotsAtSource.length > 0 && (
+                <div>
+                  <label htmlFor="inv-alloc-lot" style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
+                    {isEnglish ? 'Lot / Batch (Optional)' : 'பேட்ச் எண்'}
+                  </label>
+                  <select
+                    id="inv-alloc-lot"
+                    value={selectedLotNo}
+                    onChange={e => setSelectedLotNo(e.target.value)}
+                    disabled={isSubmitting}
+                    style={{ width: '100%', padding: '8px 28px 8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+                  >
+                    <option value="">{isEnglish ? 'FIFO / Auto Batch' : 'தானியங்கி பேட்ச்'}</option>
+                    {availableLotsAtSource.map(b => (
+                      <option key={b.id} value={b.batchNo}>
+                        {b.batchNo} ({roundStock3(b.qty)} {product.unit})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label htmlFor="inv-alloc-note" style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 4 }}>
                   {isEnglish ? 'Note (Optional)' : 'குறிப்பு (விருப்பம்)'}
@@ -690,7 +848,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                   value={noteInput}
                   disabled={isSubmitting}
                   onChange={e => setNoteInput(e.target.value)}
-                  placeholder={isEnglish ? 'e.g. Morning dispatch' : 'எ.கா. காலை அனுப்புதல்'}
+                  placeholder={isEnglish ? 'e.g. Morning dispatch / transfer' : 'எ.கா. காலை அனுப்புதல்'}
                   style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
                 />
               </div>
@@ -701,68 +859,101 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
               style={{
                 padding: '10px 12px',
                 borderRadius: 10,
-                border: `1px solid ${plan.ok ? 'var(--bb-border)' : 'var(--bb-status-red)'}`,
+                border: `1px solid ${canConfirmTransfer ? 'var(--bb-border)' : 'var(--bb-status-red)'}`,
                 background: 'var(--bb-surface-soft)',
                 fontSize: 12.5
               }}
             >
-              {plan.ok ? (
+              {isHqToShopMode ? (
+                plan.ok ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ fontWeight: 700, color: 'var(--bb-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <PackageCheck size={14} style={{ color: 'var(--bb-accent-link)' }} />
+                      <span>
+                        {isEnglish ? 'Preview Before Confirming' : 'உறுதிப்படுத்துவதற்கு முன் முன்னோட்டம்'} (
+                        {plan.requestedPackCount !== undefined
+                          ? `${plan.requestedPackCount} ${packUnitLabel} × ${product.boxSize} = ${plan.totalBaseQty} ${plan.unit}`
+                          : `${plan.totalBaseQty} ${plan.unit}`}
+                        )
+                      </span>
+                    </div>
+                    <div style={{ color: 'var(--bb-text-secondary)' }}>
+                      <strong>HQ Warehouse:</strong> {plan.hqBefore} → <strong>{plan.hqAfter} {plan.unit}</strong>
+                      {hqAfterFmt?.breakdown && (
+                        <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>
+                          ({hqAfterFmt.breakdown})
+                        </span>
+                      )}
+                    </div>
+                    {plan.shares.map(sh => {
+                      const afterFmt = formatPackAndPiecesBreakdown(sh.after, product.unit, product.boxSize, packUnitLabel);
+                      return (
+                        <div key={sh.shopId} style={{ color: 'var(--bb-text-secondary)' }}>
+                          <strong>{sh.shopCode}:</strong> {sh.before} → <strong>{sh.after} {plan.unit}</strong> (+{sh.qty} {plan.unit})
+                          {afterFmt.breakdown && (
+                            <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>({afterFmt.breakdown})</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {selectedLotNo && (() => {
+                      const lotAvail = availableLotsAtSource.filter(b => b.batchNo === selectedLotNo).reduce((s, b) => s + b.qty, 0);
+                      if (toMilliUnits(plan.totalBaseQty) > toMilliUnits(lotAvail)) {
+                        return (
+                          <div style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>
+                            Selected Lot &quot;{selectedLotNo}&quot; only has {roundStock3(lotAvail)} {plan.unit}.
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
+                    {showPackSplitNotice && (
+                      <div
+                        style={{
+                          marginTop: 4,
+                          padding: '6px 9px',
+                          borderRadius: 8,
+                          background: 'var(--bb-surface)',
+                          border: '1px solid var(--bb-border-soft)',
+                          fontSize: 11.5,
+                          color: 'var(--bb-text-secondary)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6
+                        }}
+                      >
+                        <Info size={13} style={{ color: 'var(--bb-accent-link)', flexShrink: 0 }} />
+                        <span>
+                          {isEnglish
+                            ? 'Equal splitting distributes stock in base units. Packs may be broken into individual units.'
+                            : 'சமப் பிரிவு அடிப்படை அளவுகளில் சரக்கைப் பிரிக்கிறது.'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>{plan.error}</div>
+                )
+              ) : unifiedPlan?.ok ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   <div style={{ fontWeight: 700, color: 'var(--bb-text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <PackageCheck size={14} style={{ color: 'var(--bb-accent-link)' }} />
                     <span>
-                      {isEnglish ? 'Preview Before Confirming' : 'உறுதிப்படுத்துவதற்கு முன் முன்னோட்டம்'} (
-                      {plan.requestedPackCount !== undefined
-                        ? `${plan.requestedPackCount} ${packUnitLabel} × ${product.boxSize} = ${plan.totalBaseQty} ${plan.unit}`
-                        : `${plan.totalBaseQty} ${plan.unit}`}
-                      )
+                      {unifiedPlan.fromLabel} → {unifiedPlan.toLabel} ({unifiedPlan.qtyBase} {product.unit})
                     </span>
                   </div>
                   <div style={{ color: 'var(--bb-text-secondary)' }}>
-                    <strong>HQ Warehouse:</strong> {plan.hqBefore} → <strong>{plan.hqAfter} {plan.unit}</strong>
-                    {hqAfterFmt?.breakdown && (
-                      <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>
-                        ({hqAfterFmt.breakdown})
-                      </span>
-                    )}
+                    <strong>{unifiedPlan.fromLabel}:</strong> {unifiedPlan.sourceBefore} → <strong>{unifiedPlan.sourceAfter} {product.unit}</strong>
                   </div>
-                  {plan.shares.map(sh => {
-                    const afterFmt = formatPackAndPiecesBreakdown(sh.after, product.unit, product.boxSize, packUnitLabel);
-                    return (
-                      <div key={sh.shopId} style={{ color: 'var(--bb-text-secondary)' }}>
-                        <strong>{sh.shopCode}:</strong> {sh.before} → <strong>{sh.after} {plan.unit}</strong> (+{sh.qty} {plan.unit})
-                        {afterFmt.breakdown && (
-                          <span style={{ color: 'var(--bb-text-muted)', marginLeft: 6 }}>({afterFmt.breakdown})</span>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {showPackSplitNotice && (
-                    <div
-                      style={{
-                        marginTop: 4,
-                        padding: '6px 9px',
-                        borderRadius: 8,
-                        background: 'var(--bb-surface)',
-                        border: '1px solid var(--bb-border-soft)',
-                        fontSize: 11.5,
-                        color: 'var(--bb-text-secondary)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6
-                      }}
-                    >
-                      <Info size={13} style={{ color: 'var(--bb-accent-link)', flexShrink: 0 }} />
-                      <span>
-                        {isEnglish
-                          ? 'Equal splitting distributes stock in base units. Packs may be broken into individual units.'
-                          : 'சமப் பிரிவு அடிப்படை அளவுகளில் சரக்கைப் பிரிக்கிறது. முழுப் பெட்டிகள் தனித் தனி அலகுகளாகப் பிரிக்கப்படலாம்.'}
-                      </span>
-                    </div>
-                  )}
+                  <div style={{ color: 'var(--bb-text-secondary)' }}>
+                    <strong>{unifiedPlan.toLabel}:</strong> {unifiedPlan.destBefore} → <strong>{unifiedPlan.destAfter} {product.unit}</strong>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)' }}>
+                    Total Stock Conserved: <strong>{unifiedPlan.totalBefore} → {unifiedPlan.totalAfter} {product.unit}</strong>
+                  </div>
                 </div>
               ) : (
-                <div style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>{plan.error}</div>
+                <div style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>{unifiedPlan?.error || 'Select a valid transfer.'}</div>
               )}
             </div>
 
@@ -778,12 +969,16 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
               <button
                 type="submit"
                 className="bb-btn-primary"
-                disabled={isSubmitting || !plan.ok}
+                disabled={isSubmitting || !canConfirmTransfer}
               >
                 <ArrowRightLeft size={14} />{' '}
                 {isSubmitting
-                  ? (isEnglish ? 'Sending...' : 'அனுப்புகிறது...')
-                  : (isEnglish ? 'Confirm Send to Shop' : 'கடைக்கு அனுப்ப உறுதி செய்')}
+                  ? (isEnglish ? 'Transferring...' : 'அனுப்புகிறது...')
+                  : isHqToShopMode
+                    ? (isEnglish ? 'Confirm Send to Shop' : 'கடைக்கு அனுப்ப உறுதி செய்')
+                    : targetShopId === 'Central'
+                      ? (isEnglish ? 'Confirm Return to HQ' : 'தலைமைக்கு திருப்ப உறுதி செய்')
+                      : (isEnglish ? 'Confirm Shop Transfer' : 'கடை மாற்றத்தை உறுதி செய்')}
               </button>
             </div>
           </form>

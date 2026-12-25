@@ -369,9 +369,11 @@ foreach ($products as $p) {
     }
 }
 
-// Seed QA Customer for Udhaar & return balance assertions
+// Seed QA Customer & Supplier for Udhaar, Stock Receiving & return balance assertions
 $pdo->prepare('INSERT INTO customers (code, name, phone1, balance, points, customer_type) VALUES (?, ?, ?, ?, ?, ?)')
     ->execute(['QACUST1', 'QA Credit Customer', '9840000001', 100.00, 0, 'Retail']);
+$pdo->prepare('INSERT INTO vendors (id, code, name, phone, category, total_purchased, total_paid, balance_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    ->execute(['ven-qa-1', 'SUP01', 'QA Spices Distributors', '9840000099', 'Groceries', 0.00, 0.00, 0.00]);
 
 // Seed Active Offer Scheme on QA-OFFER (20% off when qty >= 2)
 $erpState = [

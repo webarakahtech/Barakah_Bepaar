@@ -1,0 +1,512 @@
+import { describe, expect, it } from 'vitest';
+import * as XLSX from 'xlsx';
+import type { AdminProduct, AdminStoreData, AdminVendor, ShopProfile } from '../shopStore';
+import {
+  applyPurchaseReceivingToStore,
+  applyUnifiedTransferToStore,
+  computePurchaseReceivingPreview,
+  computeUnifiedTransferPlan
+} from '../cr01Workflow';
+import { computeFinancialStatements, getAllJournalEntries } from '../erpEngine';
+import { buildStockReportData, buildStockReportWorkbook } from '../stockReport';
+
+function buildFixtureStore(): AdminStoreData {
+  const shops: ShopProfile[] = [
+    { id: 'shop-1', code: 'SH1', name: 'Main Store', location: 'Chennai', phone: '', gstin: '', cashierUsername: 'SHOP1', status: 'Active', createdAt: '2026-12-01' },
+    { id: 'shop-2', code: 'SH2', name: 'Branch Two', location: 'Madurai', phone: '', gstin: '', cashierUsername: 'SHOP2', status: 'Active', createdAt: '2026-12-01' },
+    { id: 'shop-3', code: 'SH3', name: 'Inactive Branch', location: 'Trichy', phone: '', gstin: '', cashierUsername: 'SHOP3', status: 'Inactive', createdAt: '2026-12-01' }
+  ];
+  const vendors: AdminVendor[] = [
+    { id: 'ven-1', code: 'SUP-01', name: 'Ameer Spices Distributors', phone: '9876543210', category: 'Spices', totalPurchased: 0, totalPaid: 0, balanceDue: 0 },
+    { id: 'ven-2', code: 'SUP-02', name: 'Lakshmi Agro Supply', phone: '9876500000', category: 'Spices', totalPurchased: 0, totalPaid: 0, balanceDue: 0 }
+  ];
+  const manjalZero: AdminProduct = {
+    id: 'prod-manjal-cr01',
+    code: '614',
+    name: 'MANJAL',
+    tamilName: 'மஞ்சள்',
+    category: 'Spices',
+    unit: 'Kg',
+    boxSize: 1,
+    purchasePrice: 0,
+    mrp: 180,
+    rate: 160,
+    wholesaleRate: 150,
+    branchRate: 155,
+    extraRates: [],
+    variants: [
+      { id: 'v-250g', code: '614-S1', label: 'MANJAL 250g', unit: 'g', factorToBase: 0.25, mrp: 45, rate: 42, wholesaleRate: 40, branchRate: 41 },
+      { id: 'v-1kg', code: '614-S2', label: 'MANJAL 1Kg', unit: 'Kg', factorToBase: 1, mrp: 180, rate: 160, wholesaleRate: 150, branchRate: 155 }
+    ],
+    currentStock: 0,
+    lowStockThreshold: 10,
+    centralStock: 0,
+    shopStocks: {},
+    barcode: '890100000614',
+    taxSlabId: 'TAX-5',
+    defaultVendorId: 'ven-1',
+    defaultVendorName: 'Ameer Spices Distributors',
+    lastSoldDaysAgo: 0
+  };
+  const soapBox: AdminProduct = {
+    id: 'prod-soap-cr01',
+    code: '615',
+    name: 'ARASAN SOAP',
+    tamilName: 'சோப்பு',
+    category: 'Soaps',
+    unit: 'Nos',
+    boxSize: 20,
+    purchasePrice: 12,
+    mrp: 20,
+    rate: 18,
+    wholesaleRate: 16,
+    branchRate: 17,
+    extraRates: [],
+    variants: [],
+    currentStock: 0,
+    lowStockThreshold: 10,
+    centralStock: 100,
+    shopStocks: {},
+    barcode: '890100000615',
+    taxSlabId: 'TAX-18',
+    lastSoldDaysAgo: 0
+  };
+  return {
+    shops,
+    products: [manjalZero, soapBox],
+    customers: [],
+    bills: [],
+    vendors,
+    purchases: [],
+    expenses: [],
+    allocations: [],
+    shopTransfers: [],
+    salesReturns: [],
+    customerPayments: [],
+    vendorPayments: [],
+    stockBatches: [],
+    stockMovements: [],
+    categories: [{ id: 'c1', code: 'C-01', name: 'Spices', tamilName: 'மசாலா', description: '' }],
+    baseUnits: [
+      { id: 'u-kg', code: 'U-01', name: 'Kg', description: 'Kilogram', semanticType: 'weight', canonicalCode: 'KG' },
+      { id: 'u-g', code: 'U-02', name: 'g', description: 'Gram', semanticType: 'weight', canonicalCode: 'G' },
+      { id: 'u-pcs', code: 'U-05', name: 'Nos', description: 'Pieces', semanticType: 'count', canonicalCode: 'NOS', isDefaultCount: true },
+      { id: 'u-box', code: 'U-06', name: 'Box', description: 'Box', semanticType: 'pack', canonicalCode: 'BOX' }
+    ],
+    taxSlabs: [
+      { id: 'TAX-5', name: 'GST 5%', cgst: 2.5, sgst: 2.5, cess: 0, taxClassification: 'TAXABLE' },
+      { id: 'TAX-18', name: 'GST 18%', cgst: 9, sgst: 9, cess: 0, taxClassification: 'TAXABLE' }
+    ],
+    company: { name: 'Barakah QA', address: '', phone: '', gstin: '', receiptFooter: '' },
+    ownerWhatsapp: ''
+  };
+}
+
+describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Report', () => {
+  it('executes full Acceptance Fixtures A–G with exact stock conservation and zero GL double-counting', () => {
+    let store = buildFixtureStore();
+    const prod = () => store.products.find(p => p.id === 'prod-manjal-cr01')!;
+    const v1 = () => store.vendors.find(v => v.id === 'ven-1')!;
+    const v2 = () => store.vendors.find(v => v.id === 'ven-2')!;
+
+    // Scenario A: Existing zero-stock product -> Receive 100 Kg into HQ (₹150/Kg, Paid ₹15,000)
+    const prevA = computePurchaseReceivingPreview({
+      product: prod(),
+      vendor: v1(),
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'Central',
+      qtyInput: '100',
+      selectedUnit: 'Kg',
+      costPerSelectedUnitInput: '150',
+      paidAmountInput: '15000'
+    });
+    expect(prevA.ok).toBe(true);
+    expect(prevA.totalAmount).toBe(15000);
+    store = applyPurchaseReceivingToStore(store, {
+      product: prod(),
+      vendor: v1(),
+      preview: prevA,
+      invoiceNo: 'PINV-A1',
+      date: '2026-12-24',
+      lotNo: 'LOT-TUR-A',
+      sourceScreen: 'Masters'
+    }).nextStore;
+    expect(prod().centralStock).toBe(100);
+    expect(prod().currentStock).toBe(0);
+
+    // Scenario B: Receive 30 Kg directly into SH1 from second vendor -> HQ remains 100, SH1 = 30, Total = 130
+    const prevB = computePurchaseReceivingPreview({
+      product: prod(),
+      vendor: v2(),
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'shop-1',
+      qtyInput: '30',
+      selectedUnit: 'Kg',
+      costPerSelectedUnitInput: '152',
+      paidAmountInput: '4560'
+    });
+    expect(prevB.ok).toBe(true);
+    store = applyPurchaseReceivingToStore(store, {
+      product: prod(),
+      vendor: v2(),
+      preview: prevB,
+      invoiceNo: 'PINV-B1',
+      date: '2026-12-24',
+      lotNo: 'LOT-TUR-B',
+      sourceScreen: 'Masters'
+    }).nextStore;
+    expect(prod().centralStock).toBe(100);
+    expect(prod().shopStocks['shop-1']).toBe(30);
+    expect(prod().currentStock).toBe(30);
+
+    // Scenario C: Transfer 50 Kg HQ -> SH1 (HQ = 50, SH1 = 80)
+    const planC = computeUnifiedTransferPlan({
+      product: prod(),
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      batches: store.stockBatches,
+      fromLocation: 'Central',
+      toLocation: 'shop-1',
+      qtyInput: '50',
+      inputMode: 'BASE'
+    });
+    expect(planC.ok).toBe(true);
+    expect(planC.totalBefore).toBe(130);
+    expect(planC.totalAfter).toBe(130);
+    store = applyUnifiedTransferToStore(store, { product: prod(), plan: planC, date: '2026-12-24' }).nextStore;
+    expect(prod().centralStock).toBe(50);
+    expect(prod().shopStocks['shop-1']).toBe(80);
+
+    // Scenario D: Direct Transfer 20 Kg SH1 -> SH2 (HQ = 50, SH1 = 60, SH2 = 20)
+    const planD = computeUnifiedTransferPlan({
+      product: prod(),
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      batches: store.stockBatches,
+      fromLocation: 'shop-1',
+      toLocation: 'shop-2',
+      qtyInput: '20',
+      inputMode: 'BASE'
+    });
+    expect(planD.ok).toBe(true);
+    expect(planD.routeKind).toBe('SHOP_TO_SHOP');
+    store = applyUnifiedTransferToStore(store, { product: prod(), plan: planD, date: '2026-12-24' }).nextStore;
+    expect(prod().centralStock).toBe(50);
+    expect(prod().shopStocks['shop-1']).toBe(60);
+    expect(prod().shopStocks['shop-2']).toBe(20);
+
+    // Scenario E: Return 10 Kg SH2 -> HQ (HQ = 60, SH1 = 60, SH2 = 10, Total = 130)
+    const planE = computeUnifiedTransferPlan({
+      product: prod(),
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      batches: store.stockBatches,
+      fromLocation: 'shop-2',
+      toLocation: 'Central',
+      qtyInput: '10',
+      inputMode: 'BASE'
+    });
+    expect(planE.ok).toBe(true);
+    expect(planE.routeKind).toBe('SHOP_TO_HQ');
+    store = applyUnifiedTransferToStore(store, { product: prod(), plan: planE, date: '2026-12-24' }).nextStore;
+    expect(prod().centralStock).toBe(60);
+    expect(prod().shopStocks['shop-1']).toBe(60);
+    expect(prod().shopStocks['shop-2']).toBe(10);
+
+    // Scenario F: Bill 250g Sub-Master at SH1 (deducts 0.25 Kg => SH1 = 59.750, Total = 129.750)
+    store = {
+      ...store,
+      products: store.products.map(p =>
+        p.id === 'prod-manjal-cr01'
+          ? { ...p, shopStocks: { ...p.shopStocks, 'shop-1': 59.75 }, currentStock: 69.75 }
+          : p
+      ),
+      bills: [
+        {
+          id: 'bill-f1',
+          billNo: 'SH1-001',
+          shopId: 'shop-1',
+          shopName: 'Main Store',
+          date: '2026-12-24',
+          time: '12:00 PM',
+          customerCode: 'F1',
+          customerName: 'CASH',
+          cashier: 'SHOP1',
+          itemsCount: 1,
+          totalQty: 1,
+          categorySummary: 'Spices',
+          grossAmount: 42,
+          discountAmount: 0,
+          costTotal: 37.5,
+          netAmount: 42,
+          paidAmount: 42,
+          pendingAmount: 0,
+          paymentMode: 'CASH',
+          status: 'Completed',
+          saleType: 'Retail',
+          items: [
+            {
+              productId: 'prod-manjal-cr01__v-250g',
+              baseProductId: 'prod-manjal-cr01',
+              variantId: 'v-250g',
+              unit: 'g',
+              factorToBase: 0.001,
+              baseQtyDeducted: 0.25,
+              code: '614-S1',
+              name: 'MANJAL 250g',
+              qty: 250,
+              rate: 0.168,
+              cost: 0.15,
+              total: 42
+            }
+          ]
+        }
+      ],
+      stockMovements: [
+        {
+          id: 'mv-sale-f1',
+          movementType: 'SALE',
+          productId: 'prod-manjal-cr01',
+          fromLocation: 'shop-1',
+          toLocation: 'CUSTOMER_BILL',
+          qty: 0.25,
+          referenceId: 'bill-f1',
+          actor: 'SHOP1',
+          note: 'Bill SH1-001',
+          movementDate: '2026-12-24',
+          createdAt: '2026-12-24T12:00:00Z'
+        },
+        ...(store.stockMovements || [])
+      ]
+    };
+
+    // Scenario G: Partial payment purchase (50 Kg @ ₹150 = ₹7,500, Paid ₹2,500 -> Vendor due +₹5,000)
+    const prevG = computePurchaseReceivingPreview({
+      product: prod(),
+      vendor: v1(),
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'Central',
+      qtyInput: '50',
+      selectedUnit: 'Kg',
+      costPerSelectedUnitInput: '150',
+      paidAmountInput: '2500'
+    });
+    expect(prevG.ok).toBe(true);
+    expect(prevG.dueAmount).toBe(5000);
+    store = applyPurchaseReceivingToStore(store, {
+      product: prod(),
+      vendor: v1(),
+      preview: prevG,
+      invoiceNo: 'PINV-G1',
+      date: '2026-12-24',
+      paymentMode: 'BANK',
+      sourceScreen: 'Purchase'
+    }).nextStore;
+    expect(v1().totalPurchased).toBe(22500);
+    expect(v1().totalPaid).toBe(17500);
+    expect(v1().balanceDue).toBe(5000);
+
+    // Ensure erpEngine does NOT double count UPFRONT vendorPayments on top of purchase.paidAmount!
+    const journals = getAllJournalEntries(store);
+    const fin = computeFinancialStatements(store, journals);
+    const mmPayJournals = journals.filter(j => j.module === 'MM' && (j.postingType === 'Vendor Immediate Payment' || j.postingType === 'Vendor AP Settlement'));
+    expect(mmPayJournals.reduce((s, j) => s + j.amount, 0)).toBe(22060); // 15000 + 4560 + 2500 exact (no UPFRONT double-count)!
+    expect(journals.filter(j => j.postingType === 'Vendor AP Settlement')).toHaveLength(0);
+    expect(fin.balanceSheet.apBalance).toBeGreaterThanOrEqual(5000);
+
+    // Stock Report verification: Sub-Masters do not double count, unattributed remainder labeled explicitly, unit-safe totals!
+    const reportAll = buildStockReportData(
+      store,
+      {
+        locationId: 'all',
+        search: '',
+        category: 'all',
+        dateFrom: '2026-12-24',
+        dateTo: '2026-12-24',
+        lotNo: '',
+        movementStatus: 'all',
+        thresholds: { fastMinSoldQty: 5 }
+      },
+      { canViewFinancialCosts: true, baseUnits: store.baseUnits }
+    );
+    expect(reportAll.summary.stockByUnit).toEqual([
+      { unit: 'Kg', qty: 179.75 },
+      { unit: 'Nos', qty: 100 }
+    ]);
+    const manjalRow = reportAll.productRows.find(r => r.product.id === 'prod-manjal-cr01')!;
+    expect(manjalRow.openingStock).toBe(0);
+    expect(manjalRow.inwardQty).toBe(180);
+    expect(manjalRow.soldQty).toBe(0.25);
+    expect(manjalRow.currentStock).toBe(179.75);
+    expect(manjalRow.movementStatus).toBe('Slow Moving');
+
+    // Lot reconciliation: 50 Kg from G + 100 Kg soap in HQ had NO lot -> Unattributed Legacy Stock exists, zero fabricated batch names!
+    expect(reportAll.lotRows.some(l => l.isUnattributed && l.batchNo === 'Unattributed Legacy Stock')).toBe(true);
+
+    // Verify Shop-Scope (SH1 & SH2) does NOT double-count SHOP_TO_SHOP transfers
+    const reportSh1 = buildStockReportData(
+      store,
+      {
+        locationId: 'shop-1',
+        search: '',
+        category: 'all',
+        dateFrom: '2026-12-24',
+        dateTo: '2026-12-24',
+        lotNo: '',
+        movementStatus: 'all'
+      },
+      { canViewFinancialCosts: true, baseUnits: store.baseUnits }
+    );
+    const manjalSh1 = reportSh1.productRows.find(r => r.product.id === 'prod-manjal-cr01')!;
+    expect(manjalSh1.inwardQty).toBe(30);
+    expect(manjalSh1.transferInQty).toBe(50);
+    expect(manjalSh1.transferOutQty).toBe(20);
+    expect(manjalSh1.soldQty).toBe(0.25);
+    expect(manjalSh1.openingStock).toBe(0);
+    expect(manjalSh1.stockAsOfDateTo).toBe(59.75);
+    expect(manjalSh1.currentStock).toBe(59.75);
+    expect(reportSh1.movementRows.filter(m => m.movementType === 'SHOP_TO_SHOP')).toHaveLength(1);
+
+    const reportSh2 = buildStockReportData(
+      store,
+      {
+        locationId: 'shop-2',
+        search: '',
+        category: 'all',
+        dateFrom: '2026-12-24',
+        dateTo: '2026-12-24',
+        lotNo: '',
+        movementStatus: 'all'
+      },
+      { canViewFinancialCosts: false, baseUnits: store.baseUnits }
+    );
+    expect(reportSh2.summary.totalCostValuation).toBeNull();
+    expect(reportSh2.productRows[0].unitCost).toBeNull();
+    const manjalSh2 = reportSh2.productRows.find(r => r.product.id === 'prod-manjal-cr01')!;
+    expect(manjalSh2.transferInQty).toBe(20);
+    expect(manjalSh2.transferOutQty).toBe(10);
+    expect(manjalSh2.openingStock).toBe(0);
+    expect(manjalSh2.currentStock).toBe(10);
+
+    // Unreceived 2-step IST dispatch (TRANSFER_OUT only) deducts SH1 without prematurely crediting SH2
+    const pendingIstStore: AdminStoreData = {
+      ...store,
+      stockMovements: [
+        ...(store.stockMovements || []),
+        {
+          id: 'mv-unrecv-disp',
+          movementType: 'TRANSFER_OUT',
+          productId: 'prod-manjal-cr01',
+          fromLocation: 'shop-1',
+          toLocation: 'shop-2',
+          qty: 5,
+          referenceId: 'ist-pending',
+          actor: 'SHOP1',
+          note: 'In transit',
+          movementDate: '2026-12-24',
+          createdAt: '2026-12-24T15:00:00Z'
+        }
+      ]
+    };
+    const pendingSh2 = buildStockReportData(
+      pendingIstStore,
+      { locationId: 'shop-2', search: '', category: 'all', dateFrom: '2026-12-24', dateTo: '2026-12-24', lotNo: '', movementStatus: 'all' },
+      { canViewFinancialCosts: false, baseUnits: store.baseUnits }
+    ).productRows.find(r => r.product.id === 'prod-manjal-cr01')!;
+    expect(pendingSh2.transferInQty).toBe(20);
+
+    const wb = buildStockReportWorkbook(reportSh2, {
+      locationId: 'shop-2',
+      search: '',
+      category: 'all',
+      dateFrom: '2026-12-24',
+      dateTo: '2026-12-24',
+      lotNo: '',
+      movementStatus: 'all'
+    }, { canViewFinancialCosts: false, companyName: 'Barakah QA' });
+    const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    const parsedWb = XLSX.read(bytes, { type: 'array' });
+    expect(parsedWb.SheetNames).toContain('Product Stock');
+    const prodSheetJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(parsedWb.Sheets['Product Stock']);
+    expect(Object.keys(prodSheetJson[0])).not.toContain('Unit Cost (INR)');
+  });
+
+  it('rejects pack cost mismatch, overpayment, same-location/inactive transfer, and fractional discrete transfer', () => {
+    const store = buildFixtureStore();
+    const soap = store.products.find(p => p.id === 'prod-soap-cr01')!;
+    const v1 = store.vendors[0];
+
+    // Pack conversion purchase: 2 Box (20 Nos/Box) @ ₹240/Box => +40 Nos, Total ₹480, Normalized Cost ₹12/Nos
+    const boxPur = computePurchaseReceivingPreview({
+      product: soap,
+      vendor: v1,
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'Central',
+      qtyInput: '2',
+      selectedUnit: 'Box',
+      costPerSelectedUnitInput: '240',
+      paidAmountInput: '480'
+    });
+    expect(boxPur.ok).toBe(true);
+    expect(boxPur.totalUnitsAdded).toBe(40);
+    expect(boxPur.normalizedBaseCost).toBe(12);
+    expect(boxPur.totalAmount).toBe(480);
+
+    // Overpayment > total rejected
+    const overPay = computePurchaseReceivingPreview({
+      product: soap,
+      vendor: v1,
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'Central',
+      qtyInput: '2',
+      selectedUnit: 'Box',
+      costPerSelectedUnitInput: '240',
+      paidAmountInput: '480.01'
+    });
+    expect(overPay.ok).toBe(false);
+
+    // Fractional discrete stock rejected
+    const fracBuy = computePurchaseReceivingPreview({
+      product: soap,
+      vendor: v1,
+      shops: store.shops,
+      baseUnits: store.baseUnits,
+      targetLocation: 'Central',
+      qtyInput: '1.5',
+      selectedUnit: 'Nos',
+      costPerSelectedUnitInput: '12',
+      paidAmountInput: '0'
+    });
+    expect(fracBuy.ok).toBe(false);
+
+    // Transfer to inactive shop rejected & same-location rejected
+    expect(
+      computeUnifiedTransferPlan({
+        product: soap,
+        shops: store.shops,
+        baseUnits: store.baseUnits,
+        fromLocation: 'Central',
+        toLocation: 'shop-3',
+        qtyInput: '10',
+        inputMode: 'BASE'
+      }).ok
+    ).toBe(false);
+
+    expect(
+      computeUnifiedTransferPlan({
+        product: soap,
+        shops: store.shops,
+        baseUnits: store.baseUnits,
+        fromLocation: 'shop-1',
+        toLocation: 'shop-1',
+        qtyInput: '5',
+        inputMode: 'BASE'
+      }).ok
+    ).toBe(false);
+  });
+});

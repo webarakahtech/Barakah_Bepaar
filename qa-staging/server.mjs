@@ -351,7 +351,8 @@ async function handleApi(req, res, urlObj) {
   if (apiName === 'qa_reset.php' && method === 'POST') {
     return withDbTransaction(async db => {
       const fresh = buildQaFixtures();
-      Object.assign(db, fresh);
+      for (const k of Object.keys(db)) delete db[k];
+      Object.assign(db, fresh, { opReceipts: {} });
       return {
         status: 200,
         body: { reset: true, products: db.store.products.length, shops: db.store.shops.length }
@@ -435,7 +436,13 @@ async function handleApi(req, res, urlObj) {
     if (method === 'GET') {
       const db = loadOrInitDb();
       requireAuth(req, db);
-      return sendJson(res, 200, { empty: false, store: db.store });
+      return sendJson(res, 200, {
+        empty: false,
+        store: {
+          ...db.store,
+          stockMovements: db.stockMovements || []
+        }
+      });
     }
     if (method === 'POST') {
       const body = await readJsonBody(req);
@@ -518,11 +525,14 @@ async function handleApi(req, res, urlObj) {
           shops: db.store.shops,
           shifts: db.store.shifts,
           staff: db.store.staff,
+          staffAttendanceLogs: db.store.attendanceLogs,
           attendanceLogs: db.store.attendanceLogs,
           salesReturns: db.store.salesReturns,
           expenses: db.store.expenses,
           baseUnits: db.store.baseUnits,
           schemes: db.store.schemes,
+          stockBatches: db.store.stockBatches,
+          stockMovements: db.stockMovements || [],
           company: db.store.company,
           ownerWhatsapp: db.store.ownerWhatsapp
         }
@@ -551,6 +561,10 @@ async function handleApi(req, res, urlObj) {
           const aid = String(alloc.id || `alloc-${Date.now()}`);
           if (db.store.allocations.some(a => a.id === aid)) continue;
           const qMilli = parseSupportedMilli(alloc.qty ?? 0, 'Allocation quantity', false);
+          const uLower = String(prod.unit || 'Nos').trim().toLowerCase();
+          if (!/^(kg|kgs|kilo|kilogram|g|gm|gms|gram|l|lt|ltr|litre|liter|ml)$/.test(uLower) && qMilli % 1000 !== 0) {
+            throw Object.assign(new Error(`Fractional count allocation (${fromMilli(qMilli)} ${prod.unit}) is not allowed.`), { status: 422 });
+          }
           totalAllocMilli += qMilli;
           if (totalAllocMilli > MAX_SCHEMA_STOCK_MILLI) throw Object.assign(new Error('Total allocation exceeds schema limit.'), { status: 422 });
           pending.push({ aid, sid, alloc, qMilli });
@@ -630,7 +644,17 @@ async function handleApi(req, res, urlObj) {
         const idx = db.store.products.findIndex(x => x.id === p.id);
         if (idx >= 0) {
           const oldP = db.store.products[idx];
+          if (toMilli(p.centralStock ?? 0) > toMilli(oldP.centralStock ?? 0) && !body.allowHqAuditAdjustment) {
+            throw Object.assign(new Error('Use Add Stock / Purchase Receiving or Transfer Stock to add HQ inventory to an existing product.'), { status: 422 });
+          }
           const finalShopStocks = body.preserveShopStocks ? (oldP.shopStocks || {}) : (p.shopStocks || {});
+          if (!body.preserveShopStocks) {
+            for (const [sid, sq] of Object.entries(finalShopStocks)) {
+              if (toMilli(sq ?? 0) > toMilli(oldP.shopStocks?.[sid] ?? 0)) {
+                throw Object.assign(new Error('Use Purchase Receiving or Transfer Stock to add shop inventory to an existing product.'), { status: 422 });
+              }
+            }
+          }
           const updated = { ...p, shopStocks: finalShopStocks, currentStock: sumShopStocks(finalShopStocks) };
           const diff = detectAuditDiff(oldP, updated);
           if (diff.hqChanged) {
@@ -642,9 +666,147 @@ async function handleApi(req, res, urlObj) {
           }
           db.store.products[idx] = updated;
         } else {
-          db.store.products.push({ ...p, currentStock: sumShopStocks(p.shopStocks || {}) });
+          const cleanShops = { ...(p.shopStocks || {}) };
+          db.store.products.push({ ...p, shopStocks: cleanShops, currentStock: sumShopStocks(cleanShops) });
+          if (toMilli(p.centralStock ?? 0) > 0) {
+            recordMovement(db, 'OPENING_STOCK', p.id, 'OPENING_BALANCE', 'HQ', Number(p.centralStock), p.id, user.username, `Opening HQ stock ${p.centralStock} ${p.unit || 'Nos'}`);
+          }
+          for (const [sid, sq] of Object.entries(cleanShops)) {
+            if (toMilli(sq ?? 0) > 0) {
+              db.shopStockBalances[`${sid}:${p.id}`] = Number(sq);
+              recordMovement(db, 'OPENING_STOCK', p.id, 'OPENING_BALANCE', sid, Number(sq), p.id, user.username, `Opening ${sid} stock ${sq}`);
+            }
+          }
         }
         return { action: 'upsert_product', id: p.id };
+      }
+
+      if (action === 'purchase_inward') {
+        requirePerm(user, 'purchaseInformation');
+        const pur = body.purchase || {};
+        const prodPayload = body.product;
+        const vendorId = String(pur.vendorId || body.vendor?.id || '').trim();
+        const productId = String(pur.productId || prodPayload?.id || '').trim();
+        if (!productId || !vendorId) {
+          throw Object.assign(new Error('Valid product and supplier from Supplier Masters are required.'), { status: 422 });
+        }
+        const vendor = db.store.vendors.find(v => v.id === vendorId);
+        if (!vendor) throw Object.assign(new Error(`Supplier '${vendorId}' not found.`), { status: 422 });
+        db.opReceipts = db.opReceipts || {};
+        const opKey = body.operationId ? `${user.shopId || '__hq__'}::${body.operationId}` : '';
+        if (opKey && db.opReceipts[opKey]) {
+          return { ...db.opReceipts[opKey], idempotent: true, duplicate: true };
+        }
+        const purId = String(pur.id || `pur-${Date.now()}`);
+        if (db.store.purchases.some(x => x.id === purId)) {
+          return { action: 'purchase_inward', idempotent: true, duplicate: true };
+        }
+        if (body.createProduct && prodPayload) {
+          if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator required to create products.'), { status: 403 });
+          if (db.store.products.some(x => x.id === productId || (prodPayload.code && x.code === prodPayload.code))) {
+            throw Object.assign(new Error('Product ID or code already exists.'), { status: 409 });
+          }
+          db.store.products.push({ ...prodPayload, centralStock: 0, shopStocks: {}, currentStock: 0 });
+        }
+        const prod = db.store.products.find(x => x.id === productId);
+        if (!prod) throw Object.assign(new Error(`Product '${productId}' not found.`), { status: 422 });
+
+        const rawTarget = String(pur.targetLocation || 'Central').trim();
+        const targetLocation = !rawTarget || /^hq$/i.test(rawTarget) || /^central$/i.test(rawTarget) ? 'Central' : rawTarget;
+        if (targetLocation !== 'Central') {
+          const shop = db.store.shops.find(s => s.id === targetLocation);
+          if (!shop || String(shop.status || 'Active') !== 'Active') {
+            throw Object.assign(new Error(`Invalid destination shop '${targetLocation}'.`), { status: 422 });
+          }
+        }
+        const packCount = Number(pur.packCount || 0);
+        const unitsPerPack = Number(pur.unitsPerPack || 1);
+        if (packCount <= 0 || unitsPerPack <= 0) throw Object.assign(new Error('Positive quantity required.'), { status: 422 });
+        const totalUnitsAdded = fromMilli(Math.round(packCount * unitsPerPack * 1000));
+        const hasSelCost = pur.costPerSelectedUnit !== undefined && pur.costPerSelectedUnit !== null && pur.costPerSelectedUnit !== '';
+        const selectedUnitCost = hasSelCost ? Number(pur.costPerSelectedUnit) : Number(pur.costPerUnit || 0) * unitsPerPack;
+        const subtotalAmount = Number((hasSelCost ? packCount * selectedUnitCost : totalUnitsAdded * Number(pur.costPerUnit || 0)).toFixed(2));
+        const normalizedBaseCost = totalUnitsAdded > 0 ? Number((subtotalAmount / totalUnitsAdded).toFixed(6)) : 0;
+        const taxAmount = Number(Number(pur.taxAmount || 0).toFixed(2));
+        const otherCharges = Number(Number(pur.otherCharges || 0).toFixed(2));
+        const totalAmount = Number((subtotalAmount + taxAmount + otherCharges).toFixed(2));
+        const paidAmount = Number(Number(pur.paidAmount || 0).toFixed(2));
+        if (paidAmount < 0 || paidAmount > totalAmount + 0.001) {
+          throw Object.assign(new Error(`Paid amount ₹${paidAmount} exceeds total ₹${totalAmount}.`), { status: 422 });
+        }
+        const dueAmount = Number((totalAmount - paidAmount).toFixed(2));
+        const paymentStatus = dueAmount <= 0 ? 'PAID' : (paidAmount > 0 ? 'PARTIAL' : 'CREDIT');
+
+        if (targetLocation === 'Central') {
+          prod.centralStock = fromMilli(toMilli(prod.centralStock) + toMilli(totalUnitsAdded));
+        } else {
+          const prevShop = Number(prod.shopStocks?.[targetLocation] || 0);
+          const nextShop = fromMilli(toMilli(prevShop) + toMilli(totalUnitsAdded));
+          prod.shopStocks = { ...(prod.shopStocks || {}), [targetLocation]: nextShop };
+          db.shopStockBalances[`${targetLocation}:${prod.id}`] = nextShop;
+          prod.currentStock = sumShopStocks(prod.shopStocks);
+        }
+        if (normalizedBaseCost > 0) prod.purchasePrice = Number(normalizedBaseCost.toFixed(2));
+
+        vendor.totalPurchased = Number(((vendor.totalPurchased || 0) + totalAmount).toFixed(2));
+        vendor.totalPaid = Number(((vendor.totalPaid || 0) + paidAmount).toFixed(2));
+        vendor.balanceDue = Number(((vendor.balanceDue || 0) + dueAmount).toFixed(2));
+
+        const savedPur = {
+          ...pur,
+          id: purId,
+          productId: prod.id,
+          productName: prod.name,
+          vendorId: vendor.id,
+          vendorName: vendor.name,
+          totalUnitsAdded,
+          costPerUnit: normalizedBaseCost,
+          selectedUnitCost,
+          subtotalAmount,
+          taxAmount,
+          otherCharges,
+          totalAmount,
+          paidAmount,
+          paymentStatus,
+          targetLocation,
+        };
+        db.store.purchases.unshift(savedPur);
+        let vendorPayment;
+        if (paidAmount > 0) {
+          vendorPayment = {
+            id: `vpay-${purId}`,
+            date: savedPur.date || new Date().toISOString().slice(0, 10),
+            vendorId: vendor.id,
+            vendorName: vendor.name,
+            purchaseId: purId,
+            amount: paidAmount,
+            method: savedPur.paymentMode || 'CASH',
+            paymentPhase: 'UPFRONT',
+            balanceAfter: vendor.balanceDue,
+            note: `Upfront payment against ${savedPur.invoiceNo}`
+          };
+          db.store.vendorPayments.unshift(vendorPayment);
+        }
+        if (savedPur.lotNo) {
+          db.store.stockBatches = db.store.stockBatches || [];
+          db.store.stockBatches.push({
+            id: `batch-${Date.now()}`,
+            batchNo: savedPur.lotNo,
+            productId: prod.id,
+            productName: prod.name,
+            locationId: targetLocation,
+            binCode: targetLocation === 'Central' ? 'HQ-RCV' : `${targetLocation}-RCV`,
+            qty: totalUnitsAdded,
+            unit: prod.unit,
+            unitCost: normalizedBaseCost,
+            sourceGrnNo: savedPur.invoiceNo,
+            status: 'Active'
+          });
+        }
+        recordMovement(db, 'PURCHASE_INWARD', prod.id, `SUPPLIER:${vendor.id}`, targetLocation === 'Central' ? 'HQ' : targetLocation, totalUnitsAdded, purId, user.username, savedPur.notes || savedPur.invoiceNo);
+        const resObj = { action: 'purchase_inward', purchase: savedPur, productBalance: prod, vendorBalance: vendor, ...(vendorPayment ? { vendorPayment } : {}) };
+        if (opKey) db.opReceipts[opKey] = resObj;
+        return resObj;
       }
 
       if (action === 'upsert_shop_rates') {
@@ -697,20 +859,38 @@ async function handleApi(req, res, urlObj) {
       if (action === 'shop_transfer') {
         const tr = body.transfer;
         if (!tr || !tr.id) throw Object.assign(new Error('Invalid transfer payload.'), { status: 400 });
-        for (const pu of body.productUpdates || []) {
-          const p = db.store.products.find(x => x.id === pu.id);
-          if (p) {
-            p.shopStocks = pu.shopStocks || p.shopStocks;
-            p.currentStock = sumShopStocks(p.shopStocks);
-            for (const [sid, sq] of Object.entries(p.shopStocks || {})) {
-              db.shopStockBalances[`${sid}:${p.id}`] = sq;
-            }
-          }
+        const op = body.operation || (tr.status === 'Received' ? 'receive' : 'dispatch');
+        if (op === 'direct' && user.level !== 'Administrator') {
+          throw Object.assign(new Error('Only Administrator can execute direct transfers.'), { status: 403 });
         }
+        if (tr.fromShopId === tr.toShopId) {
+          throw Object.assign(new Error('Source and destination must differ.'), { status: 422 });
+        }
+        const items = Array.isArray(tr.items) && tr.items.length > 0 ? tr.items : [{ productId: tr.productId, qty: tr.qty }];
+        for (const it of items) {
+          const p = db.store.products.find(x => x.id === it.productId);
+          if (!p) throw Object.assign(new Error(`Product ${it.productId} not found.`), { status: 422 });
+          const qMilli = parseSupportedMilli(op === 'receive' ? (it.receivedQty ?? it.qty) : it.qty, 'Transfer quantity', false);
+          const q = fromMilli(qMilli);
+          if (op === 'dispatch' || op === 'direct') {
+            const availMilli = toMilli(p.shopStocks?.[tr.fromShopId] ?? 0);
+            if (qMilli > availMilli) throw Object.assign(new Error(`Insufficient stock at ${tr.fromShopId}`), { status: 422 });
+            const nextFrom = fromMilli(availMilli - qMilli);
+            p.shopStocks = { ...(p.shopStocks || {}), [tr.fromShopId]: nextFrom };
+            db.shopStockBalances[`${tr.fromShopId}:${p.id}`] = nextFrom;
+          }
+          if (op === 'receive' || op === 'direct') {
+            const nextTo = fromMilli(toMilli(p.shopStocks?.[tr.toShopId] ?? 0) + qMilli);
+            p.shopStocks = { ...(p.shopStocks || {}), [tr.toShopId]: nextTo };
+            db.shopStockBalances[`${tr.toShopId}:${p.id}`] = nextTo;
+          }
+          p.currentStock = sumShopStocks(p.shopStocks);
+          recordMovement(db, op === 'direct' ? 'SHOP_TO_SHOP' : op === 'dispatch' ? 'TRANSFER_OUT' : 'TRANSFER_IN', p.id, tr.fromShopId, tr.toShopId, q, tr.id, user.username, tr.reason || tr.transferNo);
+        }
+        const savedTr = { ...tr, status: (op === 'receive' || op === 'direct') ? 'Received' : 'Dispatched' };
         const idx = db.store.shopTransfers.findIndex(x => x.id === tr.id);
-        if (idx >= 0) db.store.shopTransfers[idx] = tr;
-        else db.store.shopTransfers.unshift(tr);
-        recordMovement(db, tr.status === 'Received' ? 'IST_RECEIVE' : 'IST_DISPATCH', tr.productId, tr.fromShopId, tr.toShopId, tr.qty, tr.id, user.username, tr.reason || tr.transferNo);
+        if (idx >= 0) db.store.shopTransfers[idx] = savedTr;
+        else db.store.shopTransfers.unshift(savedTr);
         return { action: 'shop_transfer' };
       }
 

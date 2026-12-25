@@ -542,13 +542,13 @@ async function main() {
   uomSnap = runSeeder('inspect');
   assert.equal(uomSnap.shop_stock_balances['shop-1:qa-uom-pcs'], 100, 'Sales return must restore exact 62 Pcs (38 + 62 = 100)');
 
-  // Weighted Bag retains weight-based semantics
+  // Weighted Bag retains weight-based semantics and FIN-01 >= ₹1 nearest-rupee rounding (12.50 -> 13, +0.50 roundOff)
   assert.equal((await api('/api/pos_bill.php', {
     method: 'POST', token: shop1Token,
     body: {
       id: 'bill-uom-bag', billNo: 'SH1-UOM-BAG', shopId: 'shop-1', date: '2026-12-20', time: '10:18 AM',
       customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
-      itemsCount: 1, totalQty: 0.25, grossAmount: 12.5, discountAmount: 0, costTotal: 10, netAmount: 12.5, paidAmount: 12.5, pendingAmount: 0, paymentMode: 'CASH',
+      itemsCount: 1, totalQty: 0.25, grossAmount: 12.5, discountAmount: 0, costTotal: 10, roundOff: 0.5, netAmount: 13, paidAmount: 13, pendingAmount: 0, paymentMode: 'CASH',
       items: [{ productId: 'qa-uom-bag', code: '9202', name: 'QA-UOM-BAG', unit: 'Bag', factorToBase: 1, baseQtyDeducted: 0.25, qty: 0.25, rate: 50, cost: 40, total: 12.5 }]
     }
   })).status, 201, 'Weighted Bag must accept 0.250 quantity');
@@ -1582,6 +1582,366 @@ async function main() {
     })
   ]);
   assert.deepEqual([dupPayA.status, dupPayB.status].sort(), [200, 409], 'CON-01: Concurrent duplicate payment.id with distinct opId must return [200, 409], never 500');
+
+  // 16. FIN-01-A & CON-01-A Targeted Closure (PHP/MariaDB Authoritative Calculation & Exact Integer-Paisa Settlement)
+  const finValidCases = [
+    { id: 'fin-025', billNo: 'SH1-FIN-025', rate: 1, qty: 0.25, baseQty: 0.25, gross: 0.25, roundOff: 0, net: 0.25, prod: 'qa-manjal-kombu', code: '144', unit: 'Kg' },
+    { id: 'fin-2249', billNo: 'SH1-FIN-2249', rate: 22.49, qty: 1, baseQty: 1, gross: 22.49, roundOff: -0.49, net: 22, prod: 'qa-manjal-kombu', code: '144', unit: 'Kg' },
+    { id: 'fin-2250', billNo: 'SH1-FIN-2250', rate: 180, qty: 0.125, baseQty: 0.125, gross: 22.5, roundOff: 0.5, net: 23, prod: 'qa-manjal-kombu', code: '144', unit: 'Kg' },
+    { id: 'fin-2251', billNo: 'SH1-FIN-2251', rate: 22.51, qty: 1, baseQty: 1, gross: 22.51, roundOff: 0.49, net: 23, prod: 'qa-manjal-kombu', code: '144', unit: 'Kg' },
+    { id: 'fin-card-10030', billNo: 'SH1-FIN-C10030', rate: 100.3, qty: 1, baseQty: 1, gross: 100.3, cardSurchargePercent: 2.5, cardSurchargeAmount: 2.5, roundOff: 0.2, net: 103, mode: 'CARD', prod: 'qa-manjal-kombu', code: '144', unit: 'Kg' },
+    { id: 'fin-card-3950', billNo: 'SH1-FIN-C3950', rate: 39.5, qty: 1, baseQty: 1, gross: 39.5, cardSurchargePercent: 2.5, cardSurchargeAmount: 1, roundOff: 0.5, net: 41, mode: 'CARD', prod: 'qa-manjal-kombu', code: '144', unit: 'Kg' }
+  ];
+  for (const fc of finValidCases) {
+    assert.equal((await api('/api/pos_bill.php', {
+      method: 'POST', token: shop1Token,
+      body: {
+        operationId: `op-${fc.id}`,
+        id: fc.id, billNo: fc.billNo, shopId: 'shop-1', date: '2026-12-24', time: '10:00 AM',
+        customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+        itemsCount: 1, totalQty: fc.qty, grossAmount: fc.gross, discountAmount: 0, costTotal: 1,
+        ...(fc.cardSurchargePercent ? { cardSurchargePercent: fc.cardSurchargePercent, cardSurchargeAmount: fc.cardSurchargeAmount } : {}),
+        roundOff: fc.roundOff, netAmount: fc.net, paidAmount: fc.net, pendingAmount: 0, paymentMode: fc.mode || 'CASH',
+        items: [{ productId: fc.prod, code: fc.code, name: 'QA Manjal', unit: fc.unit, factorToBase: 1, baseQtyDeducted: fc.baseQty, qty: fc.qty, rate: fc.rate, cost: 1, total: fc.gross }]
+      }
+    })).status, 201, `FIN-01-A valid rounding case ${fc.id} must be accepted 201`);
+  }
+
+  // Invalid FIN-01-A submissions must reject 422 without deducting stock
+  const finStockBeforeRej = runSeeder('inspect').shop_stock_balances['shop-1:qa-manjal-kombu'];
+  const finInvalidCases = [
+    { label: 'unrounded 22.50 omitted roundOff', id: 'fin-bad-omit', gross: 22.5, net: 22.5 },
+    { label: 'wrong direction 22.49 -> 23', id: 'fin-bad-dir', gross: 22.49, net: 23, roundOff: 0.51 },
+    { label: 'tampered net 22.50 -> 22', id: 'fin-bad-net', gross: 22.5, net: 22, roundOff: -0.5 },
+    { label: 'sub-rupee rounded 0.25 -> 1', id: 'fin-bad-sub1', gross: 0.25, net: 1, roundOff: 0.75 },
+    { label: 'wrong card surcharge base on 39.50', id: 'fin-bad-card', gross: 39.5, cardSurchargePercent: 2.5, cardSurchargeAmount: 0.99, roundOff: 0.51, net: 41, mode: 'CARD' }
+  ];
+  for (const fic of finInvalidCases) {
+    assert.equal((await api('/api/pos_bill.php', {
+      method: 'POST', token: shop1Token,
+      body: {
+        operationId: `op-${fic.id}`,
+        id: fic.id, billNo: `SH1-${fic.id}`, shopId: 'shop-1', date: '2026-12-24', time: '10:05 AM',
+        customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+        itemsCount: 1, totalQty: 1, grossAmount: fic.gross, discountAmount: 0, costTotal: 1,
+        ...(fic.cardSurchargePercent ? { cardSurchargePercent: fic.cardSurchargePercent, cardSurchargeAmount: fic.cardSurchargeAmount } : {}),
+        ...(fic.roundOff !== undefined ? { roundOff: fic.roundOff } : {}),
+        netAmount: fic.net, paidAmount: fic.net, pendingAmount: 0, paymentMode: fic.mode || 'CASH',
+        items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: fic.gross, cost: 1, total: fic.gross }]
+      }
+    })).status, 422, `FIN-01-A invalid case (${fic.label}) must reject 422`);
+  }
+  assert.equal(runSeeder('inspect').shop_stock_balances['shop-1:qa-manjal-kombu'], finStockBeforeRej, 'Rejected FIN-01-A bills must leave shop stock untouched');
+
+  // CON-01-A exact integer-paisa overpayment prevention (0.01 slack removed) + concurrent race
+  assert.equal((await api('/api/delta.php?action=upsert_customer', {
+    method: 'POST', token: freshAdminToken,
+    body: { customer: { code: 'C905', name: 'CON01 Exact Cust', phone1: '9888877777', balance: 0, points: 0, customerType: 'Retail', creditLimit: 5000 } }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-con01-100',
+      id: 'bill-con01-100', billNo: 'SH1-CON-100', shopId: 'shop-1', date: '2026-12-24', time: '11:00 AM',
+      customerCode: 'C905', customerName: 'CON01 Exact Cust', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: 0, costTotal: 70, roundOff: 0, netAmount: 100, paidAmount: 0, pendingAmount: 100, paymentMode: 'CREDIT',
+      items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+    }
+  })).status, 201);
+
+  const revBeforeOver1 = (await api('/api/store.php', { token: freshAdminToken })).json.storeRevision;
+  const rej10001 = await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: freshAdminToken,
+    body: { customerCode: 'C905', payment: { id: 'cpay-c905-bad1', date: '2026-12-24', time: '11:05 AM', customerCode: 'C905', customerName: 'CON01 Exact Cust', billNo: 'SH1-CON-100', amount: 100.01, method: 'CASH' } }
+  });
+  assert.equal(rej10001.status, 422, 'CON-01-A: ₹100.01 on ₹100 must be rejected 422 (zero ₹0.01 slack)');
+  assert.equal((await api('/api/store.php', { token: freshAdminToken })).json.storeRevision, revBeforeOver1, 'CON-01-A: Rejected overpayment must leave storeRevision unchanged');
+
+  assert.equal((await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: freshAdminToken,
+    body: { operationId: 'op-c905-9999', customerCode: 'C905', payment: { id: 'cpay-c905-9999', date: '2026-12-24', time: '11:06 AM', customerCode: 'C905', customerName: 'CON01 Exact Cust', billNo: 'SH1-CON-100', amount: 99.99, method: 'CASH' } }
+  })).status, 200, 'CON-01-A: ₹99.99 on ₹100 accepted');
+  assert.equal(runSeeder('inspect').customers['C905'].balance, 0.01, 'CON-01-A: Exact ₹0.01 balance remains after ₹99.99');
+
+  assert.equal((await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop1Token,
+    body: { type: 'customer_receipt', data: { id: 'cpay-c905-002', date: '2026-12-24', time: '11:07 AM', customerCode: 'C905', billNo: 'SH1-CON-100', amount: 0.02, method: 'UPI' } }
+  })).status, 422, 'CON-01-A: ₹0.02 on remaining ₹0.01 must reject 422');
+
+  const [exact01A, exact01B] = await Promise.all([
+    api('/api/delta.php?action=collect_udhar', {
+      method: 'POST', token: freshAdminToken,
+      body: { operationId: 'op-c905-001-a', customerCode: 'C905', payment: { id: 'cpay-c905-001-a', date: '2026-12-24', time: '11:08 AM', customerCode: 'C905', customerName: 'CON01 Exact Cust', billNo: 'SH1-CON-100', amount: 0.01, method: 'CASH' } }
+    }),
+    api('/api/delta.php?action=record_pos_event', {
+      method: 'POST', token: shop1Token,
+      body: { operationId: 'op-c905-001-b', type: 'customer_receipt', data: { id: 'cpay-c905-001-b', date: '2026-12-24', time: '11:08 AM', customerCode: 'C905', billNo: 'SH1-CON-100', amount: 0.01, method: 'UPI' } }
+    })
+  ]);
+  assert.deepEqual([exact01A.status, exact01B.status].sort(), [200, 422], 'CON-01-A: Simultaneous final ₹0.01 settlements allow exactly one 200 and one 422');
+  assert.equal(runSeeder('inspect').customers['C905'].balance, 0, 'CON-01-A: Final balance must be exact 0.00');
+  assert.equal((await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: freshAdminToken,
+    body: { customerCode: 'C905', payment: { id: 'cpay-c905-post0', date: '2026-12-24', time: '11:09 AM', customerCode: 'C905', customerName: 'CON01 Exact Cust', billNo: 'SH1-CON-100', amount: 0.01, method: 'CASH' } }
+  })).status, 422, 'CON-01-A: ₹0.01 after full settlement must reject 422');
+
+  // CON-01-A simultaneous [₹60.00, ₹40.01] race against ₹100.00 balance + idempotent replay on ₹60.00
+  assert.equal((await api('/api/delta.php?action=upsert_customer', {
+    method: 'POST', token: freshAdminToken,
+    body: { customer: { code: 'C906', name: 'CON01 Race2 Cust', phone1: '9888866666', balance: 0, points: 0, customerType: 'Retail', creditLimit: 5000 } }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-con01-c906',
+      id: 'bill-con01-c906', billNo: 'SH1-CON-906', shopId: 'shop-1', date: '2026-12-24', time: '11:15 AM',
+      customerCode: 'C906', customerName: 'CON01 Race2 Cust', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: 0, costTotal: 70, roundOff: 0, netAmount: 100, paidAmount: 0, pendingAmount: 100, paymentMode: 'CREDIT',
+      items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+    }
+  })).status, 201);
+  assert.equal((await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: freshAdminToken,
+    body: { operationId: 'op-c906-60', customerCode: 'C906', payment: { id: 'cpay-c906-60', date: '2026-12-24', time: '11:16 AM', customerCode: 'C906', customerName: 'CON01 Race2 Cust', billNo: 'SH1-CON-906', amount: 60, method: 'CASH' } }
+  })).status, 200);
+  const [race40A, race40B] = await Promise.all([
+    api('/api/delta.php?action=collect_udhar', {
+      method: 'POST', token: freshAdminToken,
+      body: { operationId: 'op-c906-4001', customerCode: 'C906', payment: { id: 'cpay-c906-4001', date: '2026-12-24', time: '11:17 AM', customerCode: 'C906', customerName: 'CON01 Race2 Cust', billNo: 'SH1-CON-906', amount: 40.01, method: 'CASH' } }
+    }),
+    api('/api/delta.php?action=record_pos_event', {
+      method: 'POST', token: shop1Token,
+      body: { operationId: 'op-c906-4000', type: 'customer_receipt', data: { id: 'cpay-c906-4000', date: '2026-12-24', time: '11:17 AM', customerCode: 'C906', billNo: 'SH1-CON-906', amount: 40, method: 'UPI' } }
+    })
+  ]);
+  assert.equal(race40A.status, 422, 'CON-01-A: ₹40.01 against ₹40.00 remaining must reject 422');
+  assert.equal(race40B.status, 200, 'CON-01-A: Exact ₹40.00 settlement succeeds');
+  assert.equal(runSeeder('inspect').customers['C906'].balance, 0);
+  const c906Replay = await api('/api/delta.php?action=collect_udhar', {
+    method: 'POST', token: freshAdminToken,
+    body: { operationId: 'op-c906-60', customerCode: 'C906', payment: { id: 'cpay-c906-60', date: '2026-12-24', time: '11:16 AM', customerCode: 'C906', customerName: 'CON01 Race2 Cust', billNo: 'SH1-CON-906', amount: 60, method: 'CASH' } }
+  });
+  assert.equal(c906Replay.status, 200);
+  assert.equal(c906Replay.json.idempotent, true, 'CON-01-A: Duplicate operationId after settlement replays idempotently without double collection');
+
+  // Adversarial Finding #2 & #3: SPLIT non-scalar / negative legs must return 422 (never 500) & roundOff tampering on edit must reject 422
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-split-neg-leg',
+      id: 'bill-split-neg', billNo: 'SH1-SPLIT-NEG', shopId: 'shop-1', date: '2026-12-24', time: '11:20 AM',
+      customerCode: 'C906', customerName: 'CON01 Race2 Cust', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: 0, costTotal: 70, roundOff: 0, netAmount: 100, paidAmount: 100, pendingAmount: 0,
+      paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: 200, upiAmount: -100, cardAmount: 0, creditAmount: 0 },
+      items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+    }
+  })).status, 422, 'FIN-01-A: SPLIT negative leg must be rejected 422');
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-split-bool-leg',
+      id: 'bill-split-bool', billNo: 'SH1-SPLIT-BOOL', shopId: 'shop-1', date: '2026-12-24', time: '11:21 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 100, discountAmount: 0, costTotal: 70, roundOff: 0, netAmount: 100, paidAmount: 100, pendingAmount: 0,
+      paymentMode: 'SPLIT', paymentBreakdown: { cashAmount: true, upiAmount: 99, cardAmount: 0, creditAmount: 0 },
+      items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+    }
+  })).status, 422, 'FIN-01-A: SPLIT non-scalar boolean leg must return 422 (never PHP 8.3 TypeError 500)');
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-fin-ro-tamper-edit',
+      id: 'fin-2250', billNo: 'SH1-FIN-2250', shopId: 'shop-1', date: '2026-12-24', time: '10:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isEdited: true,
+      itemsCount: 1, totalQty: 0.125, grossAmount: 22.5, discountAmount: 0, costTotal: 1, roundOff: 9.99, netAmount: 23, paidAmount: 23, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '144', name: 'QA Manjal', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 0.125, qty: 0.125, rate: 180, cost: 1, total: 22.5 }]
+    }
+  })).status, 422, 'FIN-01-A: Tampering roundOff on edited invoice must reject 422');
+
+  // ── CR-01 (v1.20.7): REAL PHP 8.3 + MARIADB 12.3 ACCEPTANCE LIFECYCLE (FIXTURES A–H) ──
+  assert.equal((await api('/api/delta.php?action=upsert_vendor', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      vendor: {
+        id: 'ven-cr01', code: 'SUP-CR01', name: 'Ameer Spices CR01', phone: '9876501111',
+        category: 'Spices', totalPurchased: 0, totalPaid: 0, balanceDue: 0
+      }
+    }
+  })).status, 200);
+
+  // Create zero-stock shared product + Sub-Masters
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-create-zero',
+      product: {
+        id: 'prod-cr01-manjal', code: '6140', name: 'CR01-MANJAL', tamilName: 'மஞ்சள்',
+        category: 'Spices', unit: 'Kg', boxSize: 1, purchasePrice: 0, mrp: 180, rate: 160,
+        wholesaleRate: 150, branchRate: 155, centralStock: 0, shopStocks: {}, lowStockThreshold: 10,
+        taxSlabId: 'TAX-5', defaultVendorId: 'ven-cr01', defaultVendorName: 'Ameer Spices CR01',
+        variants: [{ id: 'cr01-v-250g', code: '6140-S1', label: 'CR01-MANJAL 250g', unit: 'g', factorToBase: 0.25, mrp: 45, rate: 42, wholesaleRate: 40, branchRate: 41, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+
+  // Amendment #2 guard: editing existing product to add HQ or Shop stock without purchase/transfer must reject 422
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      product: {
+        id: 'prod-cr01-manjal', code: '6140', name: 'CR01-MANJAL', unit: 'Kg', boxSize: 1,
+        purchasePrice: 150, mrp: 180, rate: 160, wholesaleRate: 150, branchRate: 155,
+        centralStock: 25, shopStocks: {}, lowStockThreshold: 10, taxSlabId: 'TAX-5', variants: []
+      }
+    }
+  })).status, 422, 'CR-01: Unpurchased HQ replenishment via upsert_product must reject 422');
+
+  // Fixture A: Receive 100 Kg to HQ @ ₹150/Kg, Paid ₹15,000 (Lot LOT-CR-A)
+  const purA = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-pur-a',
+      purchase: {
+        id: 'pur-cr01-a', invoiceNo: 'PINV-CR01-A', date: '2026-12-24',
+        vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 100, costPerSelectedUnit: 150,
+        paidAmount: 15000, paymentMode: 'CASH', targetLocation: 'Central', lotNo: 'LOT-CR-A', sourceScreen: 'Masters'
+      }
+    }
+  });
+  assert.equal(purA.status, 200);
+  assert.equal(purA.json.productBalance.centralStock, 100);
+  assert.equal(purA.json.productBalance.currentStock, 0);
+
+  // Fixture B: Direct Shop SH1 Receive 30 Kg @ ₹150/Kg, Paid ₹4,500 -> HQ remains 100, SH1 = 30
+  const purB = await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-pur-b',
+      purchase: {
+        id: 'pur-cr01-b', invoiceNo: 'PINV-CR01-B', date: '2026-12-24',
+        vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 30, costPerSelectedUnit: 150,
+        paidAmount: 4500, paymentMode: 'UPI', targetLocation: 'shop-1', lotNo: 'LOT-CR-A', sourceScreen: 'Masters'
+      }
+    }
+  });
+  assert.equal(purB.status, 200);
+  assert.equal(purB.json.productBalance.centralStock, 100);
+  assert.equal(purB.json.productBalance.shopStocks['shop-1'], 30);
+
+  // Fixture C: Transfer 50 Kg HQ -> SH1 (HQ = 50, SH1 = 80)
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-alloc-c',
+      productId: 'prod-cr01-manjal',
+      allocations: [{ id: 'alloc-cr01-c', date: '2026-12-24', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 50, lotNo: 'LOT-CR-A', note: 'CR01 Fixture C' }]
+    }
+  })).status, 200);
+
+  // Fixture D: Direct Admin Shop-to-Shop Transfer 20 Kg SH1 -> SH2 (HQ = 50, SH1 = 60, SH2 = 20)
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-tr-d',
+      operation: 'direct',
+      transfer: {
+        id: 'ist-cr01-d', transferNo: 'IST-CR01-D', date: '2026-12-24',
+        fromShopId: 'shop-1', fromShopName: 'QA Store 1', toShopId: 'shop-2', toShopName: 'QA Store 2',
+        productId: 'prod-cr01-manjal', productName: 'CR01-MANJAL', qty: 20, unitLabel: 'Kg', reason: 'CR01 Fixture D'
+      }
+    }
+  })).status, 200);
+
+  // Non-Admin direct shop_transfer must reject 403
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operation: 'direct',
+      transfer: { id: 'ist-cr01-unauth', transferNo: 'IST-NO', date: '2026-12-24', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'prod-cr01-manjal', qty: 5 }
+    }
+  })).status, 403);
+
+  // Fixture E: Return 10 Kg SH2 -> HQ (HQ = 60, SH1 = 60, SH2 = 10)
+  assert.equal((await api('/api/delta.php?action=return_to_hq', {
+    method: 'POST', token: freshAdminToken,
+    body: { operationId: 'op-cr01-ret-e', id: 'ret-cr01-e', date: '2026-12-24', productId: 'prod-cr01-manjal', shopId: 'shop-2', qty: 10, note: 'CR01 Fixture E' }
+  })).status, 200);
+
+  // Fixture F: Bill 250g Sub-Master at SH1 (deducts 0.250 Kg => SH1 = 59.750, Total = 129.750)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cr01-bill-f',
+      id: 'bill-cr01-f', billNo: 'SH1-CR01-F', shopId: 'shop-1', date: '2026-12-24', time: '12:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 42, discountAmount: 0, costTotal: 37.5, netAmount: 42, paidAmount: 42, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'prod-cr01-manjal__cr01-v-250g', baseProductId: 'prod-cr01-manjal', variantId: 'cr01-v-250g', code: '6140-S1', name: 'CR01-MANJAL 250g', unit: 'g', factorToBase: 0.25, baseQtyDeducted: 0.25, qty: 1, rate: 42, total: 42 }]
+    }
+  })).status, 201);
+
+  // Fixture G & H: Purchase 50 Kg @ ₹150 (₹7,500), ₹2,500 Paid (due +₹5,000), + interrupted ack replay (same operationId) -> zero duplicate stock/due!
+  const purGPayload = {
+    operationId: 'op-cr01-pur-g',
+    purchase: {
+      id: 'pur-cr01-g', invoiceNo: 'PINV-CR01-G', date: '2026-12-24',
+      vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+      packType: 'Loose', selectedUnit: 'Kg', packCount: 50, costPerSelectedUnit: 150,
+      paidAmount: 2500, paymentMode: 'BANK', targetLocation: 'Central', sourceScreen: 'Purchase'
+    }
+  };
+  const purGRes1 = await api('/api/delta.php?action=purchase_inward', { method: 'POST', token: freshAdminToken, body: purGPayload });
+  assert.equal(purGRes1.status, 200);
+  const purGReplay = await api('/api/delta.php?action=purchase_inward', { method: 'POST', token: freshAdminToken, body: purGPayload });
+  assert.equal(purGReplay.status, 200);
+  assert.equal(purGReplay.json.idempotent, true, 'CR-01 Fixture H: interrupted ack / retry must replay idempotently');
+
+  // Overpayment > total rejected 422
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      operationId: 'op-cr01-overpay',
+      purchase: {
+        id: 'pur-cr01-overpay', invoiceNo: 'PINV-BAD', date: '2026-12-24',
+        vendorId: 'ven-cr01', productId: 'prod-cr01-manjal',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 10, costPerSelectedUnit: 100,
+        paidAmount: 1000.01, targetLocation: 'Central'
+      }
+    }
+  })).status, 422, 'CR-01: purchase overpayment must reject 422');
+
+  // Reload / Reauth persistence check on GET /api/store.php
+  const crStoreReload = await api('/api/store.php', { token: freshAdminToken });
+  assert.equal(crStoreReload.status, 200);
+  const reloadedManjal = crStoreReload.json.store.products.find(p => p.id === 'prod-cr01-manjal');
+  const reloadedVen = crStoreReload.json.store.vendors.find(v => v.id === 'ven-cr01');
+  assert.equal(reloadedManjal.centralStock, 110, 'HQ should be 60 + 50 from G = 110 Kg');
+  assert.equal(reloadedManjal.shopStocks['shop-1'], 59.75, 'SH1 should be 59.750 Kg');
+  assert.equal(reloadedManjal.shopStocks['shop-2'], 10, 'SH2 should be 10 Kg');
+  assert.equal(reloadedVen.balanceDue, 5000, 'Vendor due balance must be exact ₹5,000 across A/B/G/H');
+  assert.equal(reloadedManjal.defaultVendorId, 'ven-cr01', 'defaultVendorId must survive reload');
+  assert.ok(crStoreReload.json.store.stockMovements.some(m => m.productId === 'prod-cr01-manjal' && m.lotNo === 'LOT-CR-A'), 'stockMovements with lotNo must hydrate on store.php');
+  assert.equal(crStoreReload.json.store.stockMovements.filter(m => m.referenceId === 'ist-cr01-d' && m.movementType === 'SHOP_TO_SHOP').length, 1, 'Direct SHOP_TO_SHOP transfer emits single clean SHOP_TO_SHOP movement row');
+
+  // Verify allocate_stock rejects fractional discrete quantity (1.5 Nos -> 422) & upsert_product price edit records PRICE_CHANGE audit log
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: freshAdminToken,
+    body: { productId: 'qa-count-20', allocations: [{ id: 'alloc-frac-bad', toShopId: 'shop-1', qty: 1.5 }] }
+  })).status, 422, 'Fractional count allocation (1.5 Nos) must reject 422');
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: freshAdminToken,
+    body: {
+      product: {
+        id: 'prod-cr01-manjal', code: '6140', name: 'CR01-MANJAL', unit: 'Kg', boxSize: 1,
+        purchasePrice: 150, mrp: 185, rate: 162, wholesaleRate: 152, branchRate: 157,
+        centralStock: 110, shopStocks: {}, lowStockThreshold: 10, taxSlabId: 'TAX-5', variants: []
+      },
+      preserveShopStocks: true
+    }
+  })).status, 200);
+  dbSnap = runSeeder('inspect');
+  assert.ok(dbSnap.admin_audit_logs.some(a => a.entity_id === 'prod-cr01-manjal' && a.action_type === 'PRICE_CHANGE'), 'Editing existing product price must persist PRICE_CHANGE audit log');
 
   console.log(JSON.stringify({
     ok: true,
