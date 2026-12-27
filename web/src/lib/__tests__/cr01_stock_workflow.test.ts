@@ -17,13 +17,15 @@ import {
 } from '../cr01Workflow';
 import { computeFinancialStatements, getAllJournalEntries } from '../erpEngine';
 import {
+  acknowledgeQueuedDeltaOp,
   dismissOutcomeUnknownDeltaOp,
   enqueueAdminDeltaOp,
   getOutcomeUnknownDeltaOps,
   readOutboxSafe,
   reconcileOrRetryDeltaOp,
   supersedeQueuedDeltaOp,
-  updateQueuedDeltaOpStatus
+  updateQueuedDeltaOpStatus,
+  verifyDeltaOpReceipt
 } from '../offlineSync';
 import { setApiSessionIdentity, setApiToken } from '../apiClient';
 import { buildStockReportData, buildStockReportWorkbook } from '../stockReport';
@@ -839,5 +841,153 @@ describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Repor
     setApiToken('tok-admin-a');
     setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
     expect(loadPurchaseIntent('masters_receiving')?.operationId).toBe(tabFresh.operationId);
+
+    // Role and shop isolation + immediate outbox ownership checks before manual recovery/retry
+    const ownedOp = await enqueueAdminDeltaOp(
+      'purchase_inward',
+      { purchase: { id: 'pur-own-1', packCount: 2 } },
+      { operationId: 'op-own-1' }
+    );
+    expect(ownedOp.ok).toBe(true);
+    await updateQueuedDeltaOpStatus(ownedOp.operationId, 'outcome_unknown', {
+      lastError: '504 interrupted',
+      expectedGeneration: ownedOp.generation,
+      expectedPayloadHash: ownedOp.payloadHash
+    });
+
+    let fetchCallsDuringForeignCheck = 0;
+    const origFetchR1 = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => {
+        fetchCallsDuringForeignCheck += 1;
+        return new Response(JSON.stringify({ ok: true, found: true }), { status: 200 });
+      }) as typeof fetch;
+
+      // Same username with role change -> isolated intent AND blocked recovery without firing network requests
+      setApiSessionIdentity({ username: 'ADMIN', role: 'User', shopId: 'shop-1' });
+      expect(loadPurchaseIntent('masters_receiving')).toBeNull();
+      const roleVerify = await verifyDeltaOpReceipt(ownedOp.operationId);
+      const roleRetry = await reconcileOrRetryDeltaOp(ownedOp.operationId);
+      expect(roleVerify.found).toBe(false);
+      expect(roleVerify.error).toContain('different authenticated');
+      expect(roleRetry.ok).toBe(false);
+      expect(roleRetry.status).toBe('auth_required');
+
+      // Different shopId -> blocked recovery
+      setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator', shopId: 'shop-2' });
+      // Same username Administrator vs User/shop check using a shop-scoped op:
+      setApiToken('tok-mgr-1');
+      setApiSessionIdentity({ username: 'MGR1', role: 'User', shopId: 'shop-1' });
+      const shop1Op = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: 'pur-sh1-own' } }, { operationId: 'op-sh1-own' });
+      expect(shop1Op.ok).toBe(true);
+      await updateQueuedDeltaOpStatus(shop1Op.operationId, 'outcome_unknown', {
+        expectedGeneration: shop1Op.generation,
+        expectedPayloadHash: shop1Op.payloadHash
+      });
+      setApiSessionIdentity({ username: 'MGR1', role: 'User', shopId: 'shop-2' });
+      const wrongShopRetry = await reconcileOrRetryDeltaOp(shop1Op.operationId);
+      expect(wrongShopRetry.ok).toBe(false);
+      expect(wrongShopRetry.status).toBe('auth_required');
+      expect(fetchCallsDuringForeignCheck).toBe(0);
+    } finally {
+      globalThis.fetch = origFetchR1;
+    }
+
+    // Restoring owning identity keeps queued/uncertain op recoverable without cross-contamination
+    setApiToken('tok-admin-a');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
+    expect(getOutcomeUnknownDeltaOps().some(o => o.operationId === ownedOp.operationId)).toBe(true);
+
+    // Queued vs Committed distinct states + delayed generation-1 ack cannot erase generation-2
+    const enqGen = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: 'pur-gen-1', v: 1 } }, { operationId: 'op-gen-race' });
+    expect(enqGen.ok).toBe(true);
+    const queuedRec = createFreshPurchaseIntent('purchase_module', 'Purchase', 'p-q', false);
+    const queuedStateIntent = { ...queuedRec, state: 'queued' as const };
+    expect(canEditPurchaseIntent(queuedStateIntent)).toBe(false);
+    expect(preparePurchaseIntentForEdit(queuedStateIntent).allowed).toBe(false);
+    expect(readOutboxSafe().outbox.deltaOps?.find(o => o.operationId === 'op-gen-race')?.status).toBe('pending');
+    expect(
+      await acknowledgeQueuedDeltaOp('op-gen-race', { generation: 999, payloadHash: enqGen.payloadHash })
+    ).toBe(false);
+    expect(readOutboxSafe().outbox.deltaOps?.some(o => o.operationId === 'op-gen-race')).toBe(true);
+
+    // Fail-closed purchase-intent locking when navigator.locks is unavailable
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
+    const unlockedAttempt = await savePurchaseIntentLocked(createFreshPurchaseIntent('purchase_module', 'Purchase', 'p-nolock', false));
+    expect(unlockedAttempt.ok).toBe(false);
+    expect(unlockedAttempt.error).toContain('Web Locks');
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true, locks }, configurable: true });
+  });
+
+  it('conserves exact multi-location batch inventory valuation (100 Kg @ ₹100 + 30 Kg @ ₹150 -> transfer 20 Kg = ₹14,500) without touching AP or sales revenue', () => {
+    const baseStore = buildFixtureStore();
+    const valProd: AdminProduct = {
+      ...baseStore.products[0],
+      id: 'prod-val-kg',
+      code: '777',
+      name: 'VALUATION-PEPPER',
+      unit: 'Kg',
+      boxSize: 1,
+      purchasePrice: 100,
+      mrp: 200,
+      rate: 180,
+      wholesaleRate: 170,
+      branchRate: 175,
+      centralStock: 100,
+      shopStocks: { 'shop-1': 30 },
+      currentStock: 30,
+      variants: [{ id: 'v-val-1', code: '777-S1', label: 'PEPPER 1Kg', unit: 'Kg', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175 }]
+    };
+    const storeWithLots: AdminStoreData = {
+      ...baseStore,
+      products: [...baseStore.products, valProd],
+      stockBatches: [
+        {
+          id: 'b-src', batchNo: 'LOT-VAL-1', productId: valProd.id, productName: valProd.name,
+          locationId: 'Central', binCode: 'HQ-A1', qty: 100, unit: 'Kg', unitCost: 100, status: 'Active'
+        },
+        {
+          id: 'b-dst', batchNo: 'LOT-VAL-1', productId: valProd.id, productName: valProd.name,
+          locationId: 'shop-1', binCode: 'SH1-A1', qty: 30, unit: 'Kg', unitCost: 150, status: 'Active'
+        }
+      ]
+    };
+
+    const purchasesBefore = storeWithLots.purchases.length;
+    const apBefore = storeWithLots.vendors.reduce((s, v) => s + v.balanceDue, 0);
+    const vpBefore = (storeWithLots.vendorPayments || []).length;
+    const billsRevBefore = storeWithLots.bills.reduce((s, b) => s + b.netAmount, 0);
+
+    const plan = computeUnifiedTransferPlan({
+      product: valProd,
+      shops: storeWithLots.shops,
+      batches: storeWithLots.stockBatches,
+      fromLocation: 'Central',
+      toLocation: 'shop-1',
+      qtyInput: 20,
+      inputMode: 'BASE',
+      lotNo: 'LOT-VAL-1'
+    });
+    expect(plan.ok).toBe(true);
+    const { nextStore } = applyUnifiedTransferToStore(storeWithLots, {
+      product: valProd,
+      plan,
+      date: '2026-12-26',
+      actor: 'ADMIN'
+    });
+
+    const srcBatch = nextStore.stockBatches!.find(b => b.productId === valProd.id && b.locationId === 'Central')!;
+    const dstBatch = nextStore.stockBatches!.find(b => b.productId === valProd.id && b.locationId === 'shop-1')!;
+    expect(srcBatch.qty).toBe(80);
+    expect(srcBatch.unitCost).toBe(100);
+    expect(dstBatch.qty).toBe(50);
+    expect(dstBatch.unitCost).toBe(130);
+
+    const combinedValue = srcBatch.qty * (srcBatch.unitCost || 0) + dstBatch.qty * (dstBatch.unitCost || 0);
+    expect(combinedValue).toBe(14500);
+    expect(nextStore.purchases.length).toBe(purchasesBefore);
+    expect(nextStore.vendors.reduce((s, v) => s + v.balanceDue, 0)).toBe(apBefore);
+    expect((nextStore.vendorPayments || []).length).toBe(vpBefore);
+    expect(nextStore.bills.reduce((s, b) => s + b.netAmount, 0)).toBe(billsRevBefore);
   });
 });

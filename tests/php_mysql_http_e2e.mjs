@@ -2139,6 +2139,19 @@ async function main() {
 
   // 18c. True Interrupted HTTP ACK Proxy -> Socket Destroyed After Server Commit -> Reload/Reauth Receipt Recovery -> Safe Retry
   const crTargetUrl = new URL(BASE);
+  const beforeProxySnap = runSeeder('inspect');
+  const hqBeforeProxy = beforeProxySnap.products['qa-count-20'].central_stock;
+  const venBeforeProxy = beforeProxySnap.vendors['ven-cr01'];
+  const purCountBeforeProxy = beforeProxySnap.purchases.length;
+  const vpCountBeforeProxy = beforeProxySnap.vendor_payments.length;
+  const mvCountBeforeProxy = beforeProxySnap.stock_movements.length;
+  const auditCountBeforeProxy = beforeProxySnap.admin_audit_logs.length;
+  const recCountBeforeProxy = beforeProxySnap.sync_operation_receipts.length;
+  const revBeforeProxy = beforeProxySnap.store_revision;
+  const intBatchQtyBefore = beforeProxySnap.stock_batches
+    .filter(b => b.productId === 'qa-count-20' && b.locationId === 'Central' && b.batchNo === 'LOT-INT-1')
+    .reduce((s, b) => s + Number(b.qty || 0), 0);
+
   let crProxySawCommit = false;
   const crFaultProxy = http.createServer((req, clientRes) => {
     const chunks = [];
@@ -2202,7 +2215,33 @@ async function main() {
   assert.equal(postProxyRetry.status, 200);
   assert.equal(postProxyRetry.json.idempotent, true, 'CR01-IDEM-01: Safe retry of exact intent returns idempotent: true');
 
+  const afterProxySnap = runSeeder('inspect');
+  const proxyPurRows = afterProxySnap.purchases.filter(p => p.id === interruptedPurId);
+  assert.equal(proxyPurRows.length, 1, 'Recovered purchase created exactly 1 purchases row');
+  assert.equal(afterProxySnap.purchases.length, purCountBeforeProxy + 1, 'Purchases count +1 only');
+  assert.equal(Number(proxyPurRows[0].total_units_added), 15, 'Purchases row exact qty 15');
+  assert.equal(Number(proxyPurRows[0].cost_per_unit), 30, 'Purchases row exact cost 30');
+  assert.equal(Number(proxyPurRows[0].total_amount), 450, 'Purchases row exact total 450');
+  assert.equal(Number(proxyPurRows[0].paid_amount), 450, 'Purchases row exact paid 450');
+  assert.equal(afterProxySnap.products['qa-count-20'].central_stock, hqBeforeProxy + 15, 'HQ central_stock +15 exactly');
+  assert.deepEqual(afterProxySnap.shop_stock_balances, beforeProxySnap.shop_stock_balances, 'Shop balances untouched by Central purchase');
+  assert.equal(afterProxySnap.vendor_payments.length, vpCountBeforeProxy + 1, 'Exactly +1 vendor_payments row');
+  const proxyVp = afterProxySnap.vendor_payments.find(vp => vp.purchase_id === interruptedPurId);
+  assert.ok(proxyVp && Number(proxyVp.amount) === 450, 'Vendor payment reconciles exact ₹450 for interruptedPurId');
+  assert.equal(afterProxySnap.vendors['ven-cr01'].total_purchased, venBeforeProxy.total_purchased + 450, 'Vendor totalPurchased +450');
+  assert.equal(afterProxySnap.vendors['ven-cr01'].total_paid, venBeforeProxy.total_paid + 450, 'Vendor totalPaid +450');
+  assert.equal(afterProxySnap.vendors['ven-cr01'].balance_due, venBeforeProxy.balance_due, 'Vendor balanceDue unchanged (paid in full)');
+  const intBatchQtyAfter = afterProxySnap.stock_batches
+    .filter(b => b.productId === 'qa-count-20' && b.locationId === 'Central' && b.batchNo === 'LOT-INT-1')
+    .reduce((s, b) => s + Number(b.qty || 0), 0);
+  assert.equal(intBatchQtyAfter, intBatchQtyBefore + 15, 'stock_batches LOT-INT-1 at Central +15');
+  assert.equal(afterProxySnap.stock_movements.length, mvCountBeforeProxy + 1, 'Exactly +1 stock_movements row');
+  assert.equal(afterProxySnap.admin_audit_logs.length, auditCountBeforeProxy + 1, 'Exactly +1 admin_audit_logs row');
+  assert.equal(afterProxySnap.store_revision, revBeforeProxy + 1, 'Exactly +1 store_revision');
+  assert.equal(afterProxySnap.sync_operation_receipts.length, recCountBeforeProxy + 1, 'Exactly +1 sync_operation_receipts row');
+
   // 18d. Concurrent overlapping Promise.all same-opId purchase + 409 edited payload + distinct identical purchases
+  const snapBeforeConc = runSeeder('inspect');
   const concPayload = {
     operationId: 'op-cr01-conc-same',
     purchase: {
@@ -2219,6 +2258,17 @@ async function main() {
   assert.equal(c1.status, 200);
   assert.equal(c2.status, 200);
   assert.ok(c1.json.idempotent === true || c2.json.idempotent === true, 'Concurrent duplicate POST must collapse to exactly-once');
+  const snapAfterConc = runSeeder('inspect');
+  assert.equal(snapAfterConc.purchases.length, snapBeforeConc.purchases.length + 1, 'Concurrent duplicate creates +1 purchase only');
+  assert.equal(snapAfterConc.products['qa-count-20'].central_stock, snapBeforeConc.products['qa-count-20'].central_stock + 10, 'Concurrent duplicate adds +10 stock only');
+  assert.equal(snapAfterConc.vendor_payments.length, snapBeforeConc.vendor_payments.length + 1, 'Concurrent duplicate creates +1 vendor payment');
+  assert.equal(snapAfterConc.vendors['ven-cr01'].total_purchased, snapBeforeConc.vendors['ven-cr01'].total_purchased + 300, 'Concurrent duplicate adds +300 totalPurchased');
+  assert.equal(snapAfterConc.vendors['ven-cr01'].total_paid, snapBeforeConc.vendors['ven-cr01'].total_paid + 300, 'Concurrent duplicate adds +300 totalPaid');
+  assert.equal(snapAfterConc.vendors['ven-cr01'].balance_due, snapBeforeConc.vendors['ven-cr01'].balance_due, 'Concurrent duplicate leaves balanceDue unchanged');
+  assert.equal(snapAfterConc.stock_movements.length, snapBeforeConc.stock_movements.length + 1, 'Concurrent duplicate creates +1 movement');
+  assert.equal(snapAfterConc.admin_audit_logs.length, snapBeforeConc.admin_audit_logs.length + 1, 'Concurrent duplicate creates +1 audit log');
+  assert.equal(snapAfterConc.store_revision, snapBeforeConc.store_revision + 1, 'Concurrent duplicate bumps store_revision by +1 only');
+  assert.equal(snapAfterConc.sync_operation_receipts.length, snapBeforeConc.sync_operation_receipts.length + 1, 'Concurrent duplicate writes +1 operation receipt');
 
   // Edited payload reusing same purId or same operationId -> MUST reject 409 Conflict
   assert.equal((await api('/api/delta.php?action=purchase_inward', {
@@ -2263,8 +2313,6 @@ async function main() {
 
   // 18e. Mid-transaction rollback on fault injection (purchase_after_write & purchase_before_commit)
   const snapBeforePurFault = runSeeder('inspect');
-  const hqBeforeFault = snapBeforePurFault.products['qa-count-20'].central_stock;
-  const dueBeforeFault = snapBeforePurFault.vendors['ven-cr01'].balance_due;
   for (const faultHdr of ['purchase_after_write', 'purchase_before_commit']) {
     const fRes = await api('/api/delta.php?action=purchase_inward', {
       method: 'POST',
@@ -2281,9 +2329,16 @@ async function main() {
     });
     assert.equal(fRes.status, 500, `Injected ${faultHdr} fault returns 500`);
     const snapAfterFault = runSeeder('inspect');
-    assert.equal(snapAfterFault.products['qa-count-20'].central_stock, hqBeforeFault, `Rollback (${faultHdr}): HQ stock unchanged`);
-    assert.equal(snapAfterFault.vendors['ven-cr01'].balance_due, dueBeforeFault, `Rollback (${faultHdr}): Vendor due unchanged`);
-    assert.equal(snapAfterFault.sync_operation_receipts.some(r => r.operation_id === `op-cr01-fault-${faultHdr}`), false, `Rollback (${faultHdr}): No leaked receipt`);
+    assert.equal(snapAfterFault.purchases.length, snapBeforePurFault.purchases.length, `Rollback (${faultHdr}): purchases count unchanged`);
+    assert.equal(snapAfterFault.products['qa-count-20'].central_stock, snapBeforePurFault.products['qa-count-20'].central_stock, `Rollback (${faultHdr}): HQ stock unchanged`);
+    assert.deepEqual(snapAfterFault.shop_stock_balances, snapBeforePurFault.shop_stock_balances, `Rollback (${faultHdr}): shop stock balances unchanged`);
+    assert.equal(snapAfterFault.vendor_payments.length, snapBeforePurFault.vendor_payments.length, `Rollback (${faultHdr}): vendor_payments count unchanged`);
+    assert.deepEqual(snapAfterFault.vendors['ven-cr01'], snapBeforePurFault.vendors['ven-cr01'], `Rollback (${faultHdr}): vendor total_purchased, total_paid & balance_due unchanged`);
+    assert.equal(snapAfterFault.stock_batches.length, snapBeforePurFault.stock_batches.length, `Rollback (${faultHdr}): stock_batches count unchanged`);
+    assert.equal(snapAfterFault.stock_movements.length, snapBeforePurFault.stock_movements.length, `Rollback (${faultHdr}): stock_movements count unchanged`);
+    assert.equal(snapAfterFault.admin_audit_logs.length, snapBeforePurFault.admin_audit_logs.length, `Rollback (${faultHdr}): admin_audit_logs count unchanged`);
+    assert.equal(snapAfterFault.store_revision, snapBeforePurFault.store_revision, `Rollback (${faultHdr}): store_revision unchanged`);
+    assert.equal(snapAfterFault.sync_operation_receipts.length, snapBeforePurFault.sync_operation_receipts.length, `Rollback (${faultHdr}): sync_operation_receipts unchanged`);
   }
 
   // 18f. Invalid input rejections (qty<=0, fractional discrete, inactive shop-4, missing vendor)
@@ -2440,6 +2495,244 @@ async function main() {
   assert.ok(savedTamperBill, 'Bill created');
   assert.equal(Number(savedTamperBill.items[0].cost), 0.78, 'CR01-REP-01-R1: Authoritative server purchase_price 0.78 overrides tampered nonzero cost 999.99');
   assert.equal(Number(savedTamperBill.costTotal), 0.78, 'CR01-REP-01-R1: Authoritative server costTotal 0.78 overrides tampered 999.99');
+
+  // 20. CR01-COST-01: Historical invoice cost preservation & exact inventory valuation (Real PHP + MariaDB)
+  // 20a. Create product @ ₹100 cost, selling ₹180 -> allocate to shop-1 -> record historical bill (qty 1 -> cost ₹100, GP ₹80)
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01-create-prod',
+      product: {
+        id: 'prod-cost01-soap', code: '8101', name: 'COST01-SOAP', unit: 'Nos', boxSize: 1,
+        purchasePrice: 100, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175,
+        centralStock: 20, shopStocks: { 'shop-1': 10 }, lowStockThreshold: 5, taxSlabId: 'TAX-5',
+        variants: [{ id: 'v-c01-1', code: '8101-S1', label: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+  // Zero-cost historical product & weighted Kg historical product
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01-create-zero',
+      product: {
+        id: 'prod-cost01-zero', code: '8102', name: 'COST01-ZERO', unit: 'Nos', boxSize: 1,
+        purchasePrice: 0, mrp: 60, rate: 50, wholesaleRate: 45, branchRate: 48,
+        centralStock: 10, shopStocks: { 'shop-1': 5 }, lowStockThreshold: 2, taxSlabId: 'TAX-5',
+        variants: [{ id: 'v-z01-1', code: '8102-S1', label: 'ZERO 1Pc', unit: 'Nos', factorToBase: 1, mrp: 60, rate: 50, wholesaleRate: 45, branchRate: 48, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01-create-wt',
+      product: {
+        id: 'prod-cost01-wt', code: '8103', name: 'COST01-GHEE', unit: 'Kg', boxSize: 1,
+        purchasePrice: 100, mrp: 240, rate: 200, wholesaleRate: 190, branchRate: 195,
+        centralStock: 10, shopStocks: { 'shop-1': 5 }, lowStockThreshold: 2, taxSlabId: 'TAX-5',
+        variants: [{ id: 'v-w01-250g', code: '8103-S1', label: 'GHEE 250g', unit: 'g', factorToBase: 0.001, mrp: 60, rate: 0.2, wholesaleRate: 0.19, branchRate: 0.195, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+
+  // Record original historical bill with ₹100 SOAP (qty 1), zero-cost item (qty 1), and 250g GHEE @ ₹100/Kg (₹25 cost)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cost01-bill-orig',
+      id: 'bill-cost01-hist', billNo: 'SH1-COST01-1', shopId: 'shop-1', date: '2026-12-20', time: '10:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 3, totalQty: 252, grossAmount: 280, discountAmount: 0, costTotal: 125, roundOff: 0,
+      netAmount: 280, paidAmount: 280, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [
+        { productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 },
+        { productId: 'prod-cost01-zero', variantId: 'v-z01-1', code: '8102-S1', name: 'ZERO 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 50, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 50 },
+        { productId: 'prod-cost01-wt', variantId: 'v-w01-250g', code: '8103-S1', name: 'GHEE 250g', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.25, qty: 250, rate: 0.2, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 50 }
+      ]
+    }
+  })).status, 201);
+
+  // Verify historical bill DB state: soap cost 100, zero cost 0, ghee 0.1/g (25 total), costTotal 125
+  const histPreUpdateSnap = runSeeder('inspect');
+  const histPreBill = histPreUpdateSnap.bills.find(b => b.id === 'bill-cost01-hist');
+  assert.equal(Number(histPreBill.cost_total), 125, 'Original costTotal is ₹125');
+
+  // Also create single-item mandatory fixture bill: cost ₹100, selling ₹180 -> GP ₹80
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cost01-mand-orig',
+      id: 'bill-cost01-mand', billNo: 'SH1-COST01-M1', shopId: 'shop-1', date: '2026-12-20', time: '10:05 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 180, discountAmount: 0, costTotal: 100, roundOff: 0,
+      netAmount: 180, paidAmount: 180, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [
+        { productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 }
+      ]
+    }
+  })).status, 201);
+
+  // Update catalog purchase_price to ₹150 for SOAP, ZERO, and GHEE while preserving shop stocks!
+  for (const [opSuffix, pObj] of [
+    ['s', { id: 'prod-cost01-soap', code: '8101', name: 'COST01-SOAP', unit: 'Nos', boxSize: 1, purchasePrice: 150, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-c01-1', code: '8101-S1', label: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }] }],
+    ['z', { id: 'prod-cost01-zero', code: '8102', name: 'COST01-ZERO', unit: 'Nos', boxSize: 1, purchasePrice: 150, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-z01-1', code: '8102-S1', label: 'ZERO 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }] }],
+    ['w', { id: 'prod-cost01-wt', code: '8103', name: 'COST01-GHEE', unit: 'Kg', boxSize: 1, purchasePrice: 150, mrp: 240, rate: 200, wholesaleRate: 190, branchRate: 195, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-w01-250g', code: '8103-S1', label: 'GHEE 250g', unit: 'g', factorToBase: 0.001, mrp: 60, rate: 0.2, wholesaleRate: 0.19, branchRate: 0.195, taxSlabId: 'TAX-5' }] }]
+  ]) {
+    assert.equal((await api('/api/delta.php?action=upsert_product', {
+      method: 'POST', token: reauthAdminToken,
+      body: { operationId: `op-cost01-rise-${opSuffix}`, product: pObj }
+    })).status, 200);
+  }
+
+  // Unrelated historical edit on mandatory ₹180/₹100 bill (change notes & customer phone, plus tamper client cost=999)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01-mand-edit',
+      id: 'bill-cost01-mand', billNo: 'SH1-COST01-M1', shopId: 'shop-1', date: '2026-12-20', time: '10:05 AM',
+      customerCode: 'F1', customerName: 'Cash', customerPhone: '9888877777', cashier: 'QASHOP1',
+      notes: 'Unrelated phone edit', isEdited: true,
+      itemsCount: 1, totalQty: 1, grossAmount: 180, discountAmount: 0, costTotal: 999.99, roundOff: 0,
+      netAmount: 180, paidAmount: 180, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [
+        { productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, cost: 999.99, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 }
+      ]
+    }
+  })).status, 201);
+
+  const mandAfterSnap = runSeeder('inspect');
+  const mandBillDb = mandAfterSnap.bills.find(b => b.id === 'bill-cost01-mand');
+  const mandItemDb = mandAfterSnap.bill_items.find(bi => bi.bill_id === 'bill-cost01-mand');
+  assert.equal(Number(mandItemDb.cost), 100, 'CR01-COST-01: Historical ₹100 unit cost preserved after catalog rose to ₹150');
+  assert.equal(Number(mandBillDb.cost_total), 100, 'CR01-COST-01: Historical costTotal ₹100 preserved');
+  assert.equal(Number(mandBillDb.net_amount) - Number(mandBillDb.cost_total), 80, 'CR01-COST-01: Historical Gross Profit ₹80 preserved');
+
+  // Multi-line edit on bill-cost01-hist: keep original ₹100 SOAP, zero-cost item, 250g GHEE + ADD duplicate SOAP line (must get ₹150!) with tampered costs
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01-hist-edit',
+      id: 'bill-cost01-hist', billNo: 'SH1-COST01-1', shopId: 'shop-1', date: '2026-12-20', time: '10:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      notes: 'Add duplicate SOAP line', isEdited: true,
+      itemsCount: 4, totalQty: 253, grossAmount: 460, discountAmount: 0, costTotal: 9999, roundOff: 0,
+      netAmount: 460, paidAmount: 460, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [
+        { productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, cost: 1, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 },
+        { productId: 'prod-cost01-zero', variantId: 'v-z01-1', code: '8102-S1', name: 'ZERO 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 50, cost: 999, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 50 },
+        { productId: 'prod-cost01-wt', variantId: 'v-w01-250g', code: '8103-S1', name: 'GHEE 250g', unit: 'g', factorToBase: 0.001, baseQtyDeducted: 0.25, qty: 250, rate: 0.2, cost: 9, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 50 },
+        { productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, cost: 0, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 }
+      ]
+    }
+  })).status, 201);
+
+  const histAfterSnap = runSeeder('inspect');
+  const histAfterItems = histAfterSnap.bill_items.filter(bi => bi.bill_id === 'bill-cost01-hist');
+  const histAfterBill = histAfterSnap.bills.find(b => b.id === 'bill-cost01-hist');
+  assert.equal(histAfterItems.length, 4);
+  assert.equal(Number(histAfterItems[0].cost), 100, 'CR01-COST-01: Historical SOAP line keeps ₹100');
+  assert.equal(Number(histAfterItems[1].cost), 0, 'CR01-COST-01: Historical ZERO line keeps ₹0');
+  assert.equal(Number(histAfterItems[2].cost), 0.1, 'CR01-COST-01: Historical weighted GHEE line keeps ₹0.1/g');
+  assert.equal(Number(histAfterItems[3].cost), 150, 'CR01-COST-01: Added duplicate SOAP line receives current ₹150');
+  assert.equal(Number(histAfterBill.cost_total), 275, 'CR01-COST-01: Combined bill costTotal is exact ₹275 (100 + 0 + 25 + 150)');
+
+  // 20b. Quantity edit on separate historical bill: 1 -> 2 after catalog rose ₹100 -> ₹150 => blended ₹125/unit = ₹250
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-cost01-qty-edit-1',
+      id: 'bill-cost01-qty', billNo: 'SH1-COST01-Q1', shopId: 'shop-1', date: '2026-12-20', time: '11:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 180, discountAmount: 0, costTotal: 150, roundOff: 0,
+      netAmount: 180, paidAmount: 180, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [{ productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 }]
+    }
+  })).status, 201);
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: { operationId: 'op-cost01-rise-200', product: { id: 'prod-cost01-soap', code: '8101', name: 'COST01-SOAP', unit: 'Nos', boxSize: 1, purchasePrice: 200, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-c01-1', code: '8101-S1', label: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }] } }
+  })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01-qty-edit-2',
+      id: 'bill-cost01-qty', billNo: 'SH1-COST01-Q1', shopId: 'shop-1', date: '2026-12-20', time: '11:00 AM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isEdited: true,
+      itemsCount: 1, totalQty: 2, grossAmount: 360, discountAmount: 0, costTotal: 999, roundOff: 0,
+      netAmount: 360, paidAmount: 360, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [{ productId: 'prod-cost01-soap', variantId: 'v-c01-1', code: '8101-S1', name: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 180, cost: 999, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 360 }]
+    }
+  })).status, 201);
+  const qtyEditSnap = runSeeder('inspect');
+  const qtyEditBill = qtyEditSnap.bills.find(b => b.id === 'bill-cost01-qty');
+  const qtyEditItem = qtyEditSnap.bill_items.find(bi => bi.bill_id === 'bill-cost01-qty');
+  assert.equal(Number(qtyEditItem.cost), 175, 'CR01-COST-01: Increasing qty 1->2 blends ₹150 + ₹200 = ₹175/unit');
+  assert.equal(Number(qtyEditBill.cost_total), 350, 'CR01-COST-01: Combined qty-edited costTotal is ₹350');
+
+  // 20c. Exact Inventory Valuation Conservation in MariaDB: 100 Kg @ ₹100 + 30 Kg @ ₹150 -> Transfer 20 Kg => 80 @ ₹100 + 50 @ ₹130 = ₹14,500
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-val-create',
+      product: {
+        id: 'prod-val-kg', code: '8104', name: 'VALUATION-CARDAMOM', unit: 'Kg', boxSize: 1,
+        purchasePrice: 100, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175,
+        centralStock: 0, shopStocks: {}, lowStockThreshold: 5, taxSlabId: 'TAX-5',
+        variants: [{ id: 'v-val-1', code: '8104-S1', label: 'CARDAMOM 1Kg', unit: 'Kg', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-val-pur-src',
+      purchase: {
+        id: 'pur-val-src', invoiceNo: 'PINV-VAL-1', date: '2026-12-26', vendorId: 'ven-cr01', productId: 'prod-val-kg',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 100, unitsPerPack: 1, costPerSelectedUnit: 100,
+        paidAmount: 10000, paymentMode: 'CASH', targetLocation: 'Central', lotNo: 'LOT-VAL-MIX', sourceScreen: 'Purchase'
+      }
+    }
+  })).status, 200);
+  assert.equal((await api('/api/delta.php?action=purchase_inward', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-val-pur-dst',
+      purchase: {
+        id: 'pur-val-dst', invoiceNo: 'PINV-VAL-2', date: '2026-12-26', vendorId: 'ven-cr01', productId: 'prod-val-kg',
+        packType: 'Loose', selectedUnit: 'Kg', packCount: 30, unitsPerPack: 1, costPerSelectedUnit: 150,
+        paidAmount: 4500, paymentMode: 'CASH', targetLocation: 'shop-1', lotNo: 'LOT-VAL-MIX', sourceScreen: 'Purchase'
+      }
+    }
+  })).status, 200);
+
+  const valBeforeSnap = runSeeder('inspect');
+  const totalSalesRevBefore = valBeforeSnap.bills.reduce((s, b) => s + Number(b.net_amount || 0), 0);
+  assert.equal((await api('/api/delta.php?action=allocate_stock', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-val-alloc-20',
+      productId: 'prod-val-kg',
+      allocation: { id: 'alloc-val-20', toShopId: 'shop-1', qty: 20, lotNo: 'LOT-VAL-MIX', note: 'Exact valuation transfer 20 Kg' }
+    }
+  })).status, 200);
+  const valAfterSnap = runSeeder('inspect');
+  const valSrcBatch = valAfterSnap.stock_batches.find(b => b.productId === 'prod-val-kg' && b.locationId === 'Central' && b.batchNo === 'LOT-VAL-MIX');
+  const valDstBatch = valAfterSnap.stock_batches.find(b => b.productId === 'prod-val-kg' && b.locationId === 'shop-1' && b.batchNo === 'LOT-VAL-MIX');
+  assert.equal(valAfterSnap.products['prod-val-kg'].central_stock, 80, 'Valuation source stock = 80 Kg');
+  assert.equal(valAfterSnap.shop_stock_balances['shop-1:prod-val-kg'], 50, 'Valuation dest stock = 50 Kg');
+  assert.equal(Number(valSrcBatch.qty), 80, 'Source batch qty = 80 Kg');
+  assert.equal(Number(valSrcBatch.unitCost), 100, 'Source batch cost = ₹100/Kg');
+  assert.equal(Number(valDstBatch.qty), 50, 'Destination batch qty = 50 Kg');
+  assert.equal(Number(valDstBatch.unitCost), 130, 'Destination batch weighted avg cost = ₹130/Kg');
+  assert.equal(Number(valSrcBatch.qty) * Number(valSrcBatch.unitCost) + Number(valDstBatch.qty) * Number(valDstBatch.unitCost), 14500, 'Combined valuation strictly conserved at ₹14,500');
+  assert.deepEqual(valAfterSnap.vendors, valBeforeSnap.vendors, 'Transfer leaves supplier AP & totals strictly unchanged');
+  assert.equal(valAfterSnap.vendor_payments.length, valBeforeSnap.vendor_payments.length, 'Transfer creates 0 vendor_payments');
+  assert.equal(valAfterSnap.purchases.length, valBeforeSnap.purchases.length, 'Transfer creates 0 purchases');
+  assert.equal(valAfterSnap.bills.reduce((s, b) => s + Number(b.net_amount || 0), 0), totalSalesRevBefore, 'Transfer leaves sales revenue unchanged');
+
+  // Verify earlier unedited historical bill cost never rewritten
+  assert.equal(Number(valAfterSnap.bills.find(b => b.id === 'bill-cost01-mand').cost_total), 100, 'Mandatory historical bill cost remains ₹100');
 
   // Verify transfer did not fabricate AP / purchases / revenue & depleted/preserved LOT-CR-A weighted unit cost cleanly
   const lotBatchesManjal = (storeAfterTamper.json.store.stockBatches || []).filter(b => b.productId === 'prod-cr01-manjal');

@@ -2191,10 +2191,15 @@ export const AdminPurchaseView: React.FC<{
             setNotes('');
             onNotify?.({ type: 'success', title: 'Server Receipt Confirmed', message: 'Pending purchase was already committed by server and synced.' });
           } else {
-            const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.' };
+            const msg = rec.error || 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.';
+            const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: msg };
             savePurchaseIntent(next);
             setPurIntent(next);
-            onNotify?.({ type: 'warning', title: 'No Server Receipt Found', message: 'Missing receipt does not mean rejected. Retry the exact operation safely.' });
+            onNotify?.({
+              type: 'warning',
+              title: rec.error ? 'Session Verification Required' : 'No Server Receipt Found',
+              message: rec.error || 'Missing receipt does not mean rejected. Retry the exact operation safely.'
+            });
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
@@ -2226,6 +2231,11 @@ export const AdminPurchaseView: React.FC<{
         savePurchaseIntent(next);
         setPurIntent(next);
         onNotify?.({ type: 'error', title: 'Server Rejected Purchase', message: outcome.error || 'Adjust values and retry.' });
+      } else if (outcome.status === 'auth_required') {
+        const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: outcome.error };
+        savePurchaseIntent(next);
+        setPurIntent(next);
+        onNotify?.({ type: 'warning', title: 'Session Verification Required', message: outcome.error || 'Sign in with the owning account/shop session.' });
       } else {
         const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: outcome.error };
         savePurchaseIntent(next);

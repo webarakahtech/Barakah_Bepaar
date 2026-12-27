@@ -290,6 +290,7 @@ export type PurchaseIntentState =
 export interface PurchaseIntentOwnership {
   storeScope: string;
   username: string;
+  role?: string;
   shopId?: string;
 }
 
@@ -313,8 +314,6 @@ const LEGACY_INTENT_PREFIX = 'barakah_cr01_purchase_intent_v1_';
 const SCOPED_INTENT_PREFIX = 'barakah_cr01_purchase_intent_v2_';
 export const PURCHASE_INTENT_CHANGED_EVENT = 'barakah:purchase-intent-changed';
 
-let intentInProcessLockChain: Promise<void> = Promise.resolve();
-
 function getActiveIntentOwnership(): PurchaseIntentOwnership | null {
   const token = getApiToken();
   const id = getApiSessionIdentity();
@@ -326,43 +325,41 @@ function getActiveIntentOwnership(): PurchaseIntentOwnership | null {
   return {
     storeScope: origin,
     username: id.username.trim().toUpperCase(),
+    role: (id.role || '').trim(),
     ...(id.shopId ? { shopId: id.shopId.trim() } : {})
   };
 }
 
 function getScopedIntentStorageKey(intentKey: string, ownership: PurchaseIntentOwnership): string {
-  return `${SCOPED_INTENT_PREFIX}${encodeURIComponent(ownership.storeScope)}::${encodeURIComponent(ownership.username)}::${encodeURIComponent(ownership.shopId || '__all__')}::${encodeURIComponent(intentKey)}`;
+  return `${SCOPED_INTENT_PREFIX}${encodeURIComponent(ownership.storeScope)}::${encodeURIComponent(ownership.username)}::${encodeURIComponent(ownership.role || '__role__')}::${encodeURIComponent(ownership.shopId || '__all__')}::${encodeURIComponent(intentKey)}`;
 }
 
 function ownershipMatches(a: PurchaseIntentOwnership | undefined, b: PurchaseIntentOwnership | null): boolean {
   if (!a || !b) return false;
   if (a.storeScope !== b.storeScope) return false;
   if (a.username.trim().toUpperCase() !== b.username.trim().toUpperCase()) return false;
+  if ((a.role || '').trim() !== (b.role || '').trim()) return false;
   if ((a.shopId || '') !== (b.shopId || '')) return false;
   return true;
 }
 
+/**
+ * Fails closed when cross-tab Web Locks coordination (`navigator.locks.request`) is unavailable.
+ */
 async function withPurchaseIntentLock<T>(lockName: string, fn: () => Promise<T> | T): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
   const locksApi = typeof navigator !== 'undefined' ? (navigator as { locks?: LockManager }).locks : undefined;
-  if (locksApi && typeof locksApi.request === 'function') {
-    try {
-      const value = await locksApi.request(lockName, { mode: 'exclusive' }, async () => await fn());
-      return { ok: true, value };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Unable to acquire purchase intent lock.' };
-    }
+  if (!locksApi || typeof locksApi.request !== 'function') {
+    return {
+      ok: false,
+      error: 'Cross-tab Web Locks coordination unavailable; purchase-intent mutation blocked to protect consistency.'
+    };
   }
-  const hasBroadcastFallback = typeof window !== 'undefined';
-  if (!hasBroadcastFallback) {
-    return { ok: false, error: 'Multi-tab coordination lock unavailable.' };
+  try {
+    const value = await locksApi.request(lockName, { mode: 'exclusive' }, async () => await fn());
+    return { ok: true, value };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unable to acquire purchase intent lock.' };
   }
-  let res!: T;
-  const next = intentInProcessLockChain.then(async () => {
-    res = await fn();
-  });
-  intentInProcessLockChain = next.catch(() => undefined);
-  await next;
-  return { ok: true, value: res };
 }
 
 export function listLegacyUnownedPurchaseIntents(): Array<{ storageKey: string; record: unknown }> {
@@ -1064,9 +1061,19 @@ export function applyUnifiedTransferToStore(
           db.status !== 'Written Off'
       );
       if (dstIdx >= 0) {
+        const prevDstQty = nextBatches[dstIdx].qty;
+        const prevDstCost = Number(nextBatches[dstIdx].unitCost || 0);
+        const addQty = fromMilliUnits(takeMilli);
+        const srcCost = Number(srcBatch.unitCost || 0);
+        const mergedQty = addStock3(prevDstQty, addQty);
+        const nextUnitCost =
+          mergedQty > 0 && (prevDstCost > 0 || srcCost > 0)
+            ? Number((((prevDstQty * prevDstCost) + (addQty * srcCost)) / mergedQty).toFixed(6))
+            : prevDstCost;
         nextBatches[dstIdx] = {
           ...nextBatches[dstIdx],
-          qty: addStock3(nextBatches[dstIdx].qty, fromMilliUnits(takeMilli))
+          qty: mergedQty,
+          unitCost: nextUnitCost
         };
       } else {
         nextBatches.push({

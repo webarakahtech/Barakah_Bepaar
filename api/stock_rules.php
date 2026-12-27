@@ -1674,3 +1674,137 @@ function compute_purchase_receiving_totals(array $params): array
         'paymentStatus' => $paymentStatus,
     ];
 }
+
+/**
+ * Resolves canonical parent/master product ID from an invoice line item.
+ */
+function resolve_bill_line_master_id_php(array $it): string
+{
+    $baseId = trim((string) ($it['baseProductId'] ?? ''));
+    if ($baseId !== '') {
+        return $baseId;
+    }
+    $rawId = trim((string) ($it['productId'] ?? ''));
+    if ($rawId !== '' && str_contains($rawId, '__')) {
+        return explode('__', $rawId, 2)[0];
+    }
+    return $rawId;
+}
+
+/**
+ * Matches an incoming invoice edit line to at most one persisted historical line
+ * using trustworthy persisted identity (product, variant, unit, code, qty, rate),
+ * preventing array-position drift or duplicate-line cost/tax cross-contamination.
+ *
+ * @return array{item: ?array, index: ?int}
+ */
+function match_historical_bill_item_php(
+    array $incomingItem,
+    int $incomingIdx,
+    array $oldRestoreItems,
+    array &$consumedIndices,
+    string $sellingUnit,
+    float $soldQty,
+    float $soldRate
+): array {
+    $masterProdId = resolve_bill_line_master_id_php($incomingItem);
+    $resolveSubId = static function (array $row): string {
+        $v = trim((string) ($row['variantId'] ?? ''));
+        if ($v !== '') {
+            return $v;
+        }
+        $rawId = trim((string) ($row['productId'] ?? ''));
+        if ($rawId !== '' && str_contains($rawId, '__')) {
+            return trim(explode('__', $rawId, 2)[1]) ?: '__base__';
+        }
+        return '__base__';
+    };
+    $normSubId = $resolveSubId($incomingItem);
+    $itemCode = trim((string) ($incomingItem['code'] ?? ''));
+    $bestIdx = null;
+    $bestScore = -1;
+
+    foreach ($oldRestoreItems as $candIdx => $cand) {
+        if (isset($consumedIndices[$candIdx]) || !is_array($cand)) {
+            continue;
+        }
+        if (resolve_bill_line_master_id_php($cand) !== $masterProdId) {
+            continue;
+        }
+        $candSub = $resolveSubId($cand);
+        if ($candSub !== $normSubId) {
+            continue;
+        }
+        $candUnit = trim((string) ($cand['unit'] ?? ''));
+        if ($candUnit !== '' && $sellingUnit !== '' && strcasecmp($candUnit, $sellingUnit) !== 0) {
+            continue;
+        }
+
+        $score = ($candUnit !== '' && strcasecmp($candUnit, $sellingUnit) === 0) ? 16 : 8;
+        $candCode = trim((string) ($cand['code'] ?? ''));
+        if ($candCode !== '' && $itemCode !== '' && strcasecmp($candCode, $itemCode) === 0) {
+            $score += 8;
+        }
+        if (abs((float) ($cand['qty'] ?? 0.0) - $soldQty) <= 0.0001) {
+            $score += 4;
+        }
+        if (abs((float) ($cand['rate'] ?? 0.0) - $soldRate) <= 0.005) {
+            $score += 2;
+        }
+        if ((int) $candIdx === $incomingIdx) {
+            $score += 1;
+        }
+        if ($score > $bestScore) {
+            $bestScore = $score;
+            $bestIdx = (int) $candIdx;
+        }
+    }
+
+    if ($bestIdx === null) {
+        return ['item' => null, 'index' => null];
+    }
+    $consumedIndices[$bestIdx] = true;
+    return ['item' => $oldRestoreItems[$bestIdx], 'index' => $bestIdx];
+}
+
+/**
+ * Historical invoice cost policy (CR01-COST-01):
+ * - New invoices and newly added lines receive authoritative current catalog purchase_price scaled to line unit (6 decimals).
+ * - Unchanged historical lines preserve their persisted transaction-time unit cost (including legitimate 0.0),
+ *   never inheriting subsequent catalog purchase_price changes or client-submitted cost overrides.
+ * - Quantity decreases retain the original transaction-time unit cost on remaining units (costTotal scales proportionally).
+ * - Quantity increases preserve persisted cost on the original quantity and apply current authoritative catalog cost
+ *   to the incremental delta quantity (weighted-average 6-decimal unit cost).
+ */
+function resolve_bill_line_authoritative_cost_php(
+    bool $isNewBill,
+    ?array $matchedOldItem,
+    ?array $productRow,
+    float $soldQty,
+    float $lineBaseQty,
+    float $fallbackCost = 0.0
+): float {
+    $unitCostFactor = $soldQty > 0 ? ($lineBaseQty / $soldQty) : 1.0;
+    $currentUnitCost = $productRow !== null
+        ? round(max(0.0, (float) ($productRow['purchase_price'] ?? 0.0)) * $unitCostFactor, 6)
+        : round(max(0.0, $fallbackCost), 6);
+
+    if ($isNewBill || $matchedOldItem === null) {
+        return $currentUnitCost;
+    }
+
+    $rawPersistedCost = array_key_exists('persistedCost', $matchedOldItem) && $matchedOldItem['persistedCost'] !== null
+        ? (float) $matchedOldItem['persistedCost']
+        : (float) ($matchedOldItem['cost'] ?? 0.0);
+    $oldUnitCost = round(max(0.0, $rawPersistedCost), 6);
+    $oldSoldQty = max(0.0, (float) ($matchedOldItem['qty'] ?? 0.0));
+
+    if ($oldSoldQty <= 0.0) {
+        return $currentUnitCost;
+    }
+    if ($soldQty <= ($oldSoldQty + 0.0001)) {
+        return $oldUnitCost;
+    }
+    $deltaQty = $soldQty - $oldSoldQty;
+    return round((($oldSoldQty * $oldUnitCost) + ($deltaQty * $currentUnitCost)) / $soldQty, 6);
+}

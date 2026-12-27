@@ -812,13 +812,17 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $selOldItems->execute([$billId]);
         foreach ($selOldItems->fetchAll() as $idx => $oldIt) {
             $extra = is_array($oldItemsExtra[$idx] ?? null) ? $oldItemsExtra[$idx] : [];
+            $persistedCost = array_key_exists('cost', $oldIt)
+                ? max(0.0, (float) $oldIt['cost'])
+                : (isset($extra['cost']) ? max(0.0, (float) $extra['cost']) : 0.0);
             $restoreItem = array_merge($extra, [
                 'productId' => (string) $oldIt['product_id'],
                 'code' => (string) $oldIt['code'],
                 'name' => (string) $oldIt['name'],
                 'qty' => (float) $oldIt['qty'],
                 'rate' => isset($extra['rate']) ? (float) $extra['rate'] : (float) $oldIt['rate'],
-                'cost' => isset($extra['cost']) ? (float) $extra['cost'] : (float) $oldIt['cost'],
+                'cost' => $persistedCost,
+                'persistedCost' => $persistedCost,
                 'total' => (float) $oldIt['total'],
             ]);
             $oldMaster = resolve_bill_item_master_id($restoreItem);
@@ -827,6 +831,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             }
             $oldRestoreItems[] = $restoreItem;
         }
+        $consumedOldItemIndices = [];
     }
 
     // Determine whether this write is a new invoice or alters any financial inputs vs stored DB record
@@ -1072,6 +1077,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         if (!$pRow) {
             throw new InvalidArgumentException(sprintf('Unknown product "%s" cannot be billed.', $masterProdId));
         }
+        $soldRate = (float) ($it['rate'] ?? 0.0);
         $pMeta = decode_product_meta($pRow['extra_rates_json'] ?? null);
         $subId = (string) ($it['variantId'] ?? '__base__');
         $prodBaseUnit = trim((string) ($pRow['unit'] ?? 'Nos')) ?: 'Nos';
@@ -1106,26 +1112,21 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $it['unit'] = $sellingUnit;
         $it['baseQtyDeducted'] = $lineBaseQty;
 
-        // P0-TAX-01 / P0-TAX-01-R2 / P0-TAX-01-R2-A / TAX-CLASS-01:
-        // Resolve authoritative product/variant slab server-side, reject unauthorized client slab overrides
-        // and invented historical tax fields, and distinguish trustworthy snapshots from unattributed legacy bills.
+        // P0-TAX-01 / P0-TAX-01-R2 / CR01-COST-01:
+        // Match historical lines via consumed-index identity (product, variant, unit, code, qty, rate)
+        // so unrelated edits preserve persisted tax & cost without array-index drift or duplicate leakage.
         $matchedOldItem = null;
         if (!$isNewBill) {
-            $normSubId = trim($subId) === '' ? '__base__' : trim($subId);
-            $candOld = $oldRestoreItems[$itemIdx] ?? null;
-            $candSub0 = is_array($candOld) ? (trim((string) ($candOld['variantId'] ?? '')) ?: '__base__') : '';
-            if (is_array($candOld) && resolve_bill_item_master_id($candOld) === $masterProdId && $candSub0 === $normSubId) {
-                $matchedOldItem = $candOld;
-            } else {
-                foreach ($oldRestoreItems as $cand) {
-                    if (!is_array($cand)) continue;
-                    $candSub = trim((string) ($cand['variantId'] ?? '')) ?: '__base__';
-                    if (resolve_bill_item_master_id($cand) === $masterProdId && $candSub === $normSubId) {
-                        $matchedOldItem = $cand;
-                        break;
-                    }
-                }
-            }
+            $matchRes = match_historical_bill_item_php(
+                $it,
+                (int) $itemIdx,
+                $oldRestoreItems,
+                $consumedOldItemIndices,
+                $sellingUnit,
+                (float) $soldQty,
+                (float) ($it['rate'] ?? 0.0)
+            );
+            $matchedOldItem = $matchRes['item'];
         }
 
         $authVariantSlab = ($subVariant !== null) ? trim((string) ($subVariant['taxSlabId'] ?? '')) : '';
@@ -1356,12 +1357,14 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             }
         }
         $requestedMilliByMaster[$masterProdId] = ($requestedMilliByMaster[$masterProdId] ?? 0) + $lineReqMilli;
-        $unitCostFactor = $soldQty > 0 ? ($lineBaseQty / $soldQty) : 1.0;
-        if ($pRow !== null) {
-            $it['cost'] = round(max(0.0, (float) ($pRow['purchase_price'] ?? 0.0)) * $unitCostFactor, 6);
-        } elseif ((float) ($it['cost'] ?? 0) < 0.0) {
-            $it['cost'] = 0.0;
-        }
+        $it['cost'] = resolve_bill_line_authoritative_cost_php(
+            $isNewBill,
+            $matchedOldItem,
+            $pRow,
+            (float) $soldQty,
+            (float) $lineBaseQty,
+            (float) ($it['cost'] ?? 0.0)
+        );
     }
     unset($it);
 
@@ -1371,6 +1374,9 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             $computedCostSum += ((float) ($ciCost['cost'] ?? 0)) * ((float) ($ciCost['qty'] ?? 0));
         }
         $costTotal = round($computedCostSum, 2);
+        $b['costTotal'] = $costTotal;
+    } elseif (!$isNewBill && $existingRow) {
+        $costTotal = round(max(0.0, (float) ($existingRow['cost_total'] ?? 0.0)), 2);
         $b['costTotal'] = $costTotal;
     }
 
@@ -2138,8 +2144,17 @@ function record_erp_purchase_stock_batch(PDO $pdo, array $params): void
     }
     if ($foundIdx !== null) {
         $prevQtyMilli = to_milli((float) ($batches[$foundIdx]['qty'] ?? 0));
-        $batches[$foundIdx]['qty'] = from_milli($prevQtyMilli + to_milli($qty));
-        $batches[$foundIdx]['unitCost'] = round((float) ($params['unitCost'] ?? ($batches[$foundIdx]['unitCost'] ?? 0)), 6);
+        $addMilli = to_milli($qty);
+        $mergedMilli = $prevQtyMilli + $addMilli;
+        $prevCost = (float) ($batches[$foundIdx]['unitCost'] ?? 0);
+        $newCost = (float) ($params['unitCost'] ?? $prevCost);
+        $batches[$foundIdx]['qty'] = from_milli($mergedMilli);
+        if ($mergedMilli > 0 && ($prevCost > 0 || $newCost > 0)) {
+            $batches[$foundIdx]['unitCost'] = round(
+                ((($prevQtyMilli / 1000.0) * $prevCost) + (($addMilli / 1000.0) * $newCost)) / ($mergedMilli / 1000.0),
+                6
+            );
+        }
         if (!empty($params['invoiceNo'])) {
             $batches[$foundIdx]['sourceGrnNo'] = (string) $params['invoiceNo'];
         }
