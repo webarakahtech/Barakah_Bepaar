@@ -451,10 +451,15 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             onNotify({ type: 'success', title: 'Server Receipt Confirmed', message: 'The pending purchase was already committed by the server and synced.' });
             setProdModalOpen(false);
           } else {
-            const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.' };
+            const msg = rec.error || 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.';
+            const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: msg };
             savePurchaseIntent(next);
             setMastersPurIntent(next);
-            onNotify({ type: 'warning', title: 'No Server Receipt Yet', message: 'Missing receipt does not mean rejected. Retry the exact operation safely.' });
+            onNotify({
+              type: 'warning',
+              title: rec.error ? 'Session Verification Required' : 'No Server Receipt Yet',
+              message: rec.error || 'Missing receipt does not mean rejected. Retry the exact operation safely.'
+            });
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
@@ -484,6 +489,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         savePurchaseIntent(next);
         setMastersPurIntent(next);
         onNotify({ type: 'error', title: 'Server Rejected Purchase', message: outcome.error || 'Review fields and retry.' });
+      } else if (outcome.status === 'auth_required') {
+        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: outcome.error };
+        savePurchaseIntent(next);
+        setMastersPurIntent(next);
+        onNotify({ type: 'warning', title: 'Session Verification Required', message: outcome.error || 'Sign in with the owning account/shop session.' });
       } else {
         const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: outcome.error };
         savePurchaseIntent(next);

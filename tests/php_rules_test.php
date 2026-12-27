@@ -578,4 +578,73 @@ $histPreservedRes = validate_and_resolve_pos_financial_inputs(
 );
 assert_true($histPreservedRes['cardSurchargePercent'] === 1.5 && $histPreservedRes['pointsDeltaUsed'] === 0.0, 'FIN-01-A-R1: Historical invoice preserves prior discount/points/charges/surcharge after config changes');
 
-echo "All PHP stock_rules tests passed (109 assertions).\n";
+// CR01-COST-01: Historical invoice line matching & transaction-time cost preservation
+$oldHistLines = [
+    ['productId' => 'p-cost-1', 'variantId' => '__base__', 'code' => 'C1', 'unit' => 'Nos', 'qty' => 1.0, 'rate' => 180.0, 'cost' => 100.0, 'persistedCost' => 100.0],
+    ['productId' => 'p-zero-1', 'variantId' => '__base__', 'code' => 'Z1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 50.0, 'cost' => 0.0, 'persistedCost' => 0.0],
+    ['productId' => 'p-wt-1', 'variantId' => 'v-250g', 'code' => 'W1', 'unit' => 'g', 'qty' => 250.0, 'rate' => 0.3, 'cost' => 0.1, 'persistedCost' => 0.1],
+];
+$consumedTest = [];
+$pCostRowAfterCatalogRise = ['purchase_price' => 150.0];
+$mUnchanged = match_historical_bill_item_php(
+    ['productId' => 'p-cost-1', 'variantId' => '__base__', 'code' => 'C1'],
+    0, $oldHistLines, $consumedTest, 'Nos', 1.0, 180.0
+);
+assert_true($mUnchanged['item'] !== null, 'CR01-COST-01: historical ₹100 line matched');
+assert_true(
+    resolve_bill_line_authoritative_cost_php(false, $mUnchanged['item'], $pCostRowAfterCatalogRise, 1.0, 1.0, 999.0) === 100.0,
+    'CR01-COST-01: unrelated edit preserves ₹100 historical cost when catalog rises to ₹150 and ignores client 999'
+);
+
+$mZero = match_historical_bill_item_php(
+    ['productId' => 'p-zero-1', 'variantId' => '__base__', 'code' => 'Z1'],
+    1, $oldHistLines, $consumedTest, 'Nos', 2.0, 50.0
+);
+assert_true(
+    resolve_bill_line_authoritative_cost_php(false, $mZero['item'], $pCostRowAfterCatalogRise, 2.0, 2.0, 150.0) === 0.0,
+    'CR01-COST-01: historical zero cost remains 0.0 despite catalog price ₹150'
+);
+
+$mWeighted = match_historical_bill_item_php(
+    ['productId' => 'p-wt-1', 'variantId' => 'v-250g', 'code' => 'W1'],
+    2, $oldHistLines, $consumedTest, 'g', 250.0, 0.3
+);
+assert_true(
+    resolve_bill_line_authoritative_cost_php(false, $mWeighted['item'], $pCostRowAfterCatalogRise, 250.0, 0.25, 0.5) === 0.1,
+    'CR01-COST-01: weighted historical 250g item preserves ₹0.1/g when catalog becomes ₹150/Kg'
+);
+
+$mDupNew = match_historical_bill_item_php(
+    ['productId' => 'p-cost-1', 'variantId' => '__base__', 'code' => 'C1'],
+    3, $oldHistLines, $consumedTest, 'Nos', 1.0, 180.0
+);
+assert_true($mDupNew['item'] === null, 'CR01-COST-01: newly added duplicate product line must not reuse already-consumed historical line');
+assert_true(
+    resolve_bill_line_authoritative_cost_php(false, $mDupNew['item'], $pCostRowAfterCatalogRise, 1.0, 1.0, 5.0) === 150.0,
+    'CR01-COST-01: newly added duplicate line uses authoritative current catalog ₹150'
+);
+
+// Quantity changes: decrease keeps ₹100/unit, increase blends original 1*100 + added 1*150 = 125/unit
+assert_true(
+    resolve_bill_line_authoritative_cost_php(false, ['qty' => 2.0, 'cost' => 100.0, 'persistedCost' => 100.0], $pCostRowAfterCatalogRise, 1.0, 1.0, 0.0) === 100.0,
+    'CR01-COST-01: qty decrease keeps historical ₹100/unit cost basis'
+);
+assert_true(
+    resolve_bill_line_authoritative_cost_php(false, ['qty' => 1.0, 'cost' => 100.0, 'persistedCost' => 100.0], $pCostRowAfterCatalogRise, 2.0, 2.0, 0.0) === 125.0,
+    'CR01-COST-01: qty increase 1->2 blends persisted ₹100 + incremental ₹150 to ₹125/unit'
+);
+
+// Reordered duplicate product lines match by identity+qty rather than array index alone
+$dupOld = [
+    ['productId' => 'p-d', 'variantId' => '__base__', 'code' => 'D1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 180.0, 'cost' => 100.0, 'persistedCost' => 100.0],
+    ['productId' => 'p-d', 'variantId' => '__base__', 'code' => 'D1', 'unit' => 'Nos', 'qty' => 3.0, 'rate' => 200.0, 'cost' => 120.0, 'persistedCost' => 120.0],
+];
+$dupConsumed = [];
+$swap0 = match_historical_bill_item_php(['productId' => 'p-d', 'variantId' => '__base__', 'code' => 'D1'], 0, $dupOld, $dupConsumed, 'Nos', 3.0, 200.0);
+$swap1 = match_historical_bill_item_php(['productId' => 'p-d', 'variantId' => '__base__', 'code' => 'D1'], 1, $dupOld, $dupConsumed, 'Nos', 2.0, 180.0);
+assert_true(
+    (float) ($swap0['item']['cost'] ?? -1) === 120.0 && (float) ($swap1['item']['cost'] ?? -1) === 100.0,
+    'CR01-COST-01: reordered duplicate product lines match original qty/rate costs accurately'
+);
+
+echo "All PHP stock_rules tests passed (118 assertions).\n";

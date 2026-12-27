@@ -622,7 +622,8 @@ export async function acknowledgeQueuedDeltaOp(
   operationId: string,
   expected?: { generation?: number; payloadHash?: string }
 ): Promise<boolean> {
-  return (await mutateOutboxLockedAsync(current => {
+  let removed = false;
+  const res = await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
     const target = existing.find(op => op.operationId === operationId);
     if (!target) return null;
@@ -632,8 +633,10 @@ export async function acknowledgeQueuedDeltaOp(
     if (expected?.payloadHash !== undefined && target.payloadHash !== expected.payloadHash) {
       return null;
     }
+    removed = true;
     return { ...current, deltaOps: existing.filter(op => op.operationId !== operationId) };
-  })).ok;
+  });
+  return removed && res.ok;
 }
 
 function isAuthorizedToDismiss(ownerUsername?: string, ownerShopId?: string): { ok: boolean; actor: string } {
@@ -745,16 +748,42 @@ export async function supersedeQueuedDeltaOp(
   };
 }
 
+function checkManualRecoveryOwnership(
+  target: QueuedDeltaOp | undefined
+): { allowed: true } | { allowed: false; reason: string } {
+  if (!getApiToken() || !getApiSessionIdentity()) {
+    return {
+      allowed: false,
+      reason: 'Sign in with the owning authenticated session before verifying or retrying this operation.'
+    };
+  }
+  if (target && !isOwnedByCurrentSession(target)) {
+    return {
+      allowed: false,
+      reason: 'Queued operation belongs to a different authenticated user, role, or shop session and cannot be recovered here.'
+    };
+  }
+  return { allowed: true };
+}
+
 export async function verifyDeltaOpReceipt(
   operationId: string
 ): Promise<{ found: boolean; committed: boolean; storeRevision?: number; result?: Record<string, unknown>; error?: string }> {
+  const targetOp = (readOutbox().deltaOps || []).find(op => op.operationId === operationId);
+  const ownership = checkManualRecoveryOwnership(targetOp);
+  if (!ownership.allowed) {
+    return { found: false, committed: false, error: ownership.reason };
+  }
   const receipt = await fetchOperationReceiptFromApi(operationId);
   if (receipt?.found) {
     const rev = typeof receipt.result?.storeRevision === 'number' ? (receipt.result.storeRevision as number) : undefined;
     if (rev !== undefined) {
       setPersistedStoreRevision(rev);
     }
-    await acknowledgeQueuedDeltaOp(operationId);
+    await acknowledgeQueuedDeltaOp(
+      operationId,
+      targetOp ? { generation: targetOp.generation, payloadHash: targetOp.payloadHash } : undefined
+    );
     if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
       window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: null }));
     }
@@ -774,6 +803,10 @@ export async function reconcileOrRetryDeltaOp(
   error?: string;
 }> {
   const target = (readOutbox().deltaOps || []).find(op => op.operationId === operationId);
+  const ownership = checkManualRecoveryOwnership(target);
+  if (!ownership.allowed) {
+    return { ok: false, status: 'auth_required', operationId, error: ownership.reason };
+  }
   if (!target) {
     // Missing from local queue or failed lookup MUST preserve uncertainty (never treat as rejected)
     try {
@@ -810,13 +843,21 @@ export async function reconcileOrRetryDeltaOp(
     return { ok: false, status: 'queued', operationId: target.operationId, error: 'Device is still offline.' };
   }
 
-  // Receipt confirmed not committed yet -> replay the exact same immutable operationId
-  await updateQueuedDeltaOpStatus(target.operationId, 'pending', {
+  // Receipt confirmed not committed yet -> replay the exact same immutable operationId under lock
+  const prepOk = await updateQueuedDeltaOpStatus(target.operationId, 'pending', {
     nextRetryAt: undefined,
     expectedGeneration: target.generation,
     expectedPayloadHash: target.payloadHash,
     clearInFlight: false
   });
+  if (!prepOk) {
+    return {
+      ok: false,
+      status: 'outcome_unknown',
+      operationId: target.operationId,
+      error: outboxStorageError || 'Unable to lock outbox queue before retry; original intent preserved.'
+    };
+  }
   try {
     const res = await sendAdminDeltaToApi(target.action, target.data, target.operationId);
     const rev = typeof res?.storeRevision === 'number' ? res.storeRevision : undefined;
@@ -1164,7 +1205,7 @@ function isOwnedByCurrentSession(op: QueuedDeltaOp): boolean {
   if (op.ownerLevel && op.ownerLevel !== identity.role) {
     return false;
   }
-  if (identity.role !== 'Administrator' && op.ownerShopId && identity.shopId && op.ownerShopId !== identity.shopId) {
+  if (identity.role !== 'Administrator' && (op.ownerShopId || '') !== (identity.shopId || '')) {
     return false;
   }
   return true;

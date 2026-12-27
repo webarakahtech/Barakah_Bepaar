@@ -169,7 +169,8 @@ if ($mode === 'inspect') {
     $movements = $pdo->query('SELECT movement_type, product_id, from_location, to_location, qty, reference_id, actor FROM stock_movements ORDER BY created_at ASC, id ASC')->fetchAll();
     $auditLogs = $pdo->query('SELECT entity_type, entity_id, action_type, actor, summary FROM admin_audit_logs ORDER BY created_at ASC, id ASC')->fetchAll();
     $billItemsCount = (int) $pdo->query('SELECT COUNT(*) FROM bill_items')->fetchColumn();
-    $bills = $pdo->query('SELECT id, bill_no, customer_code, net_amount, paid_amount, pending_amount, status, items_count FROM bills ORDER BY id')->fetchAll();
+    $billItems = $pdo->query('SELECT bill_id, product_id, code, name, qty, rate, cost, total FROM bill_items ORDER BY id ASC')->fetchAll();
+    $bills = $pdo->query('SELECT id, bill_no, customer_code, gross_amount, cost_total, net_amount, paid_amount, pending_amount, status, items_count FROM bills ORDER BY id')->fetchAll();
     $customers = [];
     foreach ($pdo->query('SELECT code, name, balance, points, total_orders, total_spent FROM customers ORDER BY code')->fetchAll() as $cr) {
         $customers[$cr['code']] = [
@@ -187,6 +188,10 @@ if ($mode === 'inspect') {
             'balance_due' => (float) $vr['balance_due'],
         ];
     }
+    $purchases = $pdo->query('SELECT id, invoice_no, vendor_id, product_id, total_units_added, cost_per_unit, total_amount, paid_amount, payment_status, target_location, lot_no, operation_id FROM purchases ORDER BY id ASC')->fetchAll();
+    $vendorPayments = $pdo->query('SELECT id, vendor_id, purchase_id, amount, method, payment_phase, balance_after, operation_id FROM vendor_payments ORDER BY id ASC')->fetchAll();
+    $erpStateSnap = load_app_setting_json($pdo, 'erp_state');
+    $stockBatches = is_array($erpStateSnap['stockBatches'] ?? null) ? $erpStateSnap['stockBatches'] : [];
     $receipts = $pdo->query('SELECT store_id, operation_id, operation_type, entity_id FROM sync_operation_receipts ORDER BY committed_at ASC, operation_id ASC')->fetchAll();
     $allocations = $pdo->query('SELECT id, to_shop_id, product_id, qty FROM stock_allocations ORDER BY id')->fetchAll();
     $transfers = $pdo->query('SELECT id, status, qty, from_shop_id, to_shop_id FROM shop_transfers')->fetchAll();
@@ -198,9 +203,13 @@ if ($mode === 'inspect') {
         'stock_movements' => $movements,
         'admin_audit_logs' => $auditLogs,
         'bill_items_count' => $billItemsCount,
+        'bill_items' => $billItems,
         'bills' => $bills,
         'customers' => $customers,
         'vendors' => $vendors,
+        'purchases' => $purchases,
+        'vendor_payments' => $vendorPayments,
+        'stock_batches' => $stockBatches,
         'sync_operation_receipts' => $receipts,
         'stock_allocations' => $allocations,
         'shop_transfers' => $transfers,

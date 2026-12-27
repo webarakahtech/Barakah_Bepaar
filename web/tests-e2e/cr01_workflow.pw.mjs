@@ -166,7 +166,19 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await page.getByRole('button', { name: /Lot \/ Batch Balances/i }).click();
     await expect(page.locator('td', { hasText: 'Unattributed Legacy Stock' }).first()).toBeVisible();
 
-    // 5a. Masters -> Existing Product: interrupted submission -> outcome_unknown lock (NO Discard button!) -> Verify/Retry resolution
+    // Helper to query authoritative backend purchase count for CR01_UI_TURMERIC using active browser session
+    const fetchBackendTurmericPurchaseCount = async () => {
+      return await page.evaluate(async () => {
+        const token = sessionStorage.getItem('barakah_api_token_v1') || localStorage.getItem('barakah_api_token_v1') || '';
+        const resp = await fetch('/api/store.php', { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        const json = await resp.json();
+        return (json?.store?.purchases || []).filter(p => String(p.productName || '').includes('CR01_UI_TURMERIC')).length;
+      });
+    };
+    const countBefore5a = await fetchBackendTurmericPurchaseCount();
+    expect(countBefore5a).toBe(1);
+
+    // 5a. Masters -> Existing Product: real server commit + interrupted HTTP ACK -> reload -> Pending Lock -> UI recovery -> single tx
     await page.getByRole('button', { name: 'Masters', exact: true }).click();
     await page.getByRole('button', { name: /Add Product \/ Receive Stock/i }).click();
     await page.getByRole('button', { name: /Existing Product/i }).click();
@@ -177,7 +189,9 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await page.route('**/api/delta.php?action=purchase_inward*', async route => {
       if (failMastersPur) {
         failMastersPur = false;
-        await route.fulfill({ status: 504, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Masters 504 timeout' }) });
+        const committedResp = await route.fetch();
+        expect(committedResp.status()).toBe(200);
+        await route.abort('failed');
         return;
       }
       await route.continue();
@@ -185,17 +199,35 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await page.getByRole('button', { name: /Save Stock Entry/i }).click();
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
+
+    // Reload browser -> reopen Masters Receive dialog -> outcome_unknown lock & disabled Save must persist
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByRole('button', { name: 'Masters', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Masters', exact: true }).click();
+    await page.getByRole('button', { name: /Add Product \/ Receive Stock/i }).click();
+    await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
+
     await page.getByRole('button', { name: /Verify \/ Retry Existing Submission/i }).click();
     await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeHidden({ timeout: 10000 });
     await page.unroute('**/api/delta.php?action=purchase_inward*');
+    expect(await fetchBackendTurmericPurchaseCount()).toBe(2);
 
-    // 5b. Purchase Module: CR01-IDEM-01-R1/02-R1 interrupted submission -> outcome_unknown lock across reload (NO Discard button!) -> Verify/Retry
+    // 5b. Purchase Module: real server commit + interrupted HTTP ACK -> reload -> outcome_unknown lock -> UI recovery -> single tx
     await page.getByRole('button', { name: 'Purchase', exact: true }).click();
+    const purInwardCard = page.locator('.bb-card', { hasText: 'Wholesale Purchase Inward' });
+    const purProdSelect = purInwardCard.locator('form select').filter({ has: page.locator('option', { hasText: 'CR01_UI_TURMERIC' }) }).first();
+    const turmericOptVal = await purProdSelect.locator('option', { hasText: 'CR01_UI_TURMERIC' }).first().getAttribute('value');
+    expect(turmericOptVal).toBeTruthy();
+    await purProdSelect.selectOption(turmericOptVal);
     let failFirstPur = true;
     await page.route('**/api/delta.php?action=purchase_inward*', async route => {
       if (failFirstPur) {
         failFirstPur = false;
-        await route.fulfill({ status: 504, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Simulated 504 gateway timeout' }) });
+        const committedResp = await route.fetch();
+        expect(committedResp.status()).toBe(200);
+        await route.abort('failed');
         return;
       }
       await route.continue();
@@ -217,6 +249,17 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i }).click();
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeHidden({ timeout: 10000 });
     await page.unroute('**/api/delta.php?action=purchase_inward*');
+    expect(await fetchBackendTurmericPurchaseCount()).toBe(3);
+
+    if (IS_REAL_PHP_MYSQL) {
+      const snap = JSON.parse(
+        execFileSync('php', [path.resolve(import.meta.dirname, '../../tests/seed_mysql_qa.php'), 'inspect'], {
+          encoding: 'utf8'
+        })
+      );
+      const dbCount = (snap.purchases || []).filter(p => String(p.product_id || '').includes('cr01-ui') || String(p.invoice_no || '').startsWith('PINV-')).length;
+      expect(dbCount).toBe(3);
+    }
 
     expect(errors).toEqual([]);
   });
