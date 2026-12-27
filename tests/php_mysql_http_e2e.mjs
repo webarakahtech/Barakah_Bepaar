@@ -2573,10 +2573,10 @@ async function main() {
     }
   })).status, 201);
 
-  // Update catalog purchase_price to ₹150 for SOAP, ZERO, and GHEE while preserving shop stocks!
+  // Update catalog purchase_price to ₹150 for SOAP, ZERO, and GHEE while preserving shop stocks & selling rates!
   for (const [opSuffix, pObj] of [
     ['s', { id: 'prod-cost01-soap', code: '8101', name: 'COST01-SOAP', unit: 'Nos', boxSize: 1, purchasePrice: 150, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-c01-1', code: '8101-S1', label: 'SOAP 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }] }],
-    ['z', { id: 'prod-cost01-zero', code: '8102', name: 'COST01-ZERO', unit: 'Nos', boxSize: 1, purchasePrice: 150, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-z01-1', code: '8102-S1', label: 'ZERO 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }] }],
+    ['z', { id: 'prod-cost01-zero', code: '8102', name: 'COST01-ZERO', unit: 'Nos', boxSize: 1, purchasePrice: 150, mrp: 60, rate: 50, wholesaleRate: 45, branchRate: 48, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-z01-1', code: '8102-S1', label: 'ZERO 1Pc', unit: 'Nos', factorToBase: 1, mrp: 60, rate: 50, wholesaleRate: 45, branchRate: 48, taxSlabId: 'TAX-5' }] }],
     ['w', { id: 'prod-cost01-wt', code: '8103', name: 'COST01-GHEE', unit: 'Kg', boxSize: 1, purchasePrice: 150, mrp: 240, rate: 200, wholesaleRate: 190, branchRate: 195, taxSlabId: 'TAX-5', preserveShopStocks: true, variants: [{ id: 'v-w01-250g', code: '8103-S1', label: 'GHEE 250g', unit: 'g', factorToBase: 0.001, mrp: 60, rate: 0.2, wholesaleRate: 0.19, branchRate: 0.195, taxSlabId: 'TAX-5' }] }]
   ]) {
     assert.equal((await api('/api/delta.php?action=upsert_product', {
