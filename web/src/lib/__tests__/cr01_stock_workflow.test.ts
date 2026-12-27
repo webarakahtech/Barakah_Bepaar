@@ -13,7 +13,8 @@ import {
   loadPurchaseIntent,
   preparePurchaseIntentForEdit,
   savePurchaseIntent,
-  savePurchaseIntentLocked
+  savePurchaseIntentLocked,
+  startSeparatePurchaseFromQueuedIntent
 } from '../cr01Workflow';
 import { computeFinancialStatements, getAllJournalEntries } from '../erpEngine';
 import {
@@ -21,6 +22,7 @@ import {
   dismissOutcomeUnknownDeltaOp,
   enqueueAdminDeltaOp,
   getOutcomeUnknownDeltaOps,
+  hasTrackedPendingDeltaOp,
   readOutboxSafe,
   reconcileOrRetryDeltaOp,
   supersedeQueuedDeltaOp,
@@ -989,5 +991,115 @@ describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Repor
     expect(nextStore.vendors.reduce((s, v) => s + v.balanceDue, 0)).toBe(apBefore);
     expect((nextStore.vendorPayments || []).length).toBe(vpBefore);
     expect(nextStore.bills.reduce((s, b) => s + b.netAmount, 0)).toBe(billsRevBefore);
+  });
+
+  it('IDEM-03-R1: protects queued purchase intents from overwrite/clear, syncs with outbox outcomes, and allows separate purchase only when tracked', async () => {
+    const createMem = (): Storage => {
+      const m = new Map<string, string>();
+      return {
+        getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+        setItem: (k: string, v: string) => { m.set(k, String(v)); },
+        removeItem: (k: string) => { m.delete(k); },
+        clear: () => { m.clear(); },
+        key: (i: number) => Array.from(m.keys())[i] ?? null,
+        get length() { return m.size; }
+      };
+    };
+    const queues = new Map<string, Promise<void>>();
+    const locks = {
+      request<T>(name: string, optionsOrCb: LockOptions | ((lock: Lock | null) => Promise<T> | T), maybeCb?: (lock: Lock | null) => Promise<T> | T): Promise<T> {
+        const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb!;
+        const opts = typeof optionsOrCb === 'function' ? {} : optionsOrCb;
+        const prev = queues.get(name) ?? Promise.resolve();
+        let release!: () => void;
+        const gate = new Promise<void>(r => { release = r; });
+        queues.set(name, gate);
+        return prev.then(async () => {
+          try { return await cb({ name, mode: opts.mode || 'exclusive' } as Lock); } finally { release(); }
+        });
+      }
+    };
+    Object.defineProperty(globalThis, 'localStorage', { value: createMem(), configurable: true });
+    Object.defineProperty(globalThis, 'sessionStorage', { value: createMem(), configurable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: { dispatchEvent: () => true, addEventListener: () => undefined, removeEventListener: () => undefined },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'CustomEvent', {
+      value: class CustomEvent {
+        type: string;
+        detail: unknown;
+        constructor(type: string, init?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = init?.detail;
+        }
+      },
+      configurable: true
+    });
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: false, locks }, configurable: true });
+
+    setApiToken('tok-q-admin');
+    setApiSessionIdentity({ username: 'ADMIN', role: 'Administrator' });
+
+    // 1. Create queued intent without outbox op -> startSeparatePurchaseFromQueuedIntent MUST fail closed!
+    const q1 = createFreshPurchaseIntent('masters_receiving', 'Masters', 'prod-new-q1', true);
+    const savedQ1 = await savePurchaseIntentLocked({ ...q1, state: 'queued' });
+    expect(savedQ1.ok).toBe(true);
+    expect(clearPurchaseIntent('masters_receiving')).toBe(false);
+    expect(
+      savePurchaseIntent(createFreshPurchaseIntent('masters_receiving', 'Masters', 'other', false))
+    ).toBe(false);
+    const blockedSep = await startSeparatePurchaseFromQueuedIntent('masters_receiving', 'Masters', hasTrackedPendingDeltaOp);
+    expect(blockedSep.ok).toBe(false);
+    expect(loadPurchaseIntent('masters_receiving')?.operationId).toBe(q1.operationId);
+
+    // 2. Track pending purchase_inward op in outbox -> startSeparatePurchaseFromQueuedIntent succeeds & keeps outbox op!
+    const enqQ1 = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: q1.purchaseId, packCount: 5 } }, { operationId: q1.operationId });
+    expect(enqQ1.ok).toBe(true);
+    expect(hasTrackedPendingDeltaOp(q1.operationId)).toBe(true);
+    const sepOk = await startSeparatePurchaseFromQueuedIntent('masters_receiving', 'Masters', hasTrackedPendingDeltaOp);
+    expect(sepOk.ok).toBe(true);
+    expect(sepOk.intent?.operationId).not.toBe(q1.operationId);
+    expect(hasTrackedPendingDeltaOp(q1.operationId)).toBe(true);
+
+    // 3. Outbox lifecycle sync: queued Purchase intent updates automatically on outbox rejection & commit!
+    const qPur = createFreshPurchaseIntent('purchase_module', 'Purchase', 'p-pur-1', false);
+    const savedQPur = await savePurchaseIntentLocked({ ...qPur, state: 'queued' });
+    expect(savedQPur.ok).toBe(true);
+    const enqPur = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: qPur.purchaseId } }, { operationId: qPur.operationId });
+    expect(enqPur.ok).toBe(true);
+    await updateQueuedDeltaOpStatus(qPur.operationId, 'rejected', {
+      lastError: 'Server 422 rejected',
+      lastHttpStatus: 422,
+      expectedGeneration: enqPur.generation,
+      expectedPayloadHash: enqPur.payloadHash
+    });
+    expect(loadPurchaseIntent('purchase_module')?.state).toBe('rejected');
+    expect(loadPurchaseIntent('purchase_module')?.lastError).toBe('Server 422 rejected');
+
+    // Outbox outcome_unknown transition syncs queued Purchase intent to outcome_unknown automatically
+    const qPurUnk = createFreshPurchaseIntent('purchase_module', 'Purchase', 'p-pur-unk', false);
+    await savePurchaseIntentLocked({ ...qPurUnk, state: 'queued' });
+    const enqPurUnk = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: qPurUnk.purchaseId } }, { operationId: qPurUnk.operationId });
+    await updateQueuedDeltaOpStatus(qPurUnk.operationId, 'outcome_unknown', {
+      lastError: 'Gateway 504 sync',
+      lastHttpStatus: 504,
+      expectedGeneration: enqPurUnk.generation,
+      expectedPayloadHash: enqPurUnk.payloadHash
+    });
+    expect(loadPurchaseIntent('purchase_module')?.state).toBe('outcome_unknown');
+    expect(loadPurchaseIntent('purchase_module')?.lastError).toBe('Gateway 504 sync');
+
+    // Acknowledge/settle qPurUnk first so purchase_module clears before testing qPur2
+    expect(await acknowledgeQueuedDeltaOp(qPurUnk.operationId, { generation: enqPurUnk.generation, payloadHash: enqPurUnk.payloadHash })).toBe(true);
+    expect(loadPurchaseIntent('purchase_module')).toBeNull();
+
+    // Queue qPur2 & confirm outbox acknowledge commits & clears the Purchase intent automatically
+    const qPur2 = createFreshPurchaseIntent('purchase_module', 'Purchase', 'p-pur-2', false);
+    const savedQPur2 = await savePurchaseIntentLocked({ ...qPur2, state: 'queued' });
+    expect(savedQPur2.ok).toBe(true);
+    const enqPur2 = await enqueueAdminDeltaOp('purchase_inward', { purchase: { id: qPur2.purchaseId } }, { operationId: qPur2.operationId });
+    expect(await acknowledgeQueuedDeltaOp(qPur2.operationId, { generation: enqPur2.generation, payloadHash: enqPur2.payloadHash })).toBe(true);
+    expect(loadPurchaseIntent('purchase_module')).toBeNull();
   });
 });

@@ -647,4 +647,64 @@ assert_true(
     'CR01-COST-01: reordered duplicate product lines match original qty/rate costs accurately'
 );
 
-echo "All PHP stock_rules tests passed (118 assertions).\n";
+// COST-01-R1: Invoice-wide historical matching reserves exact matches before changed/added duplicate lines
+$histSingleQty2 = [
+    ['productId' => 'p-r1', 'variantId' => '__base__', 'code' => 'R1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 180.0, 'cost' => 100.0, 'persistedCost' => 100.0],
+];
+$pR1Catalog = ['purchase_price' => 150.0];
+
+// Arrangement A: Original 2 units, then New 1 unit => 2*100 + 1*150 = 350
+$arrA = [
+    ['productId' => 'p-r1', 'variantId' => '__base__', 'code' => 'R1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 180.0],
+    ['productId' => 'p-r1', 'variantId' => '__base__', 'code' => 'R1', 'unit' => 'Nos', 'qty' => 1.0, 'rate' => 180.0],
+];
+$matchA = match_historical_bill_items_invoice_wide_php($arrA, $histSingleQty2);
+$costA0 = resolve_bill_line_authoritative_cost_php(false, $matchA[0], $pR1Catalog, 2.0, 2.0, 999.0);
+$costA1 = resolve_bill_line_authoritative_cost_php(false, $matchA[1], $pR1Catalog, 1.0, 1.0, 999.0);
+assert_true($costA0 === 100.0 && $costA1 === 150.0 && round($costA0 * 2 + $costA1 * 1, 2) === 350.0, 'COST-01-R1: Arrangement A [orig 2, new 1] total cost === 350');
+
+// Arrangement B: New 1 unit prepended BEFORE Original 2 units => 1*150 + 2*100 = 350 (must NOT steal old qty=2 line!)
+$arrB = [
+    ['productId' => 'p-r1', 'variantId' => '__base__', 'code' => 'R1', 'unit' => 'Nos', 'qty' => 1.0, 'rate' => 180.0],
+    ['productId' => 'p-r1', 'variantId' => '__base__', 'code' => 'R1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 180.0],
+];
+$matchB = match_historical_bill_items_invoice_wide_php($arrB, $histSingleQty2);
+$costB0 = resolve_bill_line_authoritative_cost_php(false, $matchB[0], $pR1Catalog, 1.0, 1.0, 999.0);
+$costB1 = resolve_bill_line_authoritative_cost_php(false, $matchB[1], $pR1Catalog, 2.0, 2.0, 999.0);
+assert_true($costB0 === 150.0 && $costB1 === 100.0 && round($costB0 * 1 + $costB1 * 2, 2) === 350.0, 'COST-01-R1: Arrangement B [new 1, orig 2] total cost === 350');
+
+// Zero-cost & weighted unit safety across invoice-wide matching
+$histMixedDup = [
+    ['productId' => 'p-wt', 'variantId' => 'v-1', 'code' => 'W1', 'unit' => 'Kg', 'qty' => 0.25, 'rate' => 200.0, 'cost' => 100.0, 'persistedCost' => 100.0],
+    ['productId' => 'p-z', 'variantId' => '__base__', 'code' => 'Z1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 50.0, 'cost' => 0.0, 'persistedCost' => 0.0],
+];
+$inMixedDup = [
+    ['productId' => 'p-z', 'variantId' => '__base__', 'code' => 'Z1', 'unit' => 'Nos', 'qty' => 1.0, 'rate' => 50.0],
+    ['productId' => 'p-wt', 'variantId' => 'v-1', 'code' => 'W1', 'unit' => 'g', 'qty' => 250.0, 'rate' => 0.2],
+    ['productId' => 'p-z', 'variantId' => '__base__', 'code' => 'Z1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 50.0],
+    ['productId' => 'p-wt', 'variantId' => 'v-1', 'code' => 'W1', 'unit' => 'Kg', 'qty' => 0.25, 'rate' => 200.0],
+];
+$matchMixed = match_historical_bill_items_invoice_wide_php($inMixedDup, $histMixedDup);
+assert_true(
+    $matchMixed[0] === null &&
+    $matchMixed[1] === null &&
+    (float) ($matchMixed[2]['cost'] ?? -1) === 0.0 &&
+    (float) ($matchMixed[3]['cost'] ?? -1) === 100.0,
+    'COST-01-R1: invoice-wide matching preserves zero cost, rejects Kg/g unit mismatch, and prevents prepended lines from stealing exact matches'
+);
+
+// Legacy historical item lacking explicit 'unit' still matches invoice-wide without error
+$histLegacyNoUnit = [
+    ['productId' => 'p-leg', 'variantId' => '__base__', 'code' => 'L1', 'qty' => 2.0, 'rate' => 180.0, 'cost' => 100.0, 'persistedCost' => 100.0],
+];
+$inLegacyArrB = [
+    ['productId' => 'p-leg', 'variantId' => '__base__', 'code' => 'L1', 'unit' => 'Nos', 'qty' => 1.0, 'rate' => 180.0],
+    ['productId' => 'p-leg', 'variantId' => '__base__', 'code' => 'L1', 'unit' => 'Nos', 'qty' => 2.0, 'rate' => 180.0],
+];
+$matchLeg = match_historical_bill_items_invoice_wide_php($inLegacyArrB, $histLegacyNoUnit);
+assert_true(
+    $matchLeg[0] === null && (float) ($matchLeg[1]['cost'] ?? -1) === 100.0,
+    'COST-01-R1: legacy empty-unit historical lines reserve exact qty match without false unit failure'
+);
+
+echo "All PHP stock_rules tests passed (122 assertions).\n";

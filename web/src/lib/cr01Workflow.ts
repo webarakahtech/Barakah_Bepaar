@@ -456,10 +456,10 @@ export function savePurchaseIntent(
     if (curRaw) {
       const cur = JSON.parse(curRaw) as PurchaseIntentRecord;
       if (
-        (cur.state === 'outcome_unknown' || cur.state === 'submitting') &&
+        (cur.state === 'outcome_unknown' || cur.state === 'submitting' || cur.state === 'queued') &&
         (cur.operationId !== intent.operationId || cur.purchaseId !== intent.purchaseId || cur.intentInstanceId !== intent.intentInstanceId)
       ) {
-        // Never allow another tab/stale flow to overwrite an unresolved intent with a replacement identity
+        // Never allow another tab/stale flow to overwrite an unresolved or queued intent with a replacement identity
         return false;
       }
       if (options.expectedGeneration !== undefined && (cur.generation || 0) !== options.expectedGeneration) {
@@ -499,10 +499,10 @@ export async function savePurchaseIntentLocked(
     const cur = curRaw ? (JSON.parse(curRaw) as PurchaseIntentRecord) : null;
     if (cur) {
       if (
-        (cur.state === 'outcome_unknown' || cur.state === 'submitting') &&
+        (cur.state === 'outcome_unknown' || cur.state === 'submitting' || cur.state === 'queued') &&
         (cur.operationId !== intent.operationId || cur.purchaseId !== intent.purchaseId || cur.intentInstanceId !== intent.intentInstanceId)
       ) {
-        return { ok: false, conflict: true, error: 'Another tab holds an unresolved outcome_unknown purchase intent.' };
+        return { ok: false, conflict: true, error: 'Another tab holds an unresolved or queued purchase intent.' };
       }
       if (options.expectedGeneration !== undefined && (cur.generation || 0) !== options.expectedGeneration) {
         return { ok: false, conflict: true, error: 'Stale purchase intent generation (updated in another tab).' };
@@ -561,8 +561,8 @@ export function clearPurchaseIntent(
     const curRaw = localStorage.getItem(key);
     if (!curRaw) return true;
     const cur = JSON.parse(curRaw) as PurchaseIntentRecord;
-    // CR01-IDEM-01-R1 / IDEM-02-R1: Shared recovery function refuses clearing unresolved outcome_unknown/submitting intents!
-    if (cur.state === 'outcome_unknown' || cur.state === 'submitting') {
+    // CR01-IDEM-01-R1 / IDEM-03-R1: Shared recovery refuses clearing unresolved or queued intents before authoritative settlement.
+    if (cur.state === 'outcome_unknown' || cur.state === 'submitting' || cur.state === 'queued') {
       return false;
     }
     if (options.expectedInstanceId !== undefined && cur.intentInstanceId !== options.expectedInstanceId) {
@@ -624,6 +624,87 @@ export function preparePurchaseIntentForEdit(intent: PurchaseIntentRecord): {
     };
   }
   return { allowed: true, intent };
+}
+
+/**
+ * Transitions persisted queued purchase intents in sync with outbox reconciliation outcomes
+ * (only when the current session owns the matching operationId).
+ */
+export async function syncPurchaseIntentsWithOutboxOutcome(
+  operationId: string,
+  outcome: 'committed' | 'rejected' | 'outcome_unknown',
+  error?: string
+): Promise<void> {
+  const owner = getActiveIntentOwnership();
+  if (!owner || !operationId) return;
+  for (const intentKey of ['masters_receiving', 'purchase_module'] as const) {
+    const key = getScopedIntentStorageKey(intentKey, owner);
+    await withPurchaseIntentLock(`lock:${key}`, () => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return;
+        const cur = JSON.parse(raw) as PurchaseIntentRecord;
+        if (!ownershipMatches(cur.ownership, owner) || cur.operationId !== operationId) {
+          return;
+        }
+        if (outcome === 'committed') {
+          localStorage.removeItem(key);
+        } else {
+          const nextRec: PurchaseIntentRecord = {
+            ...cur,
+            state: outcome,
+            ...(error !== undefined ? { lastError: error } : {}),
+            generation: (cur.generation || 0) + 1,
+            updatedAt: new Date().toISOString()
+          };
+          localStorage.setItem(key, JSON.stringify(nextRec));
+        }
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey } }));
+        }
+      } catch {
+        // ignore storage errors cleanly
+      }
+    });
+  }
+}
+
+/**
+ * Starts a genuinely separate purchase form ONLY from a confirmed `'queued'` intent whose
+ * original operationId & payload remain safely tracked in the durable offlineSync outbox.
+ * Never cancels or removes the existing queued outbox operation.
+ */
+export async function startSeparatePurchaseFromQueuedIntent(
+  intentKey: string,
+  sourceScreen: 'Masters' | 'Purchase',
+  isTrackedPendingInOutbox: (operationId: string) => boolean,
+  defaultProductId = ''
+): Promise<{ ok: boolean; intent?: PurchaseIntentRecord; error?: string }> {
+  const owner = getActiveIntentOwnership();
+  if (!owner) {
+    return { ok: false, error: 'Authenticated session required to start a separate purchase.' };
+  }
+  const key = getScopedIntentStorageKey(intentKey, owner);
+  const locked = await withPurchaseIntentLock(`lock:${key}`, () => {
+    const raw = localStorage.getItem(key);
+    const cur = raw ? (JSON.parse(raw) as PurchaseIntentRecord) : null;
+    if (!cur || !ownershipMatches(cur.ownership, owner)) {
+      return { ok: false, error: 'No matching queued purchase intent found for current session.' };
+    }
+    if (cur.state !== 'queued') {
+      return { ok: false, error: 'Only an offline-queued purchase safely persisted in outbox can spawn a separate form.' };
+    }
+    if (!isTrackedPendingInOutbox(cur.operationId)) {
+      return { ok: false, error: 'Original queued purchase is not safely tracked in outbox; keep form locked until verification.' };
+    }
+    const fresh = createFreshPurchaseIntent(intentKey, sourceScreen, defaultProductId);
+    localStorage.setItem(key, JSON.stringify(fresh));
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PURCHASE_INTENT_CHANGED_EVENT, { detail: { intentKey } }));
+    }
+    return { ok: true, intent: fresh };
+  });
+  return locked.ok ? locked.value : { ok: false, error: locked.error };
 }
 
 export function applyPurchaseReceivingToStore(

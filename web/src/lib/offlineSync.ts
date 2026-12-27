@@ -15,6 +15,7 @@ import {
   loadAdminStore,
   saveAdminStore
 } from './shopStore';
+import { syncPurchaseIntentsWithOutboxOutcome } from './cr01Workflow';
 
 const OUTBOX_KEY = 'barakah_sync_outbox_v1';
 const LAST_SYNC_KEY = 'barakah_last_sync_v1';
@@ -591,7 +592,9 @@ export async function updateQueuedDeltaOpStatus(
     expectedPayloadHash?: string;
   } = {}
 ): Promise<boolean> {
-  return (await mutateOutboxLockedAsync(current => {
+  let matchedAction: AdminDeltaAction | undefined;
+  let updated = false;
+  const res = await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
     const target = existing.find(op => op.operationId === operationId);
     if (!target) return null;
@@ -601,6 +604,8 @@ export async function updateQueuedDeltaOpStatus(
     if (meta.expectedPayloadHash !== undefined && target.payloadHash !== meta.expectedPayloadHash) {
       return null;
     }
+    matchedAction = target.action;
+    updated = true;
     const nextOps = existing.map(op =>
       op.operationId === operationId
         ? {
@@ -615,7 +620,16 @@ export async function updateQueuedDeltaOpStatus(
         : op
     );
     return { ...current, deltaOps: nextOps };
-  })).ok;
+  });
+  const ok = updated && res.ok;
+  if (ok && matchedAction === 'purchase_inward' && (status === 'rejected' || status === 'outcome_unknown')) {
+    try {
+      await syncPurchaseIntentsWithOutboxOutcome(operationId, status, meta.lastError);
+    } catch {
+      // preserve outbox transition cleanly
+    }
+  }
+  return ok;
 }
 
 export async function acknowledgeQueuedDeltaOp(
@@ -623,6 +637,7 @@ export async function acknowledgeQueuedDeltaOp(
   expected?: { generation?: number; payloadHash?: string }
 ): Promise<boolean> {
   let removed = false;
+  let removedAction: AdminDeltaAction | undefined;
   const res = await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
     const target = existing.find(op => op.operationId === operationId);
@@ -634,9 +649,27 @@ export async function acknowledgeQueuedDeltaOp(
       return null;
     }
     removed = true;
+    removedAction = target.action;
     return { ...current, deltaOps: existing.filter(op => op.operationId !== operationId) };
   });
-  return removed && res.ok;
+  const ok = removed && res.ok;
+  if (ok && removedAction === 'purchase_inward') {
+    try {
+      await syncPurchaseIntentsWithOutboxOutcome(operationId, 'committed');
+    } catch {
+      // preserve outbox transition cleanly
+    }
+  }
+  return ok;
+}
+
+export function hasTrackedPendingDeltaOp(operationId: string): boolean {
+  if (!operationId) return false;
+  const read = readOutboxSafe();
+  if (read.unreadable) return false;
+  const target = (read.outbox.deltaOps || []).find(op => op.operationId === operationId);
+  if (!target) return false;
+  return (target.status || 'pending') === 'pending' && isOwnedByCurrentSession(target);
 }
 
 function isAuthorizedToDismiss(ownerUsername?: string, ownerShopId?: string): { ok: boolean; actor: string } {

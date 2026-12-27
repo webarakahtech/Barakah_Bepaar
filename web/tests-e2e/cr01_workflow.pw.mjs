@@ -200,7 +200,10 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
 
-    // Reload browser -> reopen Masters Receive dialog -> outcome_unknown lock & disabled Save must persist
+    // Reload browser while receipt probe is temporarily unreachable (503) -> outcome_unknown lock & disabled Save must persist
+    await page.route('**/api/delta.php?action=operation_receipt*', route =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Receipt unavailable during reload' }) })
+    );
     await page.reload({ waitUntil: 'networkidle' });
     await expect(page.getByRole('button', { name: 'Masters', exact: true })).toBeVisible({ timeout: 15000 });
     await page.getByRole('button', { name: 'Masters', exact: true }).click();
@@ -208,6 +211,7 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeDisabled();
     await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
+    await page.unroute('**/api/delta.php?action=operation_receipt*');
 
     await page.getByRole('button', { name: /Verify \/ Retry Existing Submission/i }).click();
     await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeHidden({ timeout: 10000 });
@@ -237,13 +241,17 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i })).toBeVisible();
 
-    // Reload browser and navigate back to Purchase -> outcome_unknown lock & disabled Save must persist
+    // Reload browser while receipt probe is temporarily unreachable (503) and navigate back to Purchase -> outcome_unknown lock & disabled Save must persist
+    await page.route('**/api/delta.php?action=operation_receipt*', route =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'Receipt unavailable during reload' }) })
+    );
     await page.reload({ waitUntil: 'networkidle' });
     await expect(page.getByRole('button', { name: 'Purchase', exact: true })).toBeVisible({ timeout: 15000 });
     await page.getByRole('button', { name: 'Purchase', exact: true }).click();
     await expect(page.getByText(/Pending Server Confirmation/i)).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole('button', { name: /Save Purchase Inward/i })).toBeDisabled();
     await expect(page.getByRole('button', { name: /Discard If Not On Server/i })).toHaveCount(0);
+    await page.unroute('**/api/delta.php?action=operation_receipt*');
 
     // Reconcile the exact pending purchase safely without duplicating
     await page.getByRole('button', { name: /Verify \/ Retry Existing Purchase/i }).click();
@@ -260,6 +268,145 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
       const dbCount = (snap.purchases || []).filter(p => String(p.product_id || '').includes('cr01-ui') || String(p.invoice_no || '').startsWith('PINV-')).length;
       expect(dbCount).toBe(3);
     }
+
+    expect(errors).toEqual([]);
+  });
+
+  test('IDEM-03-R1: preserves queued purchase intents across reload, sync & explicit separate purchase for Masters New/Existing Product and Purchase module', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'onLine', {
+        get: () => localStorage.getItem('__qa_force_offline') !== '1',
+        configurable: true
+      });
+    });
+    await loginAdminUi(page);
+
+    const fetchPurchasesByProdName = async (needle) => {
+      return await page.evaluate(async (n) => {
+        const token = sessionStorage.getItem('barakah_api_token_v1') || localStorage.getItem('barakah_api_token_v1') || '';
+        const resp = await fetch('/api/store.php', { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        const json = await resp.json();
+        return (json?.store?.purchases || []).filter(p => String(p.productName || '').includes(n));
+      }, needle);
+    };
+
+    const setOffline = async (offline, dispatchOnline = true) => {
+      await page.evaluate(({ isOff, fireOnline }) => {
+        if (isOff) {
+          localStorage.setItem('__qa_force_offline', '1');
+          window.dispatchEvent(new Event('offline'));
+        } else {
+          localStorage.removeItem('__qa_force_offline');
+          if (fireOnline) {
+            window.dispatchEvent(new Event('online'));
+          }
+        }
+      }, { isOff: offline, fireOnline: dispatchOnline });
+    };
+
+    // 1. Masters -> New Product (Receive Stock from Supplier) while offline -> Queued Offline lock persists across reload -> Verify/Sync creates 1 purchase
+    await setOffline(true);
+    await page.getByRole('button', { name: 'Masters', exact: true }).click();
+    await page.getByRole('button', { name: /Add Product \/ Receive Stock/i }).click();
+    await page.getByPlaceholder(/SOAP/i).fill('IDEM03_NEW_QUEUED');
+    await page.getByPlaceholder('Optional (hidden at POS)').fill('50');
+    await page.getByRole('button', { name: /\+ Add 1 Default Sub-Master/i }).click();
+    await page.getByRole('button', { name: /Receive Stock from Supplier \(Purchase\)/i }).click();
+    await page.getByPlaceholder('e.g. 50').fill('10');
+    await page.getByPlaceholder('e.g. 150.00').fill('50');
+    await page.getByPlaceholder('e.g. LOT-2026-01').fill('LOT-Q-NEW-1');
+    await page.getByRole('button', { name: /Save Product & Receive Stock/i }).click();
+
+    await expect(page.getByText(/Queued Offline \(Pending Sync\)/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Product & Receive Stock/i })).toBeDisabled();
+    const bannerNewText1 = await page.getByText(/Queued Offline \(Pending Sync\)/i).innerText();
+
+    // Reload browser while still offline -> Reopen queued intent -> Original purchaseId/operationId & product name preserved and Save still disabled!
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByRole('button', { name: 'Masters', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Masters', exact: true }).click();
+    await expect(page.getByRole('button', { name: /Queued Purchase/i })).toBeVisible({ timeout: 10000 });
+    await page.getByRole('button', { name: /Queued Purchase/i }).click();
+    await expect(page.getByText(bannerNewText1, { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByPlaceholder('e.g. SOAP / சோப்பு  or  MANJAL / மஞ்சள்')).toHaveValue('IDEM03_NEW_QUEUED');
+    await expect(page.getByRole('button', { name: /Save Product & Receive Stock/i })).toBeDisabled();
+    expect((await fetchPurchasesByProdName('IDEM03_NEW_QUEUED')).length).toBe(0);
+
+    // Go back online and reconcile via Verify / Sync Existing Submission -> creates exact 1 purchase
+    await setOffline(false, false);
+    await page.getByRole('button', { name: /Verify \/ Sync Existing Submission/i }).click();
+    await expect(page.getByRole('button', { name: /Save Product & Receive Stock/i })).toBeHidden({ timeout: 15000 });
+    await expect.poll(async () => (await fetchPurchasesByProdName('IDEM03_NEW_QUEUED')).length, { timeout: 15000 }).toBe(1);
+
+    // 2. Masters -> Existing Product while offline -> Queued Offline lock persists across reload -> Start Separate New Purchase leaves queued op intact -> sync online commits exact +1 (total 2)
+    await setOffline(true);
+    await page.getByRole('button', { name: /Add Product \/ Receive Stock/i }).click();
+    await page.getByRole('button', { name: /Existing Product/i }).click();
+    await page.getByPlaceholder('Type MANJAL, 614, 8901...').fill('IDEM03_NEW_QUEUED');
+    const exSel = page.locator('select').filter({ has: page.locator('option', { hasText: 'IDEM03_NEW_QUEUED' }) }).first();
+    const exOptVal = await exSel.locator('option', { hasText: 'IDEM03_NEW_QUEUED' }).first().getAttribute('value');
+    expect(exOptVal).toBeTruthy();
+    await exSel.selectOption(exOptVal);
+    await page.getByPlaceholder('e.g. 50').fill('6');
+    await page.getByPlaceholder('e.g. 150.00').fill('52');
+    await page.getByPlaceholder('e.g. LOT-2026-01').fill('LOT-Q-EX-2');
+    await page.getByRole('button', { name: /Save Stock Entry/i }).click();
+
+    await expect(page.getByText(/Queued Offline \(Pending Sync\)/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeDisabled();
+    const bannerExText = await page.getByText(/Queued Offline \(Pending Sync\)/i).innerText();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByRole('button', { name: 'Masters', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Masters', exact: true }).click();
+    await page.getByRole('button', { name: /Add Product \/ Receive Stock/i }).click();
+    await expect(page.getByText(bannerExText, { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeDisabled();
+
+    // Start Separate New Purchase while queued -> unlocks form with new identity WITHOUT dropping the queued op!
+    await page.getByRole('button', { name: /Start Separate New Purchase/i }).click();
+    await expect(page.getByText(/Queued Offline \(Pending Sync\)/i)).toBeHidden({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeEnabled();
+
+    // Bring online & dispatch 'online' event -> queued op syncs automatically -> exact +1 (total 2); also submit genuine separate purchase -> total 3!
+    await setOffline(false, true);
+    await expect.poll(async () => (await fetchPurchasesByProdName('IDEM03_NEW_QUEUED')).length, { timeout: 15000 }).toBe(2);
+    await page.getByPlaceholder('e.g. 50').fill('4');
+    await page.getByPlaceholder('e.g. 150.00').fill('55');
+    await page.getByRole('button', { name: /Save Stock Entry/i }).click();
+    await expect(page.getByRole('button', { name: /Save Stock Entry/i })).toBeHidden({ timeout: 15000 });
+    await expect.poll(async () => (await fetchPurchasesByProdName('IDEM03_NEW_QUEUED')).length, { timeout: 15000 }).toBe(3);
+
+    // 3. Purchase module while offline (custom rate 58 preserved across reload!) -> Queued Offline lock persists -> Verify / Sync commits exact +1 (total 4)
+    await setOffline(true);
+    await page.getByRole('button', { name: 'Purchase', exact: true }).click();
+    const purInwardCard = page.locator('.bb-card', { hasText: 'Wholesale Purchase Inward' });
+    const purProdSelect = purInwardCard.locator('form select').filter({ has: page.locator('option', { hasText: 'IDEM03_NEW_QUEUED' }) }).first();
+    const optVal = await purProdSelect.locator('option', { hasText: 'IDEM03_NEW_QUEUED' }).first().getAttribute('value');
+    expect(optVal).toBeTruthy();
+    await purProdSelect.selectOption(optVal);
+    const purPriceInput = purInwardCard.locator('form input[type="number"]').nth(1);
+    await purPriceInput.fill('58');
+    await page.getByRole('button', { name: /Save Purchase Inward/i }).click();
+
+    await expect(page.getByText(/Queued Offline \(Pending Sync\)/i)).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: /Save Purchase Inward/i })).toBeDisabled();
+    const bannerPurText = await page.getByText(/Queued Offline \(Pending Sync\)/i).innerText();
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await expect(page.getByRole('button', { name: 'Purchase', exact: true })).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Purchase', exact: true }).click();
+    await expect(page.getByText(bannerPurText, { exact: true })).toBeVisible({ timeout: 10000 });
+    await expect(purInwardCard.locator('form input[type="number"]').nth(1)).toHaveValue('58');
+    await expect(page.getByRole('button', { name: /Save Purchase Inward/i })).toBeDisabled();
+
+    await setOffline(false, false);
+    await page.getByRole('button', { name: /Verify \/ Sync Existing Purchase/i }).click();
+    await expect(page.getByText(/Queued Offline \(Pending Sync\)/i)).toBeHidden({ timeout: 15000 });
+    await expect.poll(async () => (await fetchPurchasesByProdName('IDEM03_NEW_QUEUED')).length, { timeout: 15000 }).toBe(4);
 
     expect(errors).toEqual([]);
   });
