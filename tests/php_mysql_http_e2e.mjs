@@ -2830,6 +2830,7 @@ async function main() {
   assert.equal(zeroOpenPurchases.length, 0, 'Opening stock never creates purchase or AP records');
 
   // 21. PHASE 3: Authentication, Session Integrity, RBAC & Branch Isolation Acceptance Suite
+  {
   // 21a. Unauthenticated requests rejected (401)
   assert.equal((await api('/api/store.php')).status, 401, 'Phase3: unauthenticated store.php -> 401');
   assert.equal((await api('/api/pos_bill.php', { method: 'POST', body: { id: 'unauth-bill', billNo: 'X1', shopId: 'shop-1', netAmount: 10, items: [] } })).status, 401, 'Phase3: unauthenticated pos_bill.php -> 401');
@@ -2980,32 +2981,33 @@ async function main() {
   })).status, 403, 'Phase3: non-Admin purchase_return targeting Central/unpermitted rejected 403');
 
   // Verify QASHOP1 store.php & sync.php catalog branch scoping (no shop-2 bills, no shop-2 balances, no vendors/staff PII)
-  const sh1ScopedStore = await api('/api/store.php', { token: shop1Token });
-  assert.equal(sh1ScopedStore.status, 200);
-  const sh1Store = sh1ScopedStore.json.store;
-  assert.equal(sh1Store.bills.every(b => b.shopId === 'shop-1'), true, 'Phase3: QASHOP1 store.php only includes shop-1 bills');
-  assert.equal(sh1Store.vendors.length, 0, 'Phase3: QASHOP1 without vendor permission sees 0 vendors');
-  assert.equal(sh1Store.staff.length, 0, 'Phase3: QASHOP1 sees 0 unseeded staff PII');
-  for (const prod of sh1Store.products) {
+  const p3Sh1StoreRes = await api('/api/store.php', { token: shop1Token });
+  assert.equal(p3Sh1StoreRes.status, 200);
+  const p3Sh1Store = p3Sh1StoreRes.json.store;
+  assert.equal(p3Sh1Store.bills.every(b => b.shopId === 'shop-1'), true, 'Phase3: QASHOP1 store.php only includes shop-1 bills');
+  assert.equal(p3Sh1Store.vendors.length, 0, 'Phase3: QASHOP1 without vendor permission sees 0 vendors');
+  assert.equal(p3Sh1Store.staff.length, 0, 'Phase3: QASHOP1 sees 0 unseeded staff PII');
+  for (const prod of p3Sh1Store.products) {
     const shopKeys = Object.keys(prod.shopStocks || {});
     assert.equal(shopKeys.every(k => k === 'shop-1'), true, `Phase3: product ${prod.id} shopStocks scoped strictly to shop-1`);
   }
-  const sh1ScopedCatalog = await api('/api/sync.php?action=catalog', { token: shop1Token });
-  assert.equal(sh1ScopedCatalog.status, 200);
-  assert.equal(sh1ScopedCatalog.json.catalog.vendors.length, 0, 'Phase3: catalog scopes out vendors for cashier');
-  for (const prod of sh1ScopedCatalog.json.catalog.products) {
+  const p3Sh1CatalogRes = await api('/api/sync.php?action=catalog', { token: shop1Token });
+  assert.equal(p3Sh1CatalogRes.status, 200);
+  assert.equal(p3Sh1CatalogRes.json.catalog.vendors.length, 0, 'Phase3: catalog scopes out vendors for cashier');
+  for (const prod of p3Sh1CatalogRes.json.catalog.products) {
     assert.equal(Object.keys(prod.shopStocks || {}).every(k => k === 'shop-1'), true, 'Phase3: catalog shopStocks scoped to shop-1');
   }
 
   // Verify QASTAFF with zero permissions gets empty scoped operational collections
-  const staffScopedStore = await api('/api/store.php', { token: staffToken });
-  assert.equal(staffScopedStore.status, 200);
-  assert.equal(staffScopedStore.json.store.bills.length, 0, 'Phase3: QASTAFF with salesInformation=false gets 0 bills');
-  assert.equal(staffScopedStore.json.store.expenses.length, 0, 'Phase3: QASTAFF gets 0 expenses');
+  const p3StaffStoreRes = await api('/api/store.php', { token: staffToken });
+  assert.equal(p3StaffStoreRes.status, 200);
+  assert.equal(p3StaffStoreRes.json.store.bills.length, 0, 'Phase3: QASTAFF with salesInformation=false gets 0 bills');
+  assert.equal(p3StaffStoreRes.json.store.expenses.length, 0, 'Phase3: QASTAFF gets 0 expenses');
 
   const postSecuritySnap = runSeeder('inspect');
   assert.equal(postSecuritySnap.store_revision, preRev, 'Phase3: all rejected 401/403 requests must leave store_revision unchanged');
   assert.equal(postSecuritySnap.shop_stock_balances['shop-2:qa-count-20'] || 0, preSh2Count20, 'Phase3: shop-2 balance unchanged after cross-shop attack attempts');
+  }
 
   console.log(JSON.stringify({
     ok: true,
