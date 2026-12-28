@@ -61,7 +61,9 @@ const barakahFs = Object.freeze({
   listSnapshots: () => ipcRenderer.invoke('barakah:fs:list-snapshots'),
   readSnapshot: (name) => ipcRenderer.invoke('barakah:fs:read-snapshot', name),
   getDiagnostic: () => ipcRenderer.invoke('barakah:fs:get-diagnostic'),
-  getDatabaseReadiness: () => ipcRenderer.invoke('barakah:db:get-readiness')
+  getDatabaseReadiness: () => ipcRenderer.invoke('barakah:db:get-readiness'),
+  getOriginLockStatus: () => ipcRenderer.invoke('barakah:origin:get-status'),
+  reportOutboxStatus: (counts) => ipcRenderer.invoke('barakah:origin:report-outbox', counts)
 });
 
 contextBridge.exposeInMainWorld('isElectron', true);

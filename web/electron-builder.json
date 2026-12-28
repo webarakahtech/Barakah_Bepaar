@@ -12,6 +12,7 @@
     "electron/**/*",
     "package.json",
     "!electron/verify-electron.mjs",
+    "!electron/e2e-desktop-runtime.mjs",
     "!**/*.map",
     "!**/tests-e2e/**"
   ],
