@@ -191,15 +191,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (apiRes.permissions) {
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
       }
-      void cacheOfflineCredential(trimmedUser, trimmedPass, apiRes.user, apiRes.permissions);
+      void cacheOfflineCredential(apiRes.user.username, trimmedPass, apiRes.user, apiRes.permissions);
       rememberAdminIfNeeded();
       setFailedAttempts([]);
       onLogin({ username: apiRes.user.username, role: apiRes.user.role, shopId: apiRes.user.shopId });
       return;
     } catch (err) {
       if (err instanceof ApiError) {
-        // Explicit server rejection (wrong credentials, wrong tab role, disabled account)
-        if (err.status === 400 || err.status === 401 || err.status === 403) {
+        // Explicit server rejection (wrong credentials, wrong tab role, disabled account, rate-limited)
+        if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 429) {
           recordFailure(err.status === 401 ? undefined : err.message);
           return;
         }
@@ -236,9 +236,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             );
             return;
           }
-        } else if (!isLocalDevHost()) {
-          setErrorMsg(err.message || 'Unable to reach authentication server.');
-          return;
+        } else {
+          const isUnreachableDevProxy =
+            isLocalDevHost() && (err.code === 'INVALID_RESPONSE' || err.status === 502 || err.status === 503 || err.status === 504);
+          if (!isUnreachableDevProxy) {
+            setErrorMsg(err.message || 'Unable to reach authentication server.');
+            return;
+          }
         }
       } else if (!isLocalDevHost()) {
         setErrorMsg('Unable to reach authentication server.');

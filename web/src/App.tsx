@@ -6,7 +6,7 @@ import { PosDialogHost } from './components/PosDialogHost';
 import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
 import { getOutcomeUnknownCount, getPendingOutboxCount, getPersistedStoreRevision, getRejectedOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
-import { savePermissionsForUser } from './lib/userStore';
+import { getPermissionsForUser, savePermissionsForUser, UserLevel } from './lib/userStore';
 import './styles/classicTheme.css';
 
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then(m => ({ default: m.AdminLayout })));
@@ -47,13 +47,17 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export const App: React.FC = () => {
-  /* Persistent session storage (survives browser reloads & new tabs until explicit Log Off or 24h server TTL) */
-  const getStorage = () => localStorage;
+  /* Tab-scoped session storage matching apiClient.ts bearer token isolation */
+  const getStorage = () => sessionStorage;
 
   const [currentUser, setCurrentUser] = useState<{ username: string; role: string; shopId?: string } | null>(() => {
     try {
       const saved = getStorage().getItem('barakah_user');
-      return saved ? JSON.parse(saved) : null;
+      if (!saved) {
+        localStorage.removeItem('barakah_user');
+        return null;
+      }
+      return JSON.parse(saved);
     } catch {
       return null;
     }
@@ -159,6 +163,8 @@ export const App: React.FC = () => {
   };
 
   const renderOverlayModule = () => {
+    const isAdmin = currentUser?.role === 'Administrator';
+    const perms = getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel);
     if (activeModule.startsWith('report:')) {
       return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} currentUser={currentUser} />;
     }
@@ -168,89 +174,121 @@ export const App: React.FC = () => {
         return null;
 
       case 'category_master':
-        return <CategoryMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (isAdmin || perms.addProductCategory)
+          ? <CategoryMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />
+          : null;
 
       case 'product_master':
-        return <ProductMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isAdmin={currentUser?.role === 'Administrator'} />;
+        return (isAdmin || perms.addProduct || perms.editProduct)
+          ? <ProductMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isAdmin={isAdmin} />
+          : null;
 
       case 'customer_master':
-        return <CustomerMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (isAdmin || perms.addCustomer)
+          ? <CustomerMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />
+          : null;
 
       case 'denomination':
-        return (
-          <DenominationScreen
-            onClose={() => setActiveModule('sales_billing')}
-            isEnglish={isEnglish}
-            shopId={currentUser?.shopId}
-            cashierUsername={currentUser?.username}
-            onOpenPaidInOut={() => setActiveModule('paid_in_out')}
-          />
-        );
+        return (isAdmin || perms.salesInformation || perms.voucherInformation || perms.accountsReports)
+          ? (
+            <DenominationScreen
+              onClose={() => setActiveModule('sales_billing')}
+              isEnglish={isEnglish}
+              shopId={currentUser?.shopId}
+              cashierUsername={currentUser?.username}
+              onOpenPaidInOut={() => setActiveModule('paid_in_out')}
+            />
+          )
+          : null;
 
       case 'day_end_report':
-        return (
-          <DayEndReportScreen
-            onClose={() => setActiveModule('sales_billing')}
-            isEnglish={isEnglish}
-            shopId={currentUser?.role === 'Administrator' ? undefined : currentUser?.shopId}
-          />
-        );
+        return (isAdmin || perms.accountsReports || perms.salesReport)
+          ? (
+            <DayEndReportScreen
+              onClose={() => setActiveModule('sales_billing')}
+              isEnglish={isEnglish}
+              shopId={isAdmin ? undefined : currentUser?.shopId}
+            />
+          )
+          : null;
 
       case 'sales_return':
-        return <SalesReturnScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.salesReturnInformation)
+          ? <SalesReturnScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />
+          : null;
 
       case 'purchase_invoice':
-        return <PurchaseInvoiceScreen key="purchase_invoice" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.purchaseInformation)
+          ? <PurchaseInvoiceScreen key="purchase_invoice" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} shopId={currentUser?.shopId} />
+          : null;
 
       case 'purchase_return':
-        return <PurchaseInvoiceScreen key="purchase_return" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isReturn shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.purchaseReturnInformation)
+          ? <PurchaseInvoiceScreen key="purchase_return" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} isReturn shopId={currentUser?.shopId} />
+          : null;
 
       case 'voucher_entry':
-        return (
-          <VoucherEntryScreen
-            onClose={() => setActiveModule('sales_billing')}
-            isEnglish={isEnglish}
-            shopId={currentUser?.shopId}
-            onOpenLedger={() => setActiveModule('ledger_master')}
-          />
-        );
+        return (isAdmin || perms.voucherInformation)
+          ? (
+            <VoucherEntryScreen
+              onClose={() => setActiveModule('sales_billing')}
+              isEnglish={isEnglish}
+              shopId={currentUser?.shopId}
+              onOpenLedger={() => setActiveModule('ledger_master')}
+            />
+          )
+          : null;
 
       case 'redeem_points':
-        return <RedeemPointsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (isAdmin || perms.redemption)
+          ? <RedeemPointsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />
+          : null;
 
       case 'receipt_entry':
-        return <ReceiptPaymentScreen key="receipt_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="receipt" shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.receiptInformation)
+          ? <ReceiptPaymentScreen key="receipt_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="receipt" shopId={currentUser?.shopId} />
+          : null;
 
       case 'payment_entry':
-        return <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.paymentInformation)
+          ? <ReceiptPaymentScreen key="payment_entry" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="payment" shopId={currentUser?.shopId} />
+          : null;
 
       case 'stock_conversion':
-        return <StockUtilityScreen key="stock_conversion" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="conversion" shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.stockConvertor)
+          ? <StockUtilityScreen key="stock_conversion" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="conversion" shopId={currentUser?.shopId} />
+          : null;
 
       case 'stock_update':
-        return <StockUtilityScreen key="stock_update" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="update" shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.stockUpdate)
+          ? <StockUtilityScreen key="stock_update" onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} mode="update" shopId={currentUser?.shopId} />
+          : null;
 
       case 'shop_transfer':
-        return (
-          <ShopTransferScreen
-            onClose={() => setActiveModule('sales_billing')}
-            isEnglish={isEnglish}
-            cashierUsername={currentUser?.username}
-            shopId={currentUser?.shopId}
-            isAdmin={currentUser?.role === 'Administrator'}
-          />
-        );
+        return (isAdmin || perms.stockUpdate || perms.salesInformation)
+          ? (
+            <ShopTransferScreen
+              onClose={() => setActiveModule('sales_billing')}
+              isEnglish={isEnglish}
+              cashierUsername={currentUser?.username}
+              shopId={currentUser?.shopId}
+              isAdmin={isAdmin}
+            />
+          )
+          : null;
 
       case 'staff_attendance':
-        return (
-          <PosAttendanceScreen
-            onClose={() => setActiveModule('sales_billing')}
-            isEnglish={isEnglish}
-            cashierUsername={currentUser?.username}
-            shopId={currentUser?.shopId}
-            isAdmin={currentUser?.role === 'Administrator'}
-          />
-        );
+        return (isAdmin || perms.salesInformation || perms.stockUpdate)
+          ? (
+            <PosAttendanceScreen
+              onClose={() => setActiveModule('sales_billing')}
+              isEnglish={isEnglish}
+              cashierUsername={currentUser?.username}
+              shopId={currentUser?.shopId}
+              isAdmin={isAdmin}
+            />
+          )
+          : null;
 
       case 'sales_reports':
       case 'sales_return_reports':
@@ -263,17 +301,17 @@ export const App: React.FC = () => {
         return <ReportsScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} reportType={activeModule} currentUser={currentUser} />;
 
       case 'user_master':
-        return <UserMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return isAdmin ? <UserMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} /> : null;
 
       case 'config':
-        return <UserConfigurationScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return isAdmin ? <UserConfigurationScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} /> : null;
 
       case 'company_info':
         return (
           <CompanyInfoScreen
             onClose={() => setActiveModule('sales_billing')}
             isEnglish={isEnglish}
-            isAdmin={currentUser?.role === 'Administrator'}
+            isAdmin={isAdmin}
             shopId={currentUser?.shopId}
           />
         );
@@ -286,7 +324,7 @@ export const App: React.FC = () => {
           <CalendarScreen
             onClose={() => setActiveModule('sales_billing')}
             isEnglish={isEnglish}
-            shopId={currentUser?.role === 'Administrator' ? undefined : currentUser?.shopId}
+            shopId={isAdmin ? undefined : currentUser?.shopId}
           />
         );
 
@@ -294,20 +332,34 @@ export const App: React.FC = () => {
         return <RepairDatabaseScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
 
       case 'paid_in_out':
-        return <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} shopId={currentUser?.shopId} />;
+        return (isAdmin || perms.salesInformation || perms.voucherInformation || perms.accountsReports)
+          ? <PaidInOutScreen onClose={() => setActiveModule('denomination')} isEnglish={isEnglish} shopId={currentUser?.shopId} />
+          : null;
 
       case 'supplier_master':
-        return <SupplierMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (isAdmin || perms.addSupplier)
+          ? <SupplierMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />
+          : null;
 
       case 'ledger_master':
-        return <LedgerMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (isAdmin || perms.addLedger)
+          ? <LedgerMasterScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />
+          : null;
 
       case 'barcode_gen':
-        return <BarcodeGeneratorScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />;
+        return (isAdmin || perms.barcodeGenerator)
+          ? <BarcodeGeneratorScreen onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} />
+          : null;
 
       case 'group_master':
+        return (isAdmin || perms.addProductCategory || perms.addLedger)
+          ? <GenericMasterUtilityScreen key={activeModule} onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} moduleId={activeModule} />
+          : null;
+
       case 'tax_master':
-        return <GenericMasterUtilityScreen key={activeModule} onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} moduleId={activeModule} />;
+        return (isAdmin || perms.taxInformation)
+          ? <GenericMasterUtilityScreen key={activeModule} onClose={() => setActiveModule('sales_billing')} isEnglish={isEnglish} moduleId={activeModule} />
+          : null;
 
       default:
         return null;

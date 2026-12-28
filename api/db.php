@@ -5,14 +5,52 @@ declare(strict_types=1);
  * Shared PDO database, JSON response, and Bearer auth helpers.
  */
 
+@ini_set('display_errors', '0');
+@ini_set('log_errors', '1');
+
 require_once __DIR__ . '/stock_rules.php';
 
-header('Content-Type: application/json; charset=utf-8');
-header('X-Content-Type-Options: nosniff');
+if (PHP_SAPI !== 'cli' && !headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header('Referrer-Policy: no-referrer');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+}
+
+if (PHP_SAPI !== 'cli') {
+    set_exception_handler(static function (Throwable $e): void {
+        error_log('Barakah unhandled API exception: ' . $e->getMessage());
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo json_encode(['ok' => false, 'error' => 'Internal server error. Please try again later.'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        exit;
+    });
+}
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     http_response_code(204);
     exit;
+}
+
+class ForbiddenException extends RuntimeException {}
+
+function api_str(mixed $val, string $label = 'Field', int $maxLen = 255, string $default = ''): string
+{
+    if ($val === null) {
+        return $default;
+    }
+    if (!is_scalar($val)) {
+        throw new InvalidArgumentException("{$label} must be a valid text value.");
+    }
+    $s = trim((string) $val);
+    if ($maxLen > 0) {
+        $s = function_exists('mb_substr') ? mb_substr($s, 0, $maxLen, 'UTF-8') : substr($s, 0, $maxLen);
+    }
+    return $s;
 }
 
 function json_ok(array $data = [], int $status = 200): never
@@ -31,12 +69,20 @@ function json_error(string $message, int $status = 400, array $extra = []): neve
 
 function read_json_body(): array
 {
-    $raw = file_get_contents('php://input');
+    $maxBytes = 10485760;
+    $contentLen = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+    if ($contentLen > $maxBytes) {
+        json_error('Request payload too large.', 413);
+    }
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
     if ($raw === false || trim($raw) === '') {
         return [];
     }
+    if (strlen($raw) > $maxBytes) {
+        json_error('Request payload too large.', 413);
+    }
     $decoded = json_decode($raw, true);
-    if (!is_array($decoded)) {
+    if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded) || (!empty($decoded) && array_is_list($decoded))) {
         json_error('Invalid JSON request body', 400);
     }
     return $decoded;
@@ -345,9 +391,13 @@ function fetch_all_shifts(PDO $pdo): array
 function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = false): array
 {
     $staffBioMap = load_app_setting_json($pdo, 'staff_biometrics');
-    return array_map(static function (array $r) use ($staffBioMap, $includeSensitive): array {
+    $staffPinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+    return array_map(static function (array $r) use ($staffBioMap, $staffPinMap, $includeSensitive): array {
+        $sid = (string) $r['id'];
+        $legacyPin = trim((string) ($r['pin_fallback'] ?? ''));
+        $hasHashedPin = !empty($staffPinMap[$sid]);
         $s = [
-            'id' => $r['id'],
+            'id' => $sid,
             'empCode' => $r['emp_code'],
             'deviceUserId' => $r['device_user_id'],
             'name' => $r['name'],
@@ -356,27 +406,71 @@ function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = fals
             'role' => $r['role'],
             'shiftId' => $r['shift_id'],
             'payType' => $r['pay_type'],
-            'basePay' => (float) $r['base_pay'],
+            'basePay' => $includeSensitive ? (float) $r['base_pay'] : 0.0,
             'fingerEnrolled' => (int) $r['finger_enrolled'] === 1,
             'enrolledFingers' => (int) $r['enrolled_fingers'],
-            'pinConfigured' => !empty($r['pin_fallback']),
+            'pinConfigured' => $hasHashedPin || ($legacyPin !== '' && $legacyPin !== '__HASHED__'),
             'status' => $r['status'],
             'joinedDate' => $r['joined_date'],
         ];
-        if (!empty($r['rfid_card_no'])) {
-            $s['rfidCardNo'] = $r['rfid_card_no'];
-        }
-        $bio = $staffBioMap[$r['id']] ?? null;
-        if (is_array($bio)) {
-            if (!empty($bio['biometricCredentialId'])) {
-                $s['biometricCredentialId'] = $bio['biometricCredentialId'];
+        if ($includeSensitive) {
+            if (!empty($r['rfid_card_no'])) {
+                $s['rfidCardNo'] = $r['rfid_card_no'];
             }
-            if (!empty($bio['biometricTemplateHash'])) {
-                $s['biometricTemplateHash'] = $bio['biometricTemplateHash'];
+            $bio = $staffBioMap[$sid] ?? null;
+            if (is_array($bio)) {
+                if (!empty($bio['biometricCredentialId'])) {
+                    $s['biometricCredentialId'] = $bio['biometricCredentialId'];
+                }
+                if (!empty($bio['biometricTemplateHash'])) {
+                    $s['biometricTemplateHash'] = $bio['biometricTemplateHash'];
+                }
             }
         }
         return $s;
     }, $pdo->query('SELECT * FROM staff ORDER BY emp_code ASC')->fetchAll());
+}
+
+function set_staff_pin_hash_in_settings(PDO $pdo, string $staffId, ?string $plainPin): bool
+{
+    $pin = $plainPin !== null ? trim($plainPin) : '';
+    if ($pin === '' || $pin === '__HASHED__') {
+        return false;
+    }
+    $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE')->execute(['staff_pin_hashes']);
+    $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+    $pinMap[$staffId] = password_hash($pin, PASSWORD_BCRYPT);
+    save_app_setting_json($pdo, 'staff_pin_hashes', $pinMap);
+    return true;
+}
+
+function verify_staff_pin_against_store(PDO $pdo, string $staffId, string $pin, ?string $legacyPinFallback): bool
+{
+    $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+    $storedHash = $pinMap[$staffId] ?? null;
+    if (is_string($storedHash) && $storedHash !== '') {
+        return password_verify($pin, $storedHash);
+    }
+    $legacy = trim((string) ($legacyPinFallback ?? ''));
+    if ($legacy === '' || $legacy === '__HASHED__') {
+        return false;
+    }
+    if (!hash_equals($legacy, $pin)) {
+        return false;
+    }
+    // Upgrade verified legacy plaintext PIN into bcrypt hash map transparently
+    try {
+        $pdo->beginTransaction();
+        if (set_staff_pin_hash_in_settings($pdo, $staffId, $pin)) {
+            $pdo->prepare('UPDATE staff SET pin_fallback = ? WHERE id = ?')->execute(['__HASHED__', $staffId]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+    }
+    return true;
 }
 
 function fetch_all_attendance_logs(PDO $pdo): array
@@ -1697,6 +1791,10 @@ function default_permission_map(bool $allEnabled): array
 
 function ensure_default_users_seeded(PDO $pdo): void
 {
+    $cfg = load_app_config();
+    if (($cfg['allow_default_user_seed'] ?? false) !== true) {
+        return;
+    }
     $count = (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
     if ($count > 0) {
         return;
@@ -1812,11 +1910,11 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
     $stmt = $pdo->prepare(
         'SELECT s.username, s.level, u.shop_id, u.is_active
          FROM user_sessions s
-         JOIN users u ON u.username = s.username
-         WHERE (s.token = ? OR s.token = ?) AND s.expires_at > NOW()
+         JOIN users u ON UPPER(u.username) = UPPER(s.username)
+         WHERE s.token = ? AND s.expires_at > NOW()
          LIMIT 1'
     );
-    $stmt->execute([$tokenHash, $token]);
+    $stmt->execute([$tokenHash]);
     $row = $stmt->fetch();
 
     if (!$row || (int) $row['is_active'] !== 1) {
@@ -1827,11 +1925,16 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
         json_error('Administrator permission required', 403);
     }
 
+    $assignedShopId = trim((string) ($row['shop_id'] ?? ''));
+    if ($row['level'] !== 'Administrator' && $assignedShopId === '') {
+        json_error('Account has no assigned branch scope. Contact HQ Admin.', 403);
+    }
+
     return [
         'token' => $token,
         'username' => $row['username'],
         'level' => $row['level'],
-        'shopId' => $row['shop_id'] ?: 'shop-1',
+        'shopId' => $assignedShopId !== '' ? $assignedShopId : 'shop-1',
     ];
 }
 
