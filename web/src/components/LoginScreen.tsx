@@ -17,10 +17,19 @@ import {
 import { APP_VERSION_TAG } from '../lib/version';
 import { posConfirm } from '../lib/posDialog';
 import { findStoredUser, savePermissionsForUser } from '../lib/userStore';
-import { loadAdminStore } from '../lib/shopStore';
+import { hydrateAdminStoreDefaults, loadAdminStore, saveAdminStore } from '../lib/shopStore';
+import {
+  getOutcomeUnknownCount,
+  getPendingOutboxCount,
+  getPersistedStoreRevision,
+  getRejectedOutboxCount,
+  hasPendingAdminSync,
+  setPersistedStoreRevision
+} from '../lib/offlineSync';
 import {
   ApiError,
   cacheOfflineCredential,
+  fetchStoreFromApi,
   isLocalDevHost,
   loginWithApi,
   setApiToken,
@@ -192,6 +201,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
       }
       void cacheOfflineCredential(apiRes.user.username, trimmedPass, apiRes.user, apiRes.permissions);
+      if (
+        !hasPendingAdminSync() &&
+        getPendingOutboxCount() === 0 &&
+        getRejectedOutboxCount() === 0 &&
+        getOutcomeUnknownCount() === 0
+      ) {
+        try {
+          const revBeforeFetch = getPersistedStoreRevision();
+          const storeRes = await fetchStoreFromApi();
+          if (storeRes && !storeRes.empty && storeRes.store) {
+            const latestRev = getPersistedStoreRevision();
+            const incomingOld =
+              typeof storeRes.storeRevision === 'number' &&
+              latestRev !== null &&
+              Math.floor(storeRes.storeRevision) < latestRev;
+            if (!incomingOld && (revBeforeFetch === null || latestRev === null || latestRev === revBeforeFetch)) {
+              const hydrated = hydrateAdminStoreDefaults(storeRes.store);
+              if (saveAdminStore(hydrated) && typeof storeRes.storeRevision === 'number') {
+                setPersistedStoreRevision(storeRes.storeRevision);
+              }
+            }
+          }
+        } catch {
+          // Non-blocking fallback: App shell syncs asynchronously on mount
+        }
+      }
       rememberAdminIfNeeded();
       setFailedAttempts([]);
       onLogin({ username: apiRes.user.username, role: apiRes.user.role, shopId: apiRes.user.shopId });

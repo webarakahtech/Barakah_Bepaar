@@ -3251,7 +3251,6 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
             if (!is_array($p)) continue;
             $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
             $ownStock = (float) ($shopStocks[$branchShopId] ?? 0.0);
-            $p['centralStock'] = 0.0;
             $p['currentStock'] = $ownStock;
             $p['shopStocks'] = [$branchShopId => $ownStock];
             if (isset($p['shopRates']) && is_array($p['shopRates'])) {
@@ -3276,32 +3275,57 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
         unset($p);
     }
 
-    foreach (['bills', 'salesReturns', 'expenses', 'customerPayments', 'denominationLogs', 'attendanceLogs'] as $shopKey) {
+    $canBills = !empty($perms['salesInformation'])
+        || !empty($perms['salesReport'])
+        || !empty($perms['salesReturnInformation'])
+        || !empty($perms['receiptInformation'])
+        || !empty($perms['accountsReports']);
+    $canSalesReturns = !empty($perms['salesReturnInformation']) || !empty($perms['salesReturnReport']);
+    $canCashOps = !empty($perms['salesInformation']) || !empty($perms['voucherInformation']) || !empty($perms['accountsReports']);
+    $canStockScope = !empty($perms['stockUpdate']) || !empty($perms['stockDetails']) || !empty($perms['salesInformation']);
+
+    $shopPermMap = [
+        'bills' => $canBills,
+        'salesReturns' => $canSalesReturns,
+        'expenses' => $canCashOps,
+        'customerPayments' => $canCustomer,
+        'denominationLogs' => $canCashOps,
+        'attendanceLogs' => $canStaff,
+    ];
+    foreach ($shopPermMap as $shopKey => $isPermitted) {
         if (isset($payload[$shopKey]) && is_array($payload[$shopKey])) {
-            $payload[$shopKey] = array_values(array_filter(
-                $payload[$shopKey],
-                static fn($r) => is_array($r) && (string) ($r['shopId'] ?? '') === $branchShopId
-            ));
+            $payload[$shopKey] = $isPermitted
+                ? array_values(array_filter(
+                    $payload[$shopKey],
+                    static fn($r) => is_array($r) && (string) ($r['shopId'] ?? '') === $branchShopId
+                ))
+                : [];
         }
     }
 
     if (isset($payload['allocations']) && is_array($payload['allocations'])) {
-        $payload['allocations'] = array_values(array_filter(
-            $payload['allocations'],
-            static fn($a) => is_array($a) && ((string) ($a['toShopId'] ?? '') === $branchShopId || (string) ($a['fromLocation'] ?? '') === $branchShopId)
-        ));
+        $payload['allocations'] = $canStockScope
+            ? array_values(array_filter(
+                $payload['allocations'],
+                static fn($a) => is_array($a) && ((string) ($a['toShopId'] ?? '') === $branchShopId || (string) ($a['fromLocation'] ?? '') === $branchShopId)
+            ))
+            : [];
     }
     if (isset($payload['shopTransfers']) && is_array($payload['shopTransfers'])) {
-        $payload['shopTransfers'] = array_values(array_filter(
-            $payload['shopTransfers'],
-            static fn($t) => is_array($t) && ((string) ($t['fromShopId'] ?? '') === $branchShopId || (string) ($t['toShopId'] ?? '') === $branchShopId)
-        ));
+        $payload['shopTransfers'] = $canStockScope
+            ? array_values(array_filter(
+                $payload['shopTransfers'],
+                static fn($t) => is_array($t) && ((string) ($t['fromShopId'] ?? '') === $branchShopId || (string) ($t['toShopId'] ?? '') === $branchShopId)
+            ))
+            : [];
     }
     if (isset($payload['stockBatches']) && is_array($payload['stockBatches'])) {
-        $payload['stockBatches'] = array_values(array_filter(
-            $payload['stockBatches'],
-            static fn($b) => is_array($b) && (string) ($b['locationId'] ?? '') === $branchShopId
-        ));
+        $payload['stockBatches'] = $canStockScope
+            ? array_values(array_filter(
+                $payload['stockBatches'],
+                static fn($b) => is_array($b) && (string) ($b['locationId'] ?? '') === $branchShopId
+            ))
+            : [];
     }
     if (isset($payload['purchases']) && is_array($payload['purchases'])) {
         $payload['purchases'] = array_values(array_filter(
