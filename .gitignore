@@ -8,17 +8,22 @@ web/release/
 *.exe
 *.blockmap
 
-# Keep local-only reference, docs, offline desktop/Electron, and Vercel files out of GitHub / Hostinger
+# Keep local-only reference, docs, and Vercel files out of GitHub / Hostinger
 extracted_pptx/
 docs/
-web/electron/
 web/build/
-web/electron-builder.json
-web/start-desktop.bat
 web/start-dev.bat
-web/package.desktop.json
 vercel.json
 web/vercel.json
+
+# Keep local desktop runtime data, databases, and unpacked outputs excluded
+web/release/
+web/electron/*.local.*
+web/electron/user-data/
+*.sqlite
+*.sqlite3
+*.db
+*.jsonl
 
 # Live PHP database credentials (only config.example.php is committed)
 api/config.php
