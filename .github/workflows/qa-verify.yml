@@ -3,12 +3,24 @@ name: QA Branch Verification (Tests, Build, PHP & Focus E2E)
 on:
   push:
     branches:
+      - main
+      - 'integration/**'
       - 'fix/**'
       - 'feature/**'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
+    name: verify
     runs-on: ubuntu-latest
     services:
       mysql:
