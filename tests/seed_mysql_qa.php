@@ -235,6 +235,13 @@ $tables = [
 foreach ($tables as $t) {
     $pdo->exec("DELETE FROM `{$t}`");
 }
+foreach (['login_rate_limits', 'staff_pin_rate_limits'] as $rlTable) {
+    try {
+        $pdo->exec("DELETE FROM `{$rlTable}`");
+    } catch (Throwable $e) {
+        // Table created lazily by auth/delta endpoints
+    }
+}
 
 // Seed shops: 3 active + 1 inactive
 $insShop = $pdo->prepare('INSERT INTO shops (id, code, name, location, cashier_username, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');

@@ -208,6 +208,16 @@ export async function saveStoreToApi(
   });
 }
 
+function stripBillClientSyncMeta(bill: AdminBill): Record<string, unknown> {
+  const {
+    ownerUsername: _ou,
+    ownerLevel: _ol,
+    ownerShopId: _os,
+    ...cleanBill
+  } = bill as AdminBill & { ownerUsername?: string; ownerLevel?: string; ownerShopId?: string };
+  return cleanBill;
+}
+
 export async function commitPosBillToApi(bill: AdminBill): Promise<{
   billNo?: string;
   storeRevision?: number;
@@ -216,7 +226,7 @@ export async function commitPosBillToApi(bill: AdminBill): Promise<{
 }> {
   return apiRequest('/api/pos_bill.php', {
     method: 'POST',
-    body: JSON.stringify(bill)
+    body: JSON.stringify(stripBillClientSyncMeta(bill))
   });
 }
 
@@ -230,7 +240,10 @@ export async function syncBatchToApi(payload: {
 }> {
   return apiRequest('/api/sync.php', {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: JSON.stringify({
+      ...payload,
+      bills: (payload.bills || []).map(stripBillClientSyncMeta)
+    })
   });
 }
 
@@ -273,6 +286,7 @@ const OFFLINE_CRED_KEY = 'barakah_offline_creds_v1';
 
 interface CachedOfflineCred {
   username: string;
+  salt?: string;
   passHash: string;
   role: UserLevel;
   shopId?: string;
@@ -286,6 +300,14 @@ async function sha256Hex(text: string): Promise<string> {
     .join('');
 }
 
+function generateSaltHex(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export async function cacheOfflineCredential(
   username: string,
   password: string,
@@ -293,12 +315,14 @@ export async function cacheOfflineCredential(
   permissions?: UserPermissions
 ): Promise<void> {
   try {
-    const key = username.trim().toUpperCase();
-    const passHash = await sha256Hex(`${key}:${password.trim()}`);
+    const key = user.username.trim().toUpperCase();
+    const salt = generateSaltHex();
+    const passHash = await sha256Hex(`${salt}:${key}:${password.trim()}`);
     const raw = localStorage.getItem(OFFLINE_CRED_KEY);
     const map: Record<string, CachedOfflineCred> = raw ? JSON.parse(raw) : {};
     map[key] = {
       username: user.username,
+      salt,
       passHash,
       role: user.role,
       shopId: user.shopId,
@@ -321,7 +345,8 @@ export async function verifyOfflineCredential(
     const map: Record<string, CachedOfflineCred> = JSON.parse(raw);
     const entry = map[key];
     if (!entry) return null;
-    const passHash = await sha256Hex(`${key}:${password.trim()}`);
+    const preimage = entry.salt ? `${entry.salt}:${key}:${password.trim()}` : `${key}:${password.trim()}`;
+    const passHash = await sha256Hex(preimage);
     return entry.passHash === passHash ? entry : null;
   } catch {
     return null;

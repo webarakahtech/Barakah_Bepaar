@@ -17,10 +17,19 @@ import {
 import { APP_VERSION_TAG } from '../lib/version';
 import { posConfirm } from '../lib/posDialog';
 import { findStoredUser, savePermissionsForUser } from '../lib/userStore';
-import { loadAdminStore } from '../lib/shopStore';
+import { hydrateAdminStoreDefaults, loadAdminStore, saveAdminStore } from '../lib/shopStore';
+import {
+  getOutcomeUnknownCount,
+  getPendingOutboxCount,
+  getPersistedStoreRevision,
+  getRejectedOutboxCount,
+  hasPendingAdminSync,
+  setPersistedStoreRevision
+} from '../lib/offlineSync';
 import {
   ApiError,
   cacheOfflineCredential,
+  fetchStoreFromApi,
   isLocalDevHost,
   loginWithApi,
   setApiToken,
@@ -191,15 +200,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (apiRes.permissions) {
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
       }
-      void cacheOfflineCredential(trimmedUser, trimmedPass, apiRes.user, apiRes.permissions);
+      void cacheOfflineCredential(apiRes.user.username, trimmedPass, apiRes.user, apiRes.permissions);
+      if (
+        !hasPendingAdminSync() &&
+        getPendingOutboxCount() === 0 &&
+        getRejectedOutboxCount() === 0 &&
+        getOutcomeUnknownCount() === 0
+      ) {
+        try {
+          const revBeforeFetch = getPersistedStoreRevision();
+          const storeRes = await fetchStoreFromApi();
+          if (storeRes && !storeRes.empty && storeRes.store) {
+            const latestRev = getPersistedStoreRevision();
+            const incomingOld =
+              typeof storeRes.storeRevision === 'number' &&
+              latestRev !== null &&
+              Math.floor(storeRes.storeRevision) < latestRev;
+            if (!incomingOld && (revBeforeFetch === null || latestRev === null || latestRev === revBeforeFetch)) {
+              const hydrated = hydrateAdminStoreDefaults(storeRes.store);
+              if (saveAdminStore(hydrated) && typeof storeRes.storeRevision === 'number') {
+                setPersistedStoreRevision(storeRes.storeRevision);
+              }
+            }
+          }
+        } catch {
+          // Non-blocking fallback: App shell syncs asynchronously on mount
+        }
+      }
       rememberAdminIfNeeded();
       setFailedAttempts([]);
       onLogin({ username: apiRes.user.username, role: apiRes.user.role, shopId: apiRes.user.shopId });
       return;
     } catch (err) {
       if (err instanceof ApiError) {
-        // Explicit server rejection (wrong credentials, wrong tab role, disabled account)
-        if (err.status === 400 || err.status === 401 || err.status === 403) {
+        // Explicit server rejection (wrong credentials, wrong tab role, disabled account, rate-limited)
+        if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 429) {
           recordFailure(err.status === 401 ? undefined : err.message);
           return;
         }
@@ -236,9 +271,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             );
             return;
           }
-        } else if (!isLocalDevHost()) {
-          setErrorMsg(err.message || 'Unable to reach authentication server.');
-          return;
+        } else {
+          const isUnreachableDevProxy =
+            isLocalDevHost() && (err.code === 'INVALID_RESPONSE' || err.status === 502 || err.status === 503 || err.status === 504);
+          if (!isUnreachableDevProxy) {
+            setErrorMsg(err.message || 'Unable to reach authentication server.');
+            return;
+          }
         }
       } else if (!isLocalDevHost()) {
         setErrorMsg('Unable to reach authentication server.');

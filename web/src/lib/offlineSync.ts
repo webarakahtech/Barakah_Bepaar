@@ -204,7 +204,16 @@ function computeCanonicalPayloadHash(val: unknown, omitKeys?: Set<string>): stri
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${str.length}`;
 }
 
-const BILL_TRANSIENT_KEYS = new Set(['syncStatus', 'syncError', 'syncGeneration', 'payloadHash', 'operationId']);
+const BILL_TRANSIENT_KEYS = new Set([
+  'syncStatus',
+  'syncError',
+  'syncGeneration',
+  'payloadHash',
+  'operationId',
+  'ownerUsername',
+  'ownerLevel',
+  'ownerShopId'
+]);
 const DELTA_TRANSIENT_KEYS = new Set(['operationId', 'opId', 'expectedRevision']);
 
 export function computeBillPayloadIdentity(bill: AdminBill): string {
@@ -960,6 +969,15 @@ export async function retryQueuedDeltaOp(
   operationId: string,
   expected?: { generation?: number; payloadHash?: string }
 ): Promise<boolean> {
+  const preTarget = (readOutbox().deltaOps || []).find(op =>
+    op.operationId === operationId &&
+    (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
+    (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
+  );
+  const ownership = checkManualRecoveryOwnership(preTarget);
+  if (!ownership.allowed) {
+    return false;
+  }
   let matched = false;
   const res = await mutateOutboxLockedAsync(current => {
     const existing = current.deltaOps || [];
@@ -969,7 +987,12 @@ export async function retryQueuedDeltaOp(
       (expected?.payloadHash === undefined || op.payloadHash === expected.payloadHash)
     );
     if (!target) return null;
+    if (!isOwnedByCurrentSession(target)) return null;
     matched = true;
+    // Preserve prior attempt counter >= 1 so syncOfflineData runs pre-flight receipt verification before any retry POST
+    const preservedAttempts = (target.status === 'outcome_unknown' || (target.attempts || 0) > 0)
+      ? Math.max(1, target.attempts || 0)
+      : 0;
     const nextOps = existing.map(op =>
       op.operationId === target.operationId &&
       (op.generation || 0) === (target.generation || 0) &&
@@ -977,7 +1000,7 @@ export async function retryQueuedDeltaOp(
         ? {
             ...op,
             status: 'pending' as const,
-            attempts: 0,
+            attempts: preservedAttempts,
             nextRetryAt: undefined,
             inFlightUntil: undefined
           }
@@ -1006,6 +1029,7 @@ export function getRejectedBillHistory(): RejectedOutboxBill[] {
 
 export async function retryRejectedBill(selector: string | OperationIdentity): Promise<boolean> {
   let retriedBill: AdminBill | null = null;
+  let authorizedOk = true;
   const res = await mutateOutboxLockedAsync(current => {
     const candidates = (current.rejectedBills || []).filter(r => (r.opStatus || 'rejected') === 'rejected');
     let target: RejectedOutboxBill | undefined;
@@ -1021,18 +1045,31 @@ export async function retryRejectedBill(selector: string | OperationIdentity): P
       }
     }
     if (!target) return null;
+    const authz = isAuthorizedToDismiss(target.ownerUsername, target.ownerShopId ?? target.bill.shopId);
+    if (!authz.ok) {
+      authorizedOk = false;
+      return null;
+    }
+    const identity = getApiSessionIdentity();
     const targetBill: AdminBill = {
       ...target.bill,
       operationId: target.operationId || target.bill.operationId || generateOperationId('bill'),
       syncGeneration: target.generation ?? target.bill.syncGeneration ?? 1,
-      payloadHash: target.payloadHash || target.bill.payloadHash || computeBillPayloadIdentity(target.bill)
+      payloadHash: target.payloadHash || target.bill.payloadHash || computeBillPayloadIdentity(target.bill),
+      ...(identity
+        ? {
+            ownerUsername: target.ownerUsername || identity.username,
+            ownerLevel: target.ownerLevel || identity.role,
+            ownerShopId: target.ownerShopId || identity.shopId
+          }
+        : {})
     };
     retriedBill = targetBill;
     // Preserve rejection evidence in rejectedBills until server explicitly ACKs this exact operation identity!
     const nextBills = [...current.bills.filter(b => b.id !== targetBill.id), targetBill];
     return { ...current, bills: nextBills };
   });
-  if (!res.ok || !retriedBill) return false;
+  if (!authorizedOk || !res.ok || !retriedBill) return false;
   const billIdForStore = (retriedBill as AdminBill).id;
   const store = loadAdminStore();
   saveAdminStore({
@@ -1099,6 +1136,7 @@ export async function dismissRejectedBill(
 
 export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
   const payloadHash = computeBillPayloadIdentity(bill);
+  const identity = getApiSessionIdentity();
   let queuedBill: AdminBill | null = null;
   const ok = (await mutateOutboxLockedAsync(current => {
     const prev = current.bills.find(b => b.id === bill.id);
@@ -1114,7 +1152,14 @@ export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
       ...bill,
       operationId: assignedOpId,
       syncGeneration: assignedGen,
-      payloadHash
+      payloadHash,
+      ...(identity
+        ? {
+            ownerUsername: identity.username,
+            ownerLevel: identity.role,
+            ownerShopId: identity.shopId
+          }
+        : {})
     };
     return {
       ...current,
@@ -1240,6 +1285,36 @@ function isOwnedByCurrentSession(op: QueuedDeltaOp): boolean {
   }
   if (identity.role !== 'Administrator' && (op.ownerShopId || '') !== (identity.shopId || '')) {
     return false;
+  }
+  return true;
+}
+
+type OwnedBillRecord = AdminBill & {
+  ownerUsername?: string;
+  ownerLevel?: string;
+  ownerShopId?: string;
+};
+
+function isBillOwnedByCurrentSession(bill: OwnedBillRecord): boolean {
+  const identity = getApiSessionIdentity();
+  if (!identity) return false;
+  if (!bill.ownerUsername || bill.ownerUsername.trim() === '') {
+    return false;
+  }
+  if (bill.ownerUsername.toUpperCase() !== identity.username.toUpperCase()) {
+    return false;
+  }
+  if (bill.ownerLevel && bill.ownerLevel !== identity.role) {
+    return false;
+  }
+  if (identity.role !== 'Administrator') {
+    const boundShop = (bill.ownerShopId || bill.shopId || '').trim();
+    if (boundShop !== '' && boundShop !== (identity.shopId || '').trim()) {
+      return false;
+    }
+    if ((bill.ownerShopId || '').trim() !== (identity.shopId || '').trim()) {
+      return false;
+    }
   }
   return true;
 }
@@ -1442,8 +1517,10 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
       if (afterDelta.pendingAdminStore && !hasUnresolvedDeltaOps && !authRequiredState) {
         const curId = getApiSessionIdentity();
         const ownerMismatch = Boolean(
-          afterDelta.pendingAdminStoreOwner &&
-          (!curId || afterDelta.pendingAdminStoreOwner.toUpperCase() !== curId.username.toUpperCase())
+          !curId ||
+          curId.role !== 'Administrator' ||
+          (afterDelta.pendingAdminStoreOwner &&
+            afterDelta.pendingAdminStoreOwner.toUpperCase() !== curId.username.toUpperCase())
         );
         const submittedGen = afterDelta.pendingAdminStoreGeneration;
         const submittedHash = afterDelta.pendingAdminStorePayloadHash;
@@ -1495,10 +1572,11 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
         }
       }
 
-      // 3. Push any pending Shop POS bills (quarantine 4xx failures; match exact submitted generation/hash on cleanup)
+      // 3. Push any pending Shop POS bills owned by current session (quarantine 4xx failures; match exact submitted generation/hash on cleanup)
       const billOutbox = readOutbox();
-      if (billOutbox.bills.length > 0 && !authRequiredState) {
-        const snapshotBills = [...billOutbox.bills];
+      const ownedBills = (billOutbox.bills || []).filter(b => isBillOwnedByCurrentSession(b as OwnedBillRecord));
+      if (ownedBills.length > 0 && !authRequiredState) {
+        const snapshotBills = [...ownedBills];
         const opIdentity = getApiSessionIdentity();
         const opKey = (id: string, meta: { operationId?: string; generation?: number; payloadHash?: string }) =>
           `${id}::${meta.operationId || ''}::${meta.generation || 0}::${meta.payloadHash || ''}`;

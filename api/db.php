@@ -5,14 +5,52 @@ declare(strict_types=1);
  * Shared PDO database, JSON response, and Bearer auth helpers.
  */
 
+@ini_set('display_errors', '0');
+@ini_set('log_errors', '1');
+
 require_once __DIR__ . '/stock_rules.php';
 
-header('Content-Type: application/json; charset=utf-8');
-header('X-Content-Type-Options: nosniff');
+if (PHP_SAPI !== 'cli' && !headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header('Referrer-Policy: no-referrer');
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+}
+
+if (PHP_SAPI !== 'cli') {
+    set_exception_handler(static function (Throwable $e): void {
+        error_log('Barakah unhandled API exception: ' . $e->getMessage());
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: application/json; charset=utf-8');
+        }
+        echo json_encode(['ok' => false, 'error' => 'Internal server error. Please try again later.'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        exit;
+    });
+}
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     http_response_code(204);
     exit;
+}
+
+class ForbiddenException extends RuntimeException {}
+
+function api_str(mixed $val, string $label = 'Field', int $maxLen = 255, string $default = ''): string
+{
+    if ($val === null) {
+        return $default;
+    }
+    if (!is_scalar($val)) {
+        throw new InvalidArgumentException("{$label} must be a valid text value.");
+    }
+    $s = trim((string) $val);
+    if ($maxLen > 0) {
+        $s = function_exists('mb_substr') ? mb_substr($s, 0, $maxLen, 'UTF-8') : substr($s, 0, $maxLen);
+    }
+    return $s;
 }
 
 function json_ok(array $data = [], int $status = 200): never
@@ -31,12 +69,20 @@ function json_error(string $message, int $status = 400, array $extra = []): neve
 
 function read_json_body(): array
 {
-    $raw = file_get_contents('php://input');
+    $maxBytes = 10485760;
+    $contentLen = isset($_SERVER['CONTENT_LENGTH']) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+    if ($contentLen > $maxBytes) {
+        json_error('Request payload too large.', 413);
+    }
+    $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
     if ($raw === false || trim($raw) === '') {
         return [];
     }
+    if (strlen($raw) > $maxBytes) {
+        json_error('Request payload too large.', 413);
+    }
     $decoded = json_decode($raw, true);
-    if (!is_array($decoded)) {
+    if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded) || (!empty($decoded) && array_is_list($decoded))) {
         json_error('Invalid JSON request body', 400);
     }
     return $decoded;
@@ -345,9 +391,13 @@ function fetch_all_shifts(PDO $pdo): array
 function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = false): array
 {
     $staffBioMap = load_app_setting_json($pdo, 'staff_biometrics');
-    return array_map(static function (array $r) use ($staffBioMap, $includeSensitive): array {
+    $staffPinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+    return array_map(static function (array $r) use ($staffBioMap, $staffPinMap, $includeSensitive): array {
+        $sid = (string) $r['id'];
+        $legacyPin = trim((string) ($r['pin_fallback'] ?? ''));
+        $hasHashedPin = !empty($staffPinMap[$sid]);
         $s = [
-            'id' => $r['id'],
+            'id' => $sid,
             'empCode' => $r['emp_code'],
             'deviceUserId' => $r['device_user_id'],
             'name' => $r['name'],
@@ -356,27 +406,71 @@ function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = fals
             'role' => $r['role'],
             'shiftId' => $r['shift_id'],
             'payType' => $r['pay_type'],
-            'basePay' => (float) $r['base_pay'],
+            'basePay' => $includeSensitive ? (float) $r['base_pay'] : 0.0,
             'fingerEnrolled' => (int) $r['finger_enrolled'] === 1,
             'enrolledFingers' => (int) $r['enrolled_fingers'],
-            'pinConfigured' => !empty($r['pin_fallback']),
+            'pinConfigured' => $hasHashedPin || ($legacyPin !== '' && $legacyPin !== '__HASHED__'),
             'status' => $r['status'],
             'joinedDate' => $r['joined_date'],
         ];
-        if (!empty($r['rfid_card_no'])) {
-            $s['rfidCardNo'] = $r['rfid_card_no'];
-        }
-        $bio = $staffBioMap[$r['id']] ?? null;
-        if (is_array($bio)) {
-            if (!empty($bio['biometricCredentialId'])) {
-                $s['biometricCredentialId'] = $bio['biometricCredentialId'];
+        if ($includeSensitive) {
+            if (!empty($r['rfid_card_no'])) {
+                $s['rfidCardNo'] = $r['rfid_card_no'];
             }
-            if (!empty($bio['biometricTemplateHash'])) {
-                $s['biometricTemplateHash'] = $bio['biometricTemplateHash'];
+            $bio = $staffBioMap[$sid] ?? null;
+            if (is_array($bio)) {
+                if (!empty($bio['biometricCredentialId'])) {
+                    $s['biometricCredentialId'] = $bio['biometricCredentialId'];
+                }
+                if (!empty($bio['biometricTemplateHash'])) {
+                    $s['biometricTemplateHash'] = $bio['biometricTemplateHash'];
+                }
             }
         }
         return $s;
     }, $pdo->query('SELECT * FROM staff ORDER BY emp_code ASC')->fetchAll());
+}
+
+function set_staff_pin_hash_in_settings(PDO $pdo, string $staffId, ?string $plainPin): bool
+{
+    $pin = $plainPin !== null ? trim($plainPin) : '';
+    if ($pin === '' || $pin === '__HASHED__') {
+        return false;
+    }
+    $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE')->execute(['staff_pin_hashes']);
+    $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+    $pinMap[$staffId] = password_hash($pin, PASSWORD_BCRYPT);
+    save_app_setting_json($pdo, 'staff_pin_hashes', $pinMap);
+    return true;
+}
+
+function verify_staff_pin_against_store(PDO $pdo, string $staffId, string $pin, ?string $legacyPinFallback): bool
+{
+    $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+    $storedHash = $pinMap[$staffId] ?? null;
+    if (is_string($storedHash) && $storedHash !== '') {
+        return password_verify($pin, $storedHash);
+    }
+    $legacy = trim((string) ($legacyPinFallback ?? ''));
+    if ($legacy === '' || $legacy === '__HASHED__') {
+        return false;
+    }
+    if (!hash_equals($legacy, $pin)) {
+        return false;
+    }
+    // Upgrade verified legacy plaintext PIN into bcrypt hash map transparently
+    try {
+        $pdo->beginTransaction();
+        if (set_staff_pin_hash_in_settings($pdo, $staffId, $pin)) {
+            $pdo->prepare('UPDATE staff SET pin_fallback = ? WHERE id = ?')->execute(['__HASHED__', $staffId]);
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+    }
+    return true;
 }
 
 function fetch_all_attendance_logs(PDO $pdo): array
@@ -636,8 +730,12 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         require_permission($pdo, $auth, 'salesInformation');
     }
     $billId = (string) $b['id'];
-    $shopId = ($auth['level'] === 'Administrator' && !empty($b['shopId']))
-        ? (string) $b['shopId']
+    $reqShopId = isset($b['shopId']) ? trim((string) $b['shopId']) : '';
+    if (($auth['level'] ?? '') !== 'Administrator' && $reqShopId !== '' && $reqShopId !== (string) $auth['shopId']) {
+        throw new ForbiddenException('Cannot create or modify a bill for another shop.');
+    }
+    $shopId = (($auth['level'] ?? '') === 'Administrator' && $reqShopId !== '')
+        ? $reqShopId
         : (string) $auth['shopId'];
 
     // Validate bill header numeric bounds and sanitize customer/sale fields up front before locking rows
@@ -751,7 +849,7 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     }
 
     if (!$isNewBill && $auth['level'] !== 'Administrator' && (string) ($existingRow['shop_id'] ?? '') !== $shopId) {
-        throw new RuntimeException('Cannot modify a bill belonging to another shop.');
+        throw new ForbiddenException('Cannot modify a bill belonging to another shop.');
     }
 
     if (!$isNewBill && empty($b['isEdited']) && to_paise($existingRow['paid_amount'] ?? 0) > to_paise($paidAmount)) {
@@ -765,13 +863,14 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 "SELECT COALESCE(SUM(amount), 0)
                  FROM customer_payments
                  WHERE receipt_phase = 'RECOVERY'
+                   AND (shop_id IS NULL OR shop_id = ?)
                    AND (
                      TRIM(UPPER(bill_no)) = UPPER(?)
                      OR FIND_IN_SET(UPPER(?), REPLACE(REPLACE(UPPER(bill_no), ', ', ','), ' ,', ',')) > 0
                    )
                  FOR UPDATE"
             );
-            $selRecSum->execute([$existingBillNo, $existingBillNo]);
+            $selRecSum->execute([(string) ($existingRow['shop_id'] ?? $shopId), $existingBillNo, $existingBillNo]);
             $recoveredSumPaise = to_paise($selRecSum->fetchColumn());
             $minExpectedPaidPaise = min(to_paise($netAmount), $oldServerPaidPaise);
             if ($recoveredSumPaise > 0 && to_paise($paidAmount) < $minExpectedPaidPaise) {
@@ -1697,6 +1796,10 @@ function default_permission_map(bool $allEnabled): array
 
 function ensure_default_users_seeded(PDO $pdo): void
 {
+    $cfg = load_app_config();
+    if (($cfg['allow_default_user_seed'] ?? false) !== true) {
+        return;
+    }
     $count = (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
     if ($count > 0) {
         return;
@@ -1812,11 +1915,11 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
     $stmt = $pdo->prepare(
         'SELECT s.username, s.level, u.shop_id, u.is_active
          FROM user_sessions s
-         JOIN users u ON u.username = s.username
-         WHERE (s.token = ? OR s.token = ?) AND s.expires_at > NOW()
+         JOIN users u ON UPPER(u.username) = UPPER(s.username)
+         WHERE s.token = ? AND s.expires_at > NOW()
          LIMIT 1'
     );
-    $stmt->execute([$tokenHash, $token]);
+    $stmt->execute([$tokenHash]);
     $row = $stmt->fetch();
 
     if (!$row || (int) $row['is_active'] !== 1) {
@@ -1827,11 +1930,16 @@ function require_auth(PDO $pdo, bool $adminOnly = false): array
         json_error('Administrator permission required', 403);
     }
 
+    $assignedShopId = trim((string) ($row['shop_id'] ?? ''));
+    if ($row['level'] !== 'Administrator' && $assignedShopId === '') {
+        json_error('Account has no assigned branch scope. Contact HQ Admin.', 403);
+    }
+
     return [
         'token' => $token,
         'username' => $row['username'],
         'level' => $row['level'],
-        'shopId' => $row['shop_id'] ?: 'shop-1',
+        'shopId' => $assignedShopId !== '' ? $assignedShopId : 'shop-1',
     ];
 }
 
@@ -2498,7 +2606,7 @@ function canonicalize_for_fingerprint(mixed $value): mixed
     }
     $out = [];
     foreach ($value as $k => $v) {
-        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision', 'syncGeneration', 'payloadHash'], true)) {
+        if ($isAssoc && in_array((string) $k, ['operationId', 'opId', 'clientSubmittedAt', 'expectedRevision', 'syncGeneration', 'payloadHash', 'ownerUsername', 'ownerLevel', 'ownerShopId'], true)) {
             continue;
         }
         $out[$k] = canonicalize_for_fingerprint($v);
@@ -2844,6 +2952,7 @@ function redact_financial_costs_recursive(array $data, bool $canViewCosts): arra
         'selectedUnitCost' => true,
         'costTotal' => true,
         'cost' => true,
+        'persistedCost' => true,
         'sourceGrnNo' => true,
         'totalPurchased' => true,
         'totalPaid' => true,
@@ -2899,6 +3008,7 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
     if (($auth['level'] ?? '') === 'Administrator') {
         return;
     }
+    $userShop = (string) ($auth['shopId'] ?? '');
     $adminOnlyOps = [
         'allocate_stock',
         'upsert_product',
@@ -2906,17 +3016,14 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
         'delete_product',
         'upsert_shop_rates',
         'save_erp_state',
+        'save_company_profile',
         'stock_adjust',
-        'convert_stock',
         'collect_udhar',
-        'vendor_payment',
-        'purchase_return',
-        'return_to_hq',
         'approve_bill_edit',
         'upsert_shop',
-        'upsert_tax_slab',
-        'delete_tax_slab',
-        'save_accounting_masters',
+        'delete_staff',
+        'upsert_shift',
+        'staff_advance',
     ];
     if (in_array($opType, $adminOnlyOps, true)) {
         json_error('Forbidden: Administrator authorization required for this operation receipt.', 403);
@@ -2930,7 +3037,7 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
             ?? $resultPayload['targetLocation']
             ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : 'Central')
         );
-        if ($targetLoc === '' || strcasecmp($targetLoc, 'Central') === 0 || $targetLoc !== (string) ($auth['shopId'] ?? '')) {
+        if ($targetLoc === '' || strcasecmp($targetLoc, 'Central') === 0 || $targetLoc !== $userShop) {
             json_error('Forbidden: cannot inspect operation receipts outside your assigned branch.', 403);
         }
         return;
@@ -2938,19 +3045,81 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
     if ($opType === 'pos_bill') {
         require_permission($pdo, $auth, 'salesInformation');
         $billShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
-        if ($billShop !== '' && $billShop !== (string) ($auth['shopId'] ?? '')) {
+        if ($billShop !== '' && $billShop !== $userShop) {
             json_error('Forbidden: cannot inspect another branch receipt.', 403);
         }
         return;
     }
     if ($opType === 'shop_transfer') {
+        require_permission($pdo, $auth, 'stockUpdate', 'salesInformation');
         $fromShop = (string) ($resultPayload['fromShopId'] ?? '');
         $toShop = (string) ($resultPayload['toShopId'] ?? '');
-        $userShop = (string) ($auth['shopId'] ?? '');
         if ($userShop === '' || (($fromShop !== '' || $toShop !== '') ? ($fromShop !== $userShop && $toShop !== $userShop) : ($rowStoreId !== '' && $rowStoreId !== $userShop))) {
             json_error('Forbidden: cannot inspect transfer receipts for unrelated shops.', 403);
         }
+        return;
     }
+    if ($opType === 'return_to_hq') {
+        require_permission($pdo, $auth, 'stockUpdate');
+        $retShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
+        if ($retShop === '' || $retShop !== $userShop) {
+            json_error('Forbidden: cannot inspect another branch return receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'purchase_return') {
+        require_permission($pdo, $auth, 'purchaseReturnInformation');
+        $retShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
+        if ($retShop === '' || $retShop !== $userShop) {
+            json_error('Forbidden: cannot inspect another branch purchase return receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'convert_stock') {
+        require_permission($pdo, $auth, 'stockConvertor');
+        $convShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
+        if ($convShop === '' || $convShop !== $userShop) {
+            json_error('Forbidden: cannot inspect another branch conversion receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'cancel_return_bill') {
+        require_permission($pdo, $auth, 'salesReturnInformation');
+        if ($rowStoreId !== $userShop) {
+            json_error('Forbidden: cannot inspect another branch sales return receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'record_pos_event') {
+        $evType = (string) ($resultPayload['recorded'] ?? '');
+        if ($evType === 'sales_return') {
+            require_permission($pdo, $auth, 'salesReturnInformation');
+        } elseif ($evType === 'customer_receipt') {
+            require_permission($pdo, $auth, 'receiptInformation');
+        } elseif ($evType === 'expense') {
+            require_permission($pdo, $auth, 'voucherInformation', 'salesInformation');
+        } elseif ($evType === 'denomination') {
+            require_permission($pdo, $auth, 'salesInformation', 'voucherInformation', 'accountsReports');
+        } else {
+            json_error('Forbidden: unauthorized POS event receipt.', 403);
+        }
+        if ($rowStoreId !== $userShop) {
+            json_error('Forbidden: cannot inspect another branch POS event receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'vendor_payment') {
+        require_permission($pdo, $auth, 'paymentInformation');
+        if ($rowStoreId !== $userShop) {
+            json_error('Forbidden: cannot inspect another branch payment receipt.', 403);
+        }
+        return;
+    }
+    if ($opType === 'upsert_vendor') {
+        require_permission($pdo, $auth, 'addSupplier');
+        return;
+    }
+    json_error('Forbidden: operation receipt access denied.', 403);
 }
 
 /**
@@ -2997,6 +3166,21 @@ function redact_store_financial_costs(array $payload, bool $canViewCosts): array
         }
         unset($sb);
     }
+    if (isset($payload['shopTransfers']) && is_array($payload['shopTransfers'])) {
+        foreach ($payload['shopTransfers'] as &$tr) {
+            if (!is_array($tr)) continue;
+            unset($tr['totalValue'], $tr['paidAmount'], $tr['creditStatus'], $tr['settlementMode'], $tr['settlementNote'], $tr['settledAt']);
+            if (isset($tr['items']) && is_array($tr['items'])) {
+                foreach ($tr['items'] as &$tIt) {
+                    if (is_array($tIt)) {
+                        unset($tIt['unitRate'], $tIt['lineValue']);
+                    }
+                }
+                unset($tIt);
+            }
+        }
+        unset($tr);
+    }
     $payload['purchases'] = [];
     $payload['purchaseReturns'] = [];
     $payload['vendorPayments'] = [];
@@ -3005,6 +3189,210 @@ function redact_store_financial_costs(array $payload, bool $canViewCosts): array
     $payload['ledgers'] = [];
     $payload['vouchers'] = [];
     $payload['costCenters'] = [];
+    return $payload;
+}
+
+/**
+ * Enforces strict branch isolation, role-based field scoping, and financial redaction on snapshot/catalog payloads.
+ */
+function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): array
+{
+    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
+    $payload = redact_store_financial_costs($payload, $canViewFinancialCosts);
+    if (($auth['level'] ?? '') === 'Administrator') {
+        return $payload;
+    }
+
+    $branchShopId = (string) ($auth['shopId'] ?? '');
+    $perms = get_user_permissions($pdo, (string) ($auth['username'] ?? ''), (string) ($auth['level'] ?? 'User'));
+
+    $canCustomer = !empty($perms['salesInformation'])
+        || !empty($perms['salesReturnInformation'])
+        || !empty($perms['addCustomer'])
+        || !empty($perms['receiptInformation'])
+        || !empty($perms['customerReport'])
+        || !empty($perms['redemption']);
+    $canVendor = !empty($perms['addSupplier'])
+        || !empty($perms['purchaseInformation'])
+        || !empty($perms['purchaseReturnInformation'])
+        || !empty($perms['supplierReport'])
+        || !empty($perms['paymentInformation'])
+        || !empty($perms['purchaseReport']);
+    $canStaff = !empty($perms['salesInformation']) || !empty($perms['stockUpdate']) || !empty($perms['redemption']);
+    $canAccounting = !empty($perms['accountsReports']) || !empty($perms['voucherInformation']) || !empty($perms['addLedger']);
+    $canConversions = !empty($perms['stockConvertor']) || !empty($perms['stockDetails']);
+
+    if (isset($payload['shops']) && is_array($payload['shops'])) {
+        $scopedShops = [];
+        foreach ($payload['shops'] as $s) {
+            if (!is_array($s)) continue;
+            $sid = (string) ($s['id'] ?? '');
+            if ($sid === $branchShopId) {
+                $scopedShops[] = $s;
+            } elseif (strcasecmp((string) ($s['status'] ?? 'Active'), 'Active') === 0) {
+                $scopedShops[] = [
+                    'id' => $sid,
+                    'code' => (string) ($s['code'] ?? ''),
+                    'name' => (string) ($s['name'] ?? ''),
+                    'location' => (string) ($s['location'] ?? ''),
+                    'phone' => '',
+                    'gstin' => '',
+                    'cashierUsername' => '',
+                    'status' => (string) ($s['status'] ?? 'Active'),
+                    'createdAt' => (string) ($s['createdAt'] ?? ''),
+                ];
+            }
+        }
+        $payload['shops'] = $scopedShops;
+    }
+
+    if (isset($payload['products']) && is_array($payload['products'])) {
+        foreach ($payload['products'] as &$p) {
+            if (!is_array($p)) continue;
+            $shopStocks = is_array($p['shopStocks'] ?? null) ? $p['shopStocks'] : [];
+            $ownStock = (float) ($shopStocks[$branchShopId] ?? 0.0);
+            $p['currentStock'] = $ownStock;
+            $p['shopStocks'] = [$branchShopId => $ownStock];
+            if (isset($p['shopRates']) && is_array($p['shopRates'])) {
+                $p['shopRates'] = isset($p['shopRates'][$branchShopId]) && is_array($p['shopRates'][$branchShopId])
+                    ? [$branchShopId => $p['shopRates'][$branchShopId]]
+                    : new stdClass();
+            }
+            if (isset($p['variants']) && is_array($p['variants'])) {
+                foreach ($p['variants'] as &$v) {
+                    if (is_array($v) && isset($v['shopRates']) && is_array($v['shopRates'])) {
+                        $v['shopRates'] = isset($v['shopRates'][$branchShopId]) && is_array($v['shopRates'][$branchShopId])
+                            ? [$branchShopId => $v['shopRates'][$branchShopId]]
+                            : new stdClass();
+                    }
+                }
+                unset($v);
+            }
+            if (!$canVendor) {
+                unset($p['defaultVendorId'], $p['defaultVendorName']);
+            }
+        }
+        unset($p);
+    }
+
+    $canBills = !empty($perms['salesInformation'])
+        || !empty($perms['salesReport'])
+        || !empty($perms['salesReturnInformation'])
+        || !empty($perms['receiptInformation'])
+        || !empty($perms['accountsReports']);
+    $canSalesReturns = !empty($perms['salesReturnInformation']) || !empty($perms['salesReturnReport']);
+    $canCashOps = !empty($perms['salesInformation']) || !empty($perms['voucherInformation']) || !empty($perms['accountsReports']);
+    $canStockScope = !empty($perms['stockUpdate']) || !empty($perms['stockDetails']) || !empty($perms['salesInformation']);
+
+    $shopPermMap = [
+        'bills' => $canBills,
+        'salesReturns' => $canSalesReturns,
+        'expenses' => $canCashOps,
+        'customerPayments' => $canCustomer,
+        'denominationLogs' => $canCashOps,
+        'attendanceLogs' => $canStaff,
+    ];
+    foreach ($shopPermMap as $shopKey => $isPermitted) {
+        if (isset($payload[$shopKey]) && is_array($payload[$shopKey])) {
+            $payload[$shopKey] = $isPermitted
+                ? array_values(array_filter(
+                    $payload[$shopKey],
+                    static fn($r) => is_array($r) && (string) ($r['shopId'] ?? '') === $branchShopId
+                ))
+                : [];
+        }
+    }
+
+    if (isset($payload['allocations']) && is_array($payload['allocations'])) {
+        $payload['allocations'] = $canStockScope
+            ? array_values(array_filter(
+                $payload['allocations'],
+                static fn($a) => is_array($a) && ((string) ($a['toShopId'] ?? '') === $branchShopId || (string) ($a['fromLocation'] ?? '') === $branchShopId)
+            ))
+            : [];
+    }
+    if (isset($payload['shopTransfers']) && is_array($payload['shopTransfers'])) {
+        $payload['shopTransfers'] = $canStockScope
+            ? array_values(array_filter(
+                $payload['shopTransfers'],
+                static fn($t) => is_array($t) && ((string) ($t['fromShopId'] ?? '') === $branchShopId || (string) ($t['toShopId'] ?? '') === $branchShopId)
+            ))
+            : [];
+    }
+    if (isset($payload['stockBatches']) && is_array($payload['stockBatches'])) {
+        $payload['stockBatches'] = $canStockScope
+            ? array_values(array_filter(
+                $payload['stockBatches'],
+                static fn($b) => is_array($b) && (string) ($b['locationId'] ?? '') === $branchShopId
+            ))
+            : [];
+    }
+    if (isset($payload['purchases']) && is_array($payload['purchases'])) {
+        $payload['purchases'] = array_values(array_filter(
+            $payload['purchases'],
+            static fn($p) => is_array($p) && (string) ($p['targetLocation'] ?? '') === $branchShopId
+        ));
+    }
+    if (isset($payload['purchaseOrders']) && is_array($payload['purchaseOrders'])) {
+        $payload['purchaseOrders'] = array_values(array_filter(
+            $payload['purchaseOrders'],
+            static fn($po) => is_array($po) && (string) ($po['targetLocation'] ?? '') === $branchShopId
+        ));
+    }
+    if (isset($payload['staff']) && is_array($payload['staff'])) {
+        if (!$canStaff) {
+            $payload['staff'] = [];
+        } else {
+            $payload['staff'] = array_values(array_map(
+                static function (array $st): array {
+                    $st['basePay'] = 0.0;
+                    $st['payType'] = '';
+                    $st['joinedDate'] = '';
+                    $st['phone'] = '';
+                    unset($st['biometricTemplateHash']);
+                    return $st;
+                },
+                array_filter(
+                    $payload['staff'],
+                    static fn($st) => is_array($st) && (string) ($st['shopId'] ?? '') === $branchShopId
+                )
+            ));
+        }
+    }
+
+    if (!$canCustomer && isset($payload['customers'])) {
+        $payload['customers'] = [];
+    }
+    if (!$canVendor && isset($payload['vendors'])) {
+        $payload['vendors'] = [];
+    }
+    if (!$canAccounting) {
+        foreach (['journalEntries', 'ledgers', 'vouchers', 'costCenters', 'ledgerGroups'] as $acctKey) {
+            if (isset($payload[$acctKey])) {
+                $payload[$acctKey] = [];
+            }
+        }
+    }
+    if (isset($payload['stockConversions']) && is_array($payload['stockConversions'])) {
+        $payload['stockConversions'] = $canConversions
+            ? array_values(array_filter(
+                $payload['stockConversions'],
+                static fn($c) => is_array($c) && (string) ($c['shopId'] ?? '') === $branchShopId
+            ))
+            : [];
+    }
+
+    $payload['staffAdvances'] = [];
+    $payload['purchaseReturns'] = [];
+    foreach (['ewmBins', 'warehouseTasks', 'salesOrders'] as $hqOnlyKey) {
+        if (isset($payload[$hqOnlyKey])) {
+            $payload[$hqOnlyKey] = [];
+        }
+    }
+    if (isset($payload['ownerWhatsapp']) && empty($perms['accountsReports'])) {
+        $payload['ownerWhatsapp'] = '';
+    }
+
     return $payload;
 }
 

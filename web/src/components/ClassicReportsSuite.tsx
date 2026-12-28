@@ -13,6 +13,7 @@ import {
 import { formatPosUnitRate } from '../lib/posBillingHelpers';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
 import { getPermissionsForUser, UserLevel, UserPermissions } from '../lib/userStore';
+import { getApiSessionIdentity } from '../lib/apiClient';
 import '../styles/classicTheme.css';
 
 export type ReportGroupId =
@@ -268,11 +269,48 @@ export const ClassicReportsSuite: React.FC<ClassicReportsSuiteProps> = ({
     () => getPermissionsForUser(currentUser?.username || 'USER', currentUser?.role as UserLevel),
     [currentUser?.username, currentUser?.role]
   );
+  const canViewFinancialCosts = useMemo(() => {
+    const id = getApiSessionIdentity();
+    if (typeof id?.canViewFinancialCosts === 'boolean') return id.canViewFinancialCosts;
+    return currentUser?.role === 'Administrator' || perms.accountsReports || perms.purchaseReport || perms.purchaseInformation;
+  }, [currentUser?.role, perms.accountsReports, perms.purchaseReport, perms.purchaseInformation]);
+
   const permittedGroups = useMemo(
     () => REPORT_GROUPS.filter(g => perms[REPORT_GROUP_PERM_KEY[g.id]]),
     [perms]
   );
-  const visibleGroups = permittedGroups.length > 0 ? permittedGroups : REPORT_GROUPS;
+  const visibleGroups = useMemo(() => {
+    return permittedGroups.map(g => {
+      if (canViewFinancialCosts) return g;
+      return {
+        ...g,
+        items: g.items.filter(
+          it => !['daily_profit_report', 'profit_brief', 'profit_full', 'category_profit', 'supplier_balance', 'supplier_ledger'].includes(it.id)
+        )
+      };
+    }).filter(g => g.items.length > 0);
+  }, [permittedGroups, canViewFinancialCosts]);
+
+  if (visibleGroups.length === 0) {
+    return (
+      <div className="win-child-window" style={{ width: 520, margin: 'auto' }}>
+        <div className="win-child-titlebar">
+          <span>{isEnglish ? 'REPORTS — ACCESS RESTRICTED' : 'அறிக்கைகள் — அணுகல் இல்லை'}</span>
+          <button type="button" className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
+        </div>
+        <div style={{ padding: 20, background: '#ECE9D8', fontSize: 12, color: '#991B1B' }}>
+          <p style={{ margin: '0 0 12px 0', fontWeight: 'bold' }}>
+            {isEnglish
+              ? 'You do not have permission to view any reports. Contact your HQ Administrator.'
+              : 'எந்த அறிக்கையையும் பார்க்க உங்களுக்கு அனுமதி இல்லை. நிர்வாகியைத் தொடர்பு கொள்ளவும்.'}
+          </p>
+          <button type="button" className="win-btn-classic" onClick={onClose}>
+            {isEnglish ? 'Close' : 'மூடு'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const initSel = parseReportRoute(reportType);
   const initialPermittedGroup = visibleGroups.some(g => g.id === initSel.group)
