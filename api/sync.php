@@ -154,8 +154,6 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['posFinancialConfig']) && is_array($erpState['posFinancialConfig'])) {
         $catalogPayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
     }
-    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
-    $catalogPayload = scope_store_payload_for_auth($pdo, $auth, $catalogPayload);
     $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -164,6 +162,9 @@ if ($method === 'GET' && $action === 'catalog') {
         error_log('Barakah sync catalog GET error: ' . $e->getMessage());
         json_error('Failed to load catalog.', 500);
     }
+
+    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
+    $catalogPayload = scope_store_payload_for_auth($pdo, $auth, $catalogPayload);
 
     json_ok([
         'serverTime' => gmdate('c'),

@@ -2896,13 +2896,17 @@ async function main() {
   })).status, 403, 'Phase3: QASTAFF without salesInformation cannot bill');
   assert.equal((await api('/api/users.php?action=list', { token: shop1Token })).status, 403, 'Phase3: cashier blocked from users list');
   assert.equal((await api('/api/delta.php?action=record_pos_event', {
-    method: 'POST', token: shop1Token,
-    body: { type: 'expense', event: { id: 'exp-forb-1', shopId: 'shop-1', amount: 100, category: 'Tea', date: '2026-12-25' } }
-  })).status, 403, 'Phase3: cashier without voucherInformation blocked 403 from recording expense');
+    method: 'POST', token: staffToken,
+    body: { type: 'expense', data: { id: 'exp-forb-1', shopId: 'shop-1', amount: 100, category: 'Tea', date: '2026-12-25' } }
+  })).status, 403, 'Phase3: QASTAFF without voucher/sales permission blocked 403 from recording expense');
+  assert.equal((await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: staffToken,
+    body: { type: 'denomination', data: { id: 'den-forb-1', shopId: 'shop-1', notesTotal: 500, date: '2026-12-25' } }
+  })).status, 403, 'Phase3: QASTAFF without permission blocked 403 from recording denomination');
   assert.equal((await api('/api/delta.php?action=record_pos_event', {
     method: 'POST', token: shop1Token,
-    body: { type: 'denomination', event: { id: 'den-forb-1', shopId: 'shop-1', totalAmount: 500, date: '2026-12-25' } }
-  })).status, 403, 'Phase3: cashier without denomination permission blocked 403');
+    body: { type: 'expense', data: { id: 'exp-forged-sh2', shopId: 'shop-2', amount: 100, category: 'Tea', date: '2026-12-25' } }
+  })).status, 403, 'Phase3: QASHOP1 forged shopId=shop-2 on record_pos_event blocked 403');
   assert.equal((await api('/api/delta.php?action=upsert_vendor', {
     method: 'POST', token: shop1Token,
     body: { vendor: { id: 'ven-forb', code: 'V99', name: 'Unauthorized Vendor' } }
@@ -2981,7 +2985,7 @@ async function main() {
   const sh1Store = sh1ScopedStore.json.store;
   assert.equal(sh1Store.bills.every(b => b.shopId === 'shop-1'), true, 'Phase3: QASHOP1 store.php only includes shop-1 bills');
   assert.equal(sh1Store.vendors.length, 0, 'Phase3: QASHOP1 without vendor permission sees 0 vendors');
-  assert.equal(sh1Store.staff.length, 0, 'Phase3: QASHOP1 without addStaff sees 0 staff PII');
+  assert.equal(sh1Store.staff.length, 0, 'Phase3: QASHOP1 sees 0 unseeded staff PII');
   for (const prod of sh1Store.products) {
     const shopKeys = Object.keys(prod.shopStocks || {});
     assert.equal(shopKeys.every(k => k === 'shop-1'), true, `Phase3: product ${prod.id} shopStocks scoped strictly to shop-1`);

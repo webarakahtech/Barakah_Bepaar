@@ -3324,6 +3324,7 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
                     $st['basePay'] = 0.0;
                     $st['payType'] = '';
                     $st['joinedDate'] = '';
+                    $st['phone'] = '';
                     unset($st['biometricTemplateHash']);
                     return $st;
                 },

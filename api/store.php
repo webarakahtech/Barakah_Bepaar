@@ -304,8 +304,6 @@ if ($method === 'GET') {
     if (isset($erpState['posFinancialConfig']) && is_array($erpState['posFinancialConfig'])) {
         $storePayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
     }
-    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
-    $storePayload = scope_store_payload_for_auth($pdo, $auth, $storePayload);
     $snapshotRevision = get_store_revision($pdo);
 
     $pdo->exec('COMMIT');
@@ -316,6 +314,9 @@ if ($method === 'GET') {
         error_log('Barakah store GET error: ' . $e->getMessage());
         json_error('Failed to load store data.', 500);
     }
+
+    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
+    $storePayload = scope_store_payload_for_auth($pdo, $auth, $storePayload);
 
     json_ok([
         'empty' => false,
