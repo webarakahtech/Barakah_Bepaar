@@ -831,7 +831,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             }
             $oldRestoreItems[] = $restoreItem;
         }
-        $consumedOldItemIndices = [];
     }
 
     // Determine whether this write is a new invoice or alters any financial inputs vs stored DB record
@@ -1068,6 +1067,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
     }
 
+    // Pass 1: Prepare & validate quantities/units for every incoming line before invoice-wide matching
+    $preparedLineCtx = [];
     foreach ($cleanItems as $itemIdx => &$it) {
         $masterProdId = resolve_bill_item_master_id($it);
         if ($masterProdId === '') {
@@ -1112,22 +1113,44 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $it['unit'] = $sellingUnit;
         $it['baseQtyDeducted'] = $lineBaseQty;
 
-        // P0-TAX-01 / P0-TAX-01-R2 / CR01-COST-01:
-        // Match historical lines via consumed-index identity (product, variant, unit, code, qty, rate)
-        // so unrelated edits preserve persisted tax & cost without array-index drift or duplicate leakage.
-        $matchedOldItem = null;
-        if (!$isNewBill) {
-            $matchRes = match_historical_bill_item_php(
-                $it,
-                (int) $itemIdx,
-                $oldRestoreItems,
-                $consumedOldItemIndices,
-                $sellingUnit,
-                (float) $soldQty,
-                (float) ($it['rate'] ?? 0.0)
-            );
-            $matchedOldItem = $matchRes['item'];
+        $preparedLineCtx[$itemIdx] = [
+            'masterProdId' => $masterProdId,
+            'pRow' => $pRow,
+            'pMeta' => $pMeta,
+            'subId' => $subId,
+            'subVariant' => $subVariant,
+            'sellingUnit' => $sellingUnit,
+            'soldQty' => $soldQty,
+            'soldRate' => $soldRate,
+            'lineReqMilli' => $lineReqMilli,
+            'lineBaseQty' => $lineBaseQty,
+        ];
+    }
+    unset($it);
+
+    // Pass 2: Precompute invoice-wide historical line matches (reserves exact duplicates before added/changed lines)
+    $matchedOldItemsByIncomingIdx = !$isNewBill
+        ? match_historical_bill_items_invoice_wide_php($cleanItems, $oldRestoreItems)
+        : [];
+
+    // Pass 3: Historical tax snapshot & cost preservation, price floors, and cumulative stock demand
+    foreach ($cleanItems as $itemIdx => &$it) {
+        if (!isset($preparedLineCtx[$itemIdx])) {
+            continue;
         }
+        $ctx = $preparedLineCtx[$itemIdx];
+        $masterProdId = $ctx['masterProdId'];
+        $pRow = $ctx['pRow'];
+        $pMeta = $ctx['pMeta'];
+        $subId = $ctx['subId'];
+        $subVariant = $ctx['subVariant'];
+        $sellingUnit = $ctx['sellingUnit'];
+        $soldQty = $ctx['soldQty'];
+        $soldRate = $ctx['soldRate'];
+        $lineReqMilli = $ctx['lineReqMilli'];
+        $lineBaseQty = $ctx['lineBaseQty'];
+
+        $matchedOldItem = $matchedOldItemsByIncomingIdx[$itemIdx] ?? null;
 
         $authVariantSlab = ($subVariant !== null) ? trim((string) ($subVariant['taxSlabId'] ?? '')) : '';
         $authProdSlab = trim((string) ($pRow['tax_slab_id'] ?? ''));

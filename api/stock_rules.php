@@ -1768,6 +1768,161 @@ function match_historical_bill_item_php(
 }
 
 /**
+ * Precomputes invoice-wide 1-to-1 historical line matches across all incoming lines
+ * using multi-tier global best-pair reservation so added/prepended duplicate lines never
+ * steal exact historical matches regardless of array position.
+ *
+ * Tier 1: Exact (product, variant, unit, qty, rate) pairs across the entire invoice.
+ * Tier 2: Exact (product, variant, unit, qty) pairs (rate/code edited).
+ * Tier 3: Remaining compatible (product, variant, unit) pairs (changed qty/rate, weighted by closeness).
+ *
+ * @param array<int, array> $incomingItems Normalized incoming lines (with resolved 'unit')
+ * @param array<int, array> $oldRestoreItems Persisted historical lines
+ * @return array<int, ?array> Map of incoming array key => matched historical line (or null)
+ */
+function match_historical_bill_items_invoice_wide_php(
+    array $incomingItems,
+    array $oldRestoreItems
+): array {
+    $resolveSubId = static function (array $row): string {
+        $v = trim((string) ($row['variantId'] ?? ''));
+        if ($v !== '') {
+            return $v;
+        }
+        $rawId = trim((string) ($row['productId'] ?? ''));
+        if ($rawId !== '' && str_contains($rawId, '__')) {
+            return trim(explode('__', $rawId, 2)[1]) ?: '__base__';
+        }
+        return '__base__';
+    };
+
+    $normIn = [];
+    $matchedByIncomingIdx = [];
+    foreach ($incomingItems as $inIdx => $inRow) {
+        $matchedByIncomingIdx[$inIdx] = null;
+        if (!is_array($inRow)) {
+            continue;
+        }
+        $normIn[$inIdx] = [
+            'idx' => (int) $inIdx,
+            'masterId' => resolve_bill_line_master_id_php($inRow),
+            'subId' => $resolveSubId($inRow),
+            'unit' => strtolower(trim((string) ($inRow['unit'] ?? ''))),
+            'code' => strtolower(trim((string) ($inRow['code'] ?? ''))),
+            'qty' => (float) ($inRow['qty'] ?? 0.0),
+            'rate' => (float) ($inRow['rate'] ?? 0.0),
+        ];
+    }
+
+    $normOld = [];
+    foreach ($oldRestoreItems as $oldIdx => $oldRow) {
+        if (!is_array($oldRow)) {
+            continue;
+        }
+        $normOld[$oldIdx] = [
+            'idx' => (int) $oldIdx,
+            'masterId' => resolve_bill_line_master_id_php($oldRow),
+            'subId' => $resolveSubId($oldRow),
+            'unit' => strtolower(trim((string) ($oldRow['unit'] ?? ''))),
+            'code' => strtolower(trim((string) ($oldRow['code'] ?? ''))),
+            'qty' => (float) ($oldRow['qty'] ?? 0.0),
+            'rate' => (float) ($oldRow['rate'] ?? 0.0),
+        ];
+    }
+
+    $consumedOld = [];
+    $runTier = static function (int $tier) use (
+        &$matchedByIncomingIdx,
+        &$consumedOld,
+        $normIn,
+        $normOld,
+        $oldRestoreItems
+    ): void {
+        $pairs = [];
+        foreach ($normIn as $inIdx => $in) {
+            if ($matchedByIncomingIdx[$inIdx] !== null || $in['masterId'] === '') {
+                continue;
+            }
+            foreach ($normOld as $oldIdx => $old) {
+                if (isset($consumedOld[$oldIdx])) {
+                    continue;
+                }
+                if ($in['masterId'] !== $old['masterId'] || $in['subId'] !== $old['subId']) {
+                    continue;
+                }
+                // Explicit non-empty unit mismatch (e.g. Kg vs g) is incompatible to prevent 1000x/pack cost distortion
+                if ($in['unit'] !== '' && $old['unit'] !== '' && $in['unit'] !== $old['unit']) {
+                    continue;
+                }
+                $qtyDiff = abs($in['qty'] - $old['qty']);
+                $rateDiff = abs($in['rate'] - $old['rate']);
+                $qtyExact = $qtyDiff <= 0.0001;
+                $rateExact = $rateDiff <= 0.0001;
+                if ($tier === 1 && (!$qtyExact || !$rateExact)) {
+                    continue;
+                }
+                if ($tier === 2 && !$qtyExact) {
+                    continue;
+                }
+                $unitExact = ($in['unit'] !== '' && $in['unit'] === $old['unit']) ? 1 : 0;
+                $codeExact = ($in['code'] !== '' && $in['code'] === $old['code']) ? 1 : 0;
+                $pairs[] = [
+                    'inIdx' => (int) $inIdx,
+                    'oldIdx' => (int) $oldIdx,
+                    'unitExact' => $unitExact,
+                    'codeExact' => $codeExact,
+                    'rateExact' => $rateExact ? 1 : 0,
+                    'rateDiff' => $rateDiff,
+                    'qtyDiff' => $qtyDiff,
+                    'sameIdx' => ((int) $inIdx === (int) $oldIdx) ? 1 : 0,
+                ];
+            }
+        }
+        if (empty($pairs)) {
+            return;
+        }
+        usort($pairs, static function (array $a, array $b): int {
+            if ($a['unitExact'] !== $b['unitExact']) {
+                return $b['unitExact'] <=> $a['unitExact'];
+            }
+            if ($a['codeExact'] !== $b['codeExact']) {
+                return $b['codeExact'] <=> $a['codeExact'];
+            }
+            if ($a['rateExact'] !== $b['rateExact']) {
+                return $b['rateExact'] <=> $a['rateExact'];
+            }
+            if (abs($a['rateDiff'] - $b['rateDiff']) > 0.00001) {
+                return $a['rateDiff'] <=> $b['rateDiff'];
+            }
+            if (abs($a['qtyDiff'] - $b['qtyDiff']) > 0.00001) {
+                return $a['qtyDiff'] <=> $b['qtyDiff'];
+            }
+            if ($a['sameIdx'] !== $b['sameIdx']) {
+                return $b['sameIdx'] <=> $a['sameIdx'];
+            }
+            if ($a['inIdx'] !== $b['inIdx']) {
+                return $a['inIdx'] <=> $b['inIdx'];
+            }
+            return $a['oldIdx'] <=> $b['oldIdx'];
+        });
+        foreach ($pairs as $pair) {
+            $iIdx = $pair['inIdx'];
+            $oIdx = $pair['oldIdx'];
+            if ($matchedByIncomingIdx[$iIdx] !== null || isset($consumedOld[$oIdx])) {
+                continue;
+            }
+            $matchedByIncomingIdx[$iIdx] = $oldRestoreItems[$oIdx];
+            $consumedOld[$oIdx] = true;
+        }
+    };
+
+    $runTier(1);
+    $runTier(2);
+    $runTier(3);
+    return $matchedByIncomingIdx;
+}
+
+/**
  * Historical invoice cost policy (CR01-COST-01):
  * - New invoices and newly added lines receive authoritative current catalog purchase_price scaled to line unit (6 decimals).
  * - Unchanged historical lines preserve their persisted transaction-time unit cost (including legitimate 0.0),

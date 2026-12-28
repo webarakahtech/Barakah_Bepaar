@@ -48,9 +48,11 @@ import {
   PURCHASE_INTENT_CHANGED_EVENT,
   type PurchaseIntentRecord,
   savePurchaseIntent,
-  savePurchaseIntentLocked
+  savePurchaseIntentLocked,
+  startSeparatePurchaseFromQueuedIntent
 } from '../../lib/cr01Workflow';
 import {
+  hasTrackedPendingDeltaOp,
   reconcileOrRetryDeltaOp,
   supersedeQueuedDeltaOp,
   verifyDeltaOpReceipt
@@ -164,7 +166,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   );
   const [purSubmitting, setPurSubmitting] = useState(false);
   const mastersPurLocked =
-    purSubmitting || mastersPurIntent.state === 'submitting' || mastersPurIntent.state === 'outcome_unknown';
+    purSubmitting ||
+    mastersPurIntent.state === 'submitting' ||
+    mastersPurIntent.state === 'queued' ||
+    mastersPurIntent.state === 'outcome_unknown';
   const [pricingShopId, setPricingShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [shopPriceDrafts, setShopPriceDrafts] = useState<Record<string, string>>({});
 
@@ -326,10 +331,31 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setExpandedSubRates({});
     setShowArchivedSubs(false);
     const savedIntent = loadPurchaseIntent('masters_receiving');
-    if (savedIntent && (savedIntent.state === 'outcome_unknown' || savedIntent.state === 'rejected')) {
+    if (
+      savedIntent &&
+      (savedIntent.state === 'outcome_unknown' ||
+        savedIntent.state === 'queued' ||
+        savedIntent.state === 'submitting' ||
+        savedIntent.state === 'rejected')
+    ) {
       setMastersPurIntent(savedIntent);
       const df = savedIntent.draftFields || {};
       if (df.modalEntryMode === 'existing' || df.modalEntryMode === 'new') setModalEntryMode(df.modalEntryMode);
+      const npd = df.newProductDraft as Record<string, unknown> | undefined;
+      if (savedIntent.createProduct && npd && typeof npd === 'object') {
+        if (typeof npd.pCode === 'string') setPCode(npd.pCode);
+        if (typeof npd.pName === 'string') setPName(npd.pName);
+        if (typeof npd.pCategory === 'string') setPCategory(npd.pCategory);
+        if (typeof npd.pUnit === 'string') setPUnit(npd.pUnit);
+        if (typeof npd.pBoxSize === 'string') setPBoxSize(npd.pBoxSize);
+        if (typeof npd.pPurchasePrice === 'string') setPPurchasePrice(npd.pPurchasePrice);
+        if (typeof npd.pLowThresh === 'string') setPLowThresh(npd.pLowThresh);
+        if (typeof npd.pBarcode === 'string') setPBarcode(npd.pBarcode);
+        if (typeof npd.pHsnCode === 'string') setPHsnCode(npd.pHsnCode);
+        if (typeof npd.pTaxSlabId === 'string') setPTaxSlabId(npd.pTaxSlabId);
+        if (typeof npd.pDefaultVendorId === 'string') setPDefaultVendorId(npd.pDefaultVendorId);
+        if (Array.isArray(npd.pVariants)) setPVariants(npd.pVariants as ProductVariant[]);
+      }
       if (typeof df.selectedExistingProdId === 'string') setSelectedExistingProdId(df.selectedExistingProdId);
       if (typeof df.recvVendorId === 'string') setRecvVendorId(df.recvVendorId);
       if (typeof df.recvTargetLoc === 'string') setRecvTargetLoc(df.recvTargetLoc);
@@ -426,6 +452,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           }
           return latest;
         });
+      } else {
+        setMastersPurIntent(prev => {
+          if (prev.state === 'queued' || prev.state === 'outcome_unknown' || prev.state === 'submitting') {
+            return createFreshPurchaseIntent('masters_receiving', 'Masters');
+          }
+          return prev;
+        });
       }
     };
     window.addEventListener('storage', syncTabIntent);
@@ -435,6 +468,28 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       window.removeEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
     };
   }, []);
+
+  const handleStartSeparateMastersPur = async () => {
+    if (purSubmitting) return;
+    const res = await startSeparatePurchaseFromQueuedIntent(
+      'masters_receiving',
+      'Masters',
+      hasTrackedPendingDeltaOp
+    );
+    if (!res.ok || !res.intent) {
+      onNotify({ type: 'warning', title: 'Cannot Start Separate Purchase', message: res.error || 'Original queued purchase is not safely tracked.' });
+      return;
+    }
+    setMastersPurIntent(res.intent);
+    setRecvInvoiceNo(`PINV-${100 + (store.purchases?.length || 0) + 2}`);
+    setRecvLotNo('');
+    setRecvNotes('');
+    onNotify({
+      type: 'info',
+      title: 'Separate Purchase Ready',
+      message: 'Previous offline submission remains safely queued for sync; new purchase identity allocated.'
+    });
+  };
 
   const handleReconcileMastersPur = async (action: 'verify_only' | 'verify_and_retry') => {
     if (purSubmitting) return;
@@ -451,22 +506,36 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             onNotify({ type: 'success', title: 'Server Receipt Confirmed', message: 'The pending purchase was already committed by the server and synced.' });
             setProdModalOpen(false);
           } else {
-            const msg = rec.error || 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.';
-            const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: msg };
+            const stayQueued =
+              mastersPurIntent.state === 'queued' &&
+              hasTrackedPendingDeltaOp(mastersPurIntent.operationId) &&
+              typeof navigator !== 'undefined' &&
+              !navigator.onLine;
+            const msg = rec.error || (stayQueued ? 'Device is still offline; purchase remains queued in outbox.' : 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.');
+            const next: PurchaseIntentRecord = { ...mastersPurIntent, state: stayQueued ? 'queued' : 'outcome_unknown', lastError: msg };
             savePurchaseIntent(next);
             setMastersPurIntent(next);
             onNotify({
               type: 'warning',
-              title: rec.error ? 'Session Verification Required' : 'No Server Receipt Yet',
-              message: rec.error || 'Missing receipt does not mean rejected. Retry the exact operation safely.'
+              title: rec.error ? 'Session Verification Required' : stayQueued ? 'Still Queued Offline' : 'No Server Receipt Yet',
+              message: rec.error || (stayQueued ? 'Connect to internet to verify or sync this purchase.' : 'Missing receipt does not mean rejected. Retry the exact operation safely.')
             });
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
-          const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: `Receipt lookup failed: ${errMsg}. Uncertainty preserved.` };
+          const stayQueued =
+            mastersPurIntent.state === 'queued' &&
+            hasTrackedPendingDeltaOp(mastersPurIntent.operationId) &&
+            typeof navigator !== 'undefined' &&
+            !navigator.onLine;
+          const next: PurchaseIntentRecord = {
+            ...mastersPurIntent,
+            state: stayQueued ? 'queued' : 'outcome_unknown',
+            lastError: stayQueued ? `Offline: ${errMsg}. Original purchase remains safely queued.` : `Receipt lookup failed: ${errMsg}. Uncertainty preserved.`
+          };
           savePurchaseIntent(next);
           setMastersPurIntent(next);
-          onNotify({ type: 'warning', title: 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
+          onNotify({ type: 'warning', title: stayQueued ? 'Still Queued Offline' : 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
         }
         return;
       }
@@ -490,12 +559,19 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         setMastersPurIntent(next);
         onNotify({ type: 'error', title: 'Server Rejected Purchase', message: outcome.error || 'Review fields and retry.' });
       } else if (outcome.status === 'auth_required') {
-        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: outcome.error };
+        const stayQueued = mastersPurIntent.state === 'queued' && hasTrackedPendingDeltaOp(mastersPurIntent.operationId);
+        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: stayQueued ? 'queued' : 'outcome_unknown', lastError: outcome.error };
         savePurchaseIntent(next);
         setMastersPurIntent(next);
         onNotify({ type: 'warning', title: 'Session Verification Required', message: outcome.error || 'Sign in with the owning account/shop session.' });
       } else {
-        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: 'outcome_unknown', lastError: outcome.error };
+        const stayQueued =
+          outcome.status === 'queued' ||
+          (mastersPurIntent.state === 'queued' &&
+            hasTrackedPendingDeltaOp(mastersPurIntent.operationId) &&
+            typeof navigator !== 'undefined' &&
+            !navigator.onLine);
+        const next: PurchaseIntentRecord = { ...mastersPurIntent, state: stayQueued ? 'queued' : 'outcome_unknown', lastError: outcome.error };
         savePurchaseIntent(next);
         setMastersPurIntent(next);
         onNotify({ type: 'warning', title: 'Still Pending Confirmation', message: outcome.error || 'Connection still unstable.' });
@@ -641,8 +717,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     // ── EXISTING PRODUCT STOCK RECEIVING MODE ────────────────────────────────
     if (!editingProdId && modalEntryMode === 'existing') {
       if (purSubmitting || mastersPurIntent.state === 'submitting') return;
-      if (mastersPurIntent.state === 'outcome_unknown') {
-        await handleReconcileMastersPur('verify_and_retry');
+      if (mastersPurIntent.state === 'queued' || mastersPurIntent.state === 'outcome_unknown') {
+        onNotify({
+          type: 'warning',
+          title: mastersPurIntent.state === 'queued' ? 'Purchase Queued Offline' : 'Pending Server Confirmation',
+          message: 'Verify / sync the existing pending submission or start an explicit separate purchase before submitting again.'
+        });
         return;
       }
       const targetProd = store.products.find(x => x.id === selectedExistingProdId);
@@ -766,16 +846,17 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           }
           if (res && !res.ok) return;
           if (res?.status === 'queued') {
-            markPurchaseIntentCommitted('masters_receiving', lockedSubmitting.intentInstanceId);
-            const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
-            savePurchaseIntent(fresh);
-            setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+            const queuedRec: PurchaseIntentRecord = { ...lockedSubmitting, state: 'queued', lastError: undefined };
+            const qLock = await savePurchaseIntentLocked(queuedRec, {
+              expectedGeneration: lockedSubmitting.generation,
+              expectedInstanceId: lockedSubmitting.intentInstanceId
+            });
+            setMastersPurIntent(qLock.ok && qLock.intent ? qLock.intent : loadPurchaseIntent('masters_receiving') || queuedRec);
             onNotify({
               type: 'info',
-              title: isEnglish ? 'Queued Offline (Not Yet Committed)' : 'ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது',
-              message: `Queued +${purchase.totalUnitsAdded} ${targetProd.unit} (${purchase.id}) locally; it will sync when back online.`
+              title: isEnglish ? 'Queued Offline (Locked Until Sync)' : 'ஆஃப்லைன் வரிசையில் சேமிக்கப்பட்டது',
+              message: `Queued +${purchase.totalUnitsAdded} ${targetProd.unit} (${purchase.id}) under ${lockedSubmitting.operationId}; original identity preserved until reconciliation.`
             });
-            setProdModalOpen(false);
             return;
           }
         } else {
@@ -817,9 +898,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       : Math.max(0, Number(pPurchasePrice) || 0);
 
     // Check explicit duplicate codes/barcodes BEFORE auto-filling blanks
+    const effectiveCollisionEditId =
+      !editingProdId && mastersPurIntent.state === 'rejected' && mastersPurIntent.createProduct && mastersPurIntent.productId
+        ? mastersPurIntent.productId
+        : editingProdId;
     const collisionCheck = validateCatalogCodeAndBarcodeCollisions({
       products: store.products,
-      editingProdId,
+      editingProdId: effectiveCollisionEditId,
       parentCode: trimmedCode,
       parentBarcode: pBarcode,
       variants: pVariants
@@ -1008,8 +1093,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
 
       if (newStockMode === 'purchase') {
         if (purSubmitting || mastersPurIntent.state === 'submitting') return;
-        if (mastersPurIntent.state === 'outcome_unknown') {
-          await handleReconcileMastersPur('verify_and_retry');
+        if (mastersPurIntent.state === 'queued' || mastersPurIntent.state === 'outcome_unknown') {
+          onNotify({
+            type: 'warning',
+            title: mastersPurIntent.state === 'queued' ? 'Purchase Queued Offline' : 'Pending Server Confirmation',
+            message: 'Verify / sync the existing pending submission or start an explicit separate purchase before submitting again.'
+          });
           return;
         }
         const purVendor = store.vendors.find(v => v.id === recvVendorId);
@@ -1058,6 +1147,20 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             modalEntryMode: 'new',
             newStockMode: 'purchase',
             newProdId: stableNewProd.id,
+            newProductDraft: {
+              pCode: stableNewProd.code,
+              pName: stableNewProd.name,
+              pCategory: stableNewProd.category,
+              pUnit: stableNewProd.unit,
+              pBoxSize: String(stableNewProd.boxSize),
+              pPurchasePrice: String(stableNewProd.purchasePrice || ''),
+              pLowThresh: String(stableNewProd.lowStockThreshold),
+              pBarcode: stableNewProd.barcode || '',
+              pHsnCode: stableNewProd.hsnCode || '',
+              pTaxSlabId: stableNewProd.taxSlabId || '',
+              pDefaultVendorId: stableNewProd.defaultVendorId || '',
+              pVariants: saveVariants
+            },
             recvVendorId,
             recvTargetLoc,
             recvSelectedUnit,
@@ -1130,16 +1233,17 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             }
             if (res && !res.ok) return;
             if (res?.status === 'queued') {
-              markPurchaseIntentCommitted('masters_receiving', lockNewSave.intent.intentInstanceId);
-              const fresh = createFreshPurchaseIntent('masters_receiving', 'Masters');
-              savePurchaseIntent(fresh);
-              setMastersPurIntent(loadPurchaseIntent('masters_receiving') || fresh);
+              const queuedRec: PurchaseIntentRecord = { ...lockNewSave.intent, state: 'queued', lastError: undefined };
+              const qLock = await savePurchaseIntentLocked(queuedRec, {
+                expectedGeneration: lockNewSave.intent.generation,
+                expectedInstanceId: lockNewSave.intent.intentInstanceId
+              });
+              setMastersPurIntent(qLock.ok && qLock.intent ? qLock.intent : loadPurchaseIntent('masters_receiving') || queuedRec);
               onNotify({
                 type: 'info',
-                title: 'Queued Offline (Not Yet Committed)',
-                message: `Queued ${stableNewProd.name} +${purchase.totalUnitsAdded} ${stableNewProd.unit} (${purchase.id}) locally.`
+                title: 'Queued Offline (Locked Until Sync)',
+                message: `Queued ${stableNewProd.name} +${purchase.totalUnitsAdded} ${stableNewProd.unit} (${purchase.id}) under ${lockNewSave.intent.operationId}; original identity preserved until reconciliation.`
               });
-              setProdModalOpen(false);
               return;
             }
           } else {
@@ -1488,6 +1592,18 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           </div>
           {subTab === 'products' && (
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {(mastersPurIntent.state === 'queued' || mastersPurIntent.state === 'outcome_unknown') && (
+                <button
+                  type="button"
+                  className="bb-btn-outline"
+                  style={{ borderColor: 'var(--bb-status-amber)', color: 'var(--bb-status-amber)' }}
+                  onClick={openNewProductModal}
+                >
+                  {mastersPurIntent.state === 'queued'
+                    ? `Queued Purchase (${mastersPurIntent.purchaseId})`
+                    : `Pending Purchase (${mastersPurIntent.purchaseId})`}
+                </button>
+              )}
               <button
                 type="button"
                 className="bb-btn-outline"
@@ -2663,6 +2779,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div style={{ display: 'flex', gap: 8, marginBottom: 14, borderBottom: '1px solid var(--bb-border-soft)', paddingBottom: 10 }}>
                 <button
                   type="button"
+                  disabled={mastersPurLocked}
                   className={modalEntryMode === 'new' ? 'bb-btn-primary' : 'bb-btn-outline'}
                   onClick={() => setModalEntryMode('new')}
                 >
@@ -2670,6 +2787,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={mastersPurLocked}
                   className={modalEntryMode === 'existing' ? 'bb-btn-primary' : 'bb-btn-outline'}
                   onClick={() => {
                     setModalEntryMode('existing');
@@ -2689,35 +2807,42 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             )}
 
             <form onSubmit={handleSaveProduct} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-              {(mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'rejected' || mastersPurIntent.state === 'storage_failed') && !editingProdId && (
+              {(mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'queued' || mastersPurIntent.state === 'rejected' || mastersPurIntent.state === 'storage_failed') && !editingProdId && (
                 <div
                   style={{
                     gridColumn: '1 / -1',
                     padding: '10px 12px',
                     borderRadius: 10,
-                    border: `1px solid ${mastersPurIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)'}`,
+                    border: `1px solid ${(mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'queued') ? 'var(--bb-status-amber)' : 'var(--bb-status-red)'}`,
                     background: 'var(--bb-surface-soft)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 8
                   }}
                 >
-                  <div style={{ fontWeight: 700, fontSize: 12.5, color: mastersPurIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)' }}>
-                    {mastersPurIntent.state === 'outcome_unknown'
-                      ? `Pending Server Confirmation · Purchase ${mastersPurIntent.purchaseId} (${mastersPurIntent.operationId})`
-                      : `Submission ${mastersPurIntent.state === 'rejected' ? 'Rejected' : 'Not Saved'} · ${mastersPurIntent.lastError || 'Check entries and retry.'}`}
+                  <div style={{ fontWeight: 700, fontSize: 12.5, color: (mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'queued') ? 'var(--bb-status-amber)' : 'var(--bb-status-red)' }}>
+                    {mastersPurIntent.state === 'queued'
+                      ? `Queued Offline (Pending Sync) · Purchase ${mastersPurIntent.purchaseId} (${mastersPurIntent.operationId})`
+                      : mastersPurIntent.state === 'outcome_unknown'
+                        ? `Pending Server Confirmation · Purchase ${mastersPurIntent.purchaseId} (${mastersPurIntent.operationId})`
+                        : `Submission ${mastersPurIntent.state === 'rejected' ? 'Rejected' : 'Not Saved'} · ${mastersPurIntent.lastError || 'Check entries and retry.'}`}
                   </div>
-                  {mastersPurIntent.lastError && mastersPurIntent.state === 'outcome_unknown' && (
+                  {mastersPurIntent.lastError && (mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'queued') && (
                     <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{mastersPurIntent.lastError}</div>
                   )}
-                  {mastersPurIntent.state === 'outcome_unknown' && (
+                  {(mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'queued') && (
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                       <button type="button" className="bb-btn-primary" disabled={purSubmitting} onClick={() => { void handleReconcileMastersPur('verify_and_retry'); }}>
-                        {purSubmitting ? 'Checking...' : 'Verify / Retry Existing Submission'}
+                        {purSubmitting ? 'Checking...' : (mastersPurIntent.state === 'queued' ? 'Verify / Sync Existing Submission' : 'Verify / Retry Existing Submission')}
                       </button>
                       <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcileMastersPur('verify_only'); }}>
                         Check Receipt Only
                       </button>
+                      {mastersPurIntent.state === 'queued' && hasTrackedPendingDeltaOp(mastersPurIntent.operationId) && (
+                        <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleStartSeparateMastersPur(); }}>
+                          Start Separate New Purchase
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -3003,6 +3128,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         <button
                           key={opt.id}
                           type="button"
+                          disabled={mastersPurLocked}
                           className={newStockMode === opt.id ? 'bb-btn-primary' : 'bb-btn-outline'}
                           style={{ padding: '5px 10px', fontSize: 11.5 }}
                           onClick={() => setNewStockMode(opt.id as typeof newStockMode)}
@@ -3449,7 +3575,16 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               </fieldset>
               <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 8 }}>
                 <button type="button" className="bb-btn-outline" onClick={() => { setProdModalOpen(false); setSizeDrafts({}); setRateDrafts({}); }}>{isEnglish ? 'Cancel' : 'ரத்து'}</button>
-                <button type="submit" className="bb-btn-primary" disabled={purSubmitting || (!editingProdId && (modalEntryMode === 'existing' || newStockMode === 'purchase') && mastersPurIntent.state === 'outcome_unknown')}>
+                <button
+                  type="submit"
+                  className="bb-btn-primary"
+                  disabled={
+                    purSubmitting ||
+                    (!editingProdId &&
+                      (modalEntryMode === 'existing' || newStockMode === 'purchase') &&
+                      (mastersPurIntent.state === 'queued' || mastersPurIntent.state === 'outcome_unknown' || mastersPurIntent.state === 'submitting'))
+                  }
+                >
                   {purSubmitting
                     ? (isEnglish ? 'Submitting...' : 'சேமிக்கிறது...')
                     : editingProdId

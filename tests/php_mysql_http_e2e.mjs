@@ -2734,6 +2734,92 @@ async function main() {
   // Verify earlier unedited historical bill cost never rewritten
   assert.equal(Number(valAfterSnap.bills.find(b => b.id === 'bill-cost01-mand').cost_total), 100, 'Mandatory historical bill cost remains ₹100');
 
+  // 20d. COST-01-R1 Mandatory Fixture: Historical 2 units @ ₹100, catalog rises to ₹150, add 1 unit in BOTH arrangements => ₹350 each
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01r1-create',
+      product: {
+        id: 'prod-cost01-r1', code: '8105', name: 'COST01-R1-ITEM', unit: 'Nos', boxSize: 1,
+        purchasePrice: 100, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175,
+        centralStock: 20, shopStocks: { 'shop-1': 20 }, lowStockThreshold: 5, taxSlabId: 'TAX-5',
+        variants: [{ id: 'v-r1-1', code: '8105-S1', label: 'R1 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+
+  for (const billKey of ['a', 'b']) {
+    assert.equal((await api('/api/pos_bill.php', {
+      method: 'POST', token: shop1Token,
+      body: {
+        operationId: `op-cost01r1-orig-${billKey}`,
+        id: `bill-cost01r1-${billKey}`, billNo: `SH1-CR1-${billKey.toUpperCase()}`, shopId: 'shop-1', date: '2026-12-20', time: '12:00 PM',
+        customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+        itemsCount: 1, totalQty: 2, grossAmount: 360, discountAmount: 0, costTotal: 200, roundOff: 0,
+        netAmount: 360, paidAmount: 360, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+        items: [{ productId: 'prod-cost01-r1', variantId: 'v-r1-1', code: '8105-S1', name: 'R1 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 180, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 360 }]
+      }
+    })).status, 201);
+  }
+
+  // Raise catalog cost to ₹150 while preserving shop stocks
+  assert.equal((await api('/api/delta.php?action=upsert_product', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01r1-rise-150',
+      product: {
+        id: 'prod-cost01-r1', code: '8105', name: 'COST01-R1-ITEM', unit: 'Nos', boxSize: 1,
+        purchasePrice: 150, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175,
+        taxSlabId: 'TAX-5', preserveShopStocks: true,
+        variants: [{ id: 'v-r1-1', code: '8105-S1', label: 'R1 1Pc', unit: 'Nos', factorToBase: 1, mrp: 200, rate: 180, wholesaleRate: 170, branchRate: 175, taxSlabId: 'TAX-5' }]
+      }
+    }
+  })).status, 200);
+
+  // Arrangement A: Original 2 units, then New 1 unit => ₹350
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01r1-edit-a',
+      id: 'bill-cost01r1-a', billNo: 'SH1-CR1-A', shopId: 'shop-1', date: '2026-12-20', time: '12:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isEdited: true,
+      itemsCount: 2, totalQty: 3, grossAmount: 540, discountAmount: 0, costTotal: 999, roundOff: 0,
+      netAmount: 540, paidAmount: 540, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [
+        { productId: 'prod-cost01-r1', variantId: 'v-r1-1', code: '8105-S1', name: 'R1 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 180, cost: 999, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 360 },
+        { productId: 'prod-cost01-r1', variantId: 'v-r1-1', code: '8105-S1', name: 'R1 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, cost: 1, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 }
+      ]
+    }
+  })).status, 201);
+
+  // Arrangement B: New 1 unit prepended BEFORE Original 2 units => ₹350
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: reauthAdminToken,
+    body: {
+      operationId: 'op-cost01r1-edit-b',
+      id: 'bill-cost01r1-b', billNo: 'SH1-CR1-B', shopId: 'shop-1', date: '2026-12-20', time: '12:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1', isEdited: true,
+      itemsCount: 2, totalQty: 3, grossAmount: 540, discountAmount: 0, costTotal: 999, roundOff: 0,
+      netAmount: 540, paidAmount: 540, pendingAmount: 0, paymentMode: 'CASH', isGstBill: true,
+      items: [
+        { productId: 'prod-cost01-r1', variantId: 'v-r1-1', code: '8105-S1', name: 'R1 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 180, cost: 1, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 180 },
+        { productId: 'prod-cost01-r1', variantId: 'v-r1-1', code: '8105-S1', name: 'R1 1Pc', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 2, qty: 2, rate: 180, cost: 999, taxSlabId: 'TAX-5', cgstRate: 2.5, sgstRate: 2.5, cessRate: 0, taxClassification: 'TAXABLE', total: 360 }
+      ]
+    }
+  })).status, 201);
+
+  const r1AfterSnap = runSeeder('inspect');
+  const billA = r1AfterSnap.bills.find(b => b.id === 'bill-cost01r1-a');
+  const billB = r1AfterSnap.bills.find(b => b.id === 'bill-cost01r1-b');
+  const itemsA = r1AfterSnap.bill_items.filter(bi => bi.bill_id === 'bill-cost01r1-a');
+  const itemsB = r1AfterSnap.bill_items.filter(bi => bi.bill_id === 'bill-cost01r1-b');
+  assert.equal(Number(billA.cost_total), 350, 'COST-01-R1: Arrangement A [orig 2, new 1] cost_total === ₹350');
+  assert.equal(Number(billB.cost_total), 350, 'COST-01-R1: Arrangement B [new 1, orig 2] cost_total === ₹350');
+  assert.equal(Number(itemsA[0].cost), 100);
+  assert.equal(Number(itemsA[1].cost), 150);
+  assert.equal(Number(itemsB[0].cost), 150);
+  assert.equal(Number(itemsB[1].cost), 100);
+
   // Verify transfer did not fabricate AP / purchases / revenue & depleted/preserved LOT-CR-A weighted unit cost cleanly
   const lotBatchesManjal = (storeAfterTamper.json.store.stockBatches || []).filter(b => b.productId === 'prod-cr01-manjal');
   const lotTotalQty = lotBatchesManjal.reduce((s, b) => s + Number(b.qty || 0), 0);

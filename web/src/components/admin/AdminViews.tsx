@@ -34,9 +34,11 @@ import {
   PURCHASE_INTENT_CHANGED_EVENT,
   type PurchaseIntentRecord,
   savePurchaseIntent,
-  savePurchaseIntentLocked
+  savePurchaseIntentLocked,
+  startSeparatePurchaseFromQueuedIntent
 } from '../../lib/cr01Workflow';
 import {
+  hasTrackedPendingDeltaOp,
   reconcileOrRetryDeltaOp,
   supersedeQueuedDeltaOp,
   verifyDeltaOpReceipt
@@ -1899,10 +1901,10 @@ export const AdminPurchaseView: React.FC<{
   const [purSubmitting, setPurSubmitting] = useState(false);
   const skipNextProdResetRef = useRef(false);
 
-  // Hydrate unresolved draft fields after reload / reauth
+  // Hydrate unresolved or queued draft fields after reload / reauth
   useEffect(() => {
     const saved = loadPurchaseIntent('purchase_module');
-    if (saved && (saved.state === 'outcome_unknown' || saved.state === 'rejected')) {
+    if (saved && (saved.state === 'outcome_unknown' || saved.state === 'queued' || saved.state === 'submitting' || saved.state === 'rejected')) {
       setPurIntent(saved);
       skipNextProdResetRef.current = true;
       const df = saved.draftFields || {};
@@ -1935,6 +1937,9 @@ export const AdminPurchaseView: React.FC<{
   }, [initialProductId, store.products]);
 
   useEffect(() => {
+    if (purIntent.state === 'queued' || purIntent.state === 'outcome_unknown' || purIntent.state === 'submitting') {
+      return;
+    }
     if (skipNextProdResetRef.current) {
       skipNextProdResetRef.current = false;
       return;
@@ -2164,6 +2169,16 @@ export const AdminPurchaseView: React.FC<{
           }
           return latest;
         });
+      } else {
+        setPurIntent(prev => {
+          if (prev.state === 'queued' || prev.state === 'outcome_unknown' || prev.state === 'submitting') {
+            setInvoiceNo(`PINV-${100 + store.purchases.length + 1}`);
+            setLotNo('');
+            setNotes('');
+            return createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
+          }
+          return prev;
+        });
       }
     };
     window.addEventListener('storage', syncTabIntent);
@@ -2172,7 +2187,7 @@ export const AdminPurchaseView: React.FC<{
       window.removeEventListener('storage', syncTabIntent);
       window.removeEventListener(PURCHASE_INTENT_CHANGED_EVENT, syncTabIntent);
     };
-  }, []);
+  }, [store.purchases.length, productId]);
 
   const handleReconcilePurchase = async (action: 'verify_only' | 'verify_and_retry') => {
     if (purSubmitting) return;
@@ -2191,22 +2206,36 @@ export const AdminPurchaseView: React.FC<{
             setNotes('');
             onNotify?.({ type: 'success', title: 'Server Receipt Confirmed', message: 'Pending purchase was already committed by server and synced.' });
           } else {
-            const msg = rec.error || 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.';
-            const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: msg };
+            const stayQueued =
+              purIntent.state === 'queued' &&
+              hasTrackedPendingDeltaOp(purIntent.operationId) &&
+              typeof navigator !== 'undefined' &&
+              !navigator.onLine;
+            const msg = rec.error || (stayQueued ? 'Device is still offline; purchase remains queued in outbox.' : 'Missing server receipt does not confirm rejection. Retry the exact operation safely or verify again.');
+            const next: PurchaseIntentRecord = { ...purIntent, state: stayQueued ? 'queued' : 'outcome_unknown', lastError: msg };
             savePurchaseIntent(next);
             setPurIntent(next);
             onNotify?.({
               type: 'warning',
-              title: rec.error ? 'Session Verification Required' : 'No Server Receipt Found',
-              message: rec.error || 'Missing receipt does not mean rejected. Retry the exact operation safely.'
+              title: rec.error ? 'Session Verification Required' : stayQueued ? 'Still Queued Offline' : 'No Server Receipt Found',
+              message: rec.error || (stayQueued ? 'Connect to internet to verify or sync this purchase.' : 'Missing receipt does not mean rejected. Retry the exact operation safely.')
             });
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : 'Receipt lookup failed';
-          const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: `Receipt lookup failed: ${errMsg}. Uncertainty preserved.` };
+          const stayQueued =
+            purIntent.state === 'queued' &&
+            hasTrackedPendingDeltaOp(purIntent.operationId) &&
+            typeof navigator !== 'undefined' &&
+            !navigator.onLine;
+          const next: PurchaseIntentRecord = {
+            ...purIntent,
+            state: stayQueued ? 'queued' : 'outcome_unknown',
+            lastError: stayQueued ? `Offline: ${errMsg}. Original purchase remains safely queued.` : `Receipt lookup failed: ${errMsg}. Uncertainty preserved.`
+          };
           savePurchaseIntent(next);
           setPurIntent(next);
-          onNotify?.({ type: 'warning', title: 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
+          onNotify?.({ type: 'warning', title: stayQueued ? 'Still Queued Offline' : 'Receipt Lookup Failed', message: `${errMsg}. Original purchase intent remains locked.` });
         }
         return;
       }
@@ -2232,26 +2261,60 @@ export const AdminPurchaseView: React.FC<{
         setPurIntent(next);
         onNotify?.({ type: 'error', title: 'Server Rejected Purchase', message: outcome.error || 'Adjust values and retry.' });
       } else if (outcome.status === 'auth_required') {
-        const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: outcome.error };
+        const stayQueued = purIntent.state === 'queued' && hasTrackedPendingDeltaOp(purIntent.operationId);
+        const next: PurchaseIntentRecord = { ...purIntent, state: stayQueued ? 'queued' : 'outcome_unknown', lastError: outcome.error };
         savePurchaseIntent(next);
         setPurIntent(next);
         onNotify?.({ type: 'warning', title: 'Session Verification Required', message: outcome.error || 'Sign in with the owning account/shop session.' });
       } else {
-        const next: PurchaseIntentRecord = { ...purIntent, state: 'outcome_unknown', lastError: outcome.error };
+        const stayQueued =
+          outcome.status === 'queued' ||
+          (purIntent.state === 'queued' &&
+            hasTrackedPendingDeltaOp(purIntent.operationId) &&
+            typeof navigator !== 'undefined' &&
+            !navigator.onLine);
+        const next: PurchaseIntentRecord = { ...purIntent, state: stayQueued ? 'queued' : 'outcome_unknown', lastError: outcome.error };
         savePurchaseIntent(next);
         setPurIntent(next);
-        onNotify?.({ type: 'warning', title: 'Still Pending Confirmation', message: outcome.error || 'Server still unreachable.' });
+        onNotify?.({ type: 'warning', title: stayQueued ? 'Still Queued Offline' : 'Still Pending Confirmation', message: outcome.error || 'Server still unreachable.' });
       }
     } finally {
       setPurSubmitting(false);
     }
   };
 
+  const handleStartSeparatePurchase = async () => {
+    if (purSubmitting) return;
+    const res = await startSeparatePurchaseFromQueuedIntent(
+      'purchase_module',
+      'Purchase',
+      hasTrackedPendingDeltaOp,
+      productId
+    );
+    if (!res.ok || !res.intent) {
+      onNotify?.({ type: 'warning', title: 'Cannot Unlock Form', message: res.error || 'Original queued purchase is not safely tracked.' });
+      return;
+    }
+    setPurIntent(res.intent);
+    setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
+    setLotNo('');
+    setNotes('');
+    onNotify?.({
+      type: 'info',
+      title: 'Started Separate Purchase',
+      message: 'Previous offline purchase remains safely queued for sync; new purchase identity allocated.'
+    });
+  };
+
   const handleRecordPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (purSubmitting || purIntent.state === 'submitting') return;
-    if (purIntent.state === 'outcome_unknown') {
-      await handleReconcilePurchase('verify_and_retry');
+    if (purIntent.state === 'queued' || purIntent.state === 'outcome_unknown') {
+      onNotify?.({
+        type: 'warning',
+        title: purIntent.state === 'queued' ? 'Purchase Queued Offline' : 'Pending Server Confirmation',
+        message: 'Verify / sync the existing pending purchase or start an explicit separate purchase before submitting again.'
+      });
       return;
     }
     if (!selectedPurProd || !selectedPurVendor || !purchasePreview) return;
@@ -2358,17 +2421,16 @@ export const AdminPurchaseView: React.FC<{
             return;
           }
           if (outcome?.status === 'queued') {
-            markPurchaseIntentCommitted('purchase_module', lockedPur.intentInstanceId);
-            const fresh = createFreshPurchaseIntent('purchase_module', 'Purchase', productId);
-            savePurchaseIntent(fresh);
-            setPurIntent(loadPurchaseIntent('purchase_module') || fresh);
-            setInvoiceNo(`PINV-${100 + store.purchases.length + 2}`);
-            setLotNo('');
-            setNotes('');
+            const queuedRec: PurchaseIntentRecord = { ...lockedPur, state: 'queued', lastError: undefined };
+            const qLock = await savePurchaseIntentLocked(queuedRec, {
+              expectedGeneration: lockedPur.generation,
+              expectedInstanceId: lockedPur.intentInstanceId
+            });
+            setPurIntent(qLock.ok && qLock.intent ? qLock.intent : loadPurchaseIntent('purchase_module') || queuedRec);
             onNotify?.({
               type: 'info',
-              title: 'Purchase Queued Offline (Not Yet Committed)',
-              message: `Queued +${purchase.totalUnitsAdded} ${selectedPurProd.unit} (${purchase.id}) locally; sync will commit once online.`
+              title: 'Purchase Queued Offline (Locked Until Sync)',
+              message: `Queued +${purchase.totalUnitsAdded} ${selectedPurProd.unit} (${purchase.id}) under ${lockedPur.operationId}; original identity preserved until server reconciliation.`
             });
             return;
           }
@@ -2548,42 +2610,49 @@ export const AdminPurchaseView: React.FC<{
           </button>
         </div>
 
-        {(purIntent.state === 'outcome_unknown' || purIntent.state === 'rejected' || purIntent.state === 'storage_failed') && (
+        {(purIntent.state === 'outcome_unknown' || purIntent.state === 'queued' || purIntent.state === 'rejected' || purIntent.state === 'storage_failed') && (
           <div
             style={{
               marginBottom: 12,
               padding: '10px 12px',
               borderRadius: 10,
-              border: `1px solid ${purIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)'}`,
+              border: `1px solid ${(purIntent.state === 'outcome_unknown' || purIntent.state === 'queued') ? 'var(--bb-status-amber)' : 'var(--bb-status-red)'}`,
               background: 'var(--bb-surface-soft)',
               display: 'flex',
               flexDirection: 'column',
               gap: 8
             }}
           >
-            <div style={{ fontWeight: 700, fontSize: 12.5, color: purIntent.state === 'outcome_unknown' ? 'var(--bb-status-amber)' : 'var(--bb-status-red)' }}>
-              {purIntent.state === 'outcome_unknown'
-                ? `Pending Server Confirmation · Purchase ${purIntent.purchaseId} (${purIntent.operationId})`
-                : `Submission ${purIntent.state === 'rejected' ? 'Rejected' : 'Not Saved'} · ${purIntent.lastError || 'Check inputs and retry.'}`}
+            <div style={{ fontWeight: 700, fontSize: 12.5, color: (purIntent.state === 'outcome_unknown' || purIntent.state === 'queued') ? 'var(--bb-status-amber)' : 'var(--bb-status-red)' }}>
+              {purIntent.state === 'queued'
+                ? `Queued Offline (Pending Sync) · Purchase ${purIntent.purchaseId} (${purIntent.operationId})`
+                : purIntent.state === 'outcome_unknown'
+                  ? `Pending Server Confirmation · Purchase ${purIntent.purchaseId} (${purIntent.operationId})`
+                  : `Submission ${purIntent.state === 'rejected' ? 'Rejected' : 'Not Saved'} · ${purIntent.lastError || 'Check inputs and retry.'}`}
             </div>
-            {purIntent.lastError && purIntent.state === 'outcome_unknown' && (
+            {purIntent.lastError && (purIntent.state === 'outcome_unknown' || purIntent.state === 'queued') && (
               <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{purIntent.lastError}</div>
             )}
-            {purIntent.state === 'outcome_unknown' && (
+            {(purIntent.state === 'outcome_unknown' || purIntent.state === 'queued') && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="bb-btn-primary" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('verify_and_retry'); }}>
-                  {purSubmitting ? 'Checking...' : 'Verify / Retry Existing Purchase'}
+                  {purSubmitting ? 'Checking...' : (purIntent.state === 'queued' ? 'Verify / Sync Existing Purchase' : 'Verify / Retry Existing Purchase')}
                 </button>
                 <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleReconcilePurchase('verify_only'); }}>
                   Check Server Receipt Only
                 </button>
+                {purIntent.state === 'queued' && hasTrackedPendingDeltaOp(purIntent.operationId) && (
+                  <button type="button" className="bb-btn-outline" disabled={purSubmitting} onClick={() => { void handleStartSeparatePurchase(); }}>
+                    Start Separate New Purchase
+                  </button>
+                )}
               </div>
             )}
           </div>
         )}
 
         <form onSubmit={handleRecordPurchase} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
-          <fieldset disabled={purSubmitting || purIntent.state === 'submitting' || purIntent.state === 'outcome_unknown'} style={{ border: 'none', padding: 0, margin: 0, display: 'contents' }}>
+          <fieldset disabled={purSubmitting || purIntent.state === 'submitting' || purIntent.state === 'queued' || purIntent.state === 'outcome_unknown'} style={{ border: 'none', padding: 0, margin: 0, display: 'contents' }}>
           <div>
             <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Supplier' : 'சப்ளையர்'}</label>
             <select value={vendorId} onChange={e => setVendorId(e.target.value)} style={{ width: '100%', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
@@ -2701,7 +2770,7 @@ export const AdminPurchaseView: React.FC<{
                 {purchasePreview?.error || 'Select a product and supplier.'}
               </div>
             )}
-            <button type="submit" className="bb-btn-primary" disabled={!purchasePreview?.ok || purSubmitting || purIntent.state === 'outcome_unknown'}>
+            <button type="submit" className="bb-btn-primary" disabled={!purchasePreview?.ok || purSubmitting || purIntent.state === 'submitting' || purIntent.state === 'queued' || purIntent.state === 'outcome_unknown'}>
               {purSubmitting
                 ? (isEnglish ? 'Saving...' : 'சேமிக்கிறது...')
                 : (isEnglish ? 'Save Purchase Inward' : 'கொள்முதல் சேமி')}
