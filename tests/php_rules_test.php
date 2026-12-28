@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../api/stock_rules.php';
+require_once __DIR__ . '/../api/db.php';
 
 function assert_true(bool $cond, string $message): void
 {
@@ -707,4 +708,44 @@ assert_true(
     'COST-01-R1: legacy empty-unit historical lines reserve exact qty match without false unit failure'
 );
 
-echo "All PHP stock_rules tests passed (122 assertions).\n";
+// 7. Phase 3 security helper unit checks
+assert_true(api_str('  hello world  ', 'TestField', 5) === 'hello', 'api_str must trim and enforce max length');
+$apiStrThrew = false;
+try {
+    api_str(['nested' => 'bad'], 'BadField', 64);
+} catch (InvalidArgumentException $e) {
+    $apiStrThrew = true;
+}
+assert_true($apiStrThrew, 'api_str must reject non-scalar array payloads');
+
+$leastPerms = default_permission_map(false);
+$adminPerms = default_permission_map(true);
+assert_true(count($leastPerms) === 26 && count($adminPerms) === 26, 'default_permission_map must define all 26 permission keys');
+assert_true(!in_array(true, array_values($leastPerms), true), 'default_permission_map(false) must deny all permissions by default');
+assert_true(!in_array(false, array_values($adminPerms), true), 'default_permission_map(true) must grant all permissions for Admin');
+
+$sampleSensitive = [
+    'id' => 'bill-1',
+    'billNo' => 'B-1',
+    'costTotal' => 450.25,
+    'nested' => ['purchasePrice' => 120, 'unitCost' => 95.5, 'safeName' => 'Rice'],
+    'items' => [['code' => '101', 'rate' => 150, 'cost' => 100, 'persistedCost' => 99]],
+];
+$redacted = redact_financial_costs_recursive($sampleSensitive, false);
+assert_true(
+    !array_key_exists('costTotal', $redacted)
+    && !array_key_exists('purchasePrice', $redacted['nested'])
+    && !array_key_exists('unitCost', $redacted['nested'])
+    && ($redacted['nested']['safeName'] ?? '') === 'Rice'
+    && !array_key_exists('cost', $redacted['items'][0])
+    && !array_key_exists('persistedCost', $redacted['items'][0]),
+    'redact_financial_costs_recursive(false) must recursively strip cost & valuation keys while preserving non-cost data'
+);
+$unredacted = redact_financial_costs_recursive($sampleSensitive, true);
+assert_true(isset($unredacted['costTotal']) && isset($unredacted['items'][0]['cost']), 'redact_financial_costs_recursive(true) preserves costs for Admin');
+
+$fpA = canonicalize_for_fingerprint(['billNo' => 'SH1-1', 'ownerUsername' => 'QASHOP1', 'ownerShopId' => 'shop-1', 'netAmount' => 100]);
+$fpB = canonicalize_for_fingerprint(['netAmount' => 100, 'billNo' => 'SH1-1']);
+assert_true(json_encode($fpA) === json_encode($fpB), 'canonicalize_for_fingerprint strips transient owner metadata and normalizes key order');
+
+echo "All PHP stock_rules & security unit tests passed (132 assertions).\n";

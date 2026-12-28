@@ -2952,6 +2952,7 @@ function redact_financial_costs_recursive(array $data, bool $canViewCosts): arra
         'selectedUnitCost' => true,
         'costTotal' => true,
         'cost' => true,
+        'persistedCost' => true,
         'sourceGrnNo' => true,
         'totalPurchased' => true,
         'totalPaid' => true,

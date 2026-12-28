@@ -2829,6 +2829,180 @@ async function main() {
   const zeroOpenPurchases = (storeAfterTamper.json.store.purchases || []).filter(p => p.productId === 'prod-cr01-open-oil');
   assert.equal(zeroOpenPurchases.length, 0, 'Opening stock never creates purchase or AP records');
 
+  // 21. PHASE 3: Authentication, Session Integrity, RBAC & Branch Isolation Acceptance Suite
+  // 21a. Unauthenticated requests rejected (401)
+  assert.equal((await api('/api/store.php')).status, 401, 'Phase3: unauthenticated store.php -> 401');
+  assert.equal((await api('/api/pos_bill.php', { method: 'POST', body: { id: 'unauth-bill', billNo: 'X1', shopId: 'shop-1', netAmount: 10, items: [] } })).status, 401, 'Phase3: unauthenticated pos_bill.php -> 401');
+  assert.equal((await api('/api/users.php?action=list')).status, 401, 'Phase3: unauthenticated users.php -> 401');
+  assert.equal((await api('/api/delta.php?action=allocate_stock', { method: 'POST', body: { productId: 'qa-count-20', allocations: [] } })).status, 401, 'Phase3: unauthenticated delta.php -> 401');
+  assert.equal((await api('/api/sync.php?action=batch', { method: 'POST', body: { bills: [] } })).status, 401, 'Phase3: unauthenticated sync.php -> 401');
+
+  // Unauthenticated health.php omits sensitive environment/DB counts while Admin gets full summary
+  const unauthHealth = await api('/api/health.php');
+  assert.equal(unauthHealth.status, 200);
+  assert.equal('phpVersion' in unauthHealth.json, false, 'Phase3: unauthenticated health.php omits phpVersion');
+  assert.equal('counts' in unauthHealth.json, false, 'Phase3: unauthenticated health.php omits table counts');
+  const adminHealth = await api('/api/health.php', { token: reauthAdminToken });
+  assert.equal(adminHealth.status, 200);
+  assert.ok(adminHealth.json.counts && typeof adminHealth.json.counts.products === 'number', 'Phase3: Admin health.php returns telemetry counts');
+
+  // Fake bearer token rejected (401)
+  assert.equal((await api('/api/store.php', { token: 'forged-invalid-bearer-token-xyz' })).status, 401, 'Phase3: invalid token -> 401');
+
+  // 21b. Temporary synthetic user: session revocation on logout & immediate block on disable (update_status)
+  const tempPass = 'TempSecPass!99';
+  assert.equal((await api('/api/users.php', {
+    method: 'POST', token: reauthAdminToken,
+    body: { username: 'QATEMPSEC', password: tempPass, level: 'User', shopId: 'shop-1' }
+  })).status, 201);
+  assert.equal((await api('/api/users.php?action=save_permissions', {
+    method: 'POST', token: reauthAdminToken,
+    body: { username: 'QATEMPSEC', permissions: { salesInformation: true } }
+  })).status, 200);
+  const tempTok1 = await login('QATEMPSEC', tempPass);
+  assert.equal((await api('/api/auth.php?action=logout', { method: 'POST', token: tempTok1 })).status, 200);
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: tempTok1,
+    body: { id: 'bill-revoked-tok', billNo: 'REV-1', shopId: 'shop-1', netAmount: 10, items: [] }
+  })).status, 401, 'Phase3: logged-out/revoked session token must reject 401');
+
+  const tempTok2 = await login('QATEMPSEC', tempPass);
+  assert.equal((await api('/api/users.php?action=update_status', {
+    method: 'POST', token: reauthAdminToken,
+    body: { username: 'QATEMPSEC', isActive: false }
+  })).status, 200);
+  assert.equal((await api('/api/store.php', { token: tempTok2 })).status, 401, 'Phase3: disabled user session rejected 401');
+  assert.equal((await api('/api/auth.php?action=login', {
+    method: 'POST', body: { username: 'QATEMPSEC', password: tempPass }
+  })).status, 403, 'Phase3: disabled user login rejected 403');
+  assert.equal((await api('/api/users.php?username=QATEMPSEC', { method: 'DELETE', token: reauthAdminToken })).status, 200);
+
+  // 21c. Login rate limiting (429 after 5 failed attempts on isolated username)
+  for (let i = 0; i < 5; i++) {
+    const failRes = await api('/api/auth.php?action=login', {
+      method: 'POST', body: { username: 'RATELIMIT_USR', password: `wrong-${i}` }
+    });
+    assert.equal(failRes.status, 401);
+  }
+  const lockedRes = await api('/api/auth.php?action=login', {
+    method: 'POST', body: { username: 'RATELIMIT_USR', password: 'wrong-6' }
+  });
+  assert.equal(lockedRes.status, 429, 'Phase3: 6th consecutive failed login must trigger 429 rate limit');
+
+  // 21d. RBAC enforcement on backend endpoints (QASTAFF zero-perm & QASHOP1 cashier)
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: staffToken,
+    body: { id: 'bill-staff-forb', billNo: 'STF-1', shopId: 'shop-1', netAmount: 10, items: [] }
+  })).status, 403, 'Phase3: QASTAFF without salesInformation cannot bill');
+  assert.equal((await api('/api/users.php?action=list', { token: shop1Token })).status, 403, 'Phase3: cashier blocked from users list');
+  assert.equal((await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop1Token,
+    body: { type: 'expense', event: { id: 'exp-forb-1', shopId: 'shop-1', amount: 100, category: 'Tea', date: '2026-12-25' } }
+  })).status, 403, 'Phase3: cashier without voucherInformation blocked 403 from recording expense');
+  assert.equal((await api('/api/delta.php?action=record_pos_event', {
+    method: 'POST', token: shop1Token,
+    body: { type: 'denomination', event: { id: 'den-forb-1', shopId: 'shop-1', totalAmount: 500, date: '2026-12-25' } }
+  })).status, 403, 'Phase3: cashier without denomination permission blocked 403');
+  assert.equal((await api('/api/delta.php?action=upsert_vendor', {
+    method: 'POST', token: shop1Token,
+    body: { vendor: { id: 'ven-forb', code: 'V99', name: 'Unauthorized Vendor' } }
+  })).status, 403, 'Phase3: cashier blocked 403 from vendor mutation');
+  assert.equal((await api('/api/delta.php?action=upsert_staff', {
+    method: 'POST', token: shop1Token,
+    body: { staff: { id: 'stf-forb', name: 'Hack Staff', role: 'Manager', shopId: 'shop-1', pinFallback: '9999' } }
+  })).status, 403, 'Phase3: non-Admin blocked 403 from creating staff / setting role/PIN');
+  assert.equal((await api('/api/delta.php?action=verify_staff_pin', {
+    method: 'POST', token: staffToken,
+    body: { staffId: 'any-staff', pin: '1234' }
+  })).status, 403, 'Phase3: QASTAFF without attendance permission blocked 403 from verify_staff_pin');
+  assert.equal((await api('/api/delta.php?action=create_purchase_order', {
+    method: 'POST', token: shop1Token,
+    body: { order: { id: 'po-forb', vendorId: 'ven-cr01', targetLocation: 'Central', items: [] } }
+  })).status, 403, 'Phase3: cashier blocked 403 from create_purchase_order');
+
+  // 21e. Branch isolation & forged shopId rejection (DB & store_revision must stay unchanged!)
+  const preSecuritySnap = runSeeder('inspect');
+  const preRev = preSecuritySnap.store_revision;
+  const preSh2Count20 = preSecuritySnap.shop_stock_balances['shop-2:qa-count-20'] || 0;
+
+  assert.equal((await api('/api/pos_bill.php', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operationId: 'op-forged-shop-bill',
+      id: 'bill-forged-sh2', billNo: 'FORGE-1', shopId: 'shop-2', date: '2026-12-25', time: '03:00 PM',
+      customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+      itemsCount: 1, totalQty: 1, grossAmount: 50, netAmount: 50, paidAmount: 50, pendingAmount: 0, paymentMode: 'CASH',
+      items: [{ productId: 'qa-count-20', code: '9102', name: 'QA-COUNT-20', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 50, total: 50 }]
+    }
+  })).status, 403, 'Phase3: QASHOP1 forged shopId=shop-2 on pos_bill.php must reject 403');
+
+  assert.equal((await api('/api/sync.php?action=batch', {
+    method: 'POST', token: shop1Token,
+    body: {
+      bills: [{
+        operationId: 'op-forged-sync-bill',
+        id: 'bill-forged-sync', billNo: 'FSYNC-1', shopId: 'shop-2', date: '2026-12-25', time: '03:05 PM',
+        customerCode: 'F1', customerName: 'Cash', cashier: 'QASHOP1',
+        itemsCount: 1, totalQty: 1, grossAmount: 50, netAmount: 50, paidAmount: 50, pendingAmount: 0, paymentMode: 'CASH',
+        items: [{ productId: 'qa-count-20', code: '9102', name: 'QA-COUNT-20', unit: 'Nos', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 50, total: 50 }]
+      }]
+    }
+  })).status, 403, 'Phase3: QASHOP1 forged shopId=shop-2 in sync.php batch must reject 403');
+
+  assert.equal((await api('/api/delta.php?action=return_to_hq', {
+    method: 'POST', token: shop1Token,
+    body: { id: 'ret-forged-sh2', productId: 'qa-count-20', shopId: 'shop-2', qty: 1 }
+  })).status, 403, 'Phase3: QASHOP1 cross-shop return_to_hq for shop-2 rejected 403');
+
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operation: 'receive',
+      transfer: { id: 'ist-fake-nodispatch', fromShopId: 'shop-2', toShopId: 'shop-1', productId: 'qa-count-20', qty: 5 }
+    }
+  })).status, 403, 'Phase3: non-Admin un-dispatched shop_transfer receive rejected 403');
+
+  assert.equal((await api('/api/delta.php?action=shop_transfer', {
+    method: 'POST', token: shop1Token,
+    body: {
+      operation: 'direct',
+      transfer: { id: 'ist-forb-direct', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-count-20', qty: 1 }
+    }
+  })).status, 403, 'Phase3: non-Admin direct shop_transfer rejected 403');
+
+  assert.equal((await api('/api/delta.php?action=purchase_return', {
+    method: 'POST', token: shop1Token,
+    body: { purchaseReturn: { id: 'pr-forb-hq', shopId: 'Central', vendorId: 'ven-cr01', productId: 'qa-count-20', qty: 1 } }
+  })).status, 403, 'Phase3: non-Admin purchase_return targeting Central/unpermitted rejected 403');
+
+  // Verify QASHOP1 store.php & sync.php catalog branch scoping (no shop-2 bills, no shop-2 balances, no vendors/staff PII)
+  const sh1ScopedStore = await api('/api/store.php', { token: shop1Token });
+  assert.equal(sh1ScopedStore.status, 200);
+  const sh1Store = sh1ScopedStore.json.store;
+  assert.equal(sh1Store.bills.every(b => b.shopId === 'shop-1'), true, 'Phase3: QASHOP1 store.php only includes shop-1 bills');
+  assert.equal(sh1Store.vendors.length, 0, 'Phase3: QASHOP1 without vendor permission sees 0 vendors');
+  assert.equal(sh1Store.staff.length, 0, 'Phase3: QASHOP1 without addStaff sees 0 staff PII');
+  for (const prod of sh1Store.products) {
+    const shopKeys = Object.keys(prod.shopStocks || {});
+    assert.equal(shopKeys.every(k => k === 'shop-1'), true, `Phase3: product ${prod.id} shopStocks scoped strictly to shop-1`);
+  }
+  const sh1ScopedCatalog = await api('/api/sync.php?action=catalog', { token: shop1Token });
+  assert.equal(sh1ScopedCatalog.status, 200);
+  assert.equal(sh1ScopedCatalog.json.catalog.vendors.length, 0, 'Phase3: catalog scopes out vendors for cashier');
+  for (const prod of sh1ScopedCatalog.json.catalog.products) {
+    assert.equal(Object.keys(prod.shopStocks || {}).every(k => k === 'shop-1'), true, 'Phase3: catalog shopStocks scoped to shop-1');
+  }
+
+  // Verify QASTAFF with zero permissions gets empty scoped operational collections
+  const staffScopedStore = await api('/api/store.php', { token: staffToken });
+  assert.equal(staffScopedStore.status, 200);
+  assert.equal(staffScopedStore.json.store.bills.length, 0, 'Phase3: QASTAFF with salesInformation=false gets 0 bills');
+  assert.equal(staffScopedStore.json.store.expenses.length, 0, 'Phase3: QASTAFF gets 0 expenses');
+
+  const postSecuritySnap = runSeeder('inspect');
+  assert.equal(postSecuritySnap.store_revision, preRev, 'Phase3: all rejected 401/403 requests must leave store_revision unchanged');
+  assert.equal(postSecuritySnap.shop_stock_balances['shop-2:qa-count-20'] || 0, preSh2Count20, 'Phase3: shop-2 balance unchanged after cross-shop attack attempts');
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',
