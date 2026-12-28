@@ -4,7 +4,6 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 
 $pdo = get_pdo();
-ensure_default_users_seeded($pdo);
 ensure_bill_metadata_table($pdo);
 $auth = require_auth($pdo);
 require_permission($pdo, $auth, 'salesInformation');
@@ -18,10 +17,18 @@ if (empty($b['id']) || empty($b['billNo'])) {
     json_error('Invalid bill payload.', 400);
 }
 
+$reqShopId = isset($b['shopId']) ? trim((string) $b['shopId']) : '';
+if (($auth['level'] ?? '') !== 'Administrator' && $reqShopId !== '' && $reqShopId !== (string) ($auth['shopId'] ?? '')) {
+    json_error('Cannot create or modify a bill for another shop.', 403);
+}
+$resolvedShopId = (($auth['level'] ?? '') === 'Administrator' && $reqShopId !== '')
+    ? $reqShopId
+    : (string) ($auth['shopId'] ?? '');
+
 $operationId = extract_operation_id($b);
 $opStoreKey = resolve_authenticated_store_scope($auth);
 $fpBody = $b;
-unset($fpBody['operationId'], $fpBody['opId']);
+unset($fpBody['operationId'], $fpBody['opId'], $fpBody['ownerUsername'], $fpBody['ownerLevel'], $fpBody['ownerShopId']);
 $fingerprint = compute_request_fingerprint('pos_bill', $fpBody);
 $opMutex = '';
 if ($operationId !== '') {
@@ -50,7 +57,7 @@ try {
     $billWriteRes = upsert_pos_bill_record($pdo, $b, $auth);
     $responsePayload = [
         'billNo' => $b['billNo'],
-        'shopId' => (string) ($b['shopId'] ?? ($auth['shopId'] ?? '')),
+        'shopId' => $resolvedShopId,
         'storeRevision' => (int) ($billWriteRes['storeRevision'] ?? 1),
         'unchangedRetry' => !empty($billWriteRes['unchangedRetry']),
         'editCount' => (int) ($billWriteRes['editCount'] ?? 0),
@@ -59,6 +66,10 @@ try {
         record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint, (string) $b['id'], $responsePayload);
     }
     $pdo->commit();
+} catch (ForbiddenException $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    release_operation_mutex($pdo, $opMutex);
+    json_error($e->getMessage(), 403);
 } catch (DomainException $e) {
     if ($pdo->inTransaction()) $pdo->rollBack();
     release_operation_mutex($pdo, $opMutex);

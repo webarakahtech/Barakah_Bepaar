@@ -4,7 +4,6 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 
 $pdo = get_pdo();
-ensure_default_users_seeded($pdo);
 $auth = require_auth($pdo);
 
 $method = $_SERVER['REQUEST_METHOD'];
@@ -243,7 +242,7 @@ if ($method === 'GET') {
     }, $pdo->query('SELECT * FROM denomination_logs ORDER BY date DESC')->fetchAll());
 
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo, false);
+    $staff = fetch_all_staff_with_biometrics($pdo, true);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $staffAdvances = array_map(static fn(array $r) => [
@@ -255,21 +254,6 @@ if ($method === 'GET') {
         'method' => $r['method'],
         'note' => $r['note'],
     ], $pdo->query('SELECT * FROM staff_advances ORDER BY date DESC')->fetchAll());
-
-    if ($auth['level'] !== 'Administrator') {
-        $branchShopId = (string) ($auth['shopId'] ?? '');
-        $bills = array_values(array_filter($bills, static fn($b) => ($b['shopId'] ?? '') === $branchShopId));
-        $salesReturns = array_values(array_filter($salesReturns, static fn($r) => ($r['shopId'] ?? '') === $branchShopId));
-        $expenses = array_values(array_filter($expenses, static fn($e) => ($e['shopId'] ?? '') === $branchShopId));
-        $customerPayments = array_values(array_filter($customerPayments, static fn($cp) => ($cp['shopId'] ?? '') === $branchShopId));
-        $denominationLogs = array_values(array_filter($denominationLogs, static fn($d) => ($d['shopId'] ?? '') === $branchShopId));
-        $attendanceLogs = array_values(array_filter($attendanceLogs, static fn($a) => ($a['shopId'] ?? '') === $branchShopId));
-        $staff = array_values(array_filter(array_map(static function ($st) {
-            $st['basePay'] = 0.0;
-            return $st;
-        }, $staff), static fn($st) => ($st['shopId'] ?? '') === $branchShopId));
-        $staffAdvances = [];
-    }
 
     $company = decode_json_col($settingsMap['company'] ?? null, [
         'name' => 'Barakah Bepaar Retail & Wholesale',
@@ -321,7 +305,7 @@ if ($method === 'GET') {
         $storePayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
     }
     $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
-    $storePayload = redact_store_financial_costs($storePayload, $canViewFinancialCosts);
+    $storePayload = scope_store_payload_for_auth($pdo, $auth, $storePayload);
     $snapshotRevision = get_store_revision($pdo);
 
     $pdo->exec('COMMIT');
@@ -329,7 +313,8 @@ if ($method === 'GET') {
         if ($pdo->inTransaction()) {
             $pdo->exec('ROLLBACK');
         }
-        throw $e;
+        error_log('Barakah store GET error: ' . $e->getMessage());
+        json_error('Failed to load store data.', 500);
     }
 
     json_ok([
@@ -690,10 +675,16 @@ if ($method === 'POST') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $staffBioMap = [];
+        $staffPinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
         foreach ($store['staff'] ?? [] as $st) {
             $sid = (string) ($st['id'] ?? '');
             $incomingPin = isset($st['pinFallback']) && $st['pinFallback'] !== '' ? (string) $st['pinFallback'] : null;
-            $preservedPin = $incomingPin ?? ($existingStaffPins[$sid] ?? null);
+            if ($incomingPin !== null && $incomingPin !== '__HASHED__') {
+                $staffPinMap[$sid] = password_hash($incomingPin, PASSWORD_BCRYPT);
+                $preservedPin = '__HASHED__';
+            } else {
+                $preservedPin = $existingStaffPins[$sid] ?? (!empty($staffPinMap[$sid]) ? '__HASHED__' : null);
+            }
             $stmtStf->execute([
                 $sid, $st['empCode'], $st['deviceUserId'], $st['name'], $st['phone'] ?? '',
                 $st['shopId'], $st['role'], $st['shiftId'], $st['payType'] ?? 'Monthly', $st['basePay'] ?? 0,
@@ -706,6 +697,9 @@ if ($method === 'POST') {
                     'biometricTemplateHash' => $st['biometricTemplateHash'] ?? null,
                 ]);
             }
+        }
+        if (!empty($staffPinMap)) {
+            $stmtSetting->execute(['staff_pin_hashes', json_encode($staffPinMap, JSON_UNESCAPED_UNICODE)]);
         }
         if (!empty($staffBioMap)) {
             $stmtSetting->execute(['staff_biometrics', json_encode($staffBioMap, JSON_UNESCAPED_UNICODE)]);

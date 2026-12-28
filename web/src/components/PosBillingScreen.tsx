@@ -80,6 +80,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   cashierUsername = 'SHOP1',
   shopId
 }) => {
+  const apiIdentity = getApiSessionIdentity();
+  const canViewCostPricing = apiIdentity
+    ? Boolean(apiIdentity.canViewFinancialCosts || apiIdentity.role === 'Administrator')
+    : cashierUsername.trim().toLowerCase() === 'admin';
   // Data (two-way synced with Admin HQ store for this shop)
   const [products, setProducts] = useState<Product[]>(() => getSharedProductsForPos(shopId));
   const [customers, setCustomers] = useState<Customer[]>(() => getSharedCustomersForPos());
@@ -301,9 +305,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const adminProd = loadAdminStore().products.find(p => p.id === (prod.baseProductId || prod.id) || p.code === prod.code);
     const prodFactor = prod.factorToBase || 1;
     const adminPurchasePrice = adminProd && typeof adminProd.purchasePrice === 'number' ? adminProd.purchasePrice : 0;
-    const pCost = adminProd
-      ? roundRate6(adminPurchasePrice * prodFactor)
-      : roundRate6(prod.rate * 0.85);
+    const pCost = !canViewCostPricing
+      ? 0
+      : adminProd
+        ? roundRate6(adminPurchasePrice * prodFactor)
+        : roundRate6(prod.rate * 0.85);
     const floor = prod.hqBaseRate ?? prod.rate;
     const slabs: { mrp: number; rate: number; prate: number }[] = [];
     const pushUnique = (mrp: number, rate: number) => {
@@ -323,7 +329,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const applyRateSlab = (slab: { mrp: number; rate: number; prate: number }) => {
     setEntryMrp(formatPosUnitRate(slab.mrp));
     setEntryRate(formatPosUnitRate(slab.rate));
-    setEntryPRate(formatPosUnitRate(slab.prate));
+    setEntryPRate(canViewCostPricing ? formatPosUnitRate(slab.prate) : '');
     const q = parseFloat(entryQty) || 1;
     setEntryValue(computePosLineTotal(q, slab.rate).toFixed(2));
     setIsRateSlabOpen(false);
@@ -359,7 +365,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const selVariantSlab = prod.variantId ? selMaster?.variants?.find(v => v.id === prod.variantId)?.taxSlabId : undefined;
     setEntryGst(String(getTaxPercentFromSlab(selVariantSlab || prod.taxSlabId || selMaster?.taxSlabId)));
     const slabs = getProductSlabs(prod);
-    setEntryPRate(formatPosUnitRate(slabs[slabs.length - 1].prate));
+    setEntryPRate(canViewCostPricing ? formatPosUnitRate(slabs[slabs.length - 1].prate) : '');
     setIsAutoCompleteOpen(false);
     // Check near-expiry or expired batches for this product
     try {
@@ -419,7 +425,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     const slabs = getProductSlabs(selectedProduct);
     const activeFactor = newUnit === '__variant__' ? (selectedProduct.factorToBase || 1) : quote.factor;
     const slabScale = activeFactor / Math.max(1e-6, selectedProduct.factorToBase || 1);
-    setEntryPRate(formatPosUnitRate(slabs[slabs.length - 1].prate * slabScale));
+    setEntryPRate(canViewCostPricing ? formatPosUnitRate(slabs[slabs.length - 1].prate * slabScale) : '');
   };
 
   // Live recalculation when cashier cycles Rate Type via F5 or dropdown while an item is selected
@@ -1980,7 +1986,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       } else if (isRateSlabOpen && rateSlabs.length > 0) {
         if (e.key === 'ArrowDown') { e.preventDefault(); setSlabRowIdx(p => Math.min(rateSlabs.length - 1, p + 1)); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); setSlabRowIdx(p => Math.max(0, p - 1)); }
-        else if (e.key === 'ArrowRight') { e.preventDefault(); setSlabColIdx(p => Math.min(2, p + 1)); }
+        else if (e.key === 'ArrowRight') { e.preventDefault(); setSlabColIdx(p => Math.min(canViewCostPricing ? 2 : 1, p + 1)); }
         else if (e.key === 'ArrowLeft') { e.preventDefault(); setSlabColIdx(p => Math.max(0, p - 1)); }
         else if (e.key === 'Enter' && rateSlabs[slabRowIdx]) { e.preventDefault(); applyRateSlab(rateSlabs[slabRowIdx]); }
       } else if (isCustomerSearchOpen && filteredSearchCustomers.length > 0 && ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.key)) {
@@ -3010,9 +3016,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               {expiryAlertMsg}
             </span>
           )}
-          <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>
-            {entryPRate ? <span style={{ color: '#000', fontWeight: 'bold' }}>{entryPRate}</span> : '0'}
-          </span>
+          {canViewCostPricing && (
+            <span style={{ fontSize: 10.5, fontWeight: 'bold', color: '#000' }}>
+              {entryPRate ? <span style={{ color: '#000', fontWeight: 'bold' }}>{entryPRate}</span> : '0'}
+            </span>
+          )}
           <span style={{ marginLeft: 'auto', fontSize: 13, fontWeight: 'bold', color: '#008000' }}>
             {(() => {
               if (!selectedProduct) return 'Stock : 0.00';
@@ -3518,7 +3526,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 <tr>
                   <th>MRP</th>
                   <th>RATE</th>
-                  <th>PRATE</th>
+                  {canViewCostPricing && <th>PRATE</th>}
                 </tr>
               </thead>
               <tbody>
@@ -3544,16 +3552,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     >
                       {formatPosUnitRate(slab.rate)}
                     </td>
-                    <td
-                      style={{
-                        textAlign: 'right',
-                        fontWeight: 'bold',
-                        background: rIdx === slabRowIdx && slabColIdx === 2 ? '#0000CC' : '#F8C4C4',
-                        color: rIdx === slabRowIdx && slabColIdx === 2 ? '#FFFFFF' : '#000000'
-                      }}
-                    >
-                      {formatPosUnitRate(slab.prate)}
-                    </td>
+                    {canViewCostPricing && (
+                      <td
+                        style={{
+                          textAlign: 'right',
+                          fontWeight: 'bold',
+                          background: rIdx === slabRowIdx && slabColIdx === 2 ? '#0000CC' : '#F8C4C4',
+                          color: rIdx === slabRowIdx && slabColIdx === 2 ? '#FFFFFF' : '#000000'
+                        }}
+                      >
+                        {formatPosUnitRate(slab.prate)}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

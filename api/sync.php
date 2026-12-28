@@ -4,11 +4,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 
 $pdo = get_pdo();
-ensure_default_users_seeded($pdo);
 $auth = require_auth($pdo);
 
-$method = $_SERVER['REQUEST_METHOD'];
-$action = $_GET['action'] ?? '';
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$action = api_str($_GET['action'] ?? '', 'Action', 64);
 
 if ($method === 'GET' && $action === 'catalog') {
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
@@ -108,7 +107,7 @@ if ($method === 'GET' && $action === 'catalog') {
     ], $pdo->query('SELECT * FROM vendors')->fetchAll());
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo, false);
+    $staff = fetch_all_staff_with_biometrics($pdo, $auth['level'] === 'Administrator');
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $catalogPayload = [
@@ -156,13 +155,14 @@ if ($method === 'GET' && $action === 'catalog') {
         $catalogPayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
     }
     $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
-    $catalogPayload = redact_store_financial_costs($catalogPayload, $canViewFinancialCosts);
+    $catalogPayload = scope_store_payload_for_auth($pdo, $auth, $catalogPayload);
     $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->exec('ROLLBACK');
         }
-        throw $e;
+        error_log('Barakah sync catalog GET error: ' . $e->getMessage());
+        json_error('Failed to load catalog.', 500);
     }
 
     json_ok([
@@ -215,9 +215,13 @@ if ($method === 'POST') {
             $bOpId = extract_operation_id($b);
             $bGen = isset($b['syncGeneration']) && is_numeric($b['syncGeneration']) ? (int) $b['syncGeneration'] : 0;
             $bHash = isset($b['payloadHash']) && is_string($b['payloadHash']) ? trim($b['payloadHash']) : '';
+            $reqShopId = isset($b['shopId']) ? trim((string) $b['shopId']) : '';
+            $resolvedBillShopId = (($auth['level'] ?? '') === 'Administrator' && $reqShopId !== '')
+                ? $reqShopId
+                : (string) ($auth['shopId'] ?? '');
             if ($bOpId !== '') {
                 $fpBody = $b;
-                unset($fpBody['operationId'], $fpBody['opId'], $fpBody['syncGeneration'], $fpBody['payloadHash']);
+                unset($fpBody['operationId'], $fpBody['opId'], $fpBody['syncGeneration'], $fpBody['payloadHash'], $fpBody['ownerUsername'], $fpBody['ownerLevel'], $fpBody['ownerShopId']);
                 $bFp = compute_request_fingerprint('pos_bill', $fpBody);
                 $existingRec = check_sync_operation_receipt($pdo, $opStoreKey, $bOpId, 'pos_bill', $bFp);
                 if ($existingRec !== null) {
@@ -234,7 +238,7 @@ if ($method === 'POST') {
                 $finalStoreRevision = (int) ($res['storeRevision'] ?? $finalStoreRevision);
                 $respPayload = [
                     'billNo' => (string) $b['billNo'],
-                    'shopId' => (string) ($b['shopId'] ?? ($auth['shopId'] ?? '')),
+                    'shopId' => $resolvedBillShopId,
                     'storeRevision' => $finalStoreRevision,
                     'unchangedRetry' => !empty($res['unchangedRetry']),
                     'editCount' => (int) ($res['editCount'] ?? 0),
@@ -264,6 +268,9 @@ if ($method === 'POST') {
         }
 
         $pdo->commit();
+    } catch (ForbiddenException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 403);
     } catch (DomainException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         json_error($e->getMessage(), 409);
