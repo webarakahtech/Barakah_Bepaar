@@ -656,6 +656,9 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
         });
         const replayJson = await replayResp.json();
 
+        const recAfterResp = await fetch('/api/delta.php?action=operation_receipt&operationId=op-pw-preserve-openssl', { headers });
+        const recAfterJson = await recAfterResp.json();
+
         const storeResp = await fetch('/api/store.php', { headers });
         const storeJson = await storeResp.json();
         const prod = (storeJson.store?.products || []).find(p => p.id === 'qa-price-floor');
@@ -663,6 +666,7 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
         return {
           recStatus: recResp.status,
           recJson,
+          recAfterJson,
           replayStatus: replayResp.status,
           replayJson,
           stockAfter: Number(prod?.shopStocks?.['shop-1'] ?? -1),
@@ -676,7 +680,10 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
       expect(verifyRealEffects.recJson.entityId).toBe('pw-keep-openssl');
       expect(verifyRealEffects.recJson.operationType).toBe('pos_bill');
       expect(verifyRealEffects.replayStatus).toBe(200);
-      expect((verifyRealEffects.replayJson.syncedOperations || []).some(op => op.operationId === 'op-pw-preserve-openssl' && op.idempotent === true)).toBe(true);
+      expect(verifyRealEffects.replayJson.syncedBillIds || []).toContain('pw-keep-openssl');
+      expect((verifyRealEffects.replayJson.syncedOperations || []).some(op => op.operationId === 'op-pw-preserve-openssl' && op.id === 'pw-keep-openssl')).toBe(true);
+      expect(verifyRealEffects.replayJson.storeRevision).toBe(syncSuccessJson.storeRevision);
+      expect(verifyRealEffects.recAfterJson.committedAt).toBe(verifyRealEffects.recJson.committedAt);
       expect(verifyRealEffects.matchingBillCount).toBe(1);
       expect(verifyRealEffects.stockAfter).toBe(verifyRealEffects.expectedAfter);
     }
