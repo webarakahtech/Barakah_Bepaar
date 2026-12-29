@@ -3,7 +3,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClassicReportsSuite } from '../../components/ClassicReportsSuite';
 import {
+  BARAKAH_AUTH_REQUIRED_EVENT,
   cacheOfflineCredential,
+  establishOfflineSessionIdentity,
+  getApiSessionIdentity,
+  isDevLoginFallbackAllowed,
+  isElectronRuntime,
+  revalidateServerAuth,
+  revokeCachedOfflineCredential,
   setApiSessionIdentity,
   setApiToken,
   verifyOfflineCredential
@@ -12,8 +19,10 @@ import {
   enqueueAdminDeltaOp,
   enqueueAdminStoreSync,
   enqueueBillForSync,
+  getPendingOutboxCount,
   getRejectedBills,
   hasPendingAdminSync,
+  isAuthRequired,
   readOutboxSafe,
   reconcileOrRetryDeltaOp,
   retryQueuedDeltaOp,
@@ -21,7 +30,7 @@ import {
   syncOfflineData
 } from '../offlineSync';
 import { AdminBill, loadAdminStore, saveAdminStore } from '../shopStore';
-import { DEFAULT_USER_PERMISSIONS, savePermissionsForUser, UserPermissions } from '../userStore';
+import { DEFAULT_USER_PERMISSIONS, getPermissionsForUser, savePermissionsForUser, UserPermissions } from '../userStore';
 
 function createMemoryStorage() {
   const map = new Map<string, string>();
@@ -140,21 +149,180 @@ describe('Phase 3 Frontend Security, Offline Ownership & UI Guards', () => {
     vi.restoreAllMocks();
   });
 
-  it('caches offline credentials with random per-user salt (no plaintext) and verifies accurately', async () => {
-    await cacheOfflineCredential('QASHOP1', 'SecretPass!42', { username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+  it('blocks dev-login fallback in Electron runtime & non-dev environments even on 127.0.0.1 loopback', () => {
+    expect(isDevLoginFallbackAllowed()).toBe(false);
+    vi.stubGlobal('window', {
+      ...window,
+      isElectron: true,
+      location: { hostname: '127.0.0.1', origin: 'http://127.0.0.1:41731' }
+    });
+    expect(isElectronRuntime()).toBe(true);
+    expect(isDevLoginFallbackAllowed()).toBe(false);
+  });
+
+  it('caches offline credentials with PBKDF2-SHA256 + bounded grant and rejects tampering, elevation, or expiry', async () => {
+    const restrictedPerms: UserPermissions = {
+      ...DEFAULT_USER_PERMISSIONS,
+      purchaseInformation: false,
+      supplierReport: false
+    };
+    await cacheOfflineCredential('QASHOP1', 'SecretPass!42', { username: 'QASHOP1', role: 'User', shopId: 'shop-1' }, restrictedPerms);
     const raw = localStorage.getItem('barakah_offline_creds_v1') || '';
     expect(raw).not.toContain('SecretPass!42');
     const parsed = JSON.parse(raw);
+    expect(parsed.QASHOP1.v).toBe(2);
+    expect(parsed.QASHOP1.kdf).toBe('PBKDF2-SHA256');
+    expect(parsed.QASHOP1.iterations).toBeGreaterThanOrEqual(210_000);
     expect(typeof parsed.QASHOP1.salt).toBe('string');
-    expect(parsed.QASHOP1.salt.length).toBeGreaterThanOrEqual(16);
+    expect(parsed.QASHOP1.salt.length).toBeGreaterThanOrEqual(32);
 
     const okRes = await verifyOfflineCredential('qashop1', 'SecretPass!42');
     expect(okRes).not.toBeNull();
     expect(okRes?.role).toBe('User');
     expect(okRes?.shopId).toBe('shop-1');
+    expect(okRes?.permissions.purchaseInformation).toBe(false);
 
     const badRes = await verifyOfflineCredential('QASHOP1', 'WrongPass');
     expect(badRes).toBeNull();
+
+    // Tamper 1: Role elevation User -> Administrator MUST fail integrity check
+    const elevated = JSON.parse(raw);
+    elevated.QASHOP1.grant.role = 'Administrator';
+    localStorage.setItem('barakah_offline_creds_v1', JSON.stringify(elevated));
+    expect(await verifyOfflineCredential('QASHOP1', 'SecretPass!42')).toBeNull();
+
+    // Tamper 2: Permission elevation or shop swap MUST fail integrity check
+    const shopTampered = JSON.parse(raw);
+    shopTampered.QASHOP1.grant.shopId = 'shop-2';
+    shopTampered.QASHOP1.grant.permissions.purchaseInformation = true;
+    localStorage.setItem('barakah_offline_creds_v1', JSON.stringify(shopTampered));
+    expect(await verifyOfflineCredential('QASHOP1', 'SecretPass!42')).toBeNull();
+
+    // Tamper 3: Weakened KDF iteration count MUST fail
+    const weakIter = JSON.parse(raw);
+    weakIter.QASHOP1.iterations = 1000;
+    localStorage.setItem('barakah_offline_creds_v1', JSON.stringify(weakIter));
+    expect(await verifyOfflineCredential('QASHOP1', 'SecretPass!42')).toBeNull();
+
+    // Tamper 4: Expired grant or legacy v1 SHA-256-only entry MUST fail
+    const expired = JSON.parse(raw);
+    expired.QASHOP1.grant.expiresAt = new Date(Date.now() - 60_000).toISOString();
+    localStorage.setItem('barakah_offline_creds_v1', JSON.stringify(expired));
+    expect(await verifyOfflineCredential('QASHOP1', 'SecretPass!42')).toBeNull();
+
+    localStorage.setItem('barakah_offline_creds_v1', JSON.stringify({
+      QASHOP1: { username: 'QASHOP1', salt: 'legacy', passHash: '0'.repeat(64), role: 'User', shopId: 'shop-1' }
+    }));
+    expect(await verifyOfflineCredential('QASHOP1', 'SecretPass!42')).toBeNull();
+  });
+
+  it('prevents User permission self-elevation from mutated localStorage during active session', () => {
+    const cashierPerms: UserPermissions = {
+      ...DEFAULT_USER_PERMISSIONS,
+      purchaseInformation: false,
+      accountsReports: false
+    };
+    setApiToken('tok-user-perm');
+    setApiSessionIdentity({
+      username: 'QACASHIER',
+      role: 'User',
+      shopId: 'shop-1',
+      canViewFinancialCosts: false,
+      authMode: 'api',
+      permissions: cashierPerms
+    });
+    // Attacker mutates or deletes localStorage['barakah_user_permissions_v1']
+    localStorage.setItem('barakah_user_permissions_v1', JSON.stringify({
+      QACASHIER: { ...DEFAULT_USER_PERMISSIONS, purchaseInformation: true, accountsReports: true }
+    }));
+    const resolved = getPermissionsForUser('QACASHIER', 'User');
+    expect(resolved.purchaseInformation).toBe(false);
+    expect(resolved.accountsReports).toBe(false);
+  });
+
+  it('revalidates authorization on reconnect before syncing and preserves outbox transactions on 401/403', async () => {
+    // Sign in offline via verified grant -> creates pending bill -> reconnect fails 401/403
+    const verifiedGrant = {
+      v: 2 as const,
+      grantId: 'grant-1',
+      username: 'QASHOP1',
+      role: 'User' as const,
+      shopId: 'shop-1',
+      permissions: { ...DEFAULT_USER_PERMISSIONS, purchaseInformation: false },
+      canViewFinancialCosts: false,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 3600_000).toISOString()
+    };
+    establishOfflineSessionIdentity(verifiedGrant);
+    expect(getApiSessionIdentity()?.authMode).toBe('offline_grant');
+
+    await enqueueBillForSync(makeBill('bill-offline-preserved', 'SH1-OFF-1', 'shop-1', 'QASHOP1'));
+    await enqueueAdminDeltaOp('record_pos_event', { type: 'expense', data: { id: 'exp-off-1', shopId: 'shop-1', amount: 25 } });
+    expect(getPendingOutboxCount()).toBe(2);
+
+    // Reconnect attempt with expired/revoked token (401): must call action=me FIRST, never call sync/delta POST, preserve queue
+    setApiToken('expired-tok-123');
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(String(url));
+      if (String(url).includes('action=me')) {
+        return new Response(JSON.stringify({ ok: false, error: 'Session expired or invalid' }), { status: 401 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }));
+
+    const syncRes = await syncOfflineData({ forceAuthCheck: true });
+    expect(syncRes.synced).toBe(0);
+    expect(syncRes.remaining).toBe(2);
+    expect(calls.length).toBe(1);
+    expect(calls[0]).toContain('/api/auth.php?action=me');
+    expect(calls.some(u => u.includes('/sync.php') || u.includes('/delta.php'))).toBe(false);
+    expect(isAuthRequired()).toBe(true);
+    expect(readOutboxSafe().outbox.bills.length).toBe(1);
+    expect((readOutboxSafe().outbox.deltaOps || []).length).toBe(1);
+
+    // Disabled user (403 on me) revokes cached offline credential while preserving outbox transactions
+    await cacheOfflineCredential('QASHOP1', 'SecretPass!42', { username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+    setApiToken('disabled-tok');
+    setApiSessionIdentity({ username: 'QASHOP1', role: 'User', shopId: 'shop-1', canViewFinancialCosts: false });
+    const eventSpy = vi.fn();
+    vi.stubGlobal('window', { ...window, dispatchEvent: eventSpy });
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ ok: false, error: 'This account is disabled. Contact HQ Admin.' }), { status: 403 })
+    ));
+    const reval = await revalidateServerAuth({ force: true });
+    expect(reval.ok).toBe(false);
+    expect(reval.ok === false && reval.reason).toBe('auth_required');
+    expect(await verifyOfflineCredential('QASHOP1', 'SecretPass!42')).toBeNull();
+    expect(readOutboxSafe().outbox.bills.length).toBe(1);
+    expect(eventSpy.mock.calls.some(c => (c[0] as CustomEvent)?.type === BARAKAH_AUTH_REQUIRED_EVENT)).toBe(true);
+    revokeCachedOfflineCredential('QASHOP1');
+  });
+
+  it('keeps offline queue ownership isolated even across different users in the same shop (QASHOP1 vs QASHOP1B)', async () => {
+    setApiToken('tok-sh1-a');
+    setApiSessionIdentity({ username: 'QASHOP1', role: 'User', shopId: 'shop-1', canViewFinancialCosts: false });
+    await enqueueBillForSync(makeBill('bill-sh1-a', 'SH1-A-1', 'shop-1', 'QASHOP1'));
+
+    // Same-shop different cashier QASHOP1B signs in: must NOT upload QASHOP1's queued offline bill
+    setApiToken('tok-sh1-b');
+    setApiSessionIdentity({ username: 'QASHOP1B', role: 'User', shopId: 'shop-1', canViewFinancialCosts: false });
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (String(url).includes('action=me')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          user: { username: 'QASHOP1B', role: 'User', shopId: 'shop-1' },
+          permissions: DEFAULT_USER_PERMISSIONS
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, syncedBillIds: [], storeRevision: 2 }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await syncOfflineData({ forceAuthCheck: true });
+    const syncPosts = fetchMock.mock.calls.filter(c => String(c[0]).includes('/sync.php') && String((c[1] as RequestInit)?.method || 'GET').toUpperCase() === 'POST');
+    expect(syncPosts.length).toBe(0);
+    expect(readOutboxSafe().outbox.bills.length).toBe(1);
   });
 
   it('enforces offline bill queue ownership so SHOP2 never uploads or retries SHOP1 queued/rejected bills', async () => {
