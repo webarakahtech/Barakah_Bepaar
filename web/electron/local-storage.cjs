@@ -105,13 +105,20 @@ function initializeLocalDataDir(baseDataDir, options = {}) {
     migrationsApplied: existing && Array.isArray(existing.migrationsApplied)
       ? existing.migrationsApplied
       : [MIGRATION_MANIFEST[0].id],
+    sqliteDriver: existing && typeof existing.sqliteDriver === 'string' ? existing.sqliteDriver : null,
+    sqlitePath: existing && typeof existing.sqlitePath === 'string' ? existing.sqlitePath : null,
     phase5Interfaces: {
       sqliteAdapterReady: true,
-      offlineBillingImplemented: false,
+      offlineBillingImplemented: Boolean(existing && existing.phase5Interfaces && existing.phase5Interfaces.offlineBillingImplemented),
       syncEngineImplemented: false,
       plannedTables: ['local_products', 'local_customers', 'local_bills_outbox', 'sync_checkpoints', 'schema_migrations']
     }
   };
+
+  if (existing && typeof existing.schemaVersion === 'number' && existing.schemaVersion >= 2) {
+    meta.schemaVersion = existing.schemaVersion;
+    meta.engine = existing.engine || 'sqlite-wal';
+  }
 
   writeFileAtomic(metaPath, JSON.stringify(meta, null, 2));
 
@@ -255,13 +262,51 @@ function readSnapshot(dataDir, rawName) {
   return JSON.parse(content);
 }
 
+function syncSqliteReadinessMeta(dataDir, sqliteMeta = {}) {
+  const metaPath = getSchemaMetaPath(dataDir);
+  const existing = readJsonSafe(metaPath);
+  if (!existing) return null;
+
+  const appliedSet = new Set(Array.isArray(existing.migrationsApplied) ? existing.migrationsApplied : []);
+  if (Array.isArray(sqliteMeta.appliedMigrations)) {
+    for (const id of sqliteMeta.appliedMigrations) {
+      if (typeof id === 'string' && id.trim()) appliedSet.add(id.trim());
+    }
+  }
+
+  const nextVersion = Number.isFinite(Number(sqliteMeta.schemaVersion))
+    ? Math.max(Number(existing.schemaVersion || 1), Math.floor(Number(sqliteMeta.schemaVersion)))
+    : Number(existing.schemaVersion || 1);
+
+  const updated = {
+    ...existing,
+    schemaVersion: nextVersion,
+    engine: 'sqlite-wal',
+    sqliteDriver: typeof sqliteMeta.driverName === 'string' ? sqliteMeta.driverName : existing.sqliteDriver || null,
+    sqlitePath: typeof sqliteMeta.dbPath === 'string' ? sqliteMeta.dbPath : existing.sqlitePath || null,
+    migrationsApplied: Array.from(appliedSet),
+    phase5Interfaces: {
+      ...(existing.phase5Interfaces || {}),
+      sqliteAdapterReady: true,
+      offlineBillingImplemented: Boolean(sqliteMeta.offlineBillingImplemented),
+      syncEngineImplemented: Boolean(existing.phase5Interfaces && existing.phase5Interfaces.syncEngineImplemented)
+    }
+  };
+  writeFileAtomic(metaPath, JSON.stringify(updated, null, 2));
+  return updated;
+}
+
 function getDatabaseReadiness(dataDir) {
   const meta = readJsonSafe(getSchemaMetaPath(dataDir));
   const applied = new Set(meta && Array.isArray(meta.migrationsApplied) ? meta.migrationsApplied : []);
   const pendingMigrations = MIGRATION_MANIFEST.filter((m) => !applied.has(m.id));
+  const phase5 = (meta && meta.phase5Interfaces) || {};
   return {
     schemaVersion: meta ? meta.schemaVersion : 0,
     engine: meta ? meta.engine : 'uninitialized',
+    sqliteReady: Boolean(meta && meta.engine === 'sqlite-wal'),
+    sqliteDriver: meta ? meta.sqliteDriver || null : null,
+    sqlitePath: meta ? meta.sqlitePath || null : null,
     restartCount: meta ? meta.restartCount : 0,
     previousCleanShutdown: meta ? meta.previousCleanShutdown : true,
     lockedOrigin: meta ? meta.lockedOrigin || null : null,
@@ -273,8 +318,8 @@ function getDatabaseReadiness(dataDir) {
       id: m.id,
       implementedIn: m.implementedIn
     })),
-    offlineBillingImplemented: false,
-    syncEngineImplemented: false
+    offlineBillingImplemented: Boolean(phase5.offlineBillingImplemented),
+    syncEngineImplemented: Boolean(phase5.syncEngineImplemented)
   };
 }
 
@@ -308,6 +353,7 @@ module.exports = {
   saveSnapshot,
   listSnapshots,
   readSnapshot,
+  syncSqliteReadinessMeta,
   getDatabaseReadiness,
   getDiagnostic
 };

@@ -7,7 +7,13 @@ const {
   isAllowedSendChannel,
   isAllowedExternalUrl,
   isSameOriginUrl,
-  sanitizeLogPayload
+  sanitizeLogPayload,
+  validateAuthScope,
+  validateOutboxListFilters,
+  validateSyncCheckpointsQuery,
+  validateCatalogSnapshotPayload,
+  validateRecordLocalBillArgs,
+  validateBrowserMigrationArgs
 } = require('./ipc-validation.cjs');
 const {
   initializeLocalDataDir,
@@ -18,9 +24,22 @@ const {
   readSnapshot,
   updatePendingOperationsState,
   getOriginLockStatus,
+  syncSqliteReadinessMeta,
   getDatabaseReadiness,
   getDiagnostic
 } = require('./local-storage.cjs');
+const {
+  initializeSqliteStore,
+  upsertCatalogSnapshot,
+  listOutboxForActor,
+  getSyncCheckpointsForActor,
+  getOutboxCounts
+} = require('./sqlite/store.cjs');
+const { recordLocalBillTransaction } = require('./sqlite/transactions.cjs');
+const {
+  planBrowserOutboxMigration,
+  migrateBrowserOutboxToSqlite
+} = require('./sqlite/migration-browser.cjs');
 const { createBridgeServer } = require('./bridge-server.cjs');
 
 const APP_NAME = 'BarakahBepaar';
@@ -54,9 +73,27 @@ process.env.BARAKAH_APP_VERSION = APP_VERSION;
 
 let mainWindow = null;
 let bridgeHandle = null;
+let sqliteStore = null;
 let dataDir = null;
 let allowedOrigin = null;
 let isShuttingDown = false;
+
+function requireSqliteDb() {
+  if (!sqliteStore || !sqliteStore.db || sqliteStore.db.isClosed()) {
+    throw new Error('Local SQLite database is not initialized.');
+  }
+  return sqliteStore.db;
+}
+
+function syncOutboxMetaCounts() {
+  if (!dataDir || !sqliteStore || !sqliteStore.db || sqliteStore.db.isClosed()) return;
+  const counts = getOutboxCounts(sqliteStore.db);
+  updatePendingOperationsState(dataDir, {
+    pendingCount: counts.pendingCount + counts.syncingCount,
+    rejectedCount: counts.rejectedCount,
+    outcomeUnknownCount: counts.outcomeUnknownCount
+  });
+}
 
 function isTrustedSender(event) {
   if (!event || !event.senderFrame || !allowedOrigin) return false;
@@ -216,6 +253,47 @@ function registerIpcHandlers() {
     return getDatabaseReadiness(dataDir);
   });
 
+  ipcMain.handle('barakah:db:get-sync-checkpoints', (event, scope, filters) => {
+    assertTrustedIpc(event);
+    const validated = validateSyncCheckpointsQuery(scope, filters);
+    return getSyncCheckpointsForActor(requireSqliteDb(), validated.scope, validated.filters);
+  });
+
+  ipcMain.handle('barakah:db:list-outbox', (event, scope, filters) => {
+    assertTrustedIpc(event);
+    const validScope = validateAuthScope(scope);
+    const validFilters = validateOutboxListFilters(filters);
+    return listOutboxForActor(requireSqliteDb(), validScope, validFilters);
+  });
+
+  ipcMain.handle('barakah:db:upsert-catalog-snapshot', (event, snapshot) => {
+    assertTrustedIpc(event);
+    const validSnapshot = validateCatalogSnapshotPayload(snapshot);
+    return upsertCatalogSnapshot(requireSqliteDb(), validSnapshot);
+  });
+
+  ipcMain.handle('barakah:db:record-local-bill', (event, scope, billPayload) => {
+    assertTrustedIpc(event);
+    const validated = validateRecordLocalBillArgs(scope, billPayload);
+    const result = recordLocalBillTransaction(requireSqliteDb(), validated.scope, validated.billPayload);
+    syncOutboxMetaCounts();
+    return result;
+  });
+
+  ipcMain.handle('barakah:db:plan-browser-migration', (event, snapshot, options) => {
+    assertTrustedIpc(event);
+    const validated = validateBrowserMigrationArgs(snapshot, options);
+    return planBrowserOutboxMigration(requireSqliteDb(), dataDir, validated.snapshot, validated.options);
+  });
+
+  ipcMain.handle('barakah:db:execute-browser-migration', (event, snapshot, options) => {
+    assertTrustedIpc(event);
+    const validated = validateBrowserMigrationArgs(snapshot, options);
+    const result = migrateBrowserOutboxToSqlite(requireSqliteDb(), dataDir, validated.snapshot, validated.options);
+    syncOutboxMetaCounts();
+    return result;
+  });
+
   ipcMain.handle('barakah:origin:get-status', (event) => {
     assertTrustedIpc(event);
     return getOriginLockStatus(dataDir);
@@ -300,6 +378,8 @@ async function bootstrap() {
   const userDataRoot = path.join(app.getPath('userData'), 'barakah-data');
   const initResult = initializeLocalDataDir(userDataRoot, { appVersion: APP_VERSION });
   dataDir = initResult.dataDir;
+  sqliteStore = initializeSqliteStore(dataDir, { syncMetaFn: syncSqliteReadinessMeta });
+  syncOutboxMetaCounts();
 
   // Deny unexpected browser permission requests by default
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
@@ -337,6 +417,14 @@ async function bootstrap() {
 async function shutdownCleanly() {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  if (sqliteStore) {
+    try {
+      sqliteStore.close();
+    } catch {
+      // Best-effort SQLite close
+    }
+    sqliteStore = null;
+  }
   if (dataDir) {
     markCleanShutdown(dataDir);
   }

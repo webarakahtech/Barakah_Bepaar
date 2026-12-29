@@ -108,6 +108,7 @@ await test('preload.cjs uses contextBridge without exposing raw Node/fs/ipcRende
   assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('electronAPI'/);
   assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('electronApp'/);
   assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('barakahFs'/);
+  assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('barakahDb'/);
   assert.doesNotMatch(preloadSrc, /require\(['"]node:fs['"]\)/);
   assert.doesNotMatch(preloadSrc, /require\(['"]fs['"]\)/);
   assert.doesNotMatch(preloadSrc, /require\(['"]child_process['"]\)/);
@@ -130,7 +131,14 @@ await test('preload.cjs exposes all methods declared in web/src/types/index.ts p
     'getDiagnostic',
     'getDatabaseReadiness',
     'getOriginLockStatus',
-    'reportOutboxStatus'
+    'reportOutboxStatus',
+    'getReadiness',
+    'getSyncCheckpoints',
+    'listOutbox',
+    'upsertCatalogSnapshot',
+    'recordLocalBill',
+    'planBrowserMigration',
+    'executeBrowserMigration'
   ];
   for (const m of expectedMethods) {
     assert.ok(preloadSrc.includes(`${m}:`), `Missing method in preload.cjs: ${m}`);

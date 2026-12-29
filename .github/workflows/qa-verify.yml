@@ -53,6 +53,8 @@ jobs:
           npm ci
           npm test
           npm run build
+          node electron/verify-electron.mjs
+          node electron/test-phase5-sqlite.mjs
 
       - name: Setup PHP 8.3 & Test PHP Rules
         uses: shivammathur/setup-php@v2

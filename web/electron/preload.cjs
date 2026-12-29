@@ -66,7 +66,18 @@ const barakahFs = Object.freeze({
   reportOutboxStatus: (counts) => ipcRenderer.invoke('barakah:origin:report-outbox', counts)
 });
 
+const barakahDb = Object.freeze({
+  getReadiness: () => ipcRenderer.invoke('barakah:db:get-readiness'),
+  getSyncCheckpoints: (scope, filters) => ipcRenderer.invoke('barakah:db:get-sync-checkpoints', scope, filters),
+  listOutbox: (scope, filters) => ipcRenderer.invoke('barakah:db:list-outbox', scope, filters),
+  upsertCatalogSnapshot: (snapshot) => ipcRenderer.invoke('barakah:db:upsert-catalog-snapshot', snapshot),
+  recordLocalBill: (scope, billPayload) => ipcRenderer.invoke('barakah:db:record-local-bill', scope, billPayload),
+  planBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:plan-browser-migration', snapshot, options),
+  executeBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:execute-browser-migration', snapshot, options)
+});
+
 contextBridge.exposeInMainWorld('isElectron', true);
 contextBridge.exposeInMainWorld('electronAPI', electronAPI);
 contextBridge.exposeInMainWorld('electronApp', electronApp);
 contextBridge.exposeInMainWorld('barakahFs', barakahFs);
+contextBridge.exposeInMainWorld('barakahDb', barakahDb);

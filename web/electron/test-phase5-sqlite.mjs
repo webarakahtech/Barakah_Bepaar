@@ -1,0 +1,846 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const ipcVal = require('./ipc-validation.cjs');
+const localStorageMod = require('./local-storage.cjs');
+const driverMod = require('./sqlite/driver.cjs');
+const migrationsMod = require('./sqlite/migrations.cjs');
+const schemaMod = require('./sqlite/schema.cjs');
+const storeMod = require('./sqlite/store.cjs');
+const txMod = require('./sqlite/transactions.cjs');
+const browserMigMod = require('./sqlite/migration-browser.cjs');
+
+let passed = 0;
+async function test(name, fn) {
+  await fn();
+  passed += 1;
+  console.log(`  PASS  ${name}`);
+}
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'barakah-p5-sqlite-'));
+
+function makeSampleCatalog() {
+  return {
+    storeRevision: 12,
+    taxSlabs: [
+      { id: 'GST-5', name: 'GST 5%', cgst: 2.5, sgst: 2.5, cess: 0, taxClassification: 'TAXABLE' },
+      { id: 'EXEMPT-0', name: 'Exempt 0%', cgst: 0, sgst: 0, cess: 0, taxClassification: 'EXEMPT' }
+    ],
+    baseUnits: [
+      { id: 'U-01', code: 'U-01', name: 'Kg', semanticType: 'weight', canonicalCode: 'KG' },
+      { id: 'U-02', code: 'U-02', name: 'g', semanticType: 'weight', canonicalCode: 'G' },
+      { id: 'U-05', code: 'U-05', name: 'Nos', semanticType: 'count', canonicalCode: 'NOS', isDefaultCount: true },
+      { id: 'U-06', code: 'U-06', name: 'Box', semanticType: 'pack', canonicalCode: 'BOX' }
+    ],
+    products: [
+      {
+        id: 'prod-rice',
+        code: '1001',
+        name: 'Basmati Rice',
+        unit: 'Kg',
+        baseUnitId: 'U-01',
+        boxSize: 25,
+        purchasePrice: 80,
+        mrp: 130,
+        rate: 120,
+        wholesaleRate: 105,
+        branchRate: 110,
+        taxSlabId: 'GST-5',
+        hsnCode: '1006',
+        barcode: '8901001',
+        centralStock: 100,
+        shopStocks: { 'shop-1': 20, 'shop-2': 15 }
+      },
+      {
+        id: 'prod-biscuit',
+        code: '1002',
+        name: 'Butter Biscuit',
+        unit: 'Nos',
+        baseUnitId: 'U-05',
+        boxSize: 10,
+        purchasePrice: 15,
+        mrp: 25,
+        rate: 20,
+        wholesaleRate: 18,
+        branchRate: 19,
+        taxSlabId: 'GST-5',
+        hsnCode: '1905',
+        barcode: '8901002',
+        centralStock: 50,
+        shopStocks: { 'shop-1': 12, 'shop-2': 8 },
+        variants: [
+          {
+            id: 'var-biscuit-box',
+            code: '1002-BOX',
+            label: 'Box of 10',
+            unit: 'Box',
+            factorToBase: 10,
+            stockMode: 'master',
+            mrp: 250,
+            rate: 195,
+            wholesaleRate: 175,
+            branchRate: 185,
+            taxSlabId: 'GST-5'
+          }
+        ]
+      }
+    ],
+    customers: [
+      {
+        code: 'F1',
+        name: 'Cash',
+        phone1: '',
+        balance: 0,
+        points: 0
+      },
+      {
+        code: 'CUST-101',
+        name: 'Amina Traders',
+        phone1: '9876543210',
+        balance: 100,
+        points: 50
+      }
+    ]
+  };
+}
+
+console.log('Running Barakah Bepaar Phase 5 Local SQLite & Atomic Transactions tests...\n');
+
+try {
+  // 1. Driver resolution, PRAGMAs, and fail-closed SQLITE_DRIVER_UNAVAILABLE
+  await test('driver opens <userData>/barakah-data/database/barakah.sqlite with WAL/FULL/FK/busy_timeout and fails closed if missing', () => {
+    assert.throws(
+      () =>
+        driverMod.loadSqliteBackend({
+          _require: () => {
+            throw new Error('module not found');
+          }
+        }),
+      (err) => err && err.code === 'SQLITE_DRIVER_UNAVAILABLE'
+    );
+
+    const dataDir = path.join(tempRoot, 'ud-driver', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir, {
+      syncMetaFn: localStorageMod.syncSqliteReadinessMeta
+    });
+    try {
+      const expectedPath = path.resolve(dataDir, 'database', 'barakah.sqlite');
+      assert.equal(store.dbPath, expectedPath);
+      assert.equal(fs.existsSync(expectedPath), true);
+      assert.equal(store.driverName, 'node:sqlite');
+
+      const pragmas = store.db.getPragmaSnapshot();
+      assert.equal(String(pragmas.journalMode).toLowerCase(), 'wal');
+      assert.equal(pragmas.synchronous, 2); // FULL
+      assert.equal(pragmas.foreignKeys, 1); // ON
+      assert.equal(pragmas.busyTimeout, 5000);
+      assert.equal(store.db.integrityCheck().ok, true);
+    } finally {
+      store.close();
+    }
+  });
+
+  // 2. Migration idempotency, checksum verification, and local-storage readiness sync
+  await test('migrations are idempotent, detect checksum tampering, and synchronize local-storage getDatabaseReadiness()', () => {
+    const dataDir = path.join(tempRoot, 'ud-mig', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+
+    const before = localStorageMod.getDatabaseReadiness(dataDir);
+    assert.equal(before.schemaVersion, 1);
+    assert.equal(before.offlineBillingImplemented, false);
+    assert.ok(before.pendingMigrations.some((m) => m.id === '002_phase5_sqlite_core_tables'));
+
+    const store1 = storeMod.initializeSqliteStore(dataDir, {
+      syncMetaFn: localStorageMod.syncSqliteReadinessMeta
+    });
+    try {
+      const status = storeMod.getSqliteSchemaStatus(store1.db);
+      assert.equal(status.schemaVersion, 2);
+      assert.deepEqual(status.missingTables, []);
+      assert.deepEqual(status.pendingMigrations, []);
+      assert.equal(status.appliedMigrations.length, 2);
+      assert.equal(status.appliedMigrations[1].id, '002_phase5_sqlite_core_tables');
+
+      // Second migration run is a clean no-op
+      const rerun = migrationsMod.runSqliteMigrations(store1.db, {
+        dataDir,
+        syncMetaFn: localStorageMod.syncSqliteReadinessMeta
+      });
+      assert.deepEqual(rerun.newlyApplied, []);
+
+      const after = localStorageMod.getDatabaseReadiness(dataDir);
+      assert.equal(after.schemaVersion, 2);
+      assert.equal(after.sqliteReady, true);
+      assert.equal(after.offlineBillingImplemented, true);
+      assert.deepEqual(after.pendingMigrations, []);
+      assert.ok(after.appliedMigrations.includes('002_phase5_sqlite_core_tables'));
+
+      // Tampering with schema_migrations checksum must fail closed
+      store1.db.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 2').run('bad-checksum');
+      assert.throws(
+        () => migrationsMod.runSqliteMigrations(store1.db),
+        (err) => err && err.code === 'ERR_MIGRATION_CHECKSUM_MISMATCH'
+      );
+    } finally {
+      store1.close();
+    }
+  });
+
+  // 3. Atomic local billing persistence, reopen/restart durability, cost preservation & canonical fingerprint
+  await test('recordLocalBillTransaction atomically commits bill, items, payment, stock, customer & outbox and survives reopen', () => {
+    const dataDir = path.join(tempRoot, 'ud-billing', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir, {
+      syncMetaFn: localStorageMod.syncSqliteReadinessMeta
+    });
+
+    const scope = { username: 'qashop1', role: 'User', shopId: 'shop-1', deviceId: 'TERM-01' };
+    let createdOpId = '';
+    let expectedFp = '';
+
+    try {
+      storeMod.upsertCatalogSnapshot(store.db, makeSampleCatalog());
+
+      const res = txMod.recordLocalBillTransaction(store.db, scope, {
+        id: 'bill-p5-001',
+        billNo: 'SH1-001',
+        shopId: 'shop-1',
+        date: '2026-12-29',
+        time: '11:45 AM',
+        customerCode: 'CUST-101',
+        customerName: 'Amina Traders',
+        paymentMode: 'SPLIT',
+        paidAmount: 20,
+        pendingAmount: 10,
+        pointsRedeemed: 5,
+        discountAmount: 0,
+        isGstBill: true,
+        items: [
+          {
+            productId: 'prod-rice',
+            code: '1001',
+            name: 'Basmati Rice',
+            unit: 'g',
+            qty: 250, // 250g = 0.250 Kg
+            rate: 0.14, // 250 * 0.14 = 35.00 (>= 0.105/g floor)
+            cost: 0.08, // 250 * 0.08 = 20.00 historical cost
+            total: 35
+          }
+        ]
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.syncStatus, 'local_pending');
+      assert.equal(res.outboxStatus, 'pending');
+      assert.equal(res.netAmount, 30); // 35 - 5 points redeemed
+      assert.equal(res.roundOff, 0);
+      assert.equal(res.costTotal, 20);
+      assert.equal(res.baseRevision, 12);
+      assert.match(res.fingerprint, /^[0-9a-f]{64}$/);
+      createdOpId = res.operationId;
+      expectedFp = res.fingerprint;
+
+      // Verify contract fingerprint matches canonical { opType, payload } without volatile transport keys
+      const outboxRows = storeMod.listOutboxForActor(store.db, scope);
+      assert.equal(outboxRows.length, 1);
+      const ob = outboxRows[0];
+      assert.equal(ob.operationId, createdOpId);
+      assert.equal(ob.localSeq, 1);
+      assert.equal(ob.contractVersion, '1.0');
+      assert.equal(ob.schemaVersion, 2);
+      assert.equal(ob.ownerUsername, 'QASHOP1');
+      assert.equal(ob.ownerLevel, 'User');
+      assert.equal(ob.ownerShopId, 'shop-1');
+      assert.equal(ob.deviceId, 'TERM-01');
+      assert.equal(ob.status, 'pending');
+      assert.equal(
+        txMod.computeOperationFingerprint('pos_bill', {
+          ...ob.payload,
+          operationId: 'volatile-ignored',
+          deviceId: 'other',
+          localSeq: 999
+        }),
+        expectedFp
+      );
+    } finally {
+      store.close();
+    }
+
+    // Reopen database cleanly and verify all relational rows persisted
+    const reopened = storeMod.initializeSqliteStore(dataDir);
+    try {
+      const bal = storeMod.getShopStockBalance(reopened.db, 'shop-1', 'prod-rice');
+      assert.equal(bal.qtyMilli, 19750); // 20.000 - 0.250 Kg
+      assert.equal(bal.qty, 19.75);
+
+      const cust = reopened.db.prepare('SELECT * FROM local_customers WHERE code = ?').get('CUST-101');
+      assert.equal(cust.balance_paise, 11000); // 100 + 10 pending
+      assert.equal(cust.points_centi, 4500); // 50 - 5 redeemed
+      assert.equal(cust.total_orders, 1);
+
+      const fullBill = storeMod.getLocalBillById(reopened.db, scope, 'bill-p5-001');
+      assert.equal(fullBill.bill.sync_status, 'local_pending');
+      assert.equal(fullBill.bill.cost_total_paise, 2000);
+      assert.equal(fullBill.items.length, 1);
+      assert.equal(fullBill.items[0].base_qty_deducted_milli, 250);
+      assert.equal(fullBill.items[0].cost_precision, 0.08);
+      assert.equal(fullBill.payments.length, 1);
+
+      const moves = reopened.db
+        .prepare('SELECT * FROM local_stock_movements WHERE operation_id = ?')
+        .all(createdOpId);
+      assert.equal(moves.length, 1);
+      assert.equal(moves[0].qty_milli, -250);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  // 4. Mid-transaction injected failure rolls back cleanly with zero partial rows
+  await test('injected mid-transaction failure rolls back bill, items, stock, customer, movements & outbox completely', () => {
+    const dataDir = path.join(tempRoot, 'ud-rollback', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir);
+    const scope = { username: 'QASHOP1', role: 'User', shopId: 'shop-1' };
+
+    try {
+      storeMod.upsertCatalogSnapshot(store.db, makeSampleCatalog());
+
+      assert.throws(
+        () =>
+          txMod.recordLocalBillTransaction(
+            store.db,
+            scope,
+            {
+              id: 'bill-rollback-1',
+              billNo: 'SH1-RB-1',
+              shopId: 'shop-1',
+              customerCode: 'CUST-101',
+              paymentMode: 'CREDIT',
+              paidAmount: 0,
+              pendingAmount: 120,
+              items: [
+                {
+                  productId: 'prod-rice',
+                  code: '1001',
+                  name: 'Basmati Rice',
+                  unit: 'Kg',
+                  qty: 1,
+                  rate: 120,
+                  total: 120
+                }
+              ]
+            },
+            {
+              onBeforeOutboxInsert: () => {
+                throw new Error('SIMULATED_POWER_LOSS_BEFORE_OUTBOX');
+              }
+            }
+          ),
+        /SIMULATED_POWER_LOSS_BEFORE_OUTBOX/
+      );
+
+      // Assert zero partial rows in EVERY domain & outbox table
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS c FROM local_bills').get().c, 0);
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS c FROM local_bill_items').get().c, 0);
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS c FROM local_payments').get().c, 0);
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS c FROM local_stock_movements').get().c, 0);
+      assert.equal(store.db.prepare('SELECT COUNT(*) AS c FROM local_outbox').get().c, 0);
+
+      // Stock and customer balances are 100% untouched
+      assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-rice').qtyMilli, 20000);
+      const cust = store.db.prepare('SELECT * FROM local_customers WHERE code = ?').get('CUST-101');
+      assert.equal(cust.balance_paise, 10000);
+      assert.equal(cust.total_orders, 0);
+    } finally {
+      store.close();
+    }
+  });
+
+  // 5. Abrupt SIGKILL child-process termination test
+  await test('abrupt SIGKILL leaves committed WAL data intact, rolls back uncommitted tx, and recovers pending outbox', async () => {
+    const dataDir = path.join(tempRoot, 'ud-sigkill', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+
+    // Seed initial catalog via parent then close before spawning child
+    {
+      const initStore = storeMod.initializeSqliteStore(dataDir);
+      storeMod.upsertCatalogSnapshot(initStore.db, makeSampleCatalog());
+      initStore.close();
+    }
+
+    const workerScript = path.join(tempRoot, 'sigkill-worker.cjs');
+    const sqliteDir = path.join(__dirname, 'sqlite');
+    fs.writeFileSync(
+      workerScript,
+      `
+      const storeMod = require(${JSON.stringify(path.join(sqliteDir, 'store.cjs'))});
+      const txMod = require(${JSON.stringify(path.join(sqliteDir, 'transactions.cjs'))});
+      const dataDir = process.argv[2];
+      const store = storeMod.initializeSqliteStore(dataDir);
+      const scope = { username: 'QASHOP1', role: 'User', shopId: 'shop-1', deviceId: 'KILL-DEV' };
+
+      // Commit Bill 1 cleanly
+      txMod.recordLocalBillTransaction(store.db, scope, {
+        id: 'bill-sigkill-committed',
+        billNo: 'SK-001',
+        operationId: 'op-sigkill-committed',
+        shopId: 'shop-1',
+        paymentMode: 'CASH',
+        items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 2, rate: 120, total: 240 }]
+      });
+
+      // Start an uncommitted transaction (Bill 2) and wait for SIGKILL before COMMIT!
+      store.db.exec('BEGIN IMMEDIATE;');
+      store.db.prepare(
+        "INSERT INTO local_outbox (operation_id, op_type, actor_username, actor_role, shop_id, device_id, payload_json, fingerprint_sha256, status, created_at, updated_at) VALUES ('op-sigkill-uncommitted', 'pos_bill', 'QASHOP1', 'User', 'shop-1', 'KILL-DEV', '{}', 'abc', 'pending', '2026-12-29T00:00:00Z', '2026-12-29T00:00:00Z')"
+      ).run();
+      store.db.prepare(
+        "UPDATE local_shop_stock_balances SET qty_milli = 0, qty = 0 WHERE shop_id = 'shop-1' AND product_id = 'prod-rice'"
+      ).run();
+
+      process.stdout.write('READY_FOR_SIGKILL\\n');
+      setInterval(() => {}, 1000);
+      `,
+      'utf8'
+    );
+
+    const child = spawn(process.execPath, [workerScript, dataDir], {
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+
+    await new Promise((resolve, reject) => {
+      let out = '';
+      let err = '';
+      const timer = setTimeout(() => reject(new Error(`SIGKILL worker timed out. out=${out} err=${err}`)), 10000);
+      child.stdout.on('data', (chunk) => {
+        out += chunk.toString();
+        if (out.includes('READY_FOR_SIGKILL')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        err += chunk.toString();
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`SIGKILL worker exited early (${code}). out=${out} err=${err}`));
+      });
+    });
+
+    child.kill('SIGKILL');
+    await new Promise((resolve) => child.on('exit', resolve));
+
+    // Reopen after abrupt SIGKILL
+    const recovered = storeMod.initializeSqliteStore(dataDir);
+    try {
+      const check = recovered.db.integrityCheck();
+      assert.equal(check.ok, true);
+
+      const outbox = storeMod.listOutboxForActor(recovered.db, {
+        username: 'QASHOP1',
+        role: 'User',
+        shopId: 'shop-1'
+      });
+      assert.equal(outbox.length, 1);
+      assert.equal(outbox[0].operationId, 'op-sigkill-committed');
+      assert.equal(outbox[0].status, 'pending');
+
+      // Stock must reflect ONLY committed Bill 1 (20 - 2 = 18 Kg), NOT uncommitted qty=0!
+      const bal = storeMod.getShopStockBalance(recovered.db, 'shop-1', 'prod-rice');
+      assert.equal(bal.qtyMilli, 18000);
+      assert.equal(bal.qty, 18);
+    } finally {
+      recovered.close();
+    }
+  });
+
+  // 6. Duplicate operationId rejection, weighted vs discrete qty, floor rate, insufficient stock & cumulative cart check
+  await test('enforces duplicate operationId, discrete/weighted UOM, floor pricing, and cumulative stock rollback', () => {
+    const dataDir = path.join(tempRoot, 'ud-rules', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir);
+    const scope = { username: 'QASHOP1', role: 'User', shopId: 'shop-1' };
+
+    try {
+      storeMod.upsertCatalogSnapshot(store.db, makeSampleCatalog());
+
+      // Weighted 0.25 Kg succeeds (= 250 milli deduction)
+      const weightedRes = txMod.recordLocalBillTransaction(store.db, scope, {
+        id: 'bill-w-1',
+        billNo: 'W-001',
+        operationId: 'op-dup-check-1',
+        shopId: 'shop-1',
+        paymentMode: 'CASH',
+        items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 0.25, rate: 120, total: 30 }]
+      });
+      assert.equal(weightedRes.ok, true);
+      assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-rice').qtyMilli, 19750);
+
+      // Duplicate operationId rejected cleanly without double mutation
+      assert.throws(
+        () =>
+          txMod.recordLocalBillTransaction(store.db, scope, {
+            id: 'bill-w-2',
+            billNo: 'W-002',
+            operationId: 'op-dup-check-1',
+            shopId: 'shop-1',
+            paymentMode: 'CASH',
+            items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 1, rate: 120, total: 120 }]
+          }),
+        (err) => err && err.code === 'ERR_DUPLICATE_OPERATION_ID'
+      );
+      assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-rice').qtyMilli, 19750);
+
+      // Discrete fractional quantity (1.5 Nos) rejected
+      assert.throws(
+        () =>
+          txMod.recordLocalBillTransaction(store.db, scope, {
+            id: 'bill-disc-err',
+            billNo: 'D-001',
+            shopId: 'shop-1',
+            paymentMode: 'CASH',
+            items: [{ productId: 'prod-biscuit', code: '1002', name: 'Butter Biscuit', unit: 'Nos', qty: 1.5, rate: 20, total: 30 }]
+          }),
+        (err) => err && err.code === 'ERR_INVALID_DISCRETE_QTY'
+      );
+
+      // Floor rate violation (prod-rice min wholesale floor is 105/Kg, selling at 90/Kg rejected)
+      assert.throws(
+        () =>
+          txMod.recordLocalBillTransaction(store.db, scope, {
+            id: 'bill-floor-err',
+            billNo: 'F-001',
+            shopId: 'shop-1',
+            paymentMode: 'CASH',
+            items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 1, rate: 90, total: 90 }]
+          }),
+        (err) => err && err.code === 'ERR_RATE_BELOW_FLOOR'
+      );
+
+      // Cumulative stock check across variant + base (1 Box = 10 Nos + 5 Nos = 15 Nos > 12 Nos available!)
+      assert.throws(
+        () =>
+          txMod.recordLocalBillTransaction(store.db, scope, {
+            id: 'bill-cumul-err',
+            billNo: 'C-001',
+            shopId: 'shop-1',
+            paymentMode: 'CASH',
+            items: [
+              {
+                productId: 'prod-biscuit',
+                baseProductId: 'prod-biscuit',
+                variantId: 'var-biscuit-box',
+                code: '1002-BOX',
+                name: 'Butter Biscuit',
+                unit: 'Box',
+                qty: 1,
+                rate: 195,
+                total: 195
+              },
+              {
+                productId: 'prod-biscuit',
+                code: '1002',
+                name: 'Butter Biscuit',
+                unit: 'Nos',
+                qty: 5,
+                rate: 20,
+                total: 100
+              }
+            ]
+          }),
+        (err) => err && err.code === 'ERR_INSUFFICIENT_STOCK'
+      );
+      assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-biscuit').qtyMilli, 12000);
+    } finally {
+      store.close();
+    }
+  });
+
+  // 7. Cross-user & cross-shop outbox isolation + contract state machine transitions
+  await test('enforces strict user/shop isolation on outbox, receipts, checkpoints, and state transitions', () => {
+    const dataDir = path.join(tempRoot, 'ud-iso', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir);
+
+    const shop1UserA = { username: 'CASHIER_A', role: 'User', shopId: 'shop-1', deviceId: 'DEV-1' };
+    const shop1UserB = { username: 'CASHIER_B', role: 'User', shopId: 'shop-1', deviceId: 'DEV-1B' };
+    const shop2User = { username: 'CASHIER_S2', role: 'User', shopId: 'shop-2', deviceId: 'DEV-2' };
+    const hqAdmin = { username: 'ADMIN', role: 'Administrator', shopId: 'Central', deviceId: 'HQ-1' };
+
+    try {
+      storeMod.upsertCatalogSnapshot(store.db, makeSampleCatalog());
+
+      const r1 = txMod.recordLocalBillTransaction(store.db, shop1UserA, {
+        id: 'iso-b1',
+        billNo: 'ISO-1',
+        operationId: 'op-iso-s1-a',
+        shopId: 'shop-1',
+        paymentMode: 'CASH',
+        items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 1, rate: 120, total: 120 }]
+      });
+      txMod.recordLocalBillTransaction(store.db, shop2User, {
+        id: 'iso-b2',
+        billNo: 'ISO-2',
+        operationId: 'op-iso-s2',
+        shopId: 'shop-2',
+        paymentMode: 'CASH',
+        items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 1, rate: 120, total: 120 }]
+      });
+
+      // Cross-shop bill creation blocked for shop-1 User
+      assert.throws(
+        () =>
+          txMod.recordLocalBillTransaction(store.db, shop1UserA, {
+            id: 'iso-forged',
+            billNo: 'FORGED-2',
+            shopId: 'shop-2',
+            paymentMode: 'CASH',
+            items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 1, rate: 120, total: 120 }]
+          }),
+        (err) => err && err.code === 'ERR_SHOP_SCOPE_VIOLATION'
+      );
+
+      // Same-shop different user (CASHIER_B) sees 0 ops belonging to CASHIER_A
+      assert.equal(storeMod.listOutboxForActor(store.db, shop1UserB).length, 0);
+      assert.equal(storeMod.listOutboxForActor(store.db, shop1UserA).length, 1);
+      assert.throws(
+        () => storeMod.listOutboxForActor(store.db, shop1UserA, { shopId: 'shop-2' }),
+        (err) => err && err.code === 'ERR_OUTBOX_SCOPE_FORBIDDEN'
+      );
+      assert.throws(
+        () => storeMod.transitionOutboxStatus(store.db, shop1UserB, 'op-iso-s1-a', 'syncing'),
+        (err) => err && err.code === 'ERR_OUTBOX_SCOPE_FORBIDDEN'
+      );
+      assert.throws(
+        () => storeMod.transitionOutboxStatus(store.db, shop2User, 'op-iso-s1-a', 'syncing'),
+        (err) => err && err.code === 'ERR_OUTBOX_SCOPE_FORBIDDEN'
+      );
+      assert.throws(
+        () =>
+          storeMod.recordServerReceipt(store.db, shop2User, {
+            operationId: 'op-iso-s1-a',
+            storeRevision: 20,
+            entityId: 'iso-b1'
+          }),
+        (err) => err && err.code === 'ERR_OUTBOX_SCOPE_FORBIDDEN'
+      );
+      assert.throws(
+        () =>
+          storeMod.updateSyncCheckpoint(store.db, shop1UserA, {
+            shopId: 'shop-2',
+            lastLocalSeq: 1,
+            lastAckedRevision: 10
+          }),
+        (err) => err && err.code === 'ERR_OUTBOX_SCOPE_FORBIDDEN'
+      );
+
+      // HQ Admin can inspect across shops
+      assert.equal(storeMod.listOutboxForActor(store.db, hqAdmin).length, 2);
+
+      // Contract state transitions: pending -> syncing -> outcome_unknown -> pending (requires verifiedNotCommitted) -> syncing -> committed
+      assert.throws(
+        () => storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'committed'),
+        (err) => err && err.code === 'ERR_INVALID_OUTBOX_TRANSITION'
+      );
+      storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'syncing');
+      // 401 auth expired preserves pending
+      storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'pending', {
+        lastHttpStatus: 401,
+        lastError: 'Session expired'
+      });
+      storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'syncing');
+      storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'outcome_unknown', {
+        incrementRetry: true,
+        lastError: 'Network timeout'
+      });
+      assert.throws(
+        () => storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'pending'),
+        (err) => err && err.code === 'ERR_INVALID_OUTBOX_TRANSITION'
+      );
+      storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'pending', {
+        verifiedNotCommitted: true
+      });
+      storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'syncing');
+
+      storeMod.recordServerReceipt(store.db, shop1UserA, {
+        operationId: 'op-iso-s1-a',
+        operationType: 'pos_bill',
+        fingerprint: r1.fingerprint,
+        entityId: 'iso-b1',
+        storeRevision: 25,
+        committedAt: '2026-12-29T12:00:00Z'
+      });
+
+      // Terminal committed cannot transition further
+      assert.throws(
+        () => storeMod.transitionOutboxStatus(store.db, shop1UserA, 'op-iso-s1-a', 'pending'),
+        (err) => err && err.code === 'ERR_INVALID_OUTBOX_TRANSITION'
+      );
+
+      const cps = storeMod.getSyncCheckpointsForActor(store.db, shop1UserA);
+      assert.equal(cps.length, 1);
+      assert.equal(cps[0].lastAckedRevision, 25);
+      assert.equal(cps[0].lastLocalSeq, 1);
+    } finally {
+      store.close();
+    }
+  });
+
+  // 8. Browser outbox migration + backup preservation + idempotency
+  await test('browser outbox migration writes backup to backups/, imports idempotently, and blocks auto-clearing', () => {
+    const dataDir = path.join(tempRoot, 'ud-browser-mig', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir);
+
+    try {
+      const browserSnapshot = {
+        sourceOrigin: 'http://127.0.0.1:41731',
+        catalog: makeSampleCatalog(),
+        outbox: {
+          _rev: 5,
+          bills: [
+            {
+              id: 'leg-b1',
+              billNo: 'LEG-001',
+              shopId: 'shop-1',
+              date: '2026-12-28',
+              time: '09:00 AM',
+              customerCode: 'F1',
+              customerName: 'Cash',
+              cashier: 'QASHOP1',
+              grossAmount: 120,
+              netAmount: 120,
+              paidAmount: 120,
+              pendingAmount: 0,
+              paymentMode: 'CASH',
+              operationId: 'op-leg-bill-1',
+              payloadHash: 'abcd1234:120',
+              ownerUsername: 'QASHOP1',
+              ownerLevel: 'User',
+              ownerShopId: 'shop-1',
+              items: [{ productId: 'prod-rice', code: '1001', name: 'Basmati Rice', unit: 'Kg', qty: 1, rate: 120, total: 120 }]
+            }
+          ],
+          rejectedBills: [
+            {
+              bill: {
+                id: 'leg-b2',
+                billNo: 'LEG-002',
+                shopId: 'shop-1',
+                netAmount: 40,
+                items: []
+              },
+              operationId: 'op-leg-rej-1',
+              payloadHash: 'rej999:40',
+              error: 'Insufficient stock on server',
+              status: 422,
+              rejectedAt: '2026-12-28T10:00:00Z',
+              opStatus: 'rejected',
+              ownerUsername: 'QASHOP1',
+              ownerLevel: 'User',
+              ownerShopId: 'shop-1'
+            }
+          ],
+          deltaOps: [
+            {
+              operationId: 'op-leg-delta-1',
+              payloadHash: 'dlt555:80',
+              action: 'collect_udhar',
+              data: { customerCode: 'CUST-101', amount: 50 },
+              status: 'outcome_unknown',
+              attempts: 2,
+              lastError: 'Gateway timeout',
+              lastHttpStatus: 504,
+              createdAt: '2026-12-28T10:05:00Z',
+              ownerUsername: 'QASHOP1',
+              ownerLevel: 'User',
+              ownerShopId: 'shop-1'
+            },
+            {
+              operationId: 'op-leg-delta-done',
+              action: 'upsert_customer',
+              data: { code: 'CUST-101' },
+              status: 'resolved'
+            }
+          ]
+        }
+      };
+
+      const plan = browserMigMod.planBrowserOutboxMigration(store.db, dataDir, browserSnapshot);
+      assert.equal(plan.toMigrateCount, 3);
+      assert.equal(plan.alreadyImportedCount, 0);
+      assert.equal(plan.clearBrowserOutboxAllowed, false);
+
+      const exec1 = browserMigMod.migrateBrowserOutboxToSqlite(store.db, dataDir, browserSnapshot);
+      assert.equal(exec1.ok, true);
+      assert.equal(exec1.migratedCount, 3);
+      assert.equal(exec1.migratedBills, 1);
+      assert.equal(exec1.migratedRejectedBills, 1);
+      assert.equal(exec1.migratedDeltaOps, 1);
+      assert.equal(exec1.skippedDuplicates, 0);
+      assert.equal(exec1.clearBrowserOutboxAllowed, false);
+      assert.ok(exec1.backupPath.startsWith(path.resolve(dataDir, 'backups')));
+      assert.equal(fs.existsSync(exec1.backupPath), true);
+
+      // Re-running migration is 100% idempotent
+      const exec2 = browserMigMod.migrateBrowserOutboxToSqlite(store.db, dataDir, browserSnapshot);
+      assert.equal(exec2.migratedCount, 0);
+      assert.equal(exec2.skippedDuplicates, 3);
+      assert.equal(exec2.clearBrowserOutboxAllowed, false);
+
+      const rows = storeMod.listOutboxForActor(store.db, {
+        username: 'QASHOP1',
+        role: 'User',
+        shopId: 'shop-1'
+      });
+      assert.equal(rows.length, 3);
+      const byId = new Map(rows.map((r) => [r.operationId, r]));
+      assert.equal(byId.get('op-leg-bill-1').status, 'pending');
+      assert.equal(byId.get('op-leg-bill-1').payload.legacyPayloadHash, 'abcd1234:120');
+      assert.equal(byId.get('op-leg-rej-1').status, 'rejected');
+      assert.equal(byId.get('op-leg-rej-1').lastHttpStatus, 422);
+      assert.equal(byId.get('op-leg-delta-1').status, 'outcome_unknown');
+      assert.equal(byId.get('op-leg-delta-1').retryCount, 2);
+    } finally {
+      store.close();
+    }
+  });
+
+  // 9. IPC validation blocking raw SQL, arbitrary tables, paths, and prototype pollution
+  await test('IPC validation blocks raw SQL strings, arbitrary table names, paths, and untrusted inputs', () => {
+    assert.throws(() => ipcVal.validateAuthScope({ username: 'admin', role: 'Superuser', shopId: 'shop-1' }));
+    assert.throws(() => ipcVal.validateAuthScope({ username: 'admin', role: 'User', shopId: '../etc' }));
+    assert.throws(() => ipcVal.validateOutboxListFilters({ sql: 'SELECT * FROM local_outbox' }));
+    assert.throws(() => ipcVal.validateOutboxListFilters({ tableName: 'local_bills' }));
+    assert.throws(() => ipcVal.validateCatalogSnapshotPayload({ dbPath: 'C:\\evil.sqlite' }));
+    assert.throws(() =>
+      ipcVal.validateRecordLocalBillArgs(
+        { username: 'QASHOP1', role: 'User', shopId: 'shop-1' },
+        { id: 'b1', billNo: 'B1', query: 'DROP TABLE local_bills', items: [{ productId: 'p1', qty: 1, rate: 10 }] }
+      )
+    );
+    assert.throws(() =>
+      ipcVal.validateBrowserMigrationArgs({ outbox: {}, filePath: '/etc/passwd' })
+    );
+
+    const preloadSrc = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8');
+    assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('barakahDb'/);
+    assert.doesNotMatch(preloadSrc, /executeSql|runSql|rawQuery/i);
+  });
+} finally {
+  fs.rmSync(tempRoot, { recursive: true, force: true });
+}
+
+console.log(`\nPhase 5 SQLite verification complete: ${passed} passed, 0 failed.`);
