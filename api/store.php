@@ -327,10 +327,14 @@ if ($method === 'GET') {
 }
 
 if ($method === 'POST') {
+    if ($auth['level'] !== 'Administrator') {
+        json_error('Only Administrator can perform full store sync.', 403);
+    }
     $body = read_json_body();
     $store = $body['store'] ?? $body;
-    $expectedRevision = isset($body['expectedRevision']) && is_numeric($body['expectedRevision'])
-        ? (int) $body['expectedRevision']
+    $rawExpectedRev = $body['expectedRevision'] ?? ($body['storeRevision'] ?? null);
+    $expectedRevision = $rawExpectedRev !== null && is_numeric($rawExpectedRev)
+        ? (int) $rawExpectedRev
         : null;
     if (!is_array($store) || !isset($store['shops']) || !is_array($store['shops'])) {
         json_error('Invalid store snapshot payload.', 400);
@@ -340,16 +344,20 @@ if ($method === 'POST') {
 
     $pdo->beginTransaction();
     try {
-        if ($auth['level'] !== 'Administrator') {
-            $pdo->rollBack();
-            json_error('Only Administrator can perform full store sync.', 403);
-        }
         $currentRevision = get_store_revision($pdo, true);
         $existingShops = (int) $pdo->query('SELECT COUNT(*) FROM shops FOR UPDATE')->fetchColumn();
         if ($existingShops > 0 && ($expectedRevision === null || $expectedRevision !== $currentRevision)) {
             $pdo->rollBack();
             $expLabel = $expectedRevision === null ? 'missing' : (string) $expectedRevision;
-            json_error("Stale full-store snapshot rejected (expected rev {$expLabel}, server rev {$currentRevision}). Refresh before retrying.", 409);
+            json_error(
+                "Stale full-store snapshot rejected (expected rev {$expLabel}, server rev {$currentRevision}). Refresh before retrying.",
+                409,
+                [
+                    'code' => 'REVISION_CONFLICT',
+                    'currentRevision' => $currentRevision,
+                    'expectedRevision' => $expectedRevision,
+                ]
+            );
         }
         $existingStaffPins = [];
         foreach ($pdo->query('SELECT id, pin_fallback FROM staff FOR UPDATE')->fetchAll() as $pinRow) {
@@ -731,7 +739,9 @@ if ($method === 'POST') {
             ]);
         }
 
-        $nextRevision = bump_store_revision($pdo);
+        $nextRevision = bump_store_revision($pdo, [
+            ['entityType' => 'full_reset', 'entityId' => '*', 'shopId' => '__hq__', 'actionType' => 'full_store_replace', 'actor' => (string) ($auth['username'] ?? 'ADMIN')],
+        ]);
         $pdo->commit();
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
