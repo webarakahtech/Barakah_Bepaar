@@ -13,7 +13,8 @@ const {
   validateSyncCheckpointsQuery,
   validateCatalogSnapshotPayload,
   validateRecordLocalBillArgs,
-  validateBrowserMigrationArgs
+  validateBrowserMigrationArgs,
+  validateOperationIdArg
 } = require('./ipc-validation.cjs');
 const {
   initializeLocalDataDir,
@@ -33,7 +34,9 @@ const {
   upsertCatalogSnapshot,
   listOutboxForActor,
   getSyncCheckpointsForActor,
-  getOutboxCounts
+  getOutboxCounts,
+  getBrowserMigrationCutoverStatus,
+  isLegacyOperationMigrated
 } = require('./sqlite/store.cjs');
 const { recordLocalBillTransaction } = require('./sqlite/transactions.cjs');
 const {
@@ -292,6 +295,17 @@ function registerIpcHandlers() {
     const result = migrateBrowserOutboxToSqlite(requireSqliteDb(), dataDir, validated.snapshot, validated.options);
     syncOutboxMetaCounts();
     return result;
+  });
+
+  ipcMain.handle('barakah:db:get-browser-migration-cutover-status', (event) => {
+    assertTrustedIpc(event);
+    return getBrowserMigrationCutoverStatus(requireSqliteDb());
+  });
+
+  ipcMain.handle('barakah:db:is-legacy-operation-migrated', (event, operationId) => {
+    assertTrustedIpc(event);
+    const validOpId = validateOperationIdArg(operationId);
+    return isLegacyOperationMigrated(requireSqliteDb(), validOpId);
   });
 
   ipcMain.handle('barakah:origin:get-status', (event) => {

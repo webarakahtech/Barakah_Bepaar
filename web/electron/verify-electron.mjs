@@ -34,8 +34,24 @@ function httpGet(url, headers = {}) {
   });
 }
 
+// Canonical ASN.1 DER INTEGER value normalization (strips redundant leading 0x00, preserves [0], pads 0x00 iff MSB set)
+function normalizeDerIntBytes(buf) {
+  let start = 0;
+  while (start < buf.length && buf[start] === 0) {
+    start += 1;
+  }
+  let b = buf.subarray(start);
+  if (b.length === 0) {
+    return Buffer.from([0]);
+  }
+  if ((b[0] & 0x80) !== 0) {
+    return Buffer.concat([Buffer.from([0]), b]);
+  }
+  return Buffer.from(b);
+}
+
 // Minimal DER/PEM self-signed X.509 certificate generator (pure Node crypto, cross-platform)
-function generateSelfSignedCert(commonName = '127.0.0.1') {
+function generateSelfSignedCert(commonName = '127.0.0.1', options = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
 
@@ -50,13 +66,21 @@ function generateSelfSignedCert(commonName = '127.0.0.1') {
   const seq = (...parts) => tag(0x30, Buffer.concat(parts));
   const set = (...parts) => tag(0x31, Buffer.concat(parts));
   const oid = (bytes) => tag(0x06, Buffer.from(bytes));
-  const intBuf = (buf) => {
-    const b = (buf[0] & 0x80) ? Buffer.concat([Buffer.from([0]), buf]) : buf;
-    return tag(0x02, b);
-  };
+  const intBuf = (buf) => tag(0x02, normalizeDerIntBytes(buf));
   const utf8 = (s) => tag(0x0c, Buffer.from(s, 'utf8'));
   const utc = (d) => tag(0x17, Buffer.from(d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z', 'ascii'));
   const bitStr = (buf) => tag(0x03, Buffer.concat([Buffer.from([0]), buf]));
+
+  const serialBytes = options.serialBytes
+    ? Buffer.from(options.serialBytes)
+    : (() => {
+        const rnd = crypto.randomBytes(8);
+        rnd[0] &= 0x7f;
+        if (rnd.every((byte) => byte === 0)) {
+          rnd[rnd.length - 1] = 1;
+        }
+        return rnd;
+      })();
 
   const sha256RsaAlg = seq(oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), tag(0x05, Buffer.alloc(0)));
   const name = seq(set(seq(oid([0x55, 0x04, 0x03]), utf8(commonName))));
@@ -68,7 +92,7 @@ function generateSelfSignedCert(commonName = '127.0.0.1') {
   );
   const tbs = seq(
     tag(0xa0, intBuf(Buffer.from([2]))), // v3
-    intBuf(crypto.randomBytes(8)),
+    intBuf(serialBytes),
     sha256RsaAlg,
     name,
     seq(utc(now), utc(later)),
@@ -138,7 +162,9 @@ await test('preload.cjs exposes all methods declared in web/src/types/index.ts p
     'upsertCatalogSnapshot',
     'recordLocalBill',
     'planBrowserMigration',
-    'executeBrowserMigration'
+    'executeBrowserMigration',
+    'getBrowserMigrationCutoverStatus',
+    'isLegacyOperationMigrated'
   ];
   for (const m of expectedMethods) {
     assert.ok(preloadSrc.includes(`${m}:`), `Missing method in preload.cjs: ${m}`);
@@ -359,7 +385,7 @@ try {
       await untrustedBridge.close();
     }
 
-    // 7b. Trusted CA cert succeeds and preserves auth headers, while blocking insecure 302 redirect
+  // 7b. Trusted CA cert succeeds and preserves auth headers, while blocking insecure 302 redirect
     const trustedBridge = await createBridgeServer({
       distDir: fakeDist,
       port: 0,
@@ -377,6 +403,66 @@ try {
     } finally {
       await trustedBridge.close();
       await new Promise((r) => tlsBackend.close(r));
+    }
+  });
+
+  // 7c. Regression test for canonical DER INTEGER serial encoding (OpenSSL 3.5+ / Node 22.24.0 ERR_OSSL_ASN1_ILLEGAL_PADDING)
+  await test('DER INTEGER normalization handles serial edge bytes (0x00, 0x00 0x05, 0x00 0xff, 0x80 0x01) with X509Certificate & TLS', async () => {
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x00])), Buffer.from([0x00]));
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x00, 0x05])), Buffer.from([0x05]));
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x00, 0xff])), Buffer.from([0x00, 0xff]));
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x80, 0x01])), Buffer.from([0x00, 0x80, 0x01]));
+
+    const edgeCases = [
+      { bytes: [0x00], expectedSerialHex: '00' },
+      { bytes: [0x00, 0x05], expectedSerialHex: '05' },
+      { bytes: [0x00, 0xff], expectedSerialHex: 'FF' },
+      { bytes: [0x80, 0x01], expectedSerialHex: '8001' }
+    ];
+
+    const fakeDistEdge = path.join(tempRoot, 'fake-dist-tls-edge');
+    fs.mkdirSync(fakeDistEdge, { recursive: true });
+    fs.writeFileSync(path.join(fakeDistEdge, 'index.html'), '<!doctype html><html><body>TLS Edge</body></html>', 'utf8');
+
+    for (const edge of edgeCases) {
+      const { cert, key } = generateSelfSignedCert('127.0.0.1', { serialBytes: edge.bytes });
+      const x509 = new crypto.X509Certificate(cert);
+      assert.equal(x509.serialNumber.replace(/^0+/, '') || '00', edge.expectedSerialHex.replace(/^0+/, '') || '00');
+
+      const tlsServer = https.createServer({ cert, key }, (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, serial: x509.serialNumber }));
+      });
+      await new Promise((r) => tlsServer.listen(0, '127.0.0.1', r));
+      const port = tlsServer.address().port;
+
+      const untrusted = await createBridgeServer({
+        distDir: fakeDistEdge,
+        port: 0,
+        apiTarget: `https://127.0.0.1:${port}`
+      });
+      try {
+        const failRes = await httpGet(`${untrusted.origin}/api/me.php`);
+        assert.equal(failRes.status, 502);
+        assert.equal(JSON.parse(failRes.body).code, 'DESKTOP_TLS_VERIFICATION_FAILED');
+      } finally {
+        await untrusted.close();
+      }
+
+      const trusted = await createBridgeServer({
+        distDir: fakeDistEdge,
+        port: 0,
+        apiTarget: `https://127.0.0.1:${port}`,
+        caCert: cert
+      });
+      try {
+        const okRes = await httpGet(`${trusted.origin}/api/me.php`);
+        assert.equal(okRes.status, 200);
+        assert.equal(JSON.parse(okRes.body).ok, true);
+      } finally {
+        await trusted.close();
+        await new Promise((r) => tlsServer.close(r));
+      }
     }
   });
 

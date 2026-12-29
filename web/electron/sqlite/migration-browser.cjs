@@ -13,7 +13,11 @@ const {
   toMilliUnits,
   toPaise
 } = require('./transactions.cjs');
-const { upsertCatalogSnapshot } = require('./store.cjs');
+const {
+  BROWSER_CUTOVER_SETTING_KEY,
+  getBrowserMigrationCutoverStatus,
+  upsertCatalogSnapshot
+} = require('./store.cjs');
 
 function writeFileAtomic(filePath, content) {
   const dir = path.dirname(filePath);
@@ -201,6 +205,7 @@ function planBrowserOutboxMigration(db, _dataDir, browserSnapshot, options = {})
     }
   }
 
+  const cutoverStatus = getBrowserMigrationCutoverStatus(db);
   return {
     ok: true,
     totalCandidates: allOps.length,
@@ -212,6 +217,8 @@ function planBrowserOutboxMigration(db, _dataDir, browserSnapshot, options = {})
     malformedEntriesCount: billPlan.malformedCount + deltaPlan.malformedCount,
     catalogProductsCount: Array.isArray(catalog.products) ? catalog.products.length : 0,
     catalogCustomersCount: Array.isArray(catalog.customers) ? catalog.customers.length : 0,
+    cutoverActive: cutoverStatus.cutoverActive,
+    activeSyncEngine: cutoverStatus.activeSyncEngine,
     clearBrowserOutboxAllowed: false
   };
 }
@@ -480,13 +487,41 @@ function migrateBrowserOutboxToSqlite(db, dataDir, browserSnapshot, options = {}
       migratedDeltaOps += 1;
     }
 
+    const candidateOpIds = [
+      ...billPlan.candidates.map((c) => c.operationId),
+      ...deltaPlan.candidates.map((c) => c.operationId)
+    ];
+    const priorCutover = getBrowserMigrationCutoverStatus(db);
+    const mergedIdSet = new Set(priorCutover.migratedOperationIds);
+    for (const opId of candidateOpIds) {
+      mergedIdSet.add(opId);
+    }
+    const mergedOperationIds = Array.from(mergedIdSet);
+    const cutoverRecord = {
+      activeSyncEngine: 'sqlite',
+      migratedOperationIds: mergedOperationIds,
+      migratedAt: nowIso,
+      backupPath,
+      backupFile,
+      clearBrowserOutboxAllowed: false
+    };
+    db.prepare(
+      `INSERT INTO local_app_settings (setting_key, setting_value_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(setting_key) DO UPDATE SET
+         setting_value_json = excluded.setting_value_json,
+         updated_at = excluded.updated_at`
+    ).run(BROWSER_CUTOVER_SETTING_KEY, JSON.stringify(cutoverRecord), nowIso);
+
     return {
       migratedBills,
       migratedRejectedBills,
       migratedDeltaOps,
       migratedCatalogProducts,
       migratedCatalogCustomers,
-      skippedDuplicates
+      skippedDuplicates,
+      candidateOpIds,
+      totalMigratedOperationIds: mergedOperationIds.length
     };
   }, 'IMMEDIATE');
 
@@ -495,6 +530,7 @@ function migrateBrowserOutboxToSqlite(db, dataDir, browserSnapshot, options = {}
     ok: true,
     backupFile,
     backupPath,
+    activeSyncEngine: 'sqlite',
     migratedCount,
     migratedBills: summary.migratedBills,
     migratedRejectedBills: summary.migratedRejectedBills,
@@ -502,6 +538,8 @@ function migrateBrowserOutboxToSqlite(db, dataDir, browserSnapshot, options = {}
     migratedCatalogProducts: summary.migratedCatalogProducts,
     migratedCatalogCustomers: summary.migratedCatalogCustomers,
     skippedDuplicates: summary.skippedDuplicates,
+    migratedOperationIds: summary.candidateOpIds,
+    totalMigratedOperationIds: summary.totalMigratedOperationIds,
     malformedEntriesCount: billPlan.malformedCount + deltaPlan.malformedCount,
     clearBrowserOutboxAllowed: false,
     requiresVerificationNote: 'Source browser outbox preserved until server receipt/migration verification is confirmed.'

@@ -73,7 +73,9 @@ const barakahDb = Object.freeze({
   upsertCatalogSnapshot: (snapshot) => ipcRenderer.invoke('barakah:db:upsert-catalog-snapshot', snapshot),
   recordLocalBill: (scope, billPayload) => ipcRenderer.invoke('barakah:db:record-local-bill', scope, billPayload),
   planBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:plan-browser-migration', snapshot, options),
-  executeBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:execute-browser-migration', snapshot, options)
+  executeBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:execute-browser-migration', snapshot, options),
+  getBrowserMigrationCutoverStatus: () => ipcRenderer.invoke('barakah:db:get-browser-migration-cutover-status'),
+  isLegacyOperationMigrated: (operationId) => ipcRenderer.invoke('barakah:db:is-legacy-operation-migrated', operationId)
 });
 
 contextBridge.exposeInMainWorld('isElectron', true);

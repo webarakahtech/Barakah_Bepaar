@@ -131,6 +131,7 @@ const FORBIDDEN_IPC_KEYS = new Set([
 const SCOPE_USERNAME_RE = /^[A-Za-z0-9._@-]{1,64}$/;
 const SCOPE_SHOP_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const DEVICE_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const OP_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
 const ALLOWED_OUTBOX_STATUS_SET = new Set(['pending', 'syncing', 'committed', 'rejected', 'outcome_unknown']);
 
 function assertPlainObject(val, label) {
@@ -333,6 +334,17 @@ function validateBrowserMigrationArgs(snapshot, options) {
   return { snapshot, options: cleanOptions };
 }
 
+function validateOperationIdArg(operationId) {
+  if (typeof operationId !== 'string') {
+    throw new Error('operationId must be a string.');
+  }
+  const trimmed = operationId.trim();
+  if (!trimmed || !OP_ID_RE.test(trimmed)) {
+    throw new Error('operationId must be 1..64 characters matching [A-Za-z0-9._:-]+.');
+  }
+  return trimmed;
+}
+
 module.exports = {
   ALLOWED_SEND_CHANNELS,
   ALLOWED_RECEIVE_CHANNELS,
@@ -352,5 +364,6 @@ module.exports = {
   validateSyncCheckpointsQuery,
   validateCatalogSnapshotPayload,
   validateRecordLocalBillArgs,
-  validateBrowserMigrationArgs
+  validateBrowserMigrationArgs,
+  validateOperationIdArg
 };

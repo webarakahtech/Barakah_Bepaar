@@ -778,13 +778,26 @@ try {
         }
       };
 
+      const preCutover = storeMod.getBrowserMigrationCutoverStatus(store.db);
+      assert.equal(preCutover.cutoverActive, false);
+      assert.equal(preCutover.activeSyncEngine, 'legacy');
+      assert.deepEqual(preCutover.migratedOperationIds, []);
+      assert.equal(preCutover.clearBrowserOutboxAllowed, false);
+
+      const preCheck = storeMod.isLegacyOperationMigrated(store.db, 'op-leg-bill-1');
+      assert.equal(preCheck.migrated, false);
+      assert.equal(preCheck.legacyReplayAllowed, true);
+      assert.equal(preCheck.clearBrowserOutboxAllowed, false);
+
       const plan = browserMigMod.planBrowserOutboxMigration(store.db, dataDir, browserSnapshot);
       assert.equal(plan.toMigrateCount, 3);
       assert.equal(plan.alreadyImportedCount, 0);
+      assert.equal(plan.cutoverActive, false);
       assert.equal(plan.clearBrowserOutboxAllowed, false);
 
       const exec1 = browserMigMod.migrateBrowserOutboxToSqlite(store.db, dataDir, browserSnapshot);
       assert.equal(exec1.ok, true);
+      assert.equal(exec1.activeSyncEngine, 'sqlite');
       assert.equal(exec1.migratedCount, 3);
       assert.equal(exec1.migratedBills, 1);
       assert.equal(exec1.migratedRejectedBills, 1);
@@ -794,18 +807,82 @@ try {
       assert.ok(exec1.backupPath.startsWith(path.resolve(dataDir, 'backups')));
       assert.equal(fs.existsSync(exec1.backupPath), true);
 
-      // Re-running migration is 100% idempotent
+      // Verify explicit cutover ledger in local_app_settings['browser_outbox_cutover']
+      const ledgerRow = store.db
+        .prepare("SELECT setting_value_json FROM local_app_settings WHERE setting_key = 'browser_outbox_cutover'")
+        .get();
+      assert.ok(ledgerRow);
+      const ledger = JSON.parse(ledgerRow.setting_value_json);
+      assert.equal(ledger.activeSyncEngine, 'sqlite');
+      assert.deepEqual(ledger.migratedOperationIds.slice().sort(), ['op-leg-bill-1', 'op-leg-delta-1', 'op-leg-rej-1']);
+      assert.ok(typeof ledger.migratedAt === 'string' && ledger.migratedAt.length > 0);
+      assert.equal(ledger.backupPath, exec1.backupPath);
+      assert.equal(ledger.clearBrowserOutboxAllowed, false);
+
+      // Dual-replay guard locks migrated operationIds out of legacy engine while preserving backup
+      const postCutover = storeMod.getBrowserMigrationCutoverStatus(store.db);
+      assert.equal(postCutover.cutoverActive, true);
+      assert.equal(postCutover.activeSyncEngine, 'sqlite');
+      assert.equal(postCutover.migratedCount, 3);
+      assert.equal(postCutover.backupPath, exec1.backupPath);
+      assert.equal(postCutover.clearBrowserOutboxAllowed, false);
+      assert.equal(postCutover.legacyReplayBlocked, true);
+
+      for (const opId of ['op-leg-bill-1', 'op-leg-rej-1', 'op-leg-delta-1']) {
+        const status = storeMod.isLegacyOperationMigrated(store.db, opId);
+        assert.equal(status.migrated, true);
+        assert.equal(status.inCutoverLedger, true);
+        assert.equal(status.inSqlite, true);
+        assert.equal(status.cutoverActive, true);
+        assert.equal(status.activeSyncEngine, 'sqlite');
+        assert.equal(status.legacyReplayAllowed, false);
+        assert.equal(status.clearBrowserOutboxAllowed, false);
+      }
+
+      // Backup file preserves full original browser outbox for audit/non-destructive safety
+      const backupContent = JSON.parse(fs.readFileSync(exec1.backupPath, 'utf8'));
+      assert.equal(backupContent.snapshot.outbox.bills.length, 1);
+      assert.equal(backupContent.snapshot.outbox.rejectedBills.length, 1);
+      assert.equal(backupContent.snapshot.outbox.deltaOps.length, 2);
+
+      // Re-running migration is 100% idempotent and preserves cutover ledger
       const exec2 = browserMigMod.migrateBrowserOutboxToSqlite(store.db, dataDir, browserSnapshot);
       assert.equal(exec2.migratedCount, 0);
       assert.equal(exec2.skippedDuplicates, 3);
       assert.equal(exec2.clearBrowserOutboxAllowed, false);
+
+      // Incremental migration merges new operationId without losing previously migrated IDs
+      const exec3 = browserMigMod.migrateBrowserOutboxToSqlite(store.db, dataDir, {
+        outbox: {
+          bills: [],
+          rejectedBills: [],
+          deltaOps: [
+            {
+              operationId: 'op-leg-delta-2',
+              action: 'upsert_customer',
+              data: { code: 'CUST-102', name: 'Madurai Stores' },
+              status: 'pending',
+              ownerUsername: 'QASHOP1',
+              ownerLevel: 'User',
+              ownerShopId: 'shop-1'
+            }
+          ]
+        }
+      });
+      assert.equal(exec3.migratedCount, 1);
+      assert.equal(exec3.totalMigratedOperationIds, 4);
+      assert.equal(storeMod.isLegacyOperationMigrated(store.db, 'op-leg-bill-1').migrated, true);
+      assert.equal(storeMod.isLegacyOperationMigrated(store.db, 'op-leg-delta-2').migrated, true);
+      assert.equal(storeMod.isLegacyOperationMigrated(store.db, 'op-leg-delta-2').legacyReplayAllowed, false);
+      assert.equal(fs.existsSync(exec1.backupPath), true);
+      assert.equal(fs.existsSync(exec3.backupPath), true);
 
       const rows = storeMod.listOutboxForActor(store.db, {
         username: 'QASHOP1',
         role: 'User',
         shopId: 'shop-1'
       });
-      assert.equal(rows.length, 3);
+      assert.equal(rows.length, 4);
       const byId = new Map(rows.map((r) => [r.operationId, r]));
       assert.equal(byId.get('op-leg-bill-1').status, 'pending');
       assert.equal(byId.get('op-leg-bill-1').payload.legacyPayloadHash, 'abcd1234:120');
@@ -834,10 +911,160 @@ try {
     assert.throws(() =>
       ipcVal.validateBrowserMigrationArgs({ outbox: {}, filePath: '/etc/passwd' })
     );
+    assert.equal(ipcVal.validateOperationIdArg(' op-leg-bill-1 '), 'op-leg-bill-1');
+    assert.throws(() => ipcVal.validateOperationIdArg(''));
+    assert.throws(() => ipcVal.validateOperationIdArg('../evil'));
+    assert.throws(() => ipcVal.validateOperationIdArg('SELECT * FROM local_outbox'));
+    assert.throws(() => ipcVal.validateOperationIdArg(null));
 
     const preloadSrc = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8');
     assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('barakahDb'/);
+    assert.match(preloadSrc, /getBrowserMigrationCutoverStatus:/);
+    assert.match(preloadSrc, /isLegacyOperationMigrated:/);
     assert.doesNotMatch(preloadSrc, /executeSql|runSql|rawQuery/i);
+  });
+
+  // 10. Fingerprint parity across all 13 opTypes, nested objects, {} vs [], Tamil Unicode, 6-decimal precision & historical cost
+  await test('computes deterministic fingerprints across all 13 opTypes and preserves 6-decimal precision & Tamil Unicode', () => {
+    const ALL_13_OP_TYPES = [
+      'pos_bill',
+      'purchase_inward',
+      'allocate_stock',
+      'return_to_hq',
+      'shop_transfer',
+      'collect_udhar',
+      'cancel_return_bill',
+      'vendor_payment',
+      'record_pos_event',
+      'upsert_customer',
+      'upsert_product',
+      'upsert_shop_rates',
+      'stock_adjust'
+    ];
+    assert.equal(txMod.VALID_OP_TYPES.size, 13);
+    for (const opType of ALL_13_OP_TYPES) {
+      assert.equal(txMod.VALID_OP_TYPES.has(opType), true, `Missing opType in VALID_OP_TYPES: ${opType}`);
+    }
+
+    const referenceCanonical = (val) => {
+      if (val === null || val === undefined) return null;
+      if (typeof val === 'number') return !Number.isFinite(val) ? null : (Object.is(val, -0) ? 0 : val);
+      if (typeof val !== 'object') return val;
+      if (Array.isArray(val)) return val.map((item) => (item === undefined ? null : referenceCanonical(item)));
+      const out = {};
+      for (const k of Object.keys(val).sort()) {
+        if (txMod.VOLATILE_FINGERPRINT_KEYS.has(k) || val[k] === undefined) continue;
+        out[k] = referenceCanonical(val[k]);
+      }
+      return out;
+    };
+
+    for (const opType of ALL_13_OP_TYPES) {
+      const payloadA = {
+        operationId: 'op-a-volatile',
+        baseRevision: 10,
+        deviceId: 'DEV-A',
+        tamilLabel: 'பாஸ்மதி அரிசி - மளிகை',
+        adjustment: -2.375,
+        rate6: 0.145678,
+        zeroNeg: -0,
+        emptyObj: {},
+        emptyArr: [],
+        nested: {
+          z: 1,
+          a: { second: 'ஆ', first: 12.345678, payloadHash: 'ignored-nested-volatile' },
+          arr: [{ b: 2, a: 1, syncGeneration: 9 }, {}, []]
+        }
+      };
+      const payloadB = {
+        nested: {
+          arr: [{ syncGeneration: 99, a: 1, b: 2 }, {}, []],
+          a: { first: 12.345678, payloadHash: 'different-ignored', second: 'ஆ' },
+          z: 1
+        },
+        emptyArr: [],
+        emptyObj: {},
+        zeroNeg: 0,
+        rate6: 0.145678,
+        adjustment: -2.375,
+        tamilLabel: 'பாஸ்மதி அரிசி - மளிகை',
+        operationId: 'op-b-volatile',
+        baseRevision: 999,
+        deviceId: 'DEV-B'
+      };
+
+      const fpA = txMod.computeOperationFingerprint(opType, payloadA);
+      const fpB = txMod.computeOperationFingerprint(opType, payloadB);
+      const expectedSha = crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ opType, payload: referenceCanonical(payloadA) }), 'utf8')
+        .digest('hex');
+
+      assert.equal(fpA, fpB, `Key order / volatile invariance failed for ${opType}`);
+      assert.equal(fpA, expectedSha, `Canonical reference mismatch for ${opType}`);
+    }
+
+    // Empty object {} vs empty array [] must produce distinct fingerprints
+    const fpEmptyObj = txMod.computeOperationFingerprint('upsert_product', { meta: {} });
+    const fpEmptyArr = txMod.computeOperationFingerprint('upsert_product', { meta: [] });
+    assert.notEqual(fpEmptyObj, fpEmptyArr);
+
+    // Weighted pricing, Tamil Unicode, and 6-decimal rate_precision / cost_precision preservation
+    const dataDir = path.join(tempRoot, 'ud-precision', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
+    const store = storeMod.initializeSqliteStore(dataDir);
+    const scope = { username: 'QASHOP1', role: 'User', shopId: 'shop-1' };
+    try {
+      const cat = makeSampleCatalog();
+      cat.products[0].tamilName = 'பாஸ்மதி அரிசி';
+      cat.products[0].purchasePrice = 81.234567;
+      cat.products[0].rate = 120.123456;
+      cat.customers[1].tamilName = 'அமினா டிரேடர்ஸ்';
+      storeMod.upsertCatalogSnapshot(store.db, cat);
+
+      const prodRow = store.db.prepare('SELECT * FROM local_products WHERE id = ?').get('prod-rice');
+      assert.equal(prodRow.tamil_name, 'பாஸ்மதி அரிசி');
+      assert.equal(prodRow.rate_paise, 12012);
+      assert.equal(prodRow.rate_precision, 120.123456);
+      assert.equal(prodRow.purchase_price_paise, 8123);
+      assert.equal(prodRow.purchase_price_precision, 81.234567);
+
+      const billRes = txMod.recordLocalBillTransaction(store.db, scope, {
+        id: 'bill-p5-prec-1',
+        billNo: 'SH1-PREC-1',
+        shopId: 'shop-1',
+        customerCode: 'CUST-101',
+        customerName: 'அமினா டிரேடர்ஸ்',
+        paymentMode: 'CASH',
+        items: [
+          {
+            productId: 'prod-rice',
+            code: '1001',
+            name: 'பாஸ்மதி அரிசி',
+            unit: 'g',
+            qty: 375, // 0.375 Kg
+            rate: 0.145678, // 375 * 0.145678 = 54.62925 -> 5463 paise
+            cost: 0.081234, // 375 * 0.081234 = 30.46275 -> 3046 paise
+            total: 54.63
+          }
+        ]
+      });
+      assert.equal(billRes.ok, true);
+      assert.equal(billRes.netAmount, 55); // roundOff 54.63 -> 55.00
+      assert.equal(billRes.roundOff, 0.37);
+      assert.equal(billRes.costTotal, 30.46);
+
+      const stored = storeMod.getLocalBillById(store.db, scope, 'bill-p5-prec-1');
+      assert.equal(stored.bill.customer_name, 'அமினா டிரேடர்ஸ்');
+      assert.equal(stored.items[0].name, 'பாஸ்மதி அரிசி');
+      assert.equal(stored.items[0].base_qty_deducted_milli, 375);
+      assert.equal(stored.items[0].rate_paise, 15); // paise settlement does NOT truncate precision column
+      assert.equal(stored.items[0].rate_precision, 0.145678);
+      assert.equal(stored.items[0].cost_paise, 8);
+      assert.equal(stored.items[0].cost_precision, 0.081234);
+    } finally {
+      store.close();
+    }
   });
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });

@@ -856,8 +856,93 @@ function getLocalBillById(db, authScope, billId) {
   return { bill, items, payments };
 }
 
+const BROWSER_CUTOVER_SETTING_KEY = 'browser_outbox_cutover';
+
+function getBrowserMigrationCutoverStatus(db) {
+  if (!db) throw createTypedError('ERR_DB_REQUIRED', 'SQLite database handle is required.');
+  const row = db
+    .prepare('SELECT setting_value_json, updated_at FROM local_app_settings WHERE setting_key = ? LIMIT 1')
+    .get(BROWSER_CUTOVER_SETTING_KEY);
+
+  if (!row || typeof row.setting_value_json !== 'string') {
+    return {
+      cutoverActive: false,
+      activeSyncEngine: 'legacy',
+      migratedOperationIds: [],
+      migratedCount: 0,
+      migratedAt: null,
+      backupPath: null,
+      clearBrowserOutboxAllowed: false,
+      legacyReplayBlocked: false
+    };
+  }
+
+  let parsed = {};
+  try {
+    parsed = JSON.parse(row.setting_value_json) || {};
+  } catch {
+    parsed = {};
+  }
+
+  const activeSyncEngine = parsed.activeSyncEngine === 'sqlite' ? 'sqlite' : 'legacy';
+  const rawIds = Array.isArray(parsed.migratedOperationIds) ? parsed.migratedOperationIds : [];
+  const seen = new Set();
+  const migratedOperationIds = [];
+  for (const id of rawIds) {
+    if (typeof id === 'string' && id.trim() && !seen.has(id.trim())) {
+      seen.add(id.trim());
+      migratedOperationIds.push(id.trim());
+    }
+  }
+
+  const cutoverActive = activeSyncEngine === 'sqlite';
+  return {
+    cutoverActive,
+    activeSyncEngine,
+    migratedOperationIds,
+    migratedCount: migratedOperationIds.length,
+    migratedAt: typeof parsed.migratedAt === 'string' ? parsed.migratedAt : (row.updated_at || null),
+    backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null,
+    clearBrowserOutboxAllowed: false,
+    legacyReplayBlocked: cutoverActive
+  };
+}
+
+function isLegacyOperationMigrated(db, rawOperationId) {
+  if (!db) throw createTypedError('ERR_DB_REQUIRED', 'SQLite database handle is required.');
+  const operationId = validateOperationId(rawOperationId);
+  const status = getBrowserMigrationCutoverStatus(db);
+  const inCutoverLedger = status.migratedOperationIds.includes(operationId);
+
+  const outboxRow = db
+    .prepare('SELECT status FROM local_outbox WHERE operation_id = ? LIMIT 1')
+    .get(operationId);
+  const receiptRow = db
+    .prepare('SELECT operation_id FROM local_sync_receipts WHERE operation_id = ? LIMIT 1')
+    .get(operationId);
+
+  const inSqlite = Boolean(outboxRow || receiptRow);
+  const migrated = Boolean(inCutoverLedger || (status.cutoverActive && inSqlite));
+  const legacyReplayAllowed = !(migrated || status.cutoverActive || inSqlite);
+
+  return {
+    operationId,
+    migrated,
+    inCutoverLedger,
+    inSqlite,
+    cutoverActive: status.cutoverActive,
+    activeSyncEngine: status.activeSyncEngine,
+    legacyReplayAllowed,
+    clearBrowserOutboxAllowed: false,
+    sqliteStatus: outboxRow ? outboxRow.status : (receiptRow ? 'committed' : null),
+    migratedAt: status.migratedAt,
+    backupPath: status.backupPath
+  };
+}
+
 module.exports = {
   VALID_OUTBOX_STATUSES,
+  BROWSER_CUTOVER_SETTING_KEY,
   initializeSqliteStore,
   getSqliteSchemaStatus,
   upsertCatalogSnapshot,
@@ -868,5 +953,7 @@ module.exports = {
   getSyncCheckpointsForActor,
   getOutboxCounts,
   getShopStockBalance,
-  getLocalBillById
+  getLocalBillById,
+  getBrowserMigrationCutoverStatus,
+  isLegacyOperationMigrated
 };
