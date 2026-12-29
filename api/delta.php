@@ -2402,25 +2402,24 @@ if ($method === 'POST' && $action === 'delete_staff') {
     if ($staffId === '') {
         json_error('Missing staffId', 400);
     }
-    $pdo->beginTransaction();
+    $rev = 1;
     try {
-        $pdo->prepare('DELETE FROM staff WHERE id = ?')->execute([$staffId]);
-        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_biometrics', '{}')")->execute();
-        $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE')->execute(['staff_biometrics']);
-        $bioMap = load_app_setting_json($pdo, 'staff_biometrics');
-        if (isset($bioMap[$staffId])) {
-            unset($bioMap[$staffId]);
-            save_app_setting_json($pdo, 'staff_biometrics', $bioMap);
-        }
-        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_pin_hashes', '{}')")->execute();
-        $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE')->execute(['staff_pin_hashes']);
-        $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
-        if (isset($pinMap[$staffId])) {
-            unset($pinMap[$staffId]);
-            save_app_setting_json($pdo, 'staff_pin_hashes', $pinMap);
-        }
-        $rev = bump_store_revision($pdo);
-        $pdo->commit();
+        run_with_deadlock_retry($pdo, static function () use ($pdo, $staffId, &$rev): void {
+            $pdo->beginTransaction();
+            $pdo->prepare('DELETE FROM staff WHERE id = ?')->execute([$staffId]);
+            $bioMap = lock_app_setting_json_for_update($pdo, 'staff_biometrics');
+            if (isset($bioMap[$staffId])) {
+                unset($bioMap[$staffId]);
+                save_app_setting_json($pdo, 'staff_biometrics', $bioMap);
+            }
+            $pinMap = lock_app_setting_json_for_update($pdo, 'staff_pin_hashes');
+            if (isset($pinMap[$staffId])) {
+                unset($pinMap[$staffId]);
+                save_app_setting_json($pdo, 'staff_pin_hashes', $pinMap);
+            }
+            $rev = bump_store_revision($pdo);
+            $pdo->commit();
+        });
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah delete_staff error: ' . $e->getMessage());
@@ -2578,78 +2577,92 @@ if ($method === 'POST' && $action === 'verify_staff_pin') {
     $remoteIp = api_str($_SERVER['REMOTE_ADDR'] ?? 'unknown', 'IP', 64, 'unknown');
     $pinRateKey = hash('sha256', ($staffId . '|' . $remoteIp));
     $nowTs = time();
-    $pdo->beginTransaction();
+    $outcome = null;
     try {
-        $pdo->prepare('INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES (?, ?)')
-            ->execute(['staff_pin_rate_limits', '{}']);
-        $selRate = $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE');
-        $selRate->execute(['staff_pin_rate_limits']);
-        $rawRate = $selRate->fetchColumn();
-        $pinRates = is_string($rawRate) ? (json_decode($rawRate, true) ?: []) : [];
-        if (!is_array($pinRates)) $pinRates = [];
-        foreach ($pinRates as $rk => $rv) {
-            if (!is_array($rv) || ($nowTs - (int) ($rv['firstAt'] ?? 0)) > 900) {
-                unset($pinRates[$rk]);
-            }
-        }
-        $pEntry = is_array($pinRates[$pinRateKey] ?? null) ? $pinRates[$pinRateKey] : ['count' => 0, 'firstAt' => $nowTs];
-        if ((int) ($pEntry['count'] ?? 0) >= 5 && ($nowTs - (int) ($pEntry['firstAt'] ?? $nowTs)) <= 900) {
-            $pdo->commit();
-            json_error('Too many failed PIN attempts. Wait 15 minutes before retrying.', 429);
-        }
-
-        $stmt = $pdo->prepare('SELECT shop_id, status, pin_fallback FROM staff WHERE id = ? LIMIT 1');
-        $stmt->execute([$staffId]);
-        $row = $stmt->fetch();
-        if (!$row) {
-            $pdo->commit();
-            json_error('Staff member not found.', 404);
-        }
-        if ($auth['level'] !== 'Administrator' && (string) ($row['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
-            $pdo->commit();
-            json_error('Permission denied for another shop staff member.', 403);
-        }
-        if (strcasecmp((string) ($row['status'] ?? 'Active'), 'Active') !== 0) {
-            $pdo->commit();
-            json_error('Inactive staff account cannot verify PIN.', 422);
-        }
-
-        // Check hashed or legacy PIN without falling back to public device_user_id
-        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_pin_hashes', '{}')")->execute();
-        $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
-        $storedHash = $pinMap[$staffId] ?? null;
-        $legacy = trim((string) ($row['pin_fallback'] ?? ''));
-        $pinValid = false;
-        if (is_string($storedHash) && $storedHash !== '') {
-            $pinValid = password_verify($pin, $storedHash);
-        } elseif ($legacy !== '' && $legacy !== '__HASHED__') {
-            $pinValid = hash_equals($legacy, $pin);
-            if ($pinValid) {
-                if (set_staff_pin_hash_in_settings($pdo, $staffId, $pin)) {
-                    $pdo->prepare('UPDATE staff SET pin_fallback = ? WHERE id = ?')->execute(['__HASHED__', $staffId]);
+        run_with_deadlock_retry($pdo, static function () use (
+            $pdo,
+            $auth,
+            $staffId,
+            $pin,
+            $pinRateKey,
+            $nowTs,
+            &$outcome
+        ): void {
+            $outcome = null;
+            $pdo->beginTransaction();
+            $pinRates = lock_app_setting_json_for_update($pdo, 'staff_pin_rate_limits');
+            foreach ($pinRates as $rk => $rv) {
+                if (!is_array($rv) || ($nowTs - (int) ($rv['firstAt'] ?? 0)) > 900) {
+                    unset($pinRates[$rk]);
                 }
             }
-        }
+            $pEntry = is_array($pinRates[$pinRateKey] ?? null) ? $pinRates[$pinRateKey] : ['count' => 0, 'firstAt' => $nowTs];
+            if ((int) ($pEntry['count'] ?? 0) >= 5 && ($nowTs - (int) ($pEntry['firstAt'] ?? $nowTs)) <= 900) {
+                $pdo->commit();
+                $outcome = ['ok' => false, 'status' => 429, 'error' => 'Too many failed PIN attempts. Wait 15 minutes before retrying.'];
+                return;
+            }
 
-        if (!$pinValid) {
-            $pinRates[$pinRateKey] = [
-                'count' => ((int) ($pEntry['count'] ?? 0)) + 1,
-                'firstAt' => (int) ($pEntry['firstAt'] ?? $nowTs),
-            ];
-            save_app_setting_json($pdo, 'staff_pin_rate_limits', $pinRates);
+            $stmt = $pdo->prepare('SELECT shop_id, status, pin_fallback FROM staff WHERE id = ? LIMIT 1');
+            $stmt->execute([$staffId]);
+            $row = $stmt->fetch();
+            if (!$row) {
+                $pdo->commit();
+                $outcome = ['ok' => false, 'status' => 404, 'error' => 'Staff member not found.'];
+                return;
+            }
+            if ($auth['level'] !== 'Administrator' && (string) ($row['shop_id'] ?? '') !== (string) ($auth['shopId'] ?? '')) {
+                $pdo->commit();
+                $outcome = ['ok' => false, 'status' => 403, 'error' => 'Permission denied for another shop staff member.'];
+                return;
+            }
+            if (strcasecmp((string) ($row['status'] ?? 'Active'), 'Active') !== 0) {
+                $pdo->commit();
+                $outcome = ['ok' => false, 'status' => 422, 'error' => 'Inactive staff account cannot verify PIN.'];
+                return;
+            }
+
+            // Check hashed or legacy PIN without falling back to public device_user_id
+            $pinMap = lock_app_setting_json_for_update($pdo, 'staff_pin_hashes');
+            $storedHash = $pinMap[$staffId] ?? null;
+            $legacy = trim((string) ($row['pin_fallback'] ?? ''));
+            $pinValid = false;
+            if (is_string($storedHash) && $storedHash !== '') {
+                $pinValid = password_verify($pin, $storedHash);
+            } elseif ($legacy !== '' && $legacy !== '__HASHED__') {
+                $pinValid = hash_equals($legacy, $pin);
+                if ($pinValid) {
+                    if (set_staff_pin_hash_in_settings($pdo, $staffId, $pin)) {
+                        $pdo->prepare('UPDATE staff SET pin_fallback = ? WHERE id = ?')->execute(['__HASHED__', $staffId]);
+                    }
+                }
+            }
+
+            if (!$pinValid) {
+                $pinRates[$pinRateKey] = [
+                    'count' => ((int) ($pEntry['count'] ?? 0)) + 1,
+                    'firstAt' => (int) ($pEntry['firstAt'] ?? $nowTs),
+                ];
+                save_app_setting_json($pdo, 'staff_pin_rate_limits', $pinRates);
+                $pdo->commit();
+                $outcome = ['ok' => false, 'status' => 403, 'error' => 'Invalid Staff PIN.'];
+                return;
+            }
+
+            if (isset($pinRates[$pinRateKey])) {
+                unset($pinRates[$pinRateKey]);
+                save_app_setting_json($pdo, 'staff_pin_rate_limits', $pinRates);
+            }
             $pdo->commit();
-            json_error('Invalid Staff PIN.', 403);
-        }
-
-        if (isset($pinRates[$pinRateKey])) {
-            unset($pinRates[$pinRateKey]);
-            save_app_setting_json($pdo, 'staff_pin_rate_limits', $pinRates);
-        }
-        $pdo->commit();
+            $outcome = ['ok' => true];
+        });
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('Barakah verify_staff_pin error: ' . $e->getMessage());
         json_error('Failed to verify staff PIN.', 500);
+    }
+    if (!is_array($outcome) || empty($outcome['ok'])) {
+        json_error((string) ($outcome['error'] ?? 'Failed to verify staff PIN.'), (int) ($outcome['status'] ?? 500));
     }
     json_ok(['verified' => true]);
 }
