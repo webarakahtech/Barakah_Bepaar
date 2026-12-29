@@ -1,20 +1,24 @@
-import React, { Suspense, lazy, useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import { MdiShell } from './components/MdiShell';
 import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
 import {
-  ApiError,
   BARAKAH_AUTH_REQUIRED_EVENT,
   BARAKAH_AUTH_VALIDATED_EVENT,
   cacheOfflineCredential,
+  checkAndEnforceActiveAuthExpiry,
   fetchStoreFromApi,
   getApiSessionIdentity,
   getApiToken,
+  getNextAuthExpiryTimestampMs,
+  isDevLoginFallbackAllowed,
+  isOfflineAuthorizationExpired,
   loginWithApi,
   logoutApi,
   revalidateServerAuth
 } from './lib/apiClient';
+import { useModalFocusTrap } from './lib/useModalFocusTrap';
 import { getOutcomeUnknownCount, getPendingOutboxCount, getPersistedStoreRevision, getRejectedOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
 import { getPermissionsForUser, savePermissionsForUser, UserLevel } from './lib/userStore';
@@ -55,6 +59,140 @@ const DEFAULT_SETTINGS: AppSettings = {
   baudRate: '9600 (8-N-1)',
   scaleModel: 'Essae DS-852 / Standard Continuous ASCII',
   cardTerminal: 'Paytm / Pine Labs EDC (Manual Card Tender)'
+};
+
+interface ReAuthModalProps {
+  prompt: { status: number; message: string } | null;
+  currentUser: { username: string; role: string; shopId?: string } | null;
+  isEnglish: boolean;
+  password: string;
+  error: string;
+  submitting: boolean;
+  onPasswordChange: (val: string) => void;
+  onSubmit: (e: React.FormEvent) => void;
+  onLogOff: () => void;
+}
+
+const ReAuthModal: React.FC<ReAuthModalProps> = ({
+  prompt,
+  currentUser,
+  isEnglish,
+  password,
+  error,
+  submitting,
+  onPasswordChange,
+  onSubmit,
+  onLogOff
+}) => {
+  const isOpen = Boolean(prompt && currentUser);
+  const dialogRef = useRef<HTMLFormElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+
+  useModalFocusTrap({
+    isOpen,
+    containerRef: dialogRef,
+    initialFocusRef: passwordInputRef,
+    higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
+    onClose: () => {
+      // Security re-authentication modal cannot be dismissed with Escape;
+      // user must either verify online or explicitly click Log Off / Switch User.
+    }
+  });
+
+  if (!prompt || !currentUser) return null;
+  const pendingTotal = getPendingOutboxCount();
+
+  return (
+    <div
+      className="win-modal-overlay"
+      data-bb-top-modal="auth-reauth"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 240000,
+        background: 'rgba(15, 23, 42, 0.72)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 16
+      }}
+    >
+      <form
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Session Re-Authentication Required"
+        tabIndex={-1}
+        onSubmit={onSubmit}
+        style={{
+          width: '100%',
+          maxWidth: 420,
+          background: '#FFFFFF',
+          color: '#0F172A',
+          borderRadius: 12,
+          padding: 20,
+          boxShadow: '0 20px 50px rgba(0,0,0,0.35)',
+          border: '1px solid #CBD5E1'
+        }}
+      >
+        <h3 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 700, color: '#991B1B' }}>
+          {isEnglish ? 'Online Re-Authentication Required' : 'மீண்டும் உள்நுழைய வேண்டும்'}
+        </h3>
+        <p style={{ margin: '0 0 12px', fontSize: 12.5, lineHeight: 1.5, color: '#334155' }}>
+          {prompt.message}
+        </p>
+        {pendingTotal > 0 && (
+          <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 8, background: '#FEF3C7', color: '#92400E', fontSize: 12, fontWeight: 600 }}>
+            {isEnglish
+              ? `${pendingTotal} pending transaction(s) are safely preserved locally and will resume syncing after verification.`
+              : `${pendingTotal} நிலுவை பரிவர்த்தனைகள் பாதுகாப்பாக சேமிக்கப்பட்டுள்ளன.`}
+          </div>
+        )}
+        <div style={{ marginBottom: 10 }}>
+          <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, marginBottom: 4 }}>Account</label>
+          <input
+            type="text"
+            readOnly
+            value={`${currentUser.username} (${currentUser.role}${currentUser.shopId ? ` · ${currentUser.shopId}` : ''})`}
+            style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #CBD5E1', background: '#F8FAFC', fontSize: 12.5 }}
+          />
+        </div>
+        <div style={{ marginBottom: 12 }}>
+          <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, marginBottom: 4 }}>Password</label>
+          <input
+            ref={passwordInputRef}
+            type="password"
+            autoFocus
+            value={password}
+            onChange={e => onPasswordChange(e.target.value)}
+            placeholder="Enter password to verify & resume sync"
+            style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #94A3B8', fontSize: 13 }}
+          />
+        </div>
+        {error && (
+          <div style={{ marginBottom: 10, padding: '7px 10px', borderRadius: 6, background: '#FEE2E2', color: '#991B1B', fontSize: 12 }}>
+            {error}
+          </div>
+        )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button
+            type="button"
+            onClick={onLogOff}
+            style={{ padding: '7px 12px', borderRadius: 6, border: '1px solid #CBD5E1', background: '#F1F5F9', color: '#0F172A', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
+          >
+            {isEnglish ? 'Log Off / Switch User' : 'வெளியேறு'}
+          </button>
+          <button
+            type="submit"
+            disabled={submitting}
+            style={{ padding: '7px 14px', borderRadius: 6, border: 'none', background: '#0F766E', color: '#FFFFFF', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
+          >
+            {submitting ? 'Verifying...' : (isEnglish ? 'Verify & Resume Sync' : 'சரிபார்த்து தொடரவும்')}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
 };
 
 export const App: React.FC = () => {
@@ -136,7 +274,7 @@ export const App: React.FC = () => {
   // Global Ctrl+I returns to Sales Terminal (closes any overlay), Esc closes active overlay back to Sales Terminal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || document.querySelector('[data-bb-top-modal]')) return;
       if (e.ctrlKey && e.key.toLowerCase() === 'i') {
         e.preventDefault();
         setActiveModule('sales_billing');
@@ -377,7 +515,25 @@ export const App: React.FC = () => {
     }
   };
 
-  const [authRequiredPrompt, setAuthRequiredPrompt] = useState<{ status: number; message: string } | null>(null);
+  const [authRequiredPrompt, setAuthRequiredPrompt] = useState<{ status: number; message: string } | null>(() => {
+    try {
+      const savedUser = getStorage().getItem('barakah_user');
+      if (!savedUser) return null;
+      const identity = getApiSessionIdentity();
+      if (!identity && isDevLoginFallbackAllowed()) return null;
+      if (isOfflineAuthorizationExpired(identity)) {
+        return {
+          status: 401,
+          message:
+            'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online to continue.'
+        };
+      }
+    } catch {}
+    return null;
+  });
+  const authRequiredPromptRef = useRef(authRequiredPrompt);
+  authRequiredPromptRef.current = authRequiredPrompt;
+  const [authScheduleVersion, setAuthScheduleVersion] = useState(0);
   const [reAuthPassword, setReAuthPassword] = useState('');
   const [reAuthError, setReAuthError] = useState('');
   const [reAuthSubmitting, setReAuthSubmitting] = useState(false);
@@ -399,20 +555,49 @@ export const App: React.FC = () => {
     setActiveModule('sales_billing');
   };
 
-  // Initialize offline-first sync engine, listen for reconnect / 401/403 auth-required events,
+  // Initialize offline-first sync engine, handle reconnect / 401/403 auth events,
   // and revalidate server session & permissions BEFORE syncing queued outbox transactions.
   useEffect(() => {
     if (!currentUser) return;
     initOfflineSyncEngine();
 
     let cancelled = false;
+    const setPromptIfChanged = (next: { status: number; message: string }) => {
+      setAuthRequiredPrompt(prev =>
+        prev && prev.status === next.status && prev.message === next.message ? prev : next
+      );
+    };
+
+    const runActiveExpiryCheck = (skipEventIfAlreadyOpen = false): boolean => {
+      if (cancelled) return false;
+      const identity = getApiSessionIdentity();
+      if (!identity && isDevLoginFallbackAllowed()) {
+        return false;
+      }
+      if (skipEventIfAlreadyOpen && authRequiredPromptRef.current) {
+        return isOfflineAuthorizationExpired(identity);
+      }
+      const expCheck = checkAndEnforceActiveAuthExpiry();
+      if (expCheck.expired) {
+        setPromptIfChanged({
+          status: 401,
+          message:
+            expCheck.message ||
+            'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online to continue.'
+        });
+        return true;
+      }
+      return false;
+    };
+
     const verifyAndSyncSession = async (isReconnectEvent: boolean) => {
       if (cancelled) return;
+      if (runActiveExpiryCheck(false)) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
       const token = getApiToken();
       const identity = getApiSessionIdentity();
-      if (!token && identity?.authMode !== 'offline_grant') return;
+      if (!token && identity?.authMode !== 'offline_grant' && !identity) return;
 
       const authRes = await revalidateServerAuth({ force: true });
       if (cancelled) return;
@@ -424,15 +609,31 @@ export const App: React.FC = () => {
             getRejectedOutboxCount() > 0 ||
             getOutcomeUnknownCount() > 0;
           if (hasQueuedWork || isReconnectEvent || identity?.authMode === 'offline_grant') {
-            setAuthRequiredPrompt({ status: authRes.status, message: authRes.message });
+            setPromptIfChanged({ status: authRes.status, message: authRes.message });
           } else {
             handleLogOff();
+          }
+        } else if (
+          identity?.grantExpiresAt &&
+          Number.isFinite(Date.parse(identity.grantExpiresAt)) &&
+          Date.parse(identity.grantExpiresAt) <= Date.now()
+        ) {
+          const exp = checkAndEnforceActiveAuthExpiry();
+          if (exp.expired) {
+            setPromptIfChanged({
+              status: 401,
+              message:
+                exp.message ||
+                'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online to continue.'
+            });
           }
         }
         return;
       }
 
-      setAuthRequiredPrompt(null);
+      if (!isOfflineAuthorizationExpired(getApiSessionIdentity())) {
+        setAuthRequiredPrompt(null);
+      }
       const serverUser = authRes.me.user;
       if (authRes.me.permissions) {
         savePermissionsForUser(serverUser.username, authRes.me.permissions);
@@ -493,15 +694,19 @@ export const App: React.FC = () => {
 
     const onAuthRequired = (ev: Event) => {
       const detail = (ev as CustomEvent<{ status?: number; message?: string }>).detail;
-      setAuthRequiredPrompt({
+      setPromptIfChanged({
         status: detail?.status ?? 401,
         message: detail?.message || 'Session expired or revoked. Sign in online to resume cloud sync (pending transactions are preserved).'
       });
     };
     const onAuthValidated = () => {
+      if (isOfflineAuthorizationExpired(getApiSessionIdentity())) {
+        return;
+      }
       setAuthRequiredPrompt(null);
       setReAuthError('');
       setReAuthPassword('');
+      setAuthScheduleVersion(v => v + 1);
     };
     const onOnline = () => {
       void verifyAndSyncSession(true);
@@ -510,7 +715,10 @@ export const App: React.FC = () => {
     window.addEventListener(BARAKAH_AUTH_REQUIRED_EVENT, onAuthRequired);
     window.addEventListener(BARAKAH_AUTH_VALIDATED_EVENT, onAuthValidated);
     window.addEventListener('online', onOnline);
-    void verifyAndSyncSession(false);
+
+    if (!runActiveExpiryCheck(false)) {
+      void verifyAndSyncSession(false);
+    }
 
     return () => {
       cancelled = true;
@@ -519,6 +727,95 @@ export const App: React.FC = () => {
       window.removeEventListener('online', onOnline);
     };
   }, [currentUser?.username]);
+
+  // Enforce active offline session/grant expiry across open sessions, exact TTL boundary,
+  // and laptop suspend/resume (visibilitychange & focus) without re-triggering startup sync loops.
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+    let revalidatedExpiredGrant = false;
+
+    const enforceExpiryNow = (skipEventIfAlreadyOpen: boolean) => {
+      if (cancelled) return;
+      const identity = getApiSessionIdentity();
+      if (!identity && isDevLoginFallbackAllowed()) {
+        return;
+      }
+      if (skipEventIfAlreadyOpen && authRequiredPromptRef.current) {
+        return;
+      }
+      const expCheck = checkAndEnforceActiveAuthExpiry();
+      if (expCheck.expired) {
+        setAuthRequiredPrompt(prev => {
+          const next = {
+            status: 401,
+            message:
+              expCheck.message ||
+              'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online to continue.'
+          };
+          return prev && prev.status === next.status && prev.message === next.message ? prev : next;
+        });
+        return;
+      }
+      if (
+        !revalidatedExpiredGrant &&
+        identity &&
+        identity.authMode !== 'offline_grant' &&
+        identity.grantExpiresAt &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine
+      ) {
+        const gExpMs = Date.parse(identity.grantExpiresAt);
+        if (Number.isFinite(gExpMs) && gExpMs <= Date.now()) {
+          revalidatedExpiredGrant = true;
+          void revalidateServerAuth({ force: true }).then(res => {
+            if (!cancelled && !res.ok && res.reason === 'network_unavailable') {
+              const exp = checkAndEnforceActiveAuthExpiry();
+              if (exp.expired) {
+                setAuthRequiredPrompt({
+                  status: 401,
+                  message:
+                    exp.message ||
+                    'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online to continue.'
+                });
+              }
+            }
+          });
+        }
+      }
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      enforceExpiryNow(true);
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    const expiryPollId = window.setInterval(() => {
+      enforceExpiryNow(true);
+    }, 5000);
+
+    let expiryTimeoutId: number | null = null;
+    const nextExpMs = getNextAuthExpiryTimestampMs(getApiSessionIdentity());
+    if (nextExpMs !== null) {
+      const delayMs = Math.max(0, Math.min(nextExpMs - Date.now() + 25, 2_147_483_647));
+      expiryTimeoutId = window.setTimeout(() => {
+        enforceExpiryNow(false);
+      }, delayMs);
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(expiryPollId);
+      if (expiryTimeoutId !== null) {
+        window.clearTimeout(expiryTimeoutId);
+      }
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    };
+  }, [currentUser?.username, authScheduleVersion]);
 
   const handleReAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -536,19 +833,24 @@ export const App: React.FC = () => {
       if (res.permissions) {
         savePermissionsForUser(res.user.username, res.permissions);
       }
-      void cacheOfflineCredential(
-        res.user.username,
-        trimmedPass,
-        res.user,
-        res.permissions,
-        {
-          offlineGrant: res.offlineGrant,
-          offlineGrantCanonical: res.offlineGrantCanonical,
-          offlineGrantHmac: res.offlineGrantHmac,
-          offlineGrantSig: res.offlineGrantSig,
-          offlineGrantPubKeyJwk: res.offlineGrantPubKeyJwk
-        }
-      );
+      try {
+        await cacheOfflineCredential(
+          res.user.username,
+          trimmedPass,
+          res.user,
+          res.permissions,
+          {
+            offlineGrantAvailable: res.offlineGrantAvailable,
+            offlineGrant: res.offlineGrant,
+            offlineGrantCanonical: res.offlineGrantCanonical,
+            offlineGrantHmac: res.offlineGrantHmac,
+            offlineGrantSig: res.offlineGrantSig,
+            offlineGrantPubKeyJwk: res.offlineGrantPubKeyJwk
+          }
+        );
+      } catch {
+        // Offline credential caching failing closed must never block re-authentication
+      }
       const updatedUser = { username: res.user.username, role: res.user.role, shopId: res.user.shopId };
       setCurrentUser(updatedUser);
       try {
@@ -556,6 +858,7 @@ export const App: React.FC = () => {
       } catch {}
       setAuthRequiredPrompt(null);
       setReAuthPassword('');
+      setAuthScheduleVersion(v => v + 1);
       void syncOfflineData({ forceAuthCheck: true });
     } catch (err) {
       setReAuthError(err instanceof Error ? err.message : 'Re-authentication failed.');
@@ -564,96 +867,19 @@ export const App: React.FC = () => {
     }
   };
 
-  const renderReAuthModal = () => {
-    if (!authRequiredPrompt || !currentUser) return null;
-    const pendingTotal = getPendingOutboxCount();
-    return (
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Session Re-Authentication Required"
-        style={{
-          position: 'fixed',
-          inset: 0,
-          zIndex: 10050,
-          background: 'rgba(15, 23, 42, 0.72)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 16
-        }}
-      >
-        <form
-          onSubmit={handleReAuthSubmit}
-          style={{
-            width: '100%',
-            maxWidth: 420,
-            background: '#FFFFFF',
-            color: '#0F172A',
-            borderRadius: 12,
-            padding: 20,
-            boxShadow: '0 20px 50px rgba(0,0,0,0.35)',
-            border: '1px solid #CBD5E1'
-          }}
-        >
-          <h3 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 700, color: '#991B1B' }}>
-            {isEnglish ? 'Online Re-Authentication Required' : 'மீண்டும் உள்நுழைய வேண்டும்'}
-          </h3>
-          <p style={{ margin: '0 0 12px', fontSize: 12.5, lineHeight: 1.5, color: '#334155' }}>
-            {authRequiredPrompt.message}
-          </p>
-          {pendingTotal > 0 && (
-            <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 8, background: '#FEF3C7', color: '#92400E', fontSize: 12, fontWeight: 600 }}>
-              {isEnglish
-                ? `${pendingTotal} pending transaction(s) are safely preserved locally and will resume syncing after verification.`
-                : `${pendingTotal} நிலுவை பரிவர்த்தனைகள் பாதுகாப்பாக சேமிக்கப்பட்டுள்ளன.`}
-            </div>
-          )}
-          <div style={{ marginBottom: 10 }}>
-            <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, marginBottom: 4 }}>Account</label>
-            <input
-              type="text"
-              readOnly
-              value={`${currentUser.username} (${currentUser.role}${currentUser.shopId ? ` · ${currentUser.shopId}` : ''})`}
-              style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #CBD5E1', background: '#F8FAFC', fontSize: 12.5 }}
-            />
-          </div>
-          <div style={{ marginBottom: 12 }}>
-            <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, marginBottom: 4 }}>Password</label>
-            <input
-              type="password"
-              autoFocus
-              value={reAuthPassword}
-              onChange={e => setReAuthPassword(e.target.value)}
-              placeholder="Enter password to verify & resume sync"
-              style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #94A3B8', fontSize: 13 }}
-            />
-          </div>
-          {reAuthError && (
-            <div style={{ marginBottom: 10, padding: '7px 10px', borderRadius: 6, background: '#FEE2E2', color: '#991B1B', fontSize: 12 }}>
-              {reAuthError}
-            </div>
-          )}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button
-              type="button"
-              onClick={handleLogOff}
-              style={{ padding: '7px 12px', borderRadius: 6, border: '1px solid #CBD5E1', background: '#F1F5F9', color: '#0F172A', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
-            >
-              {isEnglish ? 'Log Off / Switch User' : 'வெளியேறு'}
-            </button>
-            <button
-              type="submit"
-              disabled={reAuthSubmitting}
-              style={{ padding: '7px 14px', borderRadius: 6, border: 'none', background: '#0F766E', color: '#FFFFFF', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
-            >
-              {reAuthSubmitting ? 'Verifying...' : (isEnglish ? 'Verify & Resume Sync' : 'சரிபார்த்து தொடரவும்')}
-            </button>
-          </div>
-        </form>
-      </div>
-    );
-  };
+  const renderReAuthModal = () => (
+    <ReAuthModal
+      prompt={authRequiredPrompt}
+      currentUser={currentUser}
+      isEnglish={isEnglish}
+      password={reAuthPassword}
+      error={reAuthError}
+      submitting={reAuthSubmitting}
+      onPasswordChange={setReAuthPassword}
+      onSubmit={handleReAuthSubmit}
+      onLogOff={handleLogOff}
+    />
+  );
 
   // If not logged in, show Login Screen
   if (!currentUser) {

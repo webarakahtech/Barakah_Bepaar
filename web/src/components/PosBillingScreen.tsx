@@ -16,7 +16,7 @@ import {
   UpiAccountConfig
 } from '../lib/shopStore';
 import { STORE_SYNCED_EVENT } from '../lib/offlineSync';
-import { getApiSessionIdentity } from '../lib/apiClient';
+import { checkAndEnforceActiveAuthExpiry, getApiSessionIdentity } from '../lib/apiClient';
 import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
@@ -1248,6 +1248,9 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Save Bill (CTRL+S) -> triggers unified Confirm Items + Payment + Finalize dialog
   const handleSaveBill = () => {
+    if (checkAndEnforceActiveAuthExpiry().expired) {
+      return;
+    }
     if (historyIdx !== null && !editingBillId) {
       void posAlert(
         isEnglishOnly
@@ -1370,6 +1373,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Unified Finalize & Save Invoice (used by CTRL+S dialog and F2 PaymentModal)
   const finalizeAndSaveInvoice = (finalPayment: PaymentDetails, shouldPrint: boolean) => {
+    if (checkAndEnforceActiveAuthExpiry().expired) {
+      setIsSaveConfirmOpen(false);
+      setIsPaymentModalOpen(false);
+      return;
+    }
     const finalStockViolation = validateEntireCartStrictStock({
       products,
       cartItems,

@@ -138,6 +138,105 @@ function sendJson(res, status, data) {
   res.end(payload);
 }
 
+const DEFAULT_PERMS_FALSE = {
+  taxInformation: false,
+  addProductCategory: false,
+  addProduct: false,
+  addCustomer: false,
+  addSupplier: false,
+  addLedger: false,
+  barcodeGenerator: false,
+  editProduct: false,
+  salesInformation: false,
+  salesReturnInformation: false,
+  purchaseInformation: false,
+  purchaseReturnInformation: false,
+  receiptInformation: false,
+  paymentInformation: false,
+  voucherInformation: false,
+  stockConvertor: false,
+  stockUpdate: false,
+  redemption: false,
+  supplierReport: false,
+  purchaseReport: false,
+  purchaseReturnReport: false,
+  stockDetails: false,
+  customerReport: false,
+  salesReport: false,
+  salesReturnReport: false,
+  accountsReports: false
+};
+
+let cachedEcSigningKeys = null;
+function getOfflineGrantSigningKeys() {
+  if (cachedEcSigningKeys) return cachedEcSigningKeys;
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const rawJwk = publicKey.export({ format: 'jwk' });
+  const ecPublicJwk = {
+    kty: rawJwk.kty,
+    crv: rawJwk.crv,
+    x: rawJwk.x,
+    y: rawJwk.y,
+    ext: true,
+    key_ops: ['verify']
+  };
+  const hmacKeyHex = crypto.randomBytes(32).toString('hex');
+  cachedEcSigningKeys = { privateKey, ecPublicJwk, hmacKeyHex };
+  return cachedEcSigningKeys;
+}
+
+function canonicalizeGrantValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeGrantValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const out = {};
+    for (const k of Object.keys(value).sort()) {
+      out[k] = canonicalizeGrantValue(value[k]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function buildSignedOfflineGrantPayload(user, effectiveShopId, perms, canViewCosts) {
+  const nowMs = Date.now();
+  const ttlMs = user.level === 'Administrator' ? 24 * 3600 * 1000 : 72 * 3600 * 1000;
+  const normalizedPerms =
+    user.level === 'Administrator'
+      ? Object.fromEntries(Object.keys(DEFAULT_PERMS_FALSE).map(k => [k, true]))
+      : { ...DEFAULT_PERMS_FALSE, ...(perms || {}) };
+  const grant = {
+    v: 2,
+    grantId: crypto.randomBytes(16).toString('hex'),
+    username: String(user.username || '').trim().toUpperCase(),
+    role: user.level,
+    shopId: effectiveShopId || 'shop-1',
+    permissions: normalizedPerms,
+    canViewFinancialCosts: Boolean(canViewCosts),
+    issuedAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(nowMs + ttlMs).toISOString()
+  };
+  const canonicalJson = JSON.stringify(canonicalizeGrantValue(grant));
+  const signing = getOfflineGrantSigningKeys();
+  const sigBuf = crypto.sign('sha256', Buffer.from(canonicalJson, 'utf8'), {
+    key: signing.privateKey,
+    dsaEncoding: 'ieee-p1363'
+  });
+  const offlineGrantHmac = crypto
+    .createHmac('sha256', signing.hmacKeyHex)
+    .update(canonicalJson, 'utf8')
+    .digest('hex');
+  return {
+    offlineGrantAvailable: true,
+    offlineGrant: grant,
+    offlineGrantCanonical: canonicalJson,
+    offlineGrantHmac,
+    offlineGrantSig: sigBuf.toString('base64url'),
+    offlineGrantPubKeyJwk: signing.ecPublicJwk
+  };
+}
+
 function requireAuth(req, db) {
   const authHdr = String(req.headers.authorization || '');
   const m = authHdr.match(/^Bearer\s+(.+)$/i);
@@ -378,19 +477,7 @@ async function handleApi(req, res, urlObj) {
 
   if (apiName === 'auth.php') {
     if (method === 'POST' && action === 'login') {
-      if (method === 'GET' && action === 'operation_receipt') {
-      const db = loadOrInitDb();
-      const { user } = requireAuth(req, db);
-      const qOpId = String(urlObj.searchParams.get('operationId') || '').trim();
-      const opKey = qOpId ? `${user.shopId || '__hq__'}::${qOpId}` : '';
-      const receipt = (opKey && db.opReceipts && db.opReceipts[opKey]) ? db.opReceipts[opKey] : null;
-      return sendJson(res, 200, receipt
-        ? { found: true, operationId: qOpId, operationType: receipt.action || 'purchase_inward', entityId: receipt.purchase?.id || '', result: receipt }
-        : { found: false, operationId: qOpId }
-      );
-    }
-
-    const body = await readJsonBody(req);
+      const body = await readJsonBody(req);
       return withDbTransaction(async db => {
         const uname = String(body.username || '').trim().toUpperCase();
         const pass = String(body.password || '');
@@ -405,33 +492,61 @@ async function handleApi(req, res, urlObj) {
         }
         const token = `qa_${crypto.randomBytes(24).toString('hex')}`;
         db.sessions[token] = { username: user.username, createdAt: Date.now() };
-        const shop = db.store.shops.find(s => s.id === user.shopId);
+        const effectiveShopId = (user.shopId && String(user.shopId).trim()) || 'shop-1';
+        const shop = db.store.shops.find(s => s.id === effectiveShopId);
+        const canViewCosts =
+          user.level === 'Administrator' ||
+          Boolean(user.permissions?.accountsReports || user.permissions?.purchaseReport || user.permissions?.purchaseInformation);
+        const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+        const signedGrantBundle = buildSignedOfflineGrantPayload(
+          user,
+          effectiveShopId,
+          user.permissions,
+          canViewCosts
+        );
         return {
           token,
+          expiresAt,
           user: {
             username: user.username,
             role: user.level,
             level: user.level,
-            shopId: user.shopId,
-            shopCode: shop?.code || 'SH1'
+            shopId: effectiveShopId,
+            shopCode: shop?.code || 'SH1',
+            canViewFinancialCosts: canViewCosts
           },
-          permissions: user.permissions
+          permissions: user.permissions,
+          canViewFinancialCosts: canViewCosts,
+          ...signedGrantBundle
         };
       }).then(data => sendJson(res, 200, data));
     }
     if (method === 'GET' && action === 'me') {
       const db = loadOrInitDb();
       const { user } = requireAuth(req, db);
-      const shop = db.store.shops.find(s => s.id === user.shopId);
+      const effectiveShopId = (user.shopId && String(user.shopId).trim()) || 'shop-1';
+      const shop = db.store.shops.find(s => s.id === effectiveShopId);
+      const canViewCosts =
+        user.level === 'Administrator' ||
+        Boolean(user.permissions?.accountsReports || user.permissions?.purchaseReport || user.permissions?.purchaseInformation);
+      const signedGrantBundle = buildSignedOfflineGrantPayload(
+        user,
+        effectiveShopId,
+        user.permissions,
+        canViewCosts
+      );
       return sendJson(res, 200, {
         user: {
           username: user.username,
           role: user.level,
           level: user.level,
-          shopId: user.shopId,
-          shopCode: shop?.code || 'SH1'
+          shopId: effectiveShopId,
+          shopCode: shop?.code || 'SH1',
+          canViewFinancialCosts: canViewCosts
         },
-        permissions: user.permissions
+        permissions: user.permissions,
+        canViewFinancialCosts: canViewCosts,
+        ...signedGrantBundle
       });
     }
     if (method === 'POST' && action === 'logout') {

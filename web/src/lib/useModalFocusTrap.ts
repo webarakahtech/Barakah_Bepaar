@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 
 const MODAL_FOCUSABLE_SELECTOR = [
   'button:not(:disabled)',
@@ -55,8 +55,14 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
   const capturedTriggerRef = useRef<HTMLElement | null>(null);
   const onCloseRef = useRef(onClose);
   const onKeyDownRef = useRef(onKeyDown);
+  const initialFocusRefProp = useRef(initialFocusRef);
+  const fallbackRestoreSelectorRef = useRef(fallbackRestoreSelector);
+  const selectInitialTextRef = useRef(selectInitialText);
   onCloseRef.current = onClose;
   onKeyDownRef.current = onKeyDown;
+  initialFocusRefProp.current = initialFocusRef;
+  fallbackRestoreSelectorRef.current = fallbackRestoreSelector;
+  selectInitialTextRef.current = selectInitialText;
 
   // Capture triggering control synchronously during the false -> true transition before autoFocus fires
   if (isOpen && !wasOpenRef.current && typeof document !== 'undefined') {
@@ -66,9 +72,12 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
   wasOpenRef.current = isOpen;
 
   useLayoutEffect(() => {
-    if (!isOpen || typeof document === 'undefined') return;
+    if (!isOpen || typeof document === 'undefined' || typeof window === 'undefined') return;
     const dialogEl = containerRef.current;
     if (!dialogEl) return;
+
+    const isBlockedByHigher = () =>
+      Boolean(higherModalSelector && document.querySelector(higherModalSelector));
 
     // Walk up from overlay wrapper (or dialog itself) to document.body and mark sibling subtrees inert
     const bgRegions: Array<{
@@ -98,81 +107,12 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
       cur = parent;
     }
 
-    const focusInitial = () => {
-      if (higherModalSelector && document.querySelector(higherModalSelector)) return;
-      const target = initialFocusRef?.current || getModalFocusableElements(dialogEl)[0] || dialogEl;
-      if (target && dialogEl.contains(target)) {
-        target.focus({ preventScroll: true });
-        if (selectInitialText && target instanceof HTMLInputElement) {
-          target.select();
-        }
-      }
-    };
-
-    // Move focus immediately to the dialog container (not the action button yet, so a keydown
-    // Enter that opened the dialog cannot fire a trailing keypress click on OK), then advance
-    // to initialFocusRef on the next frame once keyboard dispatch settles.
-    dialogEl.focus({ preventScroll: true });
-    const rafId =
-      typeof window.requestAnimationFrame === 'function'
-        ? window.requestAnimationFrame(focusInitial)
-        : window.setTimeout(focusInitial, 0);
-
-    return () => {
-      if (rafId) {
-        if (typeof window.cancelAnimationFrame === 'function') {
-          window.cancelAnimationFrame(rafId);
-        } else {
-          clearTimeout(rafId);
-        }
-      }
-      for (const region of bgRegions) {
-        if (!region.hadInert) {
-          region.el.removeAttribute('inert');
-        }
-        if (region.prevAriaHidden === null) {
-          region.el.removeAttribute('aria-hidden');
-        } else {
-          region.el.setAttribute('aria-hidden', region.prevAriaHidden);
-        }
-      }
-      const triggerEl = capturedTriggerRef.current;
-      capturedTriggerRef.current = null;
-      const scheduleRestore =
-        typeof window.requestAnimationFrame === 'function'
-          ? window.requestAnimationFrame
-          : (cb: FrameRequestCallback) => window.setTimeout(cb, 0);
-      scheduleRestore(() => {
-        if (higherModalSelector && document.querySelector(higherModalSelector)) return;
-        if (
-          triggerEl &&
-          triggerEl.isConnected &&
-          !triggerEl.hasAttribute('disabled') &&
-          !triggerEl.closest('[inert]')
-        ) {
-          triggerEl.focus({ preventScroll: true });
-          return;
-        }
-        const fallback = document.querySelector<HTMLElement>(fallbackRestoreSelector);
-        if (fallback && !fallback.closest('[inert]')) {
-          fallback.focus({ preventScroll: true });
-        }
-      });
-    };
-  }, [isOpen, containerRef, initialFocusRef, higherModalSelector, fallbackRestoreSelector, selectInitialText]);
-
-  useEffect(() => {
-    if (!isOpen || typeof window === 'undefined') return;
-
-    const isBlockedByHigher = () =>
-      Boolean(higherModalSelector && document.querySelector(higherModalSelector));
-
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isBlockedByHigher()) return;
-      const dialogEl = containerRef.current;
-      if (!dialogEl) return;
+      const activeDialog = containerRef.current;
+      if (!activeDialog) return;
 
-      if (onKeyDownRef.current && onKeyDownRef.current(e, dialogEl) === true) {
+      if (onKeyDownRef.current && onKeyDownRef.current(e, activeDialog) === true) {
         return;
       }
 
@@ -191,12 +131,12 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
       }
 
       if (e.key === 'Tab') {
-        const focusables = getModalFocusableElements(dialogEl);
+        const focusables = getModalFocusableElements(activeDialog);
         e.stopPropagation();
         e.stopImmediatePropagation();
         if (focusables.length === 0) {
           e.preventDefault();
-          dialogEl.focus();
+          activeDialog.focus();
           return;
         }
         if (focusables.length === 1) {
@@ -207,7 +147,7 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
         const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        if (!active || !dialogEl.contains(active)) {
+        if (!active || !activeDialog.contains(active)) {
           e.preventDefault();
           (e.shiftKey ? last : first).focus();
           return;
@@ -249,20 +189,84 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
 
     const handleFocusIn = (e: FocusEvent) => {
       if (isBlockedByHigher()) return;
-      const dialogEl = containerRef.current;
-      if (!dialogEl) return;
+      const activeDialog = containerRef.current;
+      if (!activeDialog) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
-      if (!target || dialogEl.contains(target)) return;
+      if (!target || activeDialog.contains(target)) return;
       if (target.closest('.bb-toast-viewport')) return;
-      const focusables = getModalFocusableElements(dialogEl);
-      (focusables[0] || dialogEl).focus({ preventScroll: true });
+      const focusables = getModalFocusableElements(activeDialog);
+      (focusables[0] || activeDialog).focus({ preventScroll: true });
     };
 
+    // Attach modal keyboard & focusin trap synchronously on commit alongside `inert`
+    // so fast Escape/Tab presses immediately after mount never slip past post-paint effects.
     window.addEventListener('keydown', handleKeyDown, true);
     document.addEventListener('focusin', handleFocusIn, true);
+
+    const focusInitial = () => {
+      if (isBlockedByHigher()) return;
+      const target = initialFocusRefProp.current?.current || getModalFocusableElements(dialogEl)[0] || dialogEl;
+      if (target && dialogEl.contains(target)) {
+        target.focus({ preventScroll: true });
+        if (selectInitialTextRef.current && target instanceof HTMLInputElement) {
+          target.select();
+        }
+      }
+    };
+
+    // Move focus immediately to the dialog container (not the action button yet, so a keydown
+    // Enter that opened the dialog cannot fire a trailing keypress click on OK), then advance
+    // to initialFocusRef on the next frame once keyboard dispatch settles.
+    dialogEl.focus({ preventScroll: true });
+    const rafId =
+      typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(focusInitial)
+        : window.setTimeout(focusInitial, 0);
+
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
       document.removeEventListener('focusin', handleFocusIn, true);
+      if (rafId) {
+        if (typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        } else {
+          clearTimeout(rafId);
+        }
+      }
+      for (const region of bgRegions) {
+        if (!region.hadInert) {
+          region.el.removeAttribute('inert');
+        }
+        if (region.prevAriaHidden === null) {
+          region.el.removeAttribute('aria-hidden');
+        } else {
+          region.el.setAttribute('aria-hidden', region.prevAriaHidden);
+        }
+      }
+      const triggerEl = capturedTriggerRef.current;
+      capturedTriggerRef.current = null;
+      if (isBlockedByHigher()) return;
+      const activeNow = document.activeElement;
+      const shouldRestore =
+        !activeNow ||
+        activeNow === document.body ||
+        activeNow === document.documentElement ||
+        !activeNow.isConnected ||
+        dialogEl.contains(activeNow);
+      if (!shouldRestore) return;
+      if (
+        triggerEl &&
+        triggerEl.isConnected &&
+        !triggerEl.hasAttribute('disabled') &&
+        !triggerEl.closest('[inert]')
+      ) {
+        triggerEl.focus({ preventScroll: true });
+        return;
+      }
+      const fallback = document.querySelector<HTMLElement>(fallbackRestoreSelectorRef.current);
+      if (fallback && !fallback.closest('[inert]')) {
+        fallback.focus({ preventScroll: true });
+      }
     };
   }, [isOpen, containerRef, higherModalSelector]);
 }

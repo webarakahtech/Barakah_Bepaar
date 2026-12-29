@@ -202,19 +202,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (apiRes.permissions) {
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
       }
-      void cacheOfflineCredential(
-        apiRes.user.username,
-        trimmedPass,
-        apiRes.user,
-        apiRes.permissions,
-        {
-          offlineGrant: apiRes.offlineGrant,
-          offlineGrantCanonical: apiRes.offlineGrantCanonical,
-          offlineGrantHmac: apiRes.offlineGrantHmac,
-          offlineGrantSig: apiRes.offlineGrantSig,
-          offlineGrantPubKeyJwk: apiRes.offlineGrantPubKeyJwk
-        }
-      );
+      try {
+        await cacheOfflineCredential(
+          apiRes.user.username,
+          trimmedPass,
+          apiRes.user,
+          apiRes.permissions,
+          {
+            offlineGrantAvailable: apiRes.offlineGrantAvailable,
+            offlineGrant: apiRes.offlineGrant,
+            offlineGrantCanonical: apiRes.offlineGrantCanonical,
+            offlineGrantHmac: apiRes.offlineGrantHmac,
+            offlineGrantSig: apiRes.offlineGrantSig,
+            offlineGrantPubKeyJwk: apiRes.offlineGrantPubKeyJwk
+          }
+        );
+      } catch {
+        // Offline credential caching failing closed must never block legitimate online login
+      }
       if (
         !hasPendingAdminSync() &&
         getPendingOutboxCount() === 0 &&

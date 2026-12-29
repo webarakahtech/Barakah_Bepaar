@@ -33,7 +33,7 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { ApiError, AdminDeltaAction, BARAKAH_AUTH_REQUIRED_EVENT, fetchStoreFromApi, getApiSessionIdentity, getApiToken, markAuthRevalidationNeeded, pollLiveAdminUpdatesFromApi, revalidateServerAuth, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
+import { ApiError, AdminDeltaAction, BARAKAH_AUTH_REQUIRED_EVENT, checkAndEnforceActiveAuthExpiry, fetchStoreFromApi, getApiSessionIdentity, getApiToken, markAuthRevalidationNeeded, pollLiveAdminUpdatesFromApi, revalidateServerAuth, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
 import {
   acknowledgeQueuedDeltaOp,
   canAcceptServerSnapshot,
@@ -169,6 +169,16 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const handleUpdateStore = (next: AdminStoreData, options?: { explicitFullReplace?: boolean }) => {
+    const authExpiry = checkAndEnforceActiveAuthExpiry();
+    if (authExpiry.expired) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Expired' : 'அனுமதி முடிந்தது',
+        message: authExpiry.message || (isEnglish ? 'Please sign in online to save changes.' : 'மாற்றங்களைச் சேமிக்க மீண்டும் உள்நுழையவும்.')
+      });
+      return;
+    }
+
     const isInitializedStore = store.shops.length > 0 && storeRevisionRef.current !== null;
     if (isInitializedStore && !options?.explicitFullReplace) {
       handleNotify({
@@ -301,6 +311,21 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     const operationId = typeof data.operationId === 'string' && data.operationId.trim() !== ''
       ? data.operationId.trim()
       : generateOperationId('adm');
+
+    const authExpiry = checkAndEnforceActiveAuthExpiry();
+    if (authExpiry.expired) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Expired' : 'அனுமதி முடிந்தது',
+        message: authExpiry.message || (isEnglish ? 'Please sign in online to save changes.' : 'மாற்றங்களைச் சேமிக்க மீண்டும் உள்நுழையவும்.')
+      });
+      return {
+        ok: false,
+        status: 'auth_required',
+        operationId,
+        error: authExpiry.message || 'Authorization expired. Sign in online to save changes.'
+      };
+    }
 
     // Phase 01B: Never return fake ok:true/queued:true when API token is unavailable
     if (!getApiToken()) {
@@ -468,6 +493,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const handleResetDemo = () => {
+    const authExpiry = checkAndEnforceActiveAuthExpiry();
+    if (authExpiry.expired) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Expired' : 'அனுமதி முடிந்தது',
+        message: authExpiry.message || (isEnglish ? 'Please sign in online to continue.' : 'தொடர மீண்டும் உள்நுழையவும்.')
+      });
+      return;
+    }
     const baseRev = storeRevisionRef.current ?? getPersistedStoreRevision();
     snapshotEpochRef.current += 1;
     const fresh = resetAdminStore();
