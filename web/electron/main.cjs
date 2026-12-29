@@ -16,12 +16,18 @@ const {
   saveSnapshot,
   listSnapshots,
   readSnapshot,
+  updatePendingOperationsState,
+  getOriginLockStatus,
   getDatabaseReadiness,
   getDiagnostic
 } = require('./local-storage.cjs');
 const { createBridgeServer } = require('./bridge-server.cjs');
 
 const APP_NAME = 'BarakahBepaar';
+
+if (typeof process.env.BARAKAH_USER_DATA_DIR === 'string' && process.env.BARAKAH_USER_DATA_DIR.trim()) {
+  app.setPath('userData', path.resolve(process.env.BARAKAH_USER_DATA_DIR.trim()));
+}
 
 function readAppVersion() {
   const candidates = [
@@ -209,6 +215,19 @@ function registerIpcHandlers() {
     assertTrustedIpc(event);
     return getDatabaseReadiness(dataDir);
   });
+
+  ipcMain.handle('barakah:origin:get-status', (event) => {
+    assertTrustedIpc(event);
+    return getOriginLockStatus(dataDir);
+  });
+
+  ipcMain.handle('barakah:origin:report-outbox', (event, counts) => {
+    assertTrustedIpc(event);
+    if (!counts || typeof counts !== 'object') {
+      throw new Error('Outbox counts payload must be an object.');
+    }
+    return updatePendingOperationsState(dataDir, counts);
+  });
 }
 
 function createMainWindow(startUrl, isDevMode) {
@@ -343,11 +362,15 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(bootstrap).catch((err) => {
-    dialog.showErrorBox(
-      'Barakah Bepaar — Startup Failure',
-      err && err.message ? err.message : String(err)
-    );
-    app.quit();
+    const code = err && err.code ? ` (${err.code})` : '';
+    console.error(`[barakah-desktop] Startup failed${code}:`, err && err.message ? err.message : String(err));
+    if (process.env.BARAKAH_HEADLESS_TEST !== '1') {
+      dialog.showErrorBox(
+        'Barakah Bepaar — Startup Failure',
+        err && err.message ? err.message : String(err)
+      );
+    }
+    app.exit(1);
   });
 
   app.on('before-quit', () => {
