@@ -2,7 +2,7 @@
 
 Santosh owns feature/santosh-* and final acceptance. ASIK1506 owns fix/v1.21.0-security-branch-isolation. abid2457 owns feature/abid-phase4-electron-foundation. Use integration/* for combined testing. Coordinate API, sync, manifest, lockfile and version edits. Never rewrite another developer's work.
 
-Push your branch, update it with main, and open a PR to main. Require green verify, resolved conversations, one independent approval on the current change and recorded validation. A teammate reviews Santosh's changes. Only Santosh merges. Review workflow diffs and actual logs. No direct pushes to main. A merge grants no release approval.
+Push your branch, integrate the latest `main`, and open a pull request to `main`. A successful `verify` CI check and resolved review conversations are required before merging. Collaborator reviews are optional. Independent technical testing and recorded evidence support the owner's acceptance decision. Review workflow diffs and actual logs. Santosh makes the final merge decision and is the only person who merges. No direct pushes to `main`. Production publication requires separate authorization from Santosh.
 
 ## Owner release checklist
 

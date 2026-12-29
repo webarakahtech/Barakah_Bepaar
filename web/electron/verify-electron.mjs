@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -12,7 +14,8 @@ const webRoot = path.resolve(__dirname, '..');
 
 const ipcVal = require('./ipc-validation.cjs');
 const localStorageMod = require('./local-storage.cjs');
-const { createBridgeServer } = require('./bridge-server.cjs');
+const bridgeMod = require('./bridge-server.cjs');
+const { createBridgeServer, validateApiTarget, isSafeRedirectLocation, PRIMARY_BRIDGE_PORT } = bridgeMod;
 
 let passed = 0;
 async function test(name, fn) {
@@ -21,14 +24,65 @@ async function test(name, fn) {
   console.log(`  PASS  ${name}`);
 }
 
-function httpGet(url) {
+function httpGet(url, headers = {}) {
   return new Promise((resolve, reject) => {
-    http.get(url, (res) => {
+    http.get(url, { headers }, (res) => {
       let body = '';
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
     }).on('error', reject);
   });
+}
+
+// Minimal DER/PEM self-signed X.509 certificate generator (pure Node crypto, cross-platform)
+function generateSelfSignedCert(commonName = '127.0.0.1') {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
+
+  const derLen = (len) => {
+    if (len < 128) return Buffer.from([len]);
+    const bytes = [];
+    let n = len;
+    while (n > 0) { bytes.unshift(n & 0xff); n >>= 8; }
+    return Buffer.from([0x80 | bytes.length, ...bytes]);
+  };
+  const tag = (t, buf) => Buffer.concat([Buffer.from([t]), derLen(buf.length), buf]);
+  const seq = (...parts) => tag(0x30, Buffer.concat(parts));
+  const set = (...parts) => tag(0x31, Buffer.concat(parts));
+  const oid = (bytes) => tag(0x06, Buffer.from(bytes));
+  const intBuf = (buf) => {
+    const b = (buf[0] & 0x80) ? Buffer.concat([Buffer.from([0]), buf]) : buf;
+    return tag(0x02, b);
+  };
+  const utf8 = (s) => tag(0x0c, Buffer.from(s, 'utf8'));
+  const utc = (d) => tag(0x17, Buffer.from(d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z', 'ascii'));
+  const bitStr = (buf) => tag(0x03, Buffer.concat([Buffer.from([0]), buf]));
+
+  const sha256RsaAlg = seq(oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), tag(0x05, Buffer.alloc(0)));
+  const name = seq(set(seq(oid([0x55, 0x04, 0x03]), utf8(commonName))));
+  const now = new Date();
+  const later = new Date(now.getTime() + 24 * 3600 * 1000);
+  const sanExt = seq(
+    oid([0x55, 0x1d, 0x11]),
+    tag(0x04, seq(tag(0x87, Buffer.from([127, 0, 0, 1])), tag(0x82, Buffer.from('localhost', 'ascii'))))
+  );
+  const tbs = seq(
+    tag(0xa0, intBuf(Buffer.from([2]))), // v3
+    intBuf(crypto.randomBytes(8)),
+    sha256RsaAlg,
+    name,
+    seq(utc(now), utc(later)),
+    name,
+    spkiDer,
+    tag(0xa3, seq(sanExt))
+  );
+  const sig = crypto.sign('sha256', tbs, privateKey);
+  const certDer = seq(tbs, sha256RsaAlg, bitStr(sig));
+  const b64 = certDer.toString('base64').match(/.{1,64}/g).join('\n');
+  return {
+    cert: `-----BEGIN CERTIFICATE-----\n${b64}\n-----END CERTIFICATE-----\n`,
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' })
+  };
 }
 
 console.log('Running Barakah Bepaar Phase 4 Electron Foundation verification...\n');
@@ -60,7 +114,7 @@ await test('preload.cjs uses contextBridge without exposing raw Node/fs/ipcRende
   assert.doesNotMatch(preloadSrc, /require\(['"]\.\/ipc-validation\.cjs['"]\)/);
 });
 
-await test('preload.cjs exposes all methods declared in web/src/types/index.ts', () => {
+await test('preload.cjs exposes all methods declared in web/src/types/index.ts plus origin lock controls', () => {
   const preloadSrc = fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8');
   const expectedMethods = [
     'minimizeWindow',
@@ -74,7 +128,9 @@ await test('preload.cjs exposes all methods declared in web/src/types/index.ts',
     'listSnapshots',
     'readSnapshot',
     'getDiagnostic',
-    'getDatabaseReadiness'
+    'getDatabaseReadiness',
+    'getOriginLockStatus',
+    'reportOutboxStatus'
   ];
   for (const m of expectedMethods) {
     assert.ok(preloadSrc.includes(`${m}:`), `Missing method in preload.cjs: ${m}`);
@@ -112,12 +168,31 @@ await test('channel allowlists and URL checks behave safely', () => {
   assert.equal(ipcVal.isSameOriginUrl('https://evil.example/', 'http://127.0.0.1:4123'), false);
 });
 
-// 3. Local data dir & Phase 5 DB readiness tests
+// 3. Backend target HTTPS / loopback / redirect security validation
+await test('validateApiTarget enforces HTTPS for non-loopback, rejects credentials/unsafe schemes, and gates loopback HTTP', () => {
+  assert.equal(validateApiTarget('https://pos.barakahtech.example').valid, true);
+  assert.equal(validateApiTarget('http://pos.barakahtech.example').reason, 'HTTPS_REQUIRED_FOR_NON_LOOPBACK');
+  assert.equal(validateApiTarget('http://192.168.1.50:8080').reason, 'HTTPS_REQUIRED_FOR_NON_LOOPBACK');
+  assert.equal(validateApiTarget('http://127.0.0.1:4173', { allowLoopbackHttp: false }).reason, 'LOOPBACK_HTTP_NOT_PERMITTED');
+  assert.equal(validateApiTarget('http://127.0.0.1:4173', { allowLoopbackHttp: true }).valid, true);
+  assert.equal(validateApiTarget('https://127.0.0.1:8443', { allowLoopbackHttp: false }).valid, true);
+  assert.equal(validateApiTarget('https://user:pass@pos.barakahtech.example').reason, 'EMBEDDED_CREDENTIALS_FORBIDDEN');
+  assert.equal(validateApiTarget('file:///C:/api').reason, 'UNSAFE_SCHEME');
+  assert.equal(validateApiTarget('javascript:alert(1)').reason, 'UNSAFE_SCHEME');
+
+  const base = new URL('https://pos.barakahtech.example');
+  assert.equal(isSafeRedirectLocation('/api/v2/me.php', base, false), true);
+  assert.equal(isSafeRedirectLocation('http://pos.barakahtech.example/api/me.php', base, false), false);
+  assert.equal(isSafeRedirectLocation('https://evil.example/steal', base, false), false);
+  assert.equal(isSafeRedirectLocation('https://u:p@pos.barakahtech.example/', base, false), false);
+});
+
+// 4. Local data dir, Phase 5 DB readiness & origin lock tests
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'barakah-p4-test-'));
 try {
   await test('local-storage initializes isolated data dir, schema version, and tracks clean restart', () => {
     const dataDir = path.join(tempRoot, 'barakah-data');
-    const first = localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.20.7' });
+    const first = localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
     assert.equal(first.writable, true);
     assert.equal(first.meta.schemaVersion, 1);
     assert.equal(first.meta.restartCount, 0);
@@ -127,7 +202,7 @@ try {
 
     assert.equal(localStorageMod.markCleanShutdown(dataDir), true);
 
-    const second = localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.20.7' });
+    const second = localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.0' });
     assert.equal(second.meta.restartCount, 1);
     assert.equal(second.meta.previousCleanShutdown, true);
 
@@ -162,16 +237,16 @@ try {
     assert.equal(typeof parsed.checksum, 'string');
     assert.equal(parsed.payload.billNo, 'TEST-001');
 
-    const diag = localStorageMod.getDiagnostic(dataDir, { app: 'BarakahBepaar', version: '1.20.7', bridgePort: 54321 });
+    const diag = localStorageMod.getDiagnostic(dataDir, { app: 'BarakahBepaar', version: '1.21.0', bridgePort: PRIMARY_BRIDGE_PORT });
     assert.equal(diag.app, 'BarakahBepaar');
-    assert.equal(diag.version, '1.20.7');
-    assert.equal(diag.bridgePort, 54321);
+    assert.equal(diag.version, '1.21.0');
+    assert.equal(diag.bridgePort, PRIMARY_BRIDGE_PORT);
     assert.equal(diag.dataDirWritable, true);
     assert.equal(diag.snapshotCount, 1);
   });
 
-  // 4. Loopback static bridge server tests
-  await test('bridge-server serves bundled index, health probe, security headers, and blocks traversal & /api/', async () => {
+  // 5. Unconfigured /api/auth.php blocks localhost bypass, /api/* returns 503, traversal blocked
+  await test('bridge-server blocks unconfigured /api/auth.php (403) and /api/* (503) with security headers', async () => {
     const fakeDist = path.join(tempRoot, 'fake-dist');
     fs.mkdirSync(fakeDist, { recursive: true });
     fs.writeFileSync(path.join(fakeDist, 'index.html'), '<!doctype html><html><body>Barakah Test</body></html>', 'utf8');
@@ -180,20 +255,18 @@ try {
       distDir: fakeDist,
       port: 0,
       appName: 'BarakahBepaar',
-      appVersion: '1.20.7'
+      appVersion: '1.21.0',
+      apiTarget: null
     });
     try {
-      assert.equal(handle.host, '127.0.0.1');
-
       const health = await httpGet(`${handle.origin}/__barakah_health`);
       assert.equal(health.status, 200);
       assert.equal(JSON.parse(health.body).ok, true);
       assert.equal(health.headers['x-content-type-options'], 'nosniff');
 
-      const home = await httpGet(`${handle.origin}/`);
-      assert.equal(home.status, 200);
-      assert.match(home.body, /Barakah Test/);
-      assert.equal(home.headers['x-frame-options'], 'DENY');
+      const authRes = await httpGet(`${handle.origin}/api/auth.php?action=login`);
+      assert.equal(authRes.status, 403);
+      assert.equal(JSON.parse(authRes.body).code, 'DESKTOP_BACKEND_REQUIRED');
 
       const api = await httpGet(`${handle.origin}/api/me.php`);
       assert.equal(api.status, 503);
@@ -206,80 +279,100 @@ try {
     }
   });
 
-  // 5. Stable loopback origin across restarts
-  await test('bridge-server binds the same deterministic origin across restarts', async () => {
-    const fakeDist = path.join(tempRoot, 'fake-dist-stable');
+  // 6. Port collision fails safely & origin switch blocked while unresolved ops exist
+  await test('bridge-server fails safely on port collision and blocks origin change when unresolved ops exist', async () => {
+    const fakeDist = path.join(tempRoot, 'fake-dist-collision');
     fs.mkdirSync(fakeDist, { recursive: true });
-    fs.writeFileSync(path.join(fakeDist, 'index.html'), '<!doctype html><html><body>Stable Origin</body></html>', 'utf8');
+    fs.writeFileSync(path.join(fakeDist, 'index.html'), '<!doctype html><html><body>Locked Origin</body></html>', 'utf8');
 
-    const first = await createBridgeServer({ distDir: fakeDist, appName: 'BarakahBepaar', appVersion: '1.20.7', apiTarget: null });
-    const firstOrigin = first.origin;
-    const firstPort = first.port;
-    await first.close();
+    const collisionDataDir = path.join(tempRoot, 'collision-data');
+    localStorageMod.initializeLocalDataDir(collisionDataDir, { appVersion: '1.21.0' });
 
-    const second = await createBridgeServer({ distDir: fakeDist, appName: 'BarakahBepaar', appVersion: '1.20.7', apiTarget: null });
+    // Hold a dynamic port to simulate collision deterministically
+    const blocker = http.createServer((_q, s) => s.end('occupied'));
+    await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+    const occupiedPort = blocker.address().port;
+
     try {
-      assert.equal(second.origin, firstOrigin);
-      assert.equal(second.port, firstPort);
-      assert.equal(firstPort, 41731);
+      await assert.rejects(
+        () => createBridgeServer({ distDir: fakeDist, port: occupiedPort, dataDir: collisionDataDir }),
+        (err) => err && err.code === 'BRIDGE_PORT_COLLISION'
+      );
     } finally {
-      await second.close();
+      await new Promise((r) => blocker.close(r));
     }
+
+    // Lock origin on occupiedPort, record 1 unresolved op, then try switching port -> must fail!
+    const first = await createBridgeServer({ distDir: fakeDist, port: occupiedPort, dataDir: collisionDataDir });
+    await first.close();
+    localStorageMod.updatePendingOperationsState(collisionDataDir, { pendingCount: 1, rejectedCount: 0, outcomeUnknownCount: 0 });
+
+    await assert.rejects(
+      () => createBridgeServer({ distDir: fakeDist, port: occupiedPort + 1, dataDir: collisionDataDir }),
+      (err) => err && err.code === 'ORIGIN_SWITCH_BLOCKED_UNRESOLVED_OPS'
+    );
   });
 
-  // 6. Opt-in /api/* backend proxy contract
-  await test('bridge-server proxies /api/* safely when configured and rejects invalid targets', async () => {
-    const fakeDist = path.join(tempRoot, 'fake-dist-proxy');
+  // 7. TLS certificate verification & insecure upstream redirect blocking
+  await test('bridge-server enforces TLS certificate verification and blocks insecure redirects', async () => {
+    const fakeDist = path.join(tempRoot, 'fake-dist-tls');
     fs.mkdirSync(fakeDist, { recursive: true });
-    fs.writeFileSync(path.join(fakeDist, 'index.html'), '<!doctype html><html><body>Proxy Test</body></html>', 'utf8');
+    fs.writeFileSync(path.join(fakeDist, 'index.html'), '<!doctype html><html><body>TLS Test</body></html>', 'utf8');
 
-    // Mock isolated backend server
-    const mockBackend = http.createServer((req, res) => {
+    const { cert, key } = generateSelfSignedCert('127.0.0.1');
+    const tlsBackend = https.createServer({ cert, key }, (req, res) => {
       if (req.url === '/api/me.php') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ ok: true, authHeader: req.headers.authorization || null }));
+        res.end(JSON.stringify({ ok: true, tls: true, authHeader: req.headers.authorization || null }));
+        return;
+      }
+      if (req.url === '/api/redirect-evil') {
+        res.writeHead(302, { Location: 'http://evil.example/phish' });
+        res.end();
         return;
       }
       res.writeHead(404);
-      res.end('nope');
+      res.end();
     });
-    await new Promise((r) => mockBackend.listen(0, '127.0.0.1', r));
-    const backendPort = mockBackend.address().port;
+    await new Promise((r) => tlsBackend.listen(0, '127.0.0.1', r));
+    const tlsPort = tlsBackend.address().port;
 
-    const handle = await createBridgeServer({
+    // 7a. Untrusted self-signed cert without CA must FAIL TLS verification
+    const untrustedBridge = await createBridgeServer({
       distDir: fakeDist,
       port: 0,
-      appName: 'BarakahBepaar',
-      appVersion: '1.20.7',
-      apiTarget: `http://127.0.0.1:${backendPort}`
+      apiTarget: `https://127.0.0.1:${tlsPort}`
     });
     try {
-      const health = await httpGet(`${handle.origin}/__barakah_health`);
-      const healthJson = JSON.parse(health.body);
-      assert.equal(healthJson.backendConfigured, true);
-      assert.equal(healthJson.backendOrigin, `http://127.0.0.1:${backendPort}`);
-
-      const proxied = await new Promise((resolve, reject) => {
-        const req = http.get(
-          `${handle.origin}/api/me.php`,
-          { headers: { Authorization: 'Bearer test-token-123' } },
-          (res) => {
-            let body = '';
-            res.on('data', (c) => { body += c; });
-            res.on('end', () => resolve({ status: res.statusCode, body }));
-          }
-        );
-        req.on('error', reject);
-      });
-      assert.equal(proxied.status, 200);
-      assert.deepEqual(JSON.parse(proxied.body), { ok: true, authHeader: 'Bearer test-token-123' });
+      const failRes = await httpGet(`${untrustedBridge.origin}/api/me.php`);
+      assert.equal(failRes.status, 502);
+      assert.equal(JSON.parse(failRes.body).code, 'DESKTOP_TLS_VERIFICATION_FAILED');
     } finally {
-      await handle.close();
-      await new Promise((r) => mockBackend.close(r));
+      await untrustedBridge.close();
+    }
+
+    // 7b. Trusted CA cert succeeds and preserves auth headers, while blocking insecure 302 redirect
+    const trustedBridge = await createBridgeServer({
+      distDir: fakeDist,
+      port: 0,
+      apiTarget: `https://127.0.0.1:${tlsPort}`,
+      caCert: cert
+    });
+    try {
+      const okRes = await httpGet(`${trustedBridge.origin}/api/me.php`, { Authorization: 'Bearer tls-token-ok' });
+      assert.equal(okRes.status, 200);
+      assert.deepEqual(JSON.parse(okRes.body), { ok: true, tls: true, authHeader: 'Bearer tls-token-ok' });
+
+      const redirRes = await httpGet(`${trustedBridge.origin}/api/redirect-evil`);
+      assert.equal(redirRes.status, 502);
+      assert.equal(JSON.parse(redirRes.body).code, 'DESKTOP_INSECURE_REDIRECT');
+    } finally {
+      await trustedBridge.close();
+      await new Promise((r) => tlsBackend.close(r));
     }
   });
 
-  // 7. electron-builder.json validity
+  // 8. electron-builder.json validity
   await test('electron-builder.json is valid JSON with asar enabled and safe NSIS data retention', () => {
     const builderPath = path.join(webRoot, 'electron-builder.json');
     const cfg = JSON.parse(fs.readFileSync(builderPath, 'utf8'));

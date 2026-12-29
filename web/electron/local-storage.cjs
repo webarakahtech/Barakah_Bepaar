@@ -97,6 +97,11 @@ function initializeLocalDataDir(baseDataDir, options = {}) {
     lastCleanShutdown: false,
     previousCleanShutdown,
     restartCount,
+    lockedOrigin: existing && typeof existing.lockedOrigin === 'string' ? existing.lockedOrigin : null,
+    pendingOperationsCount: existing && typeof existing.pendingOperationsCount === 'number'
+      ? existing.pendingOperationsCount
+      : 0,
+    hasUnresolvedOperations: Boolean(existing && existing.hasUnresolvedOperations),
     migrationsApplied: existing && Array.isArray(existing.migrationsApplied)
       ? existing.migrationsApplied
       : [MIGRATION_MANIFEST[0].id],
@@ -114,6 +119,69 @@ function initializeLocalDataDir(baseDataDir, options = {}) {
     dataDir: resolvedDir,
     writable: isDirWritable(resolvedDir),
     meta
+  };
+}
+
+function assertOriginSafe(dataDir, candidateOrigin) {
+  const metaPath = getSchemaMetaPath(dataDir);
+  const existing = readJsonSafe(metaPath);
+  if (!existing) return { ok: true, lockedOrigin: candidateOrigin };
+
+  if (
+    existing.lockedOrigin &&
+    existing.lockedOrigin !== candidateOrigin &&
+    existing.hasUnresolvedOperations
+  ) {
+    const err = new Error(
+      `Refusing to switch renderer origin from locked ${existing.lockedOrigin} to ${candidateOrigin} while ${existing.pendingOperationsCount || 1} unresolved offline operation(s) exist.`
+    );
+    err.code = 'ORIGIN_SWITCH_BLOCKED_UNRESOLVED_OPS';
+    err.lockedOrigin = existing.lockedOrigin;
+    err.candidateOrigin = candidateOrigin;
+    throw err;
+  }
+  return { ok: true, lockedOrigin: existing.lockedOrigin || candidateOrigin };
+}
+
+function recordOriginLock(dataDir, origin) {
+  const metaPath = getSchemaMetaPath(dataDir);
+  const existing = readJsonSafe(metaPath);
+  if (!existing) return null;
+  const updated = {
+    ...existing,
+    lockedOrigin: origin
+  };
+  writeFileAtomic(metaPath, JSON.stringify(updated, null, 2));
+  return updated;
+}
+
+function updatePendingOperationsState(dataDir, counts = {}) {
+  const metaPath = getSchemaMetaPath(dataDir);
+  const existing = readJsonSafe(metaPath);
+  if (!existing) return null;
+
+  const pending = Number.isFinite(Number(counts.pendingCount)) ? Math.max(0, Math.floor(Number(counts.pendingCount))) : 0;
+  const rejected = Number.isFinite(Number(counts.rejectedCount)) ? Math.max(0, Math.floor(Number(counts.rejectedCount))) : 0;
+  const unknown = Number.isFinite(Number(counts.outcomeUnknownCount)) ? Math.max(0, Math.floor(Number(counts.outcomeUnknownCount))) : 0;
+  const pendingAdminSync = Boolean(counts.pendingAdminSync);
+  const totalUnresolved = pending + rejected + unknown + (pendingAdminSync ? 1 : 0);
+
+  const updated = {
+    ...existing,
+    pendingOperationsCount: totalUnresolved,
+    hasUnresolvedOperations: totalUnresolved > 0,
+    lastOutboxReportAt: new Date().toISOString()
+  };
+  writeFileAtomic(metaPath, JSON.stringify(updated, null, 2));
+  return updated;
+}
+
+function getOriginLockStatus(dataDir) {
+  const meta = readJsonSafe(getSchemaMetaPath(dataDir));
+  return {
+    lockedOrigin: meta ? meta.lockedOrigin || null : null,
+    pendingOperationsCount: meta ? Number(meta.pendingOperationsCount || 0) : 0,
+    hasUnresolvedOperations: Boolean(meta && meta.hasUnresolvedOperations)
   };
 }
 
@@ -196,6 +264,9 @@ function getDatabaseReadiness(dataDir) {
     engine: meta ? meta.engine : 'uninitialized',
     restartCount: meta ? meta.restartCount : 0,
     previousCleanShutdown: meta ? meta.previousCleanShutdown : true,
+    lockedOrigin: meta ? meta.lockedOrigin || null : null,
+    pendingOperationsCount: meta ? Number(meta.pendingOperationsCount || 0) : 0,
+    hasUnresolvedOperations: Boolean(meta && meta.hasUnresolvedOperations),
     appliedMigrations: Array.from(applied),
     pendingMigrations: pendingMigrations.map((m) => ({
       version: m.version,
@@ -228,6 +299,10 @@ module.exports = {
   MIGRATION_MANIFEST,
   SUBDIRS,
   initializeLocalDataDir,
+  assertOriginSafe,
+  recordOriginLock,
+  updatePendingOperationsState,
+  getOriginLockStatus,
   markCleanShutdown,
   appendTransactionRecord,
   saveSnapshot,
