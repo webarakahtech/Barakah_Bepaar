@@ -33,7 +33,7 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiSessionIdentity, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
+import { ApiError, AdminDeltaAction, BARAKAH_AUTH_REQUIRED_EVENT, fetchStoreFromApi, getApiSessionIdentity, getApiToken, markAuthRevalidationNeeded, pollLiveAdminUpdatesFromApi, revalidateServerAuth, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
 import {
   acknowledgeQueuedDeltaOp,
   canAcceptServerSnapshot,
@@ -564,6 +564,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     let cancelled = false;
     const hydrate = async () => {
+      const authCheck = await revalidateServerAuth();
+      if (cancelled || !authCheck.ok) return;
       if (hasPendingAdminSync()) {
         await syncOfflineData();
       }
@@ -602,8 +604,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
     };
 
-    void hydrate().catch(() => {
-      // Keep cached local store if server is temporarily unreachable
+    void hydrate().catch(err => {
+      if (!cancelled && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        markAuthRevalidationNeeded();
+        window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: err.status, message: err.message } }));
+      }
     });
 
     // Live 20s background poll for real-time shop bills, stock & KPIs
@@ -677,7 +682,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               setStore(merged);
             }
           })
-          .catch(() => {});
+          .catch(err => {
+            if (!cancelled && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+              markAuthRevalidationNeeded();
+              window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: err.status, message: err.message } }));
+            }
+          });
       }
     }, 20000);
 
@@ -851,7 +861,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             {/* Phase 01I: Accurate Sync Status Pill */}
             <button
               onClick={() => {
-                if (rejectedCount > 0 || outcomeUnknownCount > 0) {
+                if (authRequired) {
+                  window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: 401, message: 'Session expired or offline authorization requires re-authentication to resume cloud sync.' } }));
+                } else if (rejectedCount > 0 || outcomeUnknownCount > 0) {
                   setRejectedDialogOpen(true);
                 } else {
                   void syncNow();

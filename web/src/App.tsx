@@ -3,7 +3,18 @@ import { MdiShell } from './components/MdiShell';
 import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
-import { ApiError, fetchMeApi, fetchStoreFromApi, getApiToken, logoutApi } from './lib/apiClient';
+import {
+  ApiError,
+  BARAKAH_AUTH_REQUIRED_EVENT,
+  BARAKAH_AUTH_VALIDATED_EVENT,
+  cacheOfflineCredential,
+  fetchStoreFromApi,
+  getApiSessionIdentity,
+  getApiToken,
+  loginWithApi,
+  logoutApi,
+  revalidateServerAuth
+} from './lib/apiClient';
 import { getOutcomeUnknownCount, getPendingOutboxCount, getPersistedStoreRevision, getRejectedOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
 import { getPermissionsForUser, savePermissionsForUser, UserLevel } from './lib/userStore';
@@ -366,8 +377,16 @@ export const App: React.FC = () => {
     }
   };
 
+  const [authRequiredPrompt, setAuthRequiredPrompt] = useState<{ status: number; message: string } | null>(null);
+  const [reAuthPassword, setReAuthPassword] = useState('');
+  const [reAuthError, setReAuthError] = useState('');
+  const [reAuthSubmitting, setReAuthSubmitting] = useState(false);
+
   const handleLogOff = () => {
     void logoutApi();
+    setAuthRequiredPrompt(null);
+    setReAuthPassword('');
+    setReAuthError('');
     setCurrentUser(null);
     setAdminPreviewClassicPos(false);
     try {
@@ -380,31 +399,69 @@ export const App: React.FC = () => {
     setActiveModule('sales_billing');
   };
 
-  // Initialize offline-first sync engine & validate active API session on reload
+  // Initialize offline-first sync engine, listen for reconnect / 401/403 auth-required events,
+  // and revalidate server session & permissions BEFORE syncing queued outbox transactions.
   useEffect(() => {
     if (!currentUser) return;
     initOfflineSyncEngine();
 
-    const token = getApiToken();
-    if (!token) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-
     let cancelled = false;
-    fetchMeApi()
-      .then((me) => {
-        if (cancelled) return undefined;
-        if (me.permissions) {
-          savePermissionsForUser(me.user.username, me.permissions);
+    const verifyAndSyncSession = async (isReconnectEvent: boolean) => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      const token = getApiToken();
+      const identity = getApiSessionIdentity();
+      if (!token && identity?.authMode !== 'offline_grant') return;
+
+      const authRes = await revalidateServerAuth({ force: true });
+      if (cancelled) return;
+      if (!authRes.ok) {
+        if (authRes.reason === 'auth_required') {
+          const hasQueuedWork =
+            hasPendingAdminSync() ||
+            getPendingOutboxCount() > 0 ||
+            getRejectedOutboxCount() > 0 ||
+            getOutcomeUnknownCount() > 0;
+          if (hasQueuedWork || isReconnectEvent || identity?.authMode === 'offline_grant') {
+            setAuthRequiredPrompt({ status: authRes.status, message: authRes.message });
+          } else {
+            handleLogOff();
+          }
         }
-        return syncOfflineData().then(() => {
-          const revBeforeFetch = getPersistedStoreRevision();
-          return fetchStoreFromApi().then((storeRes) => ({ storeRes, revBeforeFetch }));
-        });
-      })
-      .then((pack) => {
-        if (!pack || cancelled) return;
-        const { storeRes, revBeforeFetch } = pack;
+        return;
+      }
+
+      setAuthRequiredPrompt(null);
+      const serverUser = authRes.me.user;
+      if (authRes.me.permissions) {
+        savePermissionsForUser(serverUser.username, authRes.me.permissions);
+      }
+      if (
+        serverUser.role !== currentUser.role ||
+        (serverUser.shopId || '') !== (currentUser.shopId || '') ||
+        serverUser.username.toUpperCase() !== currentUser.username.toUpperCase()
+      ) {
+        const updatedUser = {
+          username: serverUser.username,
+          role: serverUser.role,
+          shopId: serverUser.shopId
+        };
+        setCurrentUser(updatedUser);
+        setAdminPreviewClassicPos(false);
+        setActiveModule('sales_billing');
+        try {
+          getStorage().setItem('barakah_user', JSON.stringify(updatedUser));
+        } catch {}
+      }
+
+      try {
+        await syncOfflineData();
+        if (cancelled) return;
+        const revBeforeFetch = getPersistedStoreRevision();
+        const storeRes = await fetchStoreFromApi();
         if (
+          !cancelled &&
           storeRes &&
           !storeRes.empty &&
           storeRes.store &&
@@ -419,29 +476,184 @@ export const App: React.FC = () => {
             typeof storeRes.storeRevision === 'number' &&
             latestRev !== null &&
             Math.floor(storeRes.storeRevision) < latestRev;
-          if (revAdvancedDuringFetch || incomingOld) {
-            return;
-          }
-          const hydrated = hydrateAdminStoreDefaults(storeRes.store);
-          if (saveAdminStore(hydrated)) {
-            if (typeof storeRes.storeRevision === 'number') {
-              setPersistedStoreRevision(storeRes.storeRevision);
+          if (!revAdvancedDuringFetch && !incomingOld) {
+            const hydrated = hydrateAdminStoreDefaults(storeRes.store);
+            if (saveAdminStore(hydrated)) {
+              if (typeof storeRes.storeRevision === 'number') {
+                setPersistedStoreRevision(storeRes.storeRevision);
+              }
+              window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
             }
-            window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
           }
         }
-      })
-      .catch((err) => {
-        // Only log off on genuine 401 token rejection — never on network drop
-        if (!cancelled && err instanceof ApiError && err.status === 401) {
-          handleLogOff();
-        }
+      } catch {
+        // Offline / transient fetch errors preserve queued transactions cleanly
+      }
+    };
+
+    const onAuthRequired = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ status?: number; message?: string }>).detail;
+      setAuthRequiredPrompt({
+        status: detail?.status ?? 401,
+        message: detail?.message || 'Session expired or revoked. Sign in online to resume cloud sync (pending transactions are preserved).'
       });
+    };
+    const onAuthValidated = () => {
+      setAuthRequiredPrompt(null);
+      setReAuthError('');
+      setReAuthPassword('');
+    };
+    const onOnline = () => {
+      void verifyAndSyncSession(true);
+    };
+
+    window.addEventListener(BARAKAH_AUTH_REQUIRED_EVENT, onAuthRequired);
+    window.addEventListener(BARAKAH_AUTH_VALIDATED_EVENT, onAuthValidated);
+    window.addEventListener('online', onOnline);
+    void verifyAndSyncSession(false);
 
     return () => {
       cancelled = true;
+      window.removeEventListener(BARAKAH_AUTH_REQUIRED_EVENT, onAuthRequired);
+      window.removeEventListener(BARAKAH_AUTH_VALIDATED_EVENT, onAuthValidated);
+      window.removeEventListener('online', onOnline);
     };
   }, [currentUser?.username]);
+
+  const handleReAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || reAuthSubmitting) return;
+    const trimmedPass = reAuthPassword.trim();
+    if (!trimmedPass) {
+      setReAuthError(isEnglish ? 'Enter your password to verify authorization.' : 'கடவுச்சொல்லை உள்ளிடவும்.');
+      return;
+    }
+    setReAuthSubmitting(true);
+    setReAuthError('');
+    try {
+      const loginMode: 'admin' | 'shop' = currentUser.role === 'Administrator' ? 'admin' : 'shop';
+      const res = await loginWithApi(currentUser.username, trimmedPass, loginMode);
+      if (res.permissions) {
+        savePermissionsForUser(res.user.username, res.permissions);
+      }
+      void cacheOfflineCredential(
+        res.user.username,
+        trimmedPass,
+        res.user,
+        res.permissions,
+        {
+          offlineGrant: res.offlineGrant,
+          offlineGrantCanonical: res.offlineGrantCanonical,
+          offlineGrantHmac: res.offlineGrantHmac,
+          offlineGrantSig: res.offlineGrantSig,
+          offlineGrantPubKeyJwk: res.offlineGrantPubKeyJwk
+        }
+      );
+      const updatedUser = { username: res.user.username, role: res.user.role, shopId: res.user.shopId };
+      setCurrentUser(updatedUser);
+      try {
+        getStorage().setItem('barakah_user', JSON.stringify(updatedUser));
+      } catch {}
+      setAuthRequiredPrompt(null);
+      setReAuthPassword('');
+      void syncOfflineData({ forceAuthCheck: true });
+    } catch (err) {
+      setReAuthError(err instanceof Error ? err.message : 'Re-authentication failed.');
+    } finally {
+      setReAuthSubmitting(false);
+    }
+  };
+
+  const renderReAuthModal = () => {
+    if (!authRequiredPrompt || !currentUser) return null;
+    const pendingTotal = getPendingOutboxCount();
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Session Re-Authentication Required"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          zIndex: 10050,
+          background: 'rgba(15, 23, 42, 0.72)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 16
+        }}
+      >
+        <form
+          onSubmit={handleReAuthSubmit}
+          style={{
+            width: '100%',
+            maxWidth: 420,
+            background: '#FFFFFF',
+            color: '#0F172A',
+            borderRadius: 12,
+            padding: 20,
+            boxShadow: '0 20px 50px rgba(0,0,0,0.35)',
+            border: '1px solid #CBD5E1'
+          }}
+        >
+          <h3 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 700, color: '#991B1B' }}>
+            {isEnglish ? 'Online Re-Authentication Required' : 'மீண்டும் உள்நுழைய வேண்டும்'}
+          </h3>
+          <p style={{ margin: '0 0 12px', fontSize: 12.5, lineHeight: 1.5, color: '#334155' }}>
+            {authRequiredPrompt.message}
+          </p>
+          {pendingTotal > 0 && (
+            <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 8, background: '#FEF3C7', color: '#92400E', fontSize: 12, fontWeight: 600 }}>
+              {isEnglish
+                ? `${pendingTotal} pending transaction(s) are safely preserved locally and will resume syncing after verification.`
+                : `${pendingTotal} நிலுவை பரிவர்த்தனைகள் பாதுகாப்பாக சேமிக்கப்பட்டுள்ளன.`}
+            </div>
+          )}
+          <div style={{ marginBottom: 10 }}>
+            <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, marginBottom: 4 }}>Account</label>
+            <input
+              type="text"
+              readOnly
+              value={`${currentUser.username} (${currentUser.role}${currentUser.shopId ? ` · ${currentUser.shopId}` : ''})`}
+              style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #CBD5E1', background: '#F8FAFC', fontSize: 12.5 }}
+            />
+          </div>
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, marginBottom: 4 }}>Password</label>
+            <input
+              type="password"
+              autoFocus
+              value={reAuthPassword}
+              onChange={e => setReAuthPassword(e.target.value)}
+              placeholder="Enter password to verify & resume sync"
+              style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #94A3B8', fontSize: 13 }}
+            />
+          </div>
+          {reAuthError && (
+            <div style={{ marginBottom: 10, padding: '7px 10px', borderRadius: 6, background: '#FEE2E2', color: '#991B1B', fontSize: 12 }}>
+              {reAuthError}
+            </div>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button
+              type="button"
+              onClick={handleLogOff}
+              style={{ padding: '7px 12px', borderRadius: 6, border: '1px solid #CBD5E1', background: '#F1F5F9', color: '#0F172A', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}
+            >
+              {isEnglish ? 'Log Off / Switch User' : 'வெளியேறு'}
+            </button>
+            <button
+              type="submit"
+              disabled={reAuthSubmitting}
+              style={{ padding: '7px 14px', borderRadius: 6, border: 'none', background: '#0F766E', color: '#FFFFFF', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}
+            >
+              {reAuthSubmitting ? 'Verifying...' : (isEnglish ? 'Verify & Resume Sync' : 'சரிபார்த்து தொடரவும்')}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  };
 
   // If not logged in, show Login Screen
   if (!currentUser) {
@@ -460,6 +672,7 @@ export const App: React.FC = () => {
           onToggleLanguage={handleToggleLanguage}
         />
         <PosDialogHost />
+        {renderReAuthModal()}
       </>
     );
   }
@@ -478,6 +691,7 @@ export const App: React.FC = () => {
           />
         </Suspense>
         <PosDialogHost />
+        {renderReAuthModal()}
       </>
     );
   }
@@ -588,6 +802,7 @@ export const App: React.FC = () => {
         </div>
       )}
       <PosDialogHost />
+      {renderReAuthModal()}
     </>
   );
 };

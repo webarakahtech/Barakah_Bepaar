@@ -2,10 +2,15 @@ import { useEffect, useState } from 'react';
 import {
   AdminDeltaAction,
   ApiError,
+  BARAKAH_AUTH_REQUIRED_EVENT,
+  BARAKAH_AUTH_VALIDATED_EVENT,
   fetchCatalogFromApi,
   fetchOperationReceiptFromApi,
   getApiSessionIdentity,
   getApiToken,
+  isAuthRevalidationNeeded,
+  markAuthRevalidationNeeded,
+  revalidateServerAuth,
   saveStoreToApi,
   sendAdminDeltaToApi,
   syncBatchToApi
@@ -1346,7 +1351,11 @@ function computeBackoffMs(attempts: number): number {
   return Math.min(300_000, 5_000 * Math.pow(2, Math.max(0, attempts)));
 }
 
-export async function syncOfflineData(): Promise<{ synced: number; remaining: number }> {
+export function isAuthRequired(): boolean {
+  return authRequiredState || !getApiToken();
+}
+
+export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): Promise<{ synced: number; remaining: number }> {
   if (activeSyncPromise) {
     return activeSyncPromise;
   }
@@ -1360,8 +1369,30 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
   }
   if (!getApiToken()) {
     authRequiredState = true;
+    markAuthRevalidationNeeded();
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: 401, message: 'Authentication required to sync offline transactions.' } }));
+    }
     emitSyncState();
     return { synced: 0, remaining: getPendingOutboxCount() };
+  }
+
+  // Revalidate server session/permissions BEFORE replaying any queued offline ops or bills
+  // whenever reconnecting or holding an unvalidated/offline-grant/expired session.
+  const identityNow = getApiSessionIdentity();
+  const mustRevalidate =
+    Boolean(options?.forceAuthCheck) ||
+    isAuthRevalidationNeeded() ||
+    identityNow?.authMode === 'offline_grant';
+  if (mustRevalidate) {
+    const authCheck = await revalidateServerAuth({ force: Boolean(options?.forceAuthCheck) });
+    if (!authCheck.ok) {
+      if (authCheck.reason === 'auth_required') {
+        authRequiredState = true;
+      }
+      emitSyncState();
+      return { synced: 0, remaining: getPendingOutboxCount() };
+    }
   }
 
   const initialRead = readOutboxSafe();
@@ -1886,17 +1917,27 @@ export function initOfflineSyncEngine(): void {
   engineStarted = true;
 
   window.addEventListener('online', () => {
+    markAuthRevalidationNeeded();
     emitSyncState();
-    void syncOfflineData();
+    void syncOfflineData({ forceAuthCheck: true });
   });
   window.addEventListener('offline', () => {
+    markAuthRevalidationNeeded();
+    emitSyncState();
+  });
+  window.addEventListener(BARAKAH_AUTH_REQUIRED_EVENT, () => {
+    authRequiredState = true;
+    emitSyncState();
+  });
+  window.addEventListener(BARAKAH_AUTH_VALIDATED_EVENT, () => {
+    authRequiredState = false;
     emitSyncState();
   });
 
-  // Periodic 30-second background sync loop
+  // Periodic 30-second background sync loop (revalidates session whenever stale)
   window.setInterval(() => {
     if (navigator.onLine && getPendingOutboxCount() > 0 && !authRequiredState) {
-      void syncOfflineData();
+      void syncOfflineData({ forceAuthCheck: isAuthRevalidationNeeded() });
     }
   }, 30000);
 }

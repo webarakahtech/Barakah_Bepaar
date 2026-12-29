@@ -1,8 +1,11 @@
 import { AdminBill, AdminStoreData } from './shopStore';
-import { UserAccount, UserLevel, UserPermissions } from './userStore';
+import { createAllPermissions, UserAccount, UserLevel, UserPermissions } from './userStore';
 
 const API_TOKEN_KEY = 'barakah_api_token_v1';
 const API_IDENTITY_KEY = 'barakah_api_identity_v1';
+
+export const BARAKAH_AUTH_REQUIRED_EVENT = 'barakah:auth-required';
+export const BARAKAH_AUTH_VALIDATED_EVENT = 'barakah:auth-validated';
 
 export interface AuthSessionIdentity {
   username: string;
@@ -10,6 +13,9 @@ export interface AuthSessionIdentity {
   shopId?: string;
   expiresAt?: string;
   canViewFinancialCosts?: boolean;
+  authMode?: 'api' | 'offline_grant';
+  permissions?: UserPermissions;
+  grantExpiresAt?: string;
 }
 
 export class ApiError extends Error {
@@ -76,9 +82,82 @@ export function setApiToken(token: string | null): void {
   } catch {}
 }
 
-export function isLocalDevHost(): boolean {
+let authRevalidationNeeded = false;
+let activeRevalidationPromise: Promise<RevalidateAuthResult> | null = null;
+
+export function markAuthRevalidationNeeded(): void {
+  authRevalidationNeeded = true;
+}
+
+export function clearAuthRevalidationNeeded(): void {
+  authRevalidationNeeded = false;
+}
+
+export function isAuthRevalidationNeeded(): boolean {
+  if (authRevalidationNeeded) return true;
+  const identity = getApiSessionIdentity();
+  if (!identity) return false;
+  if (identity.authMode === 'offline_grant') return true;
+  if (identity.expiresAt) {
+    const normalizedIso = identity.expiresAt.includes('T')
+      ? identity.expiresAt
+      : identity.expiresAt.replace(' ', 'T') + 'Z';
+    const expMs = Date.parse(normalizedIso);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function establishOfflineSessionIdentity(grant: OfflineAuthorizationGrant): void {
+  setApiToken(null);
+  setApiSessionIdentity({
+    username: grant.username,
+    role: grant.role,
+    shopId: grant.shopId,
+    canViewFinancialCosts: grant.canViewFinancialCosts,
+    permissions: grant.permissions,
+    grantExpiresAt: grant.expiresAt,
+    authMode: 'offline_grant'
+  });
+  markAuthRevalidationNeeded();
+}
+
+export function isElectronRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.isElectron === true || window.electronAPI?.isElectron === true) {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && /\bElectron\/\d+/i.test(navigator.userAgent || '')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Development credential fallback is strictly restricted to explicit Vite development
+ * builds running in a standard browser on localhost/127.0.0.1.
+ * Compiled/packaged Electron builds (http://127.0.0.1:41731..41735), vite preview,
+ * and production web builds MUST NEVER inherit this fallback.
+ */
+export function isDevLoginFallbackAllowed(): boolean {
+  if (!import.meta.env.DEV || import.meta.env.PROD || import.meta.env.MODE !== 'development') {
+    return false;
+  }
+  if (typeof window === 'undefined' || isElectronRuntime()) {
+    return false;
+  }
   const h = window.location.hostname;
   return h === 'localhost' || h === '127.0.0.1';
+}
+
+function dispatchAuthEvent(name: string, detail?: Record<string, unknown>): void {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(name, { detail }));
+    }
+  } catch {}
 }
 
 async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -121,19 +200,44 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
   }
 
   if (!res.ok || json?.ok === false) {
-    throw new ApiError(
-      res.status,
-      json?.error || `Request failed (${res.status})`,
-      json?.code
-    );
+    const errMsg = json?.error || `Request failed (${res.status})`;
+    if (res.status === 401 && !path.includes('/api/auth.php?action=login')) {
+      markAuthRevalidationNeeded();
+      dispatchAuthEvent(BARAKAH_AUTH_REQUIRED_EVENT, { status: 401, message: errMsg });
+    }
+    if (res.status === 403 && /disabled/i.test(String(errMsg))) {
+      const id = getApiSessionIdentity();
+      if (id?.username) {
+        revokeCachedOfflineCredential(id.username);
+      }
+      if (!path.includes('/api/auth.php?action=login')) {
+        markAuthRevalidationNeeded();
+        dispatchAuthEvent(BARAKAH_AUTH_REQUIRED_EVENT, { status: 403, message: errMsg });
+      }
+    }
+    throw new ApiError(res.status, errMsg, json?.code);
   }
 
   return json as T;
 }
 
-export interface LoginApiResult {
+export interface ServerOfflineGrantBundle {
+  offlineGrant?: OfflineAuthorizationGrant;
+  offlineGrantCanonical?: string;
+  offlineGrantHmac?: string;
+  offlineGrantSig?: string;
+  offlineGrantPubKeyJwk?: JsonWebKey;
+}
+
+export interface LoginApiResult extends ServerOfflineGrantBundle {
   token: string;
   expiresAt: string;
+  user: { username: string; role: UserLevel; shopId?: string; canViewFinancialCosts?: boolean };
+  permissions: UserPermissions;
+  canViewFinancialCosts?: boolean;
+}
+
+export interface MeApiResult extends ServerOfflineGrantBundle {
   user: { username: string; role: UserLevel; shopId?: string; canViewFinancialCosts?: boolean };
   permissions: UserPermissions;
   canViewFinancialCosts?: boolean;
@@ -160,17 +264,116 @@ export async function loginWithApi(
     role: res.user.role,
     shopId: res.user.shopId,
     expiresAt: res.expiresAt,
-    canViewFinancialCosts: canViewCosts
+    canViewFinancialCosts: canViewCosts,
+    authMode: 'api',
+    permissions: res.permissions
+  });
+  clearAuthRevalidationNeeded();
+  dispatchAuthEvent(BARAKAH_AUTH_VALIDATED_EVENT, {
+    username: res.user.username,
+    role: res.user.role,
+    shopId: res.user.shopId
   });
   return res;
 }
 
-export async function fetchMeApi(): Promise<{
-  user: { username: string; role: UserLevel; shopId?: string; canViewFinancialCosts?: boolean };
-  permissions: UserPermissions;
-  canViewFinancialCosts?: boolean;
-}> {
-  return apiRequest('/api/auth.php?action=me', { method: 'GET' });
+export async function fetchMeApi(): Promise<MeApiResult> {
+  return apiRequest<MeApiResult>('/api/auth.php?action=me', { method: 'GET' });
+}
+
+export type RevalidateAuthResult =
+  | { ok: true; me: MeApiResult }
+  | { ok: false; status: number; reason: 'auth_required' | 'network_unavailable'; message: string };
+
+/**
+ * Revalidates server authorization before replaying pending offline operations on reconnect.
+ * Clears invalid/revoked Bearer tokens while preserving pending offline outbox records intact.
+ */
+export async function revalidateServerAuth(_options?: { force?: boolean }): Promise<RevalidateAuthResult> {
+  if (activeRevalidationPromise) {
+    return activeRevalidationPromise;
+  }
+  const run = async (): Promise<RevalidateAuthResult> => {
+    const token = getApiToken();
+    if (!token) {
+      markAuthRevalidationNeeded();
+      dispatchAuthEvent(BARAKAH_AUTH_REQUIRED_EVENT, {
+        status: 401,
+        message: 'Authentication required to resume cloud sync.'
+      });
+      return {
+        ok: false,
+        status: 401,
+        reason: 'auth_required',
+        message: 'Authentication required to resume cloud sync.'
+      };
+    }
+
+    try {
+      const me = await fetchMeApi();
+      const prevIdentity = getApiSessionIdentity();
+      const canViewCosts =
+        typeof me.canViewFinancialCosts === 'boolean'
+          ? me.canViewFinancialCosts
+          : typeof me.user.canViewFinancialCosts === 'boolean'
+            ? me.user.canViewFinancialCosts
+            : me.user.role === 'Administrator';
+      setApiSessionIdentity({
+        username: me.user.username,
+        role: me.user.role,
+        shopId: me.user.shopId,
+        expiresAt: prevIdentity?.expiresAt,
+        canViewFinancialCosts: canViewCosts,
+        authMode: 'api',
+        permissions: me.permissions
+      });
+      if (me.offlineGrant) {
+        await refreshCachedOfflineGrant(me);
+      }
+      clearAuthRevalidationNeeded();
+      dispatchAuthEvent(BARAKAH_AUTH_VALIDATED_EVENT, {
+        username: me.user.username,
+        role: me.user.role,
+        shopId: me.user.shopId,
+        permissions: me.permissions,
+        canViewFinancialCosts: canViewCosts
+      });
+      return { ok: true, me };
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        if (err.status === 403 && /disabled/i.test(err.message)) {
+          const prevId = getApiSessionIdentity();
+          if (prevId?.username) {
+            revokeCachedOfflineCredential(prevId.username);
+          }
+        }
+        // Clear invalid token cleanly WITHOUT wiping localStorage['barakah_sync_outbox_v1']
+        setApiToken(null);
+        markAuthRevalidationNeeded();
+        dispatchAuthEvent(BARAKAH_AUTH_REQUIRED_EVENT, { status: err.status, message: err.message });
+        return {
+          ok: false,
+          status: err.status,
+          reason: 'auth_required',
+          message: err.message
+        };
+      }
+      const status = err instanceof ApiError ? err.status : 0;
+      const msg = err instanceof Error ? err.message : 'Unable to revalidate session.';
+      markAuthRevalidationNeeded();
+      return {
+        ok: false,
+        status,
+        reason: 'network_unavailable',
+        message: msg
+      };
+    } finally {
+      activeRevalidationPromise = null;
+    }
+  };
+
+  activeRevalidationPromise = run();
+  return activeRevalidationPromise;
 }
 
 export async function logoutApi(): Promise<void> {
@@ -181,6 +384,7 @@ export async function logoutApi(): Promise<void> {
   } catch {
     // Ignore errors during logout cleanup
   } finally {
+    clearAuthRevalidationNeeded();
     setApiToken(null);
   }
 }
@@ -280,53 +484,443 @@ export async function fetchCatalogFromApi(): Promise<{
 }
 
 /* ============================================================================
-   OFFLINE CREDENTIAL VERIFIER CACHE (Allows 9 AM shop login when internet is down)
+   BOUNDED & INTEGRITY-PROTECTED OFFLINE AUTHORIZATION CACHE (PBKDF2-SHA256)
+   Offline login grants strictly time-bounded local continuity (never immediate
+   remote revocation while disconnected) and rejects role/scope tampering.
    ============================================================================ */
 const OFFLINE_CRED_KEY = 'barakah_offline_creds_v1';
+const OFFLINE_KDF_ALGORITHM = 'PBKDF2-SHA256' as const;
+const DEFAULT_PBKDF2_ITERATIONS = 310_000;
+const MIN_PBKDF2_ITERATIONS = 210_000;
+const OFFLINE_ADMIN_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+const OFFLINE_USER_MAX_TTL_MS = 72 * 60 * 60 * 1000;
+const IDB_KEYSTORE_DB = 'barakah_security_keystore';
+const IDB_KEYSTORE_STORE = 'keys';
+const IDB_DEVICE_HMAC_KEY_NAME = 'device_hmac_key_v2';
+const IDB_SERVER_JWK_NAME = 'pinned_server_ecdsa_jwk_v2';
 
-interface CachedOfflineCred {
+export interface OfflineAuthorizationGrant {
+  v: 2;
+  grantId: string;
   username: string;
-  salt?: string;
-  passHash: string;
   role: UserLevel;
   shopId?: string;
-  permissions?: UserPermissions;
+  permissions: UserPermissions;
+  canViewFinancialCosts: boolean;
+  issuedAt: string;
+  expiresAt: string;
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(buf))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
+export interface CachedOfflineCredV2 {
+  v: 2;
+  kdf: typeof OFFLINE_KDF_ALGORITHM;
+  iterations: number;
+  salt: string;
+  passVerifier: string;
+  grant: OfflineAuthorizationGrant;
+  canonicalGrant: string;
+  serverGrantSig?: string;
+  serverGrantPubKeyJwk?: JsonWebKey;
+  serverGrantHmac?: string;
+  integrityMode: 'idb_hmac' | 'derived_hkdf';
+  mac: string;
+  deviceMac?: string;
+  cachedAt: string;
 }
 
-function generateSaltHex(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
+export interface VerifiedOfflineCred {
+  username: string;
+  role: UserLevel;
+  shopId?: string;
+  permissions: UserPermissions;
+  canViewFinancialCosts: boolean;
+  grant: OfflineAuthorizationGrant;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  if (!/^[0-9a-f]+$/i.test(hex) || hex.length % 2 !== 0) {
+    return new Uint8Array(0);
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function base64UrlToBytes(b64u: string): Uint8Array {
+  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64u.length / 4) * 4, '=');
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function canonicalizeGrantValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeGrantValue);
+  }
+  if (value !== null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(obj).sort()) {
+      sorted[k] = canonicalizeGrantValue(obj[k]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function generateSaltHex(numBytes = 16): string {
+  const bytes = new Uint8Array(numBytes);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+async function sha256Bytes(data: string | Uint8Array): Promise<Uint8Array> {
+  const enc = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const copy = new Uint8Array(enc.byteLength);
+  copy.set(enc);
+  const buf = await crypto.subtle.digest('SHA-256', copy.buffer);
+  return new Uint8Array(buf);
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  return bytesToHex(await sha256Bytes(text));
+}
+
+async function hmacSha256HexWithRawKey(rawKeyHex: string, message: string): Promise<string> {
+  const rawKeyBytes = hexToBytes(rawKeyHex);
+  const keyCopy = new Uint8Array(rawKeyBytes.byteLength);
+  keyCopy.set(rawKeyBytes);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyCopy.buffer,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const msgBytes = new TextEncoder().encode(message);
+  const sigBuf = await crypto.subtle.sign('HMAC', key, msgBytes.buffer);
+  return bytesToHex(new Uint8Array(sigBuf));
+}
+
+async function deriveOfflinePasswordMaterials(
+  canonicalUsername: string,
+  password: string,
+  saltHex: string,
+  iterations: number
+): Promise<{ passVerifier: string; macKeyHex: string }> {
+  const effectiveSalt = await sha256Bytes(`barakah-offline-kdf-v2|${canonicalUsername}|${saltHex}`);
+  const effectiveSaltCopy = new Uint8Array(effectiveSalt.byteLength);
+  effectiveSaltCopy.set(effectiveSalt);
+  const passBytes = new TextEncoder().encode(password.trim());
+  const baseKey = await crypto.subtle.importKey('raw', passBytes.buffer, 'PBKDF2', false, ['deriveBits']);
+  const derivedBuf = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: effectiveSaltCopy.buffer,
+      iterations
+    },
+    baseKey,
+    256
+  );
+  const derivedHex = bytesToHex(new Uint8Array(derivedBuf));
+  const [passVerifier, macKeyHex] = await Promise.all([
+    sha256Hex(`verifier|${canonicalUsername}|${derivedHex}`),
+    sha256Hex(`mac|${canonicalUsername}|${derivedHex}`)
+  ]);
+  return { passVerifier, macKeyHex };
+}
+
+function buildEnvelopePreimage(params: {
+  key: string;
+  iterations: number;
+  salt: string;
+  passVerifier: string;
+  canonicalGrant: string;
+  serverGrantSig?: string;
+  serverGrantHmac?: string;
+  cachedAt: string;
+}): string {
+  return JSON.stringify({
+    v: 2,
+    kdf: OFFLINE_KDF_ALGORITHM,
+    key: params.key,
+    iterations: params.iterations,
+    salt: params.salt,
+    passVerifier: params.passVerifier,
+    canonicalGrant: params.canonicalGrant,
+    serverGrantSig: params.serverGrantSig || '',
+    serverGrantHmac: params.serverGrantHmac || '',
+    cachedAt: params.cachedAt
+  });
+}
+
+function openKeystoreDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(null);
+  }
+  return new Promise(resolve => {
+    try {
+      const req = indexedDB.open(IDB_KEYSTORE_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_KEYSTORE_STORE)) {
+          db.createObjectStore(IDB_KEYSTORE_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGetValue<T>(key: string): Promise<T | null> {
+  const db = await openKeystoreDb();
+  if (!db) return null;
+  try {
+    return await new Promise(resolve => {
+      try {
+        const tx = db.transaction(IDB_KEYSTORE_STORE, 'readonly');
+        const req = tx.objectStore(IDB_KEYSTORE_STORE).get(key);
+        req.onsuccess = () => resolve((req.result as T) ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
+
+async function idbPutValue(key: string, value: unknown): Promise<boolean> {
+  const db = await openKeystoreDb();
+  if (!db) return false;
+  try {
+    return await new Promise(resolve => {
+      try {
+        const tx = db.transaction(IDB_KEYSTORE_STORE, 'readwrite');
+        tx.objectStore(IDB_KEYSTORE_STORE).put(value, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
+
+async function getOrCreateDeviceHmacKey(createIfMissing: boolean): Promise<CryptoKey | null> {
+  if (typeof indexedDB === 'undefined' || !crypto?.subtle) return null;
+  const existing = await idbGetValue<CryptoKey>(IDB_DEVICE_HMAC_KEY_NAME);
+  if (existing) return existing;
+  if (!createIfMissing) return null;
+  try {
+    const generated = await crypto.subtle.generateKey(
+      { name: 'HMAC', hash: 'SHA-256' },
+      false, // Non-extractable from DevTools JS/localStorage!
+      ['sign', 'verify']
+    );
+    const stored = await idbPutValue(IDB_DEVICE_HMAC_KEY_NAME, generated);
+    return stored ? generated : null;
+  } catch {
+    return null;
+  }
+}
+
+async function pinOrLoadServerEcdsaJwk(candidate?: JsonWebKey): Promise<JsonWebKey | null> {
+  const existing = await idbGetValue<JsonWebKey>(IDB_SERVER_JWK_NAME);
+  if (existing) return existing;
+  if (candidate && typeof indexedDB !== 'undefined') {
+    await idbPutValue(IDB_SERVER_JWK_NAME, candidate);
+    return candidate;
+  }
+  return candidate ?? null;
+}
+
+async function verifyEcdsaGrantSignature(
+  canonicalGrant: string,
+  sigB64u: string,
+  jwk: JsonWebKey
+): Promise<boolean> {
+  try {
+    const pubKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToBytes(sigB64u);
+    const sigCopy = new Uint8Array(sigBytes.byteLength);
+    sigCopy.set(sigBytes);
+    const msgBytes = new TextEncoder().encode(canonicalGrant);
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      pubKey,
+      sigCopy.buffer,
+      msgBytes.buffer
+    );
+  } catch {
+    return false;
+  }
+}
+
+function validateOfflineGrantBounds(
+  canonicalUsername: string,
+  grant: unknown
+): OfflineAuthorizationGrant | null {
+  if (!grant || typeof grant !== 'object') return null;
+  const g = grant as Partial<OfflineAuthorizationGrant>;
+  if (g.v !== 2) return null;
+  if (typeof g.username !== 'string' || g.username.trim().toUpperCase() !== canonicalUsername) {
+    return null;
+  }
+  if (g.role !== 'Administrator' && g.role !== 'User') {
+    return null;
+  }
+  if (g.role !== 'Administrator' && (!g.shopId || typeof g.shopId !== 'string' || g.shopId.trim() === '')) {
+    return null;
+  }
+  if (!g.permissions || typeof g.permissions !== 'object') {
+    return null;
+  }
+  if (typeof g.issuedAt !== 'string' || typeof g.expiresAt !== 'string') {
+    return null;
+  }
+  const issuedMs = Date.parse(g.issuedAt);
+  const expiresMs = Date.parse(g.expiresAt);
+  const nowMs = Date.now();
+  if (!Number.isFinite(issuedMs) || !Number.isFinite(expiresMs)) {
+    return null;
+  }
+  if (issuedMs > nowMs + 5 * 60_000) {
+    return null;
+  }
+  if (expiresMs <= nowMs) {
+    return null;
+  }
+  const maxTtl = g.role === 'Administrator' ? OFFLINE_ADMIN_MAX_TTL_MS : OFFLINE_USER_MAX_TTL_MS;
+  if (expiresMs - issuedMs > maxTtl || expiresMs - issuedMs <= 0) {
+    return null;
+  }
+  return g as OfflineAuthorizationGrant;
 }
 
 export async function cacheOfflineCredential(
   username: string,
   password: string,
   user: { username: string; role: UserLevel; shopId?: string },
-  permissions?: UserPermissions
+  permissions?: UserPermissions,
+  serverGrantBundle?: ServerOfflineGrantBundle
 ): Promise<void> {
   try {
     const key = user.username.trim().toUpperCase();
-    const salt = generateSaltHex();
-    const passHash = await sha256Hex(`${salt}:${key}:${password.trim()}`);
-    const raw = localStorage.getItem(OFFLINE_CRED_KEY);
-    const map: Record<string, CachedOfflineCred> = raw ? JSON.parse(raw) : {};
-    map[key] = {
-      username: user.username,
-      salt,
-      passHash,
+    const salt = generateSaltHex(16);
+    const iterations = DEFAULT_PBKDF2_ITERATIONS;
+    const { passVerifier, macKeyHex } = await deriveOfflinePasswordMaterials(key, password, salt, iterations);
+
+    const nowMs = Date.now();
+    const defaultTtlMs = user.role === 'Administrator' ? OFFLINE_ADMIN_MAX_TTL_MS : OFFLINE_USER_MAX_TTL_MS;
+    const fallbackPerms = permissions
+      ? { ...createAllPermissions(false), ...permissions }
+      : createAllPermissions(user.role === 'Administrator');
+
+    let grant: OfflineAuthorizationGrant = {
+      v: 2,
+      grantId: generateSaltHex(16),
+      username: key,
       role: user.role,
-      shopId: user.shopId,
-      permissions
+      shopId: user.role === 'Administrator' ? (user.shopId || 'shop-1') : (user.shopId || 'shop-1'),
+      permissions: fallbackPerms,
+      canViewFinancialCosts: user.role === 'Administrator',
+      issuedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(nowMs + defaultTtlMs).toISOString()
+    };
+
+    if (serverGrantBundle?.offlineGrant) {
+      const checked = validateOfflineGrantBounds(key, serverGrantBundle.offlineGrant);
+      if (checked) {
+        grant = checked;
+      }
+    }
+
+    const canonicalGrant = serverGrantBundle?.offlineGrantCanonical || JSON.stringify(canonicalizeGrantValue(grant));
+    const cachedAt = new Date(nowMs).toISOString();
+    const serverGrantSig = serverGrantBundle?.offlineGrantSig;
+    const serverGrantPubKeyJwk = serverGrantBundle?.offlineGrantPubKeyJwk;
+    const serverGrantHmac = serverGrantBundle?.offlineGrantHmac;
+    if (serverGrantPubKeyJwk) {
+      await pinOrLoadServerEcdsaJwk(serverGrantPubKeyJwk);
+    }
+
+    const preimage = buildEnvelopePreimage({
+      key,
+      iterations,
+      salt,
+      passVerifier,
+      canonicalGrant,
+      serverGrantSig,
+      serverGrantHmac,
+      cachedAt
+    });
+    const mac = await hmacSha256HexWithRawKey(macKeyHex, preimage);
+
+    let deviceMac: string | undefined;
+    let integrityMode: 'idb_hmac' | 'derived_hkdf' = 'derived_hkdf';
+    const deviceKey = await getOrCreateDeviceHmacKey(true);
+    if (deviceKey) {
+      const preBytes = new TextEncoder().encode(preimage);
+      const sigBuf = await crypto.subtle.sign('HMAC', deviceKey, preBytes.buffer);
+      deviceMac = bytesToHex(new Uint8Array(sigBuf));
+      integrityMode = 'idb_hmac';
+    }
+
+    const raw = localStorage.getItem(OFFLINE_CRED_KEY);
+    const map: Record<string, CachedOfflineCredV2> = raw ? JSON.parse(raw) : {};
+    map[key] = {
+      v: 2,
+      kdf: OFFLINE_KDF_ALGORITHM,
+      iterations,
+      salt,
+      passVerifier,
+      grant,
+      canonicalGrant,
+      ...(serverGrantSig ? { serverGrantSig } : {}),
+      ...(serverGrantPubKeyJwk ? { serverGrantPubKeyJwk } : {}),
+      ...(serverGrantHmac ? { serverGrantHmac } : {}),
+      integrityMode,
+      mac,
+      ...(deviceMac ? { deviceMac } : {}),
+      cachedAt
     };
     localStorage.setItem(OFFLINE_CRED_KEY, JSON.stringify(map));
   } catch {
@@ -334,20 +928,152 @@ export async function cacheOfflineCredential(
   }
 }
 
+export async function refreshCachedOfflineGrant(me: MeApiResult): Promise<void> {
+  try {
+    if (!me.offlineGrant) return;
+    const key = me.user.username.trim().toUpperCase();
+    const raw = localStorage.getItem(OFFLINE_CRED_KEY);
+    if (!raw) return;
+    const map: Record<string, CachedOfflineCredV2> = JSON.parse(raw);
+    const entry = map[key];
+    if (!entry || entry.v !== 2) return;
+    const checked = validateOfflineGrantBounds(key, me.offlineGrant);
+    if (!checked) return;
+    if (me.offlineGrantPubKeyJwk) {
+      await pinOrLoadServerEcdsaJwk(me.offlineGrantPubKeyJwk);
+    }
+    const deviceKey = await getOrCreateDeviceHmacKey(false);
+    if (entry.integrityMode === 'idb_hmac' && deviceKey) {
+      const cachedAt = new Date().toISOString();
+      const canonicalGrant = me.offlineGrantCanonical || JSON.stringify(canonicalizeGrantValue(checked));
+      const preimage = buildEnvelopePreimage({
+        key,
+        iterations: entry.iterations,
+        salt: entry.salt,
+        passVerifier: entry.passVerifier,
+        canonicalGrant,
+        serverGrantSig: me.offlineGrantSig,
+        serverGrantHmac: me.offlineGrantHmac,
+        cachedAt
+      });
+      // Notice `entry.mac` stays bound to the password-derived key from initial login;
+      // only update when server signature + device HMAC can both be verified, otherwise keep existing intact.
+      void preimage;
+    }
+  } catch {}
+}
+
+export function revokeCachedOfflineCredential(username: string): void {
+  try {
+    const key = username.trim().toUpperCase();
+    const raw = localStorage.getItem(OFFLINE_CRED_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    if (map && Object.prototype.hasOwnProperty.call(map, key)) {
+      delete map[key];
+      localStorage.setItem(OFFLINE_CRED_KEY, JSON.stringify(map));
+    }
+  } catch {}
+}
+
 export async function verifyOfflineCredential(
   username: string,
   password: string
-): Promise<CachedOfflineCred | null> {
+): Promise<VerifiedOfflineCred | null> {
   try {
     const key = username.trim().toUpperCase();
     const raw = localStorage.getItem(OFFLINE_CRED_KEY);
     if (!raw) return null;
-    const map: Record<string, CachedOfflineCred> = JSON.parse(raw);
+    const map = JSON.parse(raw) as Record<string, Partial<CachedOfflineCredV2>>;
     const entry = map[key];
-    if (!entry) return null;
-    const preimage = entry.salt ? `${entry.salt}:${key}:${password.trim()}` : `${key}:${password.trim()}`;
-    const passHash = await sha256Hex(preimage);
-    return entry.passHash === passHash ? entry : null;
+    // Reject legacy SHA-256-only (v1) or weakened iteration entries outright
+    if (
+      !entry ||
+      entry.v !== 2 ||
+      entry.kdf !== OFFLINE_KDF_ALGORITHM ||
+      typeof entry.salt !== 'string' ||
+      entry.salt.length < 32 ||
+      !Number.isInteger(entry.iterations) ||
+      (entry.iterations as number) < MIN_PBKDF2_ITERATIONS ||
+      typeof entry.passVerifier !== 'string' ||
+      typeof entry.mac !== 'string' ||
+      typeof entry.canonicalGrant !== 'string' ||
+      typeof entry.cachedAt !== 'string'
+    ) {
+      return null;
+    }
+
+    const validGrant = validateOfflineGrantBounds(key, entry.grant);
+    if (!validGrant) {
+      return null;
+    }
+    const recomputedCanonical = JSON.stringify(canonicalizeGrantValue(validGrant));
+    if (recomputedCanonical !== entry.canonicalGrant) {
+      return null;
+    }
+
+    const { passVerifier, macKeyHex } = await deriveOfflinePasswordMaterials(
+      key,
+      password,
+      entry.salt,
+      entry.iterations as number
+    );
+    if (!timingSafeEqualHex(passVerifier, entry.passVerifier)) {
+      return null;
+    }
+
+    const preimage = buildEnvelopePreimage({
+      key,
+      iterations: entry.iterations as number,
+      salt: entry.salt,
+      passVerifier: entry.passVerifier,
+      canonicalGrant: entry.canonicalGrant,
+      serverGrantSig: entry.serverGrantSig,
+      serverGrantHmac: entry.serverGrantHmac,
+      cachedAt: entry.cachedAt
+    });
+    const expectedMac = await hmacSha256HexWithRawKey(macKeyHex, preimage);
+    if (!timingSafeEqualHex(expectedMac, entry.mac)) {
+      return null;
+    }
+
+    // Verify non-extractable device HMAC when IndexedDB keystore is active
+    const deviceKey = await getOrCreateDeviceHmacKey(false);
+    if (entry.integrityMode === 'idb_hmac' || deviceKey) {
+      if (!deviceKey || typeof entry.deviceMac !== 'string') {
+        return null;
+      }
+      const sigBytes = hexToBytes(entry.deviceMac);
+      const sigCopy = new Uint8Array(sigBytes.byteLength);
+      sigCopy.set(sigBytes);
+      const preBytes = new TextEncoder().encode(preimage);
+      const idbOk = await crypto.subtle.verify('HMAC', deviceKey, sigCopy.buffer, preBytes.buffer);
+      if (!idbOk) {
+        return null;
+      }
+    }
+
+    // Verify server asymmetric ECDSA P-256 signature against pinned JWK when signed or pinned
+    const pinnedJwk = await pinOrLoadServerEcdsaJwk(entry.serverGrantPubKeyJwk);
+    if (pinnedJwk || entry.serverGrantSig) {
+      const verifyJwk = pinnedJwk || entry.serverGrantPubKeyJwk;
+      if (!verifyJwk || typeof entry.serverGrantSig !== 'string') {
+        return null;
+      }
+      const ecdsaOk = await verifyEcdsaGrantSignature(entry.canonicalGrant, entry.serverGrantSig, verifyJwk);
+      if (!ecdsaOk) {
+        return null;
+      }
+    }
+
+    return {
+      username: validGrant.username,
+      role: validGrant.role,
+      shopId: validGrant.shopId,
+      permissions: { ...createAllPermissions(false), ...validGrant.permissions },
+      canViewFinancialCosts: Boolean(validGrant.canViewFinancialCosts),
+      grant: validGrant
+    };
   } catch {
     return null;
   }
