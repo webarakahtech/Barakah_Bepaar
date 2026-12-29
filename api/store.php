@@ -676,6 +676,8 @@ if ($method === 'POST') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $staffBioMap = [];
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_pin_hashes', '{}')")->execute();
+        $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE')->execute(['staff_pin_hashes']);
         $staffPinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
         foreach ($store['staff'] ?? [] as $st) {
             $sid = (string) ($st['id'] ?? '');

@@ -37,6 +37,87 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 }
 
 class ForbiddenException extends RuntimeException {}
+class RetryableTransactionConflictException extends RuntimeException {}
+
+function is_retryable_deadlock_pdo_exception(PDOException $e): bool
+{
+    $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+    $errno = (int) ($e->errorInfo[1] ?? 0);
+    return $sqlState === '40001' || $errno === 1213 || $errno === 1020;
+}
+
+function is_unknown_commit_outcome_pdo_exception(PDOException $e): bool
+{
+    $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+    $errno = (int) ($e->errorInfo[1] ?? 0);
+    return in_array($sqlState, ['08S01', '08003', '08006'], true)
+        || in_array($errno, [2006, 2013, 2055], true);
+}
+
+function verify_clean_rollback_before_retry(PDO $pdo): bool
+{
+    try {
+        if ($pdo->inTransaction()) {
+            return $pdo->rollBack();
+        }
+        return true;
+    } catch (Throwable) {
+        return false;
+    }
+}
+
+/**
+ * Runs a transactional callable with bounded retries ONLY when deadlocked or cleanly
+ * conflicted BEFORE commit and verified safely rolled back. Unknown commit outcomes
+ * are never blindly re-executed as new mutations.
+ */
+function run_with_deadlock_retry(
+    PDO $pdo,
+    callable $attemptFn,
+    int $maxAttempts = 4,
+    ?bool &$commitPendingFlag = null
+): mixed {
+    $attempts = max(1, min(8, $maxAttempts));
+    for ($attempt = 1; $attempt <= $attempts; $attempt++) {
+        if ($commitPendingFlag !== null) {
+            $commitPendingFlag = false;
+        }
+        try {
+            return $attemptFn($attempt, $attempts);
+        } catch (RetryableTransactionConflictException $e) {
+            if (!verify_clean_rollback_before_retry($pdo) || $attempt >= $attempts) {
+                throw $e;
+            }
+            usleep(random_int(10000, 35000) * $attempt);
+        } catch (PDOException $e) {
+            $commitUncertain = ($commitPendingFlag === true) || is_unknown_commit_outcome_pdo_exception($e);
+            if ($commitUncertain) {
+                // Do not blind-retry unknown commit outcomes; caller must reconcile via receipt.
+                try {
+                    if ($pdo->inTransaction()) {
+                        $pdo->rollBack();
+                    }
+                } catch (Throwable) {
+                }
+                throw $e;
+            }
+            $canRetry = is_retryable_deadlock_pdo_exception($e)
+                && verify_clean_rollback_before_retry($pdo)
+                && $attempt < $attempts;
+            if (!$canRetry) {
+                if ($pdo->inTransaction()) {
+                    try {
+                        $pdo->rollBack();
+                    } catch (Throwable) {
+                    }
+                }
+                throw $e;
+            }
+            usleep(random_int(10000, 35000) * $attempt);
+        }
+    }
+    throw new RuntimeException('Deadlock retry attempts exhausted.');
+}
 
 function api_str(mixed $val, string $label = 'Field', int $maxLen = 255, string $default = ''): string
 {
@@ -437,6 +518,7 @@ function set_staff_pin_hash_in_settings(PDO $pdo, string $staffId, ?string $plai
     if ($pin === '' || $pin === '__HASHED__') {
         return false;
     }
+    $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_pin_hashes', '{}')")->execute();
     $pdo->prepare('SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1 FOR UPDATE')->execute(['staff_pin_hashes']);
     $pinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
     $pinMap[$staffId] = password_hash($pin, PASSWORD_BCRYPT);
@@ -724,7 +806,7 @@ function apply_bill_item_stock_deduction(
 /**
  * Shared atomic insert/edit for POS bills (adjusts stock & customer balances cleanly on both create and edit).
  */
-function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
+function upsert_pos_bill_record(PDO $pdo, array $b, array $auth, bool $bumpRevision = true): array
 {
     if (!$pdo->inTransaction()) {
         require_permission($pdo, $auth, 'salesInformation');
@@ -817,16 +899,33 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         throw new InvalidArgumentException('Discount amount cannot exceed cart gross total.');
     }
 
+    // Non-locking pre-read so all candidate customers (previous + incoming) are locked in sorted PK order BEFORE bills.
+    $selBillPreRead = $pdo->prepare('SELECT customer_code FROM bills WHERE id = ? LIMIT 1');
+    $selBillPreRead->execute([$billId]);
+    $preExistingCustCode = strtoupper(trim((string) ($selBillPreRead->fetchColumn() ?: '')));
+
     $custCode = strtoupper(trim((string) ($b['customerCode'] ?? 'F1')));
     $custExists = false;
     $custAvailablePoints = 0.0;
-    if ($custCode !== '' && $custCode !== 'F1') {
-        $selCustPre = $pdo->prepare('SELECT code, points FROM customers WHERE UPPER(code) = ? LIMIT 1 FOR UPDATE');
-        $selCustPre->execute([$custCode]);
-        $custPreRow = $selCustPre->fetch();
-        if ($custPreRow) {
-            $custExists = true;
-            $custAvailablePoints = (float) ($custPreRow['points'] ?? 0.0);
+    $lockCustCodes = [];
+    foreach ([$preExistingCustCode, $custCode] as $candidateCustCode) {
+        if ($candidateCustCode !== '' && $candidateCustCode !== 'F1' && !isset($lockCustCodes[$candidateCustCode])) {
+            $lockCustCodes[$candidateCustCode] = $candidateCustCode;
+        }
+    }
+    $sortedLockCustCodes = array_values($lockCustCodes);
+    sort($sortedLockCustCodes, SORT_STRING);
+    $preLockedCustSet = array_flip($sortedLockCustCodes);
+
+    if (!empty($sortedLockCustCodes)) {
+        $selCustPre = $pdo->prepare('SELECT code, points FROM customers WHERE code = ? LIMIT 1 FOR UPDATE');
+        foreach ($sortedLockCustCodes as $lockCode) {
+            $selCustPre->execute([$lockCode]);
+            $custPreRow = $selCustPre->fetch();
+            if ($custPreRow && strcasecmp((string) $lockCode, $custCode) === 0) {
+                $custExists = true;
+                $custAvailablePoints = (float) ($custPreRow['points'] ?? 0.0);
+            }
         }
     }
 
@@ -839,6 +938,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
     $selExisting->execute([$billId]);
     $existingRow = $selExisting->fetch();
     $isNewBill = !$existingRow;
+
+    if ($existingRow) {
+        $actualExistingCustCode = strtoupper(trim((string) ($existingRow['customer_code'] ?? '')));
+        if ($actualExistingCustCode !== '' && $actualExistingCustCode !== 'F1' && !isset($preLockedCustSet[$actualExistingCustCode])) {
+            throw new RetryableTransactionConflictException('Concurrent edit altered bill customer before lock; restarting transaction.');
+        }
+    }
 
     if ($isNewBill && empty($cleanItems) && $auth['level'] !== 'Administrator') {
         throw new InvalidArgumentException('POS invoice must contain at least one billable item.');
@@ -1083,17 +1189,23 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
     }
 
-    // Acquire product & shop_stock_balances row locks in canonical sorted master-ID order to prevent multi-line AB-BA deadlocks
+    // Acquire product locks first, then shop_stock_balances locks across all touched shops in canonical sorted order (zero AB-BA cycles)
     $sortedMasterIds = array_keys($lockMasterSet);
     sort($sortedMasterIds, SORT_STRING);
+    $lockShopIds = array_values(array_unique(array_filter([$shopId, $oldShopId], static fn(string $sid): bool => $sid !== '')));
+    sort($lockShopIds, SORT_STRING);
     $selProdFloor = $pdo->prepare('SELECT id, code, name, category, purchase_price, rate, branch_rate, wholesale_rate, central_stock, unit, box_size, tax_slab_id, shop_stocks_json, extra_rates_json FROM products WHERE id = ? LIMIT 1 FOR UPDATE');
     $selBalStrict = $pdo->prepare('SELECT qty FROM shop_stock_balances WHERE shop_id = ? AND product_id = ? FOR UPDATE');
     $prodRowByMaster = [];
     foreach ($sortedMasterIds as $mId) {
         $selProdFloor->execute([$mId]);
         $prodRowByMaster[$mId] = $selProdFloor->fetch() ?: null;
-        $selBalStrict->execute([$shopId, $mId]);
-        $selBalStrict->fetch();
+    }
+    foreach ($lockShopIds as $lockSid) {
+        foreach ($sortedMasterIds as $mId) {
+            $selBalStrict->execute([$lockSid, $mId]);
+            $selBalStrict->fetch();
+        }
     }
 
     // Load configured tax slabs for P0-TAX-01 strict validation & inclusive tax snapshot persistence
@@ -1558,7 +1670,9 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             ];
         }
 
-        foreach ($oldRestoreItems as $restoreItem) {
+        $sortedRestoreItems = $oldRestoreItems;
+        usort($sortedRestoreItems, static fn(array $a, array $b): int => strcmp(resolve_bill_item_master_id($a), resolve_bill_item_master_id($b)));
+        foreach ($sortedRestoreItems as $restoreItem) {
             apply_bill_item_stock_deduction($pdo, $restoreItem, $oldShopId, 1, $billId, (string) ($auth['username'] ?? 'POS'));
         }
         foreach ($sortedMasterIds as $mId) {
@@ -1664,6 +1778,10 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
             (float) ($it['cost'] ?? 0),
             (float) ($it['total'] ?? 0),
         ]);
+    }
+    $sortedDeductItems = $cleanItems;
+    usort($sortedDeductItems, static fn(array $a, array $b): int => strcmp(resolve_bill_item_master_id($a), resolve_bill_item_master_id($b)));
+    foreach ($sortedDeductItems as $it) {
         apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
     }
 
@@ -1697,7 +1815,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
     }
     save_bill_metadata($pdo, $b);
-    $newStoreRev = bump_store_revision($pdo);
 
     $newPending = $pendingAmount;
     $newNet = $netAmount;
@@ -1712,7 +1829,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
              SET balance = GREATEST(0, balance - ?),
                  total_orders = GREATEST(0, total_orders - 1),
                  total_spent = GREATEST(0, total_spent - ?)
-             WHERE code = ?'
+             WHERE code = ?
+             LIMIT 1'
         )->execute([$oldPending, $oldNet, $oldCustCode]);
     }
 
@@ -1720,10 +1838,6 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         $pendingDelta = $customerSwapped ? $newPending : round($newPending - $oldPending, 2);
         $spentDelta = $customerSwapped ? $newNet : round($newNet - $oldNet, 2);
         $orderInc = ($isNewBill || $customerSwapped) ? 1 : 0;
-
-        $selCust = $pdo->prepare('SELECT code FROM customers WHERE code = ? LIMIT 1 FOR UPDATE');
-        $selCust->execute([$custCode]);
-        $custExists = (bool) $selCust->fetchColumn();
 
         $earnRate = (float) ($erpState['loyaltyEarnPer100'] ?? 1);
         $ptsEarned = ($isNewBill && (string) ($b['paymentMode'] ?? '') !== 'CREDIT' && $earnRate > 0 && $newNet > 0)
@@ -1734,7 +1848,13 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         if (!$custExists) {
             $insCust = $pdo->prepare(
                 'INSERT INTO customers (code, name, phone1, balance, previous_purchase, points, customer_type, credit_limit, total_orders, total_spent)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)'
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                     balance = GREATEST(0, balance + VALUES(balance)),
+                     total_orders = total_orders + VALUES(total_orders),
+                     total_spent = GREATEST(0, total_spent + VALUES(total_spent)),
+                     points = GREATEST(0, points - ? + ?),
+                     previous_purchase = VALUES(previous_purchase)'
             );
             $insCust->execute([
                 $custCode,
@@ -1746,6 +1866,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                 $saleTypeClean,
                 $orderInc,
                 max(0.0, $newNet),
+                $ptsRedeemedDelta,
+                (float) $ptsEarned,
             ]);
         } elseif ($orderInc > 0 || abs($pendingDelta) > 0.001 || abs($spentDelta) > 0.001 || $ptsEarned > 0 || abs($ptsRedeemedDelta) > 0.001) {
             $updCust = $pdo->prepare(
@@ -1755,7 +1877,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
                      total_spent = GREATEST(0, total_spent + ?),
                      points = GREATEST(0, points - ? + ?),
                      previous_purchase = ?
-                 WHERE UPPER(code) = ?'
+                 WHERE code = ?
+                 LIMIT 1'
             );
             $updCust->execute([
                 $pendingDelta,
@@ -1769,10 +1892,129 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth): array
         }
     }
 
+    $newStoreRev = $bumpRevision ? bump_store_revision($pdo) : get_store_revision($pdo);
+
     return [
         'storeRevision' => $newStoreRev,
         'unchangedRetry' => false,
         'editCount' => (int) ($b['editCount'] ?? 0),
+    ];
+}
+
+/**
+ * Atomic POS bill transaction wrapper with consistent operation mutex, bounded deadlock
+ * retry (preserving original operationId & request fingerprint after verified rollback),
+ * and authoritative receipt reconciliation for unknown commit outcomes.
+ */
+function pos_bill_transaction(PDO $pdo, array $auth, array $rawBillInput, ?callable $onCheckpoint = null): array
+{
+    $reqShopId = isset($rawBillInput['shopId']) ? trim((string) $rawBillInput['shopId']) : '';
+    if (($auth['level'] ?? '') !== 'Administrator' && $reqShopId !== '' && $reqShopId !== (string) ($auth['shopId'] ?? '')) {
+        throw new ForbiddenException('Cannot create or modify a bill for another shop.');
+    }
+    $resolvedShopId = (($auth['level'] ?? '') === 'Administrator' && $reqShopId !== '')
+        ? $reqShopId
+        : (string) ($auth['shopId'] ?? '');
+
+    ensure_bill_metadata_table($pdo);
+    ensure_relational_stock_tables($pdo);
+    ensure_sync_operation_receipts_table($pdo);
+
+    $operationId = extract_operation_id($rawBillInput);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpBody = $rawBillInput;
+    unset($fpBody['operationId'], $fpBody['opId'], $fpBody['ownerUsername'], $fpBody['ownerLevel'], $fpBody['ownerShopId']);
+    $fingerprint = compute_request_fingerprint('pos_bill', $fpBody);
+
+    $opMutex = $operationId !== '' ? acquire_operation_mutex($pdo, "pos_bill:{$opStoreKey}:{$operationId}") : '';
+    $commitPending = false;
+    $txResult = null;
+    try {
+        try {
+            run_with_deadlock_retry($pdo, static function (int $attempt) use (
+                $pdo,
+                $auth,
+                $rawBillInput,
+                $operationId,
+                $opStoreKey,
+                $fingerprint,
+                $resolvedShopId,
+                $onCheckpoint,
+                &$commitPending,
+                &$txResult
+            ): void {
+                $b = $rawBillInput;
+                $pdo->beginTransaction();
+                if ($operationId !== '') {
+                    $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint);
+                    if ($replayed !== null) {
+                        $curRev = get_store_revision($pdo);
+                        $pdo->commit();
+                        $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
+                        $replayData = is_array($replayed['result'] ?? null)
+                            ? redact_financial_costs_recursive($replayed['result'], $canViewCosts)
+                            : ['billNo' => (string) ($b['billNo'] ?? ''), 'shopId' => $resolvedShopId];
+                        $replayData['idempotent'] = true;
+                        $replayData['storeRevision'] = (int) ($replayData['storeRevision'] ?? $curRev);
+                        $txResult = $replayData;
+                        return;
+                    }
+                }
+
+                $billWriteRes = upsert_pos_bill_record($pdo, $b, $auth, true);
+                $responsePayload = [
+                    'billNo' => (string) $b['billNo'],
+                    'shopId' => $resolvedShopId,
+                    'storeRevision' => (int) ($billWriteRes['storeRevision'] ?? 1),
+                    'unchangedRetry' => !empty($billWriteRes['unchangedRetry']),
+                    'editCount' => (int) ($billWriteRes['editCount'] ?? 0),
+                ];
+                if ($operationId !== '') {
+                    record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint, (string) $b['id'], $responsePayload);
+                }
+                if ($onCheckpoint !== null) {
+                    $onCheckpoint('before_commit', $attempt);
+                }
+                $commitPending = true;
+                $pdo->commit();
+                if ($onCheckpoint !== null) {
+                    $onCheckpoint('after_commit', $attempt);
+                }
+                $commitPending = false;
+                $txResult = $responsePayload;
+            }, 4, $commitPending);
+        } catch (PDOException $e) {
+            if ($operationId !== '' && ($commitPending || is_unknown_commit_outcome_pdo_exception($e) || (int) ($e->errorInfo[1] ?? 0) === 1062)) {
+                $lookupPdo = $pdo;
+                if (is_unknown_commit_outcome_pdo_exception($e)) {
+                    try {
+                        $lookupPdo = get_pdo();
+                    } catch (Throwable) {
+                        $lookupPdo = $pdo;
+                    }
+                }
+                $existingReceipt = read_sync_operation_receipt_readonly($lookupPdo, $opStoreKey, $operationId, 'pos_bill', $fingerprint);
+                if ($existingReceipt !== null) {
+                    $canViewCosts = can_view_financial_costs_for_auth($lookupPdo, $auth);
+                    $replayData = is_array($existingReceipt['result'] ?? null)
+                        ? redact_financial_costs_recursive($existingReceipt['result'], $canViewCosts)
+                        : ['billNo' => (string) ($rawBillInput['billNo'] ?? ''), 'shopId' => $resolvedShopId];
+                    $replayData['idempotent'] = true;
+                    return $replayData;
+                }
+            }
+            throw $e;
+        }
+    } finally {
+        release_operation_mutex($pdo, $opMutex);
+    }
+
+    return is_array($txResult) ? $txResult : [
+        'billNo' => (string) ($rawBillInput['billNo'] ?? ''),
+        'shopId' => $resolvedShopId,
+        'storeRevision' => get_store_revision($pdo),
+        'unchangedRetry' => false,
+        'editCount' => 0,
     ];
 }
 
@@ -1870,6 +2112,188 @@ function hash_session_token(string $token): string
     return hash('sha256', $token);
 }
 
+function base64url_encode_bytes(string $raw): string
+{
+    return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+}
+
+function canonicalize_grant_value(mixed $value): mixed
+{
+    if (!is_array($value)) {
+        return $value;
+    }
+    $isAssoc = array_keys($value) !== range(0, count($value) - 1);
+    if ($isAssoc) {
+        ksort($value, SORT_STRING);
+    }
+    $out = [];
+    foreach ($value as $k => $v) {
+        $out[$k] = canonicalize_grant_value($v);
+    }
+    return $out;
+}
+
+/**
+ * Converts OpenSSL ASN.1 DER ECDSA P-256 signature to 64-byte IEEE P1363 (r || s)
+ * expected by WebCrypto SubtleCrypto verify().
+ */
+function der_ecdsa_p256_to_p1363(string $der): ?string
+{
+    $len = strlen($der);
+    if ($len < 8 || ord($der[0]) !== 0x30) {
+        return null;
+    }
+    $offset = 1;
+    $seqLen = ord($der[$offset++]);
+    if (($seqLen & 0x80) !== 0) {
+        $lenBytes = $seqLen & 0x7f;
+        $offset += $lenBytes;
+    }
+    if ($offset >= $len || ord($der[$offset++]) !== 0x02) {
+        return null;
+    }
+    $rLen = ord($der[$offset++]);
+    if ($offset + $rLen > $len) {
+        return null;
+    }
+    $r = substr($der, $offset, $rLen);
+    $offset += $rLen;
+    if ($offset >= $len || ord($der[$offset++]) !== 0x02) {
+        return null;
+    }
+    $sLen = ord($der[$offset++]);
+    if ($offset + $sLen > $len) {
+        return null;
+    }
+    $s = substr($der, $offset, $sLen);
+    $pad32 = static function (string $coord): string {
+        $coord = ltrim($coord, "\x00");
+        if (strlen($coord) > 32) {
+            $coord = substr($coord, -32);
+        }
+        return str_pad($coord, 32, "\x00", STR_PAD_LEFT);
+    };
+    return $pad32($r) . $pad32($s);
+}
+
+/**
+ * Ensures persistent server-side offline authorization grant signing keys in app_settings.
+ * Private keys stay strictly on the backend; only the ECDSA public JWK is ever shared.
+ */
+function get_offline_grant_signing_material(PDO $pdo): array
+{
+    $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('offline_grant_signing', '{}')")->execute();
+    $cfgMap = load_app_setting_json($pdo, 'offline_grant_signing');
+    $dirty = false;
+    if (empty($cfgMap['hmacKeyHex']) || !is_string($cfgMap['hmacKeyHex'])) {
+        $cfgMap['hmacKeyHex'] = bin2hex(random_bytes(32));
+        $dirty = true;
+    }
+    if (
+        (empty($cfgMap['ecPrivatePem']) || empty($cfgMap['ecPublicJwk'])) &&
+        function_exists('openssl_pkey_new') &&
+        defined('OPENSSL_KEYTYPE_EC')
+    ) {
+        try {
+            $pkey = @openssl_pkey_new([
+                'curve_name' => 'prime256v1',
+                'private_key_type' => OPENSSL_KEYTYPE_EC,
+            ]);
+            if ($pkey !== false) {
+                $privPem = '';
+                $details = @openssl_pkey_get_details($pkey);
+                if (@openssl_pkey_export($pkey, $privPem) && is_array($details['ec'] ?? null)) {
+                    $x = str_pad((string) ($details['ec']['x'] ?? ''), 32, "\x00", STR_PAD_LEFT);
+                    $y = str_pad((string) ($details['ec']['y'] ?? ''), 32, "\x00", STR_PAD_LEFT);
+                    if (strlen($x) === 32 && strlen($y) === 32) {
+                        $cfgMap['ecPrivatePem'] = $privPem;
+                        $cfgMap['ecPublicJwk'] = [
+                            'kty' => 'EC',
+                            'crv' => 'P-256',
+                            'x' => base64url_encode_bytes($x),
+                            'y' => base64url_encode_bytes($y),
+                            'ext' => true,
+                            'key_ops' => ['verify'],
+                        ];
+                        $dirty = true;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Fall back cleanly to HMAC-only signing when OpenSSL EC support is absent.
+        }
+    }
+    if ($dirty) {
+        save_app_setting_json($pdo, 'offline_grant_signing', $cfgMap);
+    }
+    return $cfgMap;
+}
+
+/**
+ * Builds a bounded, scoped offline authorization grant signed by the backend.
+ */
+function build_signed_offline_grant_payload(
+    PDO $pdo,
+    string $username,
+    string $role,
+    string $shopId,
+    array $perms,
+    bool $canViewCosts
+): array {
+    $cfg = load_app_config();
+    $defaultTtlHours = ($role === 'Administrator') ? 24 : 72;
+    $maxTtlHours = ($role === 'Administrator') ? 24 : 72;
+    $configuredHours = (int) ($cfg['offline_grant_ttl_hours'] ?? $defaultTtlHours);
+    $ttlHours = max(1, min($maxTtlHours, $configuredHours));
+
+    $issuedAtTs = time();
+    $expiresAtTs = $issuedAtTs + ($ttlHours * 3600);
+    $normalizedPerms = array_merge(default_permission_map(false), $perms);
+    $grant = [
+        'v' => 2,
+        'grantId' => bin2hex(random_bytes(16)),
+        'username' => strtoupper(trim($username)),
+        'role' => $role,
+        'shopId' => $role === 'Administrator' ? ($shopId !== '' ? $shopId : 'shop-1') : ($shopId !== '' ? $shopId : 'shop-1'),
+        'permissions' => $normalizedPerms,
+        'canViewFinancialCosts' => $canViewCosts,
+        'issuedAt' => gmdate('c', $issuedAtTs),
+        'expiresAt' => gmdate('c', $expiresAtTs),
+    ];
+
+    $canonicalJson = json_encode(canonicalize_grant_value($grant), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (!is_string($canonicalJson)) {
+        $canonicalJson = '{}';
+    }
+
+    $signing = get_offline_grant_signing_material($pdo);
+    $hmac = hash_hmac('sha256', $canonicalJson, (string) ($signing['hmacKeyHex'] ?? ''));
+
+    $out = [
+        'offlineGrant' => $grant,
+        'offlineGrantCanonical' => $canonicalJson,
+        'offlineGrantHmac' => $hmac,
+    ];
+
+    if (
+        !empty($signing['ecPrivatePem']) &&
+        !empty($signing['ecPublicJwk']) &&
+        function_exists('openssl_sign') &&
+        defined('OPENSSL_ALGO_SHA256')
+    ) {
+        $derSig = '';
+        if (@openssl_sign($canonicalJson, $derSig, (string) $signing['ecPrivatePem'], OPENSSL_ALGO_SHA256)) {
+            $p1363 = der_ecdsa_p256_to_p1363($derSig);
+            if ($p1363 !== null) {
+                $out['offlineGrantSig'] = base64url_encode_bytes($p1363);
+                $out['offlineGrantPubKeyJwk'] = $signing['ecPublicJwk'];
+            }
+        }
+    }
+
+    return $out;
+}
+
 function require_permission(PDO $pdo, array $auth, string ...$permKeys): void
 {
     $level = (string) ($auth['level'] ?? 'User');
@@ -1964,10 +2388,13 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_tax_slab_classification_column($pdo);
     ensure_financial_reconciliation_schema($pdo);
     ensure_cr01_stock_workflow_schema($pdo);
-    // Seed initial store_revision and erp_state rows outside transactions so FOR UPDATE always locks a row under READ COMMITTED.
+    // Seed initial singleton app_settings rows outside transactions so FOR UPDATE always locks an existing row under READ COMMITTED.
     try {
         $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
         $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('erp_state', '{}')")->execute();
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_pin_hashes', '{}')")->execute();
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_biometrics', '{}')")->execute();
+        $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('staff_pin_rate_limits', '{}')")->execute();
     } catch (PDOException) {
         // Initial pre-schema bootstrap creates app_settings right after connecting.
     }
@@ -2750,6 +3177,8 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
         foreach ($pdo->query('SELECT id, status FROM shops')->fetchAll() as $sr) {
             $shopsById[(string) $sr['id']] = (string) ($sr['status'] ?? 'Active');
         }
+        // Canonical lock hierarchy Tier 1: erp_state BEFORE products
+        $erpStateForAlloc = load_erp_state_for_update($pdo);
         $selProd = $pdo->prepare('SELECT central_stock, shop_stocks_json, unit, extra_rates_json FROM products WHERE id = ? FOR UPDATE');
         $selProd->execute([$productId]);
         $prodRow = $selProd->fetch();
@@ -2763,7 +3192,6 @@ function allocate_stock_transaction(PDO $pdo, array $auth, array $body, ?callabl
         $allocMeta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
         $allocBaseUnit = (string) ($prodRow['unit'] ?? 'Nos');
         $allocBaseUnitId = !empty($allocMeta['baseUnitId']) ? (string) $allocMeta['baseUnitId'] : null;
-        $erpStateForAlloc = load_erp_state_for_update($pdo);
         $allocBaseUnits = is_array($erpStateForAlloc['baseUnits'] ?? null) ? $erpStateForAlloc['baseUnits'] : [];
         $allocBaseInfo = resolve_uom_semantic_php($allocBaseUnit, $allocBaseUnits, $allocBaseUnitId, $allocBaseUnit);
         $isDiscreteAllocBase = (($allocBaseInfo['semanticType'] ?? 'count') === 'count');
@@ -3502,6 +3930,10 @@ function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callab
             json_error('Only Administrator can receive supplier stock into HQ Warehouse.', 403);
         }
 
+        // Canonical lock hierarchy Tier 1: erp_state BEFORE vendors & products
+        $erpState = load_erp_state_for_update($pdo);
+        $baseUnits = is_array($erpState['baseUnits'] ?? null) ? $erpState['baseUnits'] : [];
+
         $selVen = $pdo->prepare('SELECT id, name, total_purchased, total_paid, balance_due FROM vendors WHERE id = ? LIMIT 1 FOR UPDATE');
         $selVen->execute([$vendorId]);
         $venRow = $selVen->fetch();
@@ -3562,8 +3994,6 @@ function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callab
             throw new InvalidArgumentException(sprintf('Product "%s" not found in Product Masters.', $productId));
         }
 
-        $erpState = load_erp_state_for_update($pdo);
-        $baseUnits = is_array($erpState['baseUnits'] ?? null) ? $erpState['baseUnits'] : [];
         $prodMeta = decode_product_meta($prodRow['extra_rates_json'] ?? null);
 
         $calc = compute_purchase_receiving_totals([

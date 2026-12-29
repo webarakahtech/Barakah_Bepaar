@@ -137,32 +137,51 @@ if ($method === 'POST' && $action === 'login') {
         'username' => (string) $user['username'],
         'level' => (string) $user['level'],
     ]);
+    $effectiveShopId = $assignedShopId !== '' ? $assignedShopId : 'shop-1';
+    $signedGrantBundle = build_signed_offline_grant_payload(
+        $pdo,
+        (string) $user['username'],
+        (string) $user['level'],
+        $effectiveShopId,
+        $perms,
+        $canViewCosts
+    );
 
-    json_ok([
+    json_ok(array_merge([
         'token' => $token,
         'expiresAt' => $expiresAt,
         'user' => [
             'username' => $user['username'],
             'role' => $user['level'],
-            'shopId' => $assignedShopId !== '' ? $assignedShopId : 'shop-1',
+            'shopId' => $effectiveShopId,
         ],
         'permissions' => $perms,
         'canViewFinancialCosts' => $canViewCosts,
-    ]);
+    ], $signedGrantBundle));
 }
 
 if ($method === 'GET' && $action === 'me') {
     $auth = require_auth($pdo);
     $perms = get_user_permissions($pdo, $auth['username'], $auth['level']);
-    json_ok([
+    $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
+    $effectiveShopId = trim((string) ($auth['shopId'] ?? '')) ?: 'shop-1';
+    $signedGrantBundle = build_signed_offline_grant_payload(
+        $pdo,
+        (string) $auth['username'],
+        (string) $auth['level'],
+        $effectiveShopId,
+        $perms,
+        $canViewCosts
+    );
+    json_ok(array_merge([
         'user' => [
             'username' => $auth['username'],
             'role' => $auth['level'],
-            'shopId' => $auth['shopId'],
+            'shopId' => $effectiveShopId,
         ],
         'permissions' => $perms,
-        'canViewFinancialCosts' => can_view_financial_costs_for_auth($pdo, $auth),
-    ]);
+        'canViewFinancialCosts' => $canViewCosts,
+    ], $signedGrantBundle));
 }
 
 if ($method === 'POST' && $action === 'logout') {
