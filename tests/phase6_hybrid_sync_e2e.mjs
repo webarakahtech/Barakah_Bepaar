@@ -11,8 +11,8 @@ import path from 'node:path';
 const BASE = process.env.PHP_QA_BASE_URL || 'http://127.0.0.1:8085';
 const ROOT = path.resolve(import.meta.dirname, '..');
 
-function runSeeder(mode = 'seed') {
-  const out = execFileSync('php', [path.join(ROOT, 'tests', 'seed_mysql_qa.php'), mode], {
+function runSeeder(mode = 'seed', ...args) {
+  const out = execFileSync('php', [path.join(ROOT, 'tests', 'seed_mysql_qa.php'), mode, ...args.map(String)], {
     cwd: ROOT,
     encoding: 'utf8',
   });
@@ -777,6 +777,67 @@ async function main() {
   assert.equal(pullForceReset.json.resetRequired, true);
 
   // =========================================================================
+  // 8b. Shop-scoped revision gaps (shop-2-only revisions) & sinceRevision == currentRevision
+  // =========================================================================
+  const revM = pullResAdmin.json.storeRevision;
+  const sh2GapOps = [1, 2, 3].map((n) => ({
+    operationId: `op-sh2-gap-${n}`,
+    opType: 'pos_bill',
+    localSeq: 10 + n,
+    payload: makeBillPayload({
+      id: `p6-bill-sh2-gap-${n}`,
+      billNo: `SH2-P6-GAP-${n}`,
+      shopId: 'shop-2',
+      shopName: 'QA Store 2',
+      cashier: 'QASHOP2',
+      qty: 1,
+      baseQtyDeducted: 1,
+      rate: 30,
+    }),
+  }));
+  const sh2GapPush = await api('/api/sync.php?action=push_operations', {
+    method: 'POST',
+    token: shop2Token,
+    body: {
+      contractVersion: '1.0',
+      deviceId: 'pos-sh2-01',
+      operations: sh2GapOps,
+    },
+  });
+  assert.equal(sh2GapPush.status, 200);
+  for (const r of sh2GapPush.json.results) {
+    assert.equal(r.status, 'committed', `shop-2 gap op failed: ${JSON.stringify(r)}`);
+  }
+
+  // shop-1 committed 0 changes during revM+1..revM+3 -> must NOT receive resetRequired: true
+  const sh1AfterSh2Gap = await api(`/api/sync.php?action=pull_changes&sinceRevision=${revM}&deviceId=pos-sh1-01`, {
+    token: shop1Token,
+  });
+  assert.equal(sh1AfterSh2Gap.status, 200);
+  assert.equal(sh1AfterSh2Gap.json.resetRequired, false, 'shop-2-only revisions must NOT trigger resetRequired for shop-1');
+  assert.equal(sh1AfterSh2Gap.json.storeRevision, revM + 3);
+  assert.deepEqual(sh1AfterSh2Gap.json.changedEntities, [], 'shop-1 changedEntities must be [] after shop-2-only bills');
+  assert.deepEqual(sh1AfterSh2Gap.json.changes, {}, 'shop-1 changes must be {} after shop-2-only bills');
+
+  // Valid sinceRevision == currentRevision must cleanly return resetRequired: false
+  const curRevNow = sh1AfterSh2Gap.json.storeRevision;
+  const pullAtCurrent = await api(`/api/sync.php?action=pull_changes&sinceRevision=${curRevNow}&deviceId=pos-sh1-01`, {
+    token: shop1Token,
+  });
+  assert.equal(pullAtCurrent.status, 200);
+  assert.equal(pullAtCurrent.json.resetRequired, false, 'sinceRevision == currentRevision must return resetRequired: false');
+  assert.equal(pullAtCurrent.json.storeRevision, curRevNow);
+  assert.deepEqual(pullAtCurrent.json.changedEntities, []);
+  assert.deepEqual(pullAtCurrent.json.changes, {});
+
+  // Future sinceRevision > currentRevision must trigger resetRequired: true
+  const pullFuture = await api(`/api/sync.php?action=pull_changes&sinceRevision=${curRevNow + 50}`, {
+    token: shop1Token,
+  });
+  assert.equal(pullFuture.status, 200);
+  assert.equal(pullFuture.json.resetRequired, true, 'sinceRevision > currentRevision must trigger resetRequired: true');
+
+  // =========================================================================
   // 9. Mixed batch: valid #1 commits cleanly; invalid negative-stock, under-floor,
   //    and fractional-count ops (#2, #3, #4) roll back cleanly (422) with zero partial mutations!
   // =========================================================================
@@ -1018,6 +1079,380 @@ async function main() {
   for (const r of extraOpsSh1.json.results) {
     assert.equal(r.status, 'committed', `Shop1 op ${r.opType} failed: ${JSON.stringify(r)}`);
   }
+
+  // =========================================================================
+  // 11. Legitimate resets after admin POST /api/store.php (full_reset) & simulated pruned sync_change_log
+  // =========================================================================
+  const beforeResetStore = await api('/api/store.php', { token: adminToken });
+  assert.equal(beforeResetStore.status, 200);
+  const preResetRev = beforeResetStore.json.storeRevision;
+
+  const fullResetRes = await api('/api/store.php', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      expectedRevision: preResetRev,
+      store: beforeResetStore.json.store,
+    },
+  });
+  assert.equal(fullResetRes.status, 200, `Admin full_reset POST /api/store.php failed: ${JSON.stringify(fullResetRes.json)}`);
+  const resetRev = fullResetRes.json.storeRevision;
+  assert.ok(resetRev > preResetRev, 'full_reset must bump storeRevision');
+
+  const pullStaleAfterFullReset = await api(`/api/sync.php?action=pull_changes&sinceRevision=${preResetRev}`, { token: shop1Token });
+  assert.equal(pullStaleAfterFullReset.status, 200);
+  assert.equal(pullStaleAfterFullReset.json.resetRequired, true, 'Stale sinceRevision < full_reset rev must trigger resetRequired: true');
+  assert.equal(pullStaleAfterFullReset.json.minAvailableRevision, resetRev);
+
+  const pullExactAtFullReset = await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev}`, { token: shop1Token });
+  assert.equal(pullExactAtFullReset.status, 200);
+  assert.equal(pullExactAtFullReset.json.resetRequired, false, 'sinceRevision == resetRev must return resetRequired: false');
+  assert.deepEqual(pullExactAtFullReset.json.changedEntities, []);
+
+  // Push 3 post-reset bills on shop-1 (revisions resetRev+1, resetRev+2, resetRev+3)
+  for (let i = 1; i <= 3; i++) {
+    const postRes = await api('/api/sync.php?action=push_operations', {
+      method: 'POST',
+      token: shop1Token,
+      body: {
+        contractVersion: '1.0',
+        deviceId: 'pos-sh1-01',
+        operations: [
+          {
+            operationId: `op-postreset-${i}`,
+            opType: 'pos_bill',
+            localSeq: 60 + i,
+            payload: makeBillPayload({
+              id: `p6-bill-postreset-${i}`,
+              billNo: `SH1-P6-PR-${i}`,
+              qty: 1,
+              baseQtyDeducted: 1,
+              rate: 30,
+            }),
+          },
+        ],
+      },
+    });
+    assert.equal(postRes.status, 200);
+    assert.equal(postRes.json.results[0].status, 'committed');
+  }
+
+  // Case A: Prune resetRev+1 WHILE keeping full_reset row -> both $lastFullResetRev and pruned gap exist
+  const pruneKeepReset = runSeeder('prune_sync_log', resetRev + 1, 'keep_full_reset');
+  assert.equal(pruneKeepReset.ok, true);
+  const pullGapWithReset = await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev}`, { token: shop1Token });
+  assert.equal(pullGapWithReset.status, 200);
+  assert.equal(pullGapWithReset.json.resetRequired, true, 'Pruned post-reset log gap must trigger resetRequired: true even when full_reset row remains');
+  assert.equal(pullGapWithReset.json.minAvailableRevision, resetRev + 1);
+
+  const pullAfterGapBoundary = await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev + 1}`, { token: shop1Token });
+  assert.equal(pullAfterGapBoundary.status, 200);
+  assert.equal(pullAfterGapBoundary.json.resetRequired, false);
+  assert.deepEqual(
+    (pullAfterGapBoundary.json.changes?.bills || []).map(b => b.id).sort(),
+    ['p6-bill-postreset-2', 'p6-bill-postreset-3']
+  );
+
+  // Case B: Prune through resetRev+2 including full_reset row -> only resetRev+3 remains
+  const pruneAllOld = runSeeder('prune_sync_log', resetRev + 2);
+  assert.equal(pruneAllOld.ok, true);
+  const pullPrunedNoReset = await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev + 1}`, { token: shop1Token });
+  assert.equal(pullPrunedNoReset.status, 200);
+  assert.equal(pullPrunedNoReset.json.resetRequired, true, 'sinceRevision < minAvailableRevision after pruning must trigger resetRequired: true');
+  assert.equal(pullPrunedNoReset.json.minAvailableRevision, resetRev + 2);
+
+  const pullPrunedValid = await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev + 2}`, { token: shop1Token });
+  assert.equal(pullPrunedValid.status, 200);
+  assert.equal(pullPrunedValid.json.resetRequired, false);
+  assert.deepEqual(
+    (pullPrunedValid.json.changes?.bills || []).map(b => b.id),
+    ['p6-bill-postreset-3']
+  );
+
+  const pullPrunedCurrent = await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev + 3}`, { token: shop1Token });
+  assert.equal(pullPrunedCurrent.status, 200);
+  assert.equal(pullPrunedCurrent.json.resetRequired, false);
+  assert.deepEqual(pullPrunedCurrent.json.changedEntities, []);
+
+  // =========================================================================
+  // 12. Priority 4 Verification: Fingerprint parity across all 13 opTypes,
+  //     nested objects, {} vs [], Tamil Unicode, negatives & 6-decimal rate/cost retention
+  // =========================================================================
+  const parityVectors = [
+    {
+      opType: 'pos_bill',
+      payload: {
+        id: 'fp-bill-1',
+        billNo: 'SH1-FP-1',
+        customerName: 'பாசுமதி அரிசி வாடிக்கையாளர்',
+        discountAmount: -0,
+        editHistory: [],
+        metadata: {},
+        items: [{ productId: 'qa-manjal-kombu', name: 'பாசுமதி அரிசி', qty: 250, unit: 'g', rate: 12.345678, cost: 0.000789, total: 3086.42 }],
+        operationId: 'volatile-op-id',
+        localSeq: 99,
+        deviceId: 'volatile-dev',
+        contractVersion: '1.0',
+      },
+    },
+    {
+      opType: 'purchase_inward',
+      payload: {
+        purchase: {
+          id: 'fp-pur-1',
+          vendorId: 'ven-qa-1',
+          productId: 'qa-count-20',
+          packType: 'Loose',
+          selectedUnit: 'Nos',
+          packCount: 100,
+          costPerSelectedUnit: 12.345678,
+          notes: 'பாசுமதி அரிசி கொள்முதல்',
+          extra: {},
+          tags: [],
+        },
+      },
+    },
+    {
+      opType: 'allocate_stock',
+      payload: {
+        productId: 'qa-count-60',
+        allocations: [{ id: 'al-fp-1', toShopId: 'shop-1', qty: 10, note: 'பாசுமதி அரிசி' }],
+        meta: {},
+      },
+    },
+    {
+      opType: 'return_to_hq',
+      payload: { id: 'rhq-fp-1', productId: 'qa-count-60', shopId: 'shop-1', qty: 2, note: 'பாசுமதி அரிசி திரும்பல்' },
+    },
+    {
+      opType: 'shop_transfer',
+      payload: {
+        operation: 'dispatch',
+        transfer: { id: 'tr-fp-1', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-count-60', productName: 'பாசுமதி அரிசி', qty: 3 },
+      },
+    },
+    {
+      opType: 'collect_udhar',
+      payload: {
+        customerCode: 'QACUST1',
+        payment: { id: 'cp-fp-1', amount: 25.5, method: 'CASH', note: 'பாசுமதி அரிசி கடன் வசூல்' },
+      },
+    },
+    {
+      opType: 'cancel_return_bill',
+      payload: {
+        billId: 'fp-bill-1',
+        salesReturn: { id: 'sr-fp-1', amount: 100, reason: 'பாசுமதி அரிசி ரத்து' },
+      },
+    },
+    {
+      opType: 'vendor_payment',
+      payload: {
+        payment: { id: 'vp-fp-1', vendorId: 'ven-qa-1', amount: 50.25, method: 'UPI', note: 'பாசுமதி அரிசி' },
+      },
+    },
+    {
+      opType: 'record_pos_event',
+      payload: {
+        type: 'expense',
+        data: { id: 'exp-fp-1', title: 'பாசுமதி அரிசி செலவு', amount: 45, delta: -12.5, meta: {}, list: [] },
+      },
+    },
+    {
+      opType: 'upsert_customer',
+      payload: {
+        customer: { code: 'FPTAMIL1', name: 'பாசுமதி அரிசி கடை', tamilName: 'பாசுமதி அரிசி', phone1: '9840011223', balance: -12.5 },
+      },
+    },
+    {
+      opType: 'upsert_product',
+      payload: {
+        product: {
+          id: 'fp-prod-1',
+          code: '9999',
+          name: 'Basmati Rice',
+          tamilName: 'பாசுமதி அரிசி',
+          rate: 12.345678,
+          extraRates: [],
+          variants: [],
+          shopRates: {},
+          shopStocks: {},
+        },
+      },
+    },
+    {
+      opType: 'upsert_shop_rates',
+      payload: {
+        productId: 'qa-count-60',
+        shopRates: { 'shop-1': { __base__: 31.5, 'qa-c60-pcs': 31.5 }, 'shop-2': {} },
+      },
+    },
+    {
+      opType: 'stock_adjust',
+      payload: {
+        productId: 'qa-count-60',
+        delta: -12.5,
+        shopStocks: { 'shop-1': 50, 'shop-2': 25 },
+        metadata: { emptyMap: {}, emptyList: [], note: 'பாசுமதி அரிசி' },
+      },
+    },
+  ];
+  assert.equal(new Set(parityVectors.map(v => v.opType)).size, 13, 'Parity suite must cover all 13 opTypes');
+
+  const phpParityScript = `
+    require ${JSON.stringify(path.join(ROOT, 'api', 'db.php'))};
+    $vectors = json_decode(stream_get_contents(STDIN), false);
+    $out = [];
+    foreach ($vectors as $v) {
+      $out[] = compute_contract_fingerprint((string) $v->opType, $v->payload);
+    }
+    echo json_encode($out);
+  `;
+  const phpHashes = JSON.parse(
+    execFileSync('php', ['-r', phpParityScript], {
+      cwd: ROOT,
+      input: JSON.stringify(parityVectors),
+      encoding: 'utf8',
+    })
+  );
+  assert.equal(phpHashes.length, parityVectors.length);
+  for (let i = 0; i < parityVectors.length; i++) {
+    const jsHash = computeContractFingerprint(parityVectors[i].opType, parityVectors[i].payload);
+    assert.equal(phpHashes[i], jsHash, `PHP vs JS fingerprint parity mismatch for opType=${parityVectors[i].opType}`);
+  }
+
+  // Real HTTP commit & DB retention of Tamil Unicode, {} vs [], 6-decimal purchase cost & 6-decimal POS bill rate/cost
+  const p4ProdPayload = {
+    product: {
+      id: 'qa-p4-tamil',
+      code: '9199',
+      name: 'Basmati QA',
+      tamilName: 'பாசுமதி அரிசி',
+      category: 'Groceries',
+      unit: 'Kg',
+      boxSize: 25,
+      purchasePrice: 90,
+      mrp: 130,
+      rate: 110,
+      wholesaleRate: 100,
+      branchRate: 105,
+      centralStock: 10,
+      lowStockThreshold: 2,
+      extraRates: [],
+      variants: [],
+      shopRates: {},
+      shopStocks: {},
+      taxSlabId: 'tax-0',
+    },
+  };
+  const p4PurPayload = {
+    purchase: {
+      id: 'p6-pur-6dec',
+      invoiceNo: 'PINV-P6-6DEC',
+      date: '2026-12-29',
+      vendorId: 'ven-qa-1',
+      productId: 'qa-count-20',
+      packType: 'Loose',
+      selectedUnit: 'Nos',
+      packCount: 100,
+      costPerSelectedUnit: 12.345678,
+      paidAmount: 50,
+      targetLocation: 'Central',
+      notes: 'பாசுமதி அரிசி',
+    },
+  };
+  const p4BillPayload = makeBillPayload({
+    id: 'p6-bill-p4-6dec',
+    billNo: 'SH1-P6-6DEC',
+    customerCode: 'P6CUST1',
+    customerName: 'பாசுமதி அரிசி வாடிக்கையாளர்',
+    productId: 'qa-manjal-kombu',
+    variantId: '__base__',
+    code: '9109',
+    name: 'பாசுமதி அரிசி - QA-MANJAL-KOMBU',
+    unit: 'g',
+    qty: 250,
+    factorToBase: 0.001,
+    baseQtyDeducted: 0.25,
+    rate: 12.345678, // 250 * 12.345678 = 3086.4195 -> 3086.42
+    cost: 0.00078,   // 0.78 / Kg * 0.001 = 0.00078 / g
+  });
+  p4BillPayload.editHistory = [];
+  p4BillPayload.nestedEmpty = {};
+
+  const revBeforeP4 = (await api(`/api/sync.php?action=pull_changes&sinceRevision=${resetRev + 3}`, { token: adminToken })).json.storeRevision;
+
+  const p4AdminPush = await api('/api/sync.php?action=push_operations', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      contractVersion: '1.0',
+      deviceId: 'hq-terminal-1',
+      operations: [
+        {
+          operationId: 'op-p4-prod-1',
+          opType: 'upsert_product',
+          localSeq: 20,
+          fingerprint: computeContractFingerprint('upsert_product', p4ProdPayload),
+          payload: p4ProdPayload,
+        },
+        {
+          operationId: 'op-p4-pur-6dec',
+          opType: 'purchase_inward',
+          localSeq: 21,
+          fingerprint: computeContractFingerprint('purchase_inward', p4PurPayload),
+          payload: p4PurPayload,
+        },
+      ],
+    },
+  });
+  assert.equal(p4AdminPush.status, 200);
+  for (const r of p4AdminPush.json.results) {
+    assert.equal(r.status, 'committed', `Priority 4 admin op ${r.opType} failed: ${JSON.stringify(r)}`);
+  }
+
+  const p4ShopPush = await api('/api/sync.php?action=push_operations', {
+    method: 'POST',
+    token: shop1Token,
+    body: {
+      contractVersion: '1.0',
+      deviceId: 'pos-sh1-01',
+      operations: [
+        {
+          operationId: 'op-p4-bill-6dec',
+          opType: 'pos_bill',
+          localSeq: 70,
+          fingerprint: computeContractFingerprint('pos_bill', p4BillPayload),
+          payload: p4BillPayload,
+        },
+      ],
+    },
+  });
+  assert.equal(p4ShopPush.status, 200);
+  assert.equal(p4ShopPush.json.results[0].status, 'committed', `Priority 4 6-decimal bill failed: ${JSON.stringify(p4ShopPush.json)}`);
+
+  const inspectP4 = runSeeder('inspect');
+  const p4BillItem = inspectP4.bill_items.find(it => it.bill_id === 'p6-bill-p4-6dec');
+  assert.ok(p4BillItem, 'Priority 4 6-decimal bill item must exist in bill_items');
+  assert.equal(Number(p4BillItem.rate), 12.345678, 'bill_items.rate must retain full 6-decimal precision without paise truncation');
+  assert.equal(Number(p4BillItem.cost), 0.00078, 'bill_items.cost must retain sub-paisa weighted gram/kg precision without paise truncation');
+  assert.equal(p4BillItem.name, 'பாசுமதி அரிசி - QA-MANJAL-KOMBU', 'Tamil Unicode item name must survive MySQL round-trip');
+
+  const p4Purchase = inspectP4.purchases.find(p => p.id === 'p6-pur-6dec');
+  assert.ok(p4Purchase, 'Priority 4 6-decimal purchase must exist in purchases');
+  assert.equal(Number(p4Purchase.cost_per_unit), 12.345678, 'purchases.cost_per_unit must retain full 6-decimal precision');
+
+  const p4PullAdmin = await api(`/api/sync.php?action=pull_changes&sinceRevision=${revBeforeP4}&deviceId=hq-pull-1`, {
+    token: adminToken,
+  });
+  assert.equal(p4PullAdmin.status, 200);
+  const pulledP4Bill = (p4PullAdmin.json.changes?.bills || []).find(b => b.id === 'p6-bill-p4-6dec');
+  assert.ok(pulledP4Bill, 'Admin pull_changes must return Priority 4 6-decimal bill');
+  assert.equal(pulledP4Bill.customerName, 'பாசுமதி அரிசி வாடிக்கையாளர்');
+  assert.equal(pulledP4Bill.items[0].rate, 12.345678, 'Pulled bill item rate must retain 6-decimal precision');
+  assert.equal(pulledP4Bill.items[0].cost, 0.00078, 'Pulled bill item cost must retain sub-paisa weighted precision');
+  const pulledP4Prod = (p4PullAdmin.json.changes?.products || []).find(p => p.id === 'qa-p4-tamil');
+  assert.equal(pulledP4Prod?.tamilName, 'பாசுமதி அரிசி');
 
   console.log('ALL PHASE 6 HYBRID SYNC, RECONCILIATION & BUSINESS INTEGRITY TESTS PASSED!');
 }

@@ -358,7 +358,19 @@ if ($method === 'GET' && $action === 'pull_changes') {
         $lastFullResetRev = $lastFullResetRaw !== false && $lastFullResetRaw !== null ? (int) $lastFullResetRaw : null;
 
         if ($lastFullResetRev !== null) {
-            $minAvailableRevision = $lastFullResetRev;
+            $postResetStmt = $pdo->prepare('SELECT MIN(store_revision) AS min_rev, COUNT(*) AS cnt FROM sync_change_log WHERE store_revision > ?');
+            $postResetStmt->execute([$lastFullResetRev]);
+            $postResetRow = $postResetStmt->fetch() ?: [];
+            $postResetCount = (int) ($postResetRow['cnt'] ?? 0);
+            $postResetMinRev = isset($postResetRow['min_rev']) && $postResetRow['min_rev'] !== null ? (int) $postResetRow['min_rev'] : null;
+
+            if ($postResetCount > 0 && $postResetMinRev !== null) {
+                $minAvailableRevision = max($lastFullResetRev, max(1, $postResetMinRev - 1));
+            } elseif ($currentRevision > $lastFullResetRev) {
+                $minAvailableRevision = $currentRevision;
+            } else {
+                $minAvailableRevision = $lastFullResetRev;
+            }
         } elseif ($totalLogRows > 0 && $minLoggedRev !== null) {
             $minAvailableRevision = max(1, $minLoggedRev - 1);
         } else {
