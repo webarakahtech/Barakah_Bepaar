@@ -1,11 +1,21 @@
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { BillEditEntry, Customer, Invoice, InvoiceTaxClassification, PaymentSplitBreakdown, Product, TaxClassification, UpiSlotId } from '../types';
-import { AdminDeltaAction, ApiError, getApiToken, recordPosEventToApi, sendAdminDeltaToApi } from './apiClient';
+import {
+  AdminDeltaAction,
+  ApiError,
+  BARAKAH_AUTH_REQUIRED_EVENT,
+  getApiSessionIdentity,
+  getApiToken,
+  markAuthRevalidationNeeded,
+  recordPosEventToApi,
+  sendAdminDeltaToApi
+} from './apiClient';
 import {
   acknowledgeQueuedDeltaOp,
   enqueueAdminDeltaOp,
   enqueueBillForSync,
   generateOperationId,
+  isAuthRequired,
   setPersistedStoreRevision,
   syncOfflineData,
   updateQueuedDeltaOpStatus
@@ -3183,17 +3193,19 @@ function sendShopDeltaWithRevision(
   payload: Record<string, unknown>,
   onRejectedRollback?: () => void
 ): void {
-  if (!getApiToken()) return;
+  const tokenNow = getApiToken();
+  const hasSession = Boolean(tokenNow || getApiSessionIdentity());
+  if (!hasSession) return;
   const opId = generateOperationId(action === 'record_pos_event' ? 'ev' : 'op');
-  const onlineNow = typeof navigator !== 'undefined' && navigator.onLine;
+  const canDispatchOnline = Boolean(tokenNow) && !isAuthRequired() && (typeof navigator === 'undefined' || navigator.onLine);
   const inFlightUntil = new Date(Date.now() + 30_000).toISOString();
   void (async () => {
     const enq = await enqueueAdminDeltaOp(action, payload, {
       operationId: opId,
       status: 'pending',
-      ...(onlineNow ? { inFlightUntil } : {})
+      ...(canDispatchOnline ? { inFlightUntil } : {})
     });
-    if (!enq.ok || !onlineNow) return;
+    if (!enq.ok || !canDispatchOnline) return;
     try {
       const res =
         action === 'record_pos_event'
@@ -3227,6 +3239,10 @@ function sendShopDeltaWithRevision(
           expectedPayloadHash: enq.payloadHash
         });
       } else if (status === 401) {
+        markAuthRevalidationNeeded();
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: 401, message: msg } }));
+        }
         await updateQueuedDeltaOpStatus(enq.operationId, 'pending', {
           lastError: 'Session expired. Sign in again to resume.',
           lastHttpStatus: 401,
@@ -3258,7 +3274,7 @@ function syncShopTransferOp(
   transfer: ShopTransferRecord,
   productUpdates: { productId: string; shopStocks: Record<string, number> }[]
 ): void {
-  if (!getApiToken()) return;
+  if (!getApiToken() && !getApiSessionIdentity()) return;
   const payload = {
     operation: transfer.status === 'Received' ? 'receive' : 'dispatch',
     transfer,

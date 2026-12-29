@@ -676,7 +676,7 @@ if ($method === 'POST') {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $staffBioMap = [];
-        $staffPinMap = load_app_setting_json($pdo, 'staff_pin_hashes');
+        $staffPinMap = lock_app_setting_json_for_update($pdo, 'staff_pin_hashes');
         foreach ($store['staff'] ?? [] as $st) {
             $sid = (string) ($st['id'] ?? '');
             $incomingPin = isset($st['pinFallback']) && $st['pinFallback'] !== '' ? (string) $st['pinFallback'] : null;

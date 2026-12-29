@@ -4,9 +4,45 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+
+function verifySignedOfflineGrantBundle(payload, expectedRole, expectedShopId, label) {
+  assert.equal(payload.offlineGrantAvailable, true, `${label}: offlineGrantAvailable must be true`);
+  assert.equal(payload.offlineGrant?.v, 2, `${label}: offlineGrant.v must be 2`);
+  assert.equal(payload.offlineGrant?.role, expectedRole, `${label}: offlineGrant.role mismatch`);
+  if (expectedShopId) {
+    assert.equal(payload.offlineGrant?.shopId, expectedShopId, `${label}: offlineGrant.shopId mismatch`);
+  }
+  assert.equal(typeof payload.offlineGrantCanonical, 'string', `${label}: offlineGrantCanonical required`);
+  assert.ok(payload.offlineGrantCanonical.length > 0, `${label}: offlineGrantCanonical non-empty`);
+  assert.equal(typeof payload.offlineGrantSig, 'string', `${label}: offlineGrantSig required`);
+  assert.ok(payload.offlineGrantSig.length > 0, `${label}: offlineGrantSig non-empty`);
+  assert.equal(payload.offlineGrantPubKeyJwk?.kty, 'EC', `${label}: P-256 EC JWK kty`);
+  assert.equal(payload.offlineGrantPubKeyJwk?.crv, 'P-256', `${label}: P-256 EC JWK crv`);
+
+  const pubKey = crypto.createPublicKey({ key: payload.offlineGrantPubKeyJwk, format: 'jwk' });
+  const sigBytes = Buffer.from(payload.offlineGrantSig, 'base64url');
+  assert.equal(sigBytes.length, 64, `${label}: P1363 ECDSA P-256 signature must be 64 bytes`);
+  const validSig = crypto.verify(
+    'sha256',
+    Buffer.from(payload.offlineGrantCanonical, 'utf8'),
+    { key: pubKey, dsaEncoding: 'ieee-p1363' },
+    sigBytes
+  );
+  assert.equal(validSig, true, `${label}: ECDSA P-256 signature must verify over offlineGrantCanonical`);
+
+  const tamperedValid = crypto.verify(
+    'sha256',
+    Buffer.from(`${payload.offlineGrantCanonical} `, 'utf8'),
+    { key: pubKey, dsaEncoding: 'ieee-p1363' },
+    sigBytes
+  );
+  assert.equal(tamperedValid, false, `${label}: tampered offlineGrantCanonical must fail ECDSA verification`);
+  return payload.offlineGrantPubKeyJwk;
+}
 
 const BASE = process.env.PHP_QA_BASE_URL || 'http://127.0.0.1:8085';
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -3007,6 +3043,274 @@ async function main() {
   const postSecuritySnap = runSeeder('inspect');
   assert.equal(postSecuritySnap.store_revision, preRev, 'Phase3: all rejected 401/403 requests must leave store_revision unchanged');
   assert.equal(postSecuritySnap.shop_stock_balances['shop-2:qa-count-20'] || 0, preSh2Count20, 'Phase3: shop-2 balance unchanged after cross-shop attack attempts');
+  }
+
+  // ════════════════════════════════════════════════════════════════════════════
+  // 22. PHASE 3 FINAL CLOSURE: LOYALTY DEADLOCK RETRY, UNKNOWN COMMIT RECONCILIATION,
+  //     BOUNDED OFFLINE GRANTS, CONCURRENT PIN MIGRATION & SAME-SHOP SYNC OWNERSHIP
+  // ════════════════════════════════════════════════════════════════════════════
+  {
+    // 22a. Verify server login & me issue bounded, ECDSA-P256-signed offline authorization grants
+    const sh1LoginFull = await api('/api/auth.php?action=login', {
+      method: 'POST', body: { username: 'QASHOP1', password: creds.shop1, loginMode: 'shop' }
+    });
+    assert.equal(sh1LoginFull.status, 200);
+    const pinnedServerJwk = verifySignedOfflineGrantBundle(sh1LoginFull.json, 'User', 'shop-1', 'QASHOP1 login');
+    const sh1TtlMs = Date.parse(sh1LoginFull.json.offlineGrant.expiresAt) - Date.parse(sh1LoginFull.json.offlineGrant.issuedAt);
+    assert.ok(sh1TtlMs > 0 && sh1TtlMs <= 72 * 3600 * 1000, 'Phase3Closure: User offline grant bounded <= 72h');
+
+    const sh1MeRes = await api('/api/auth.php?action=me', { token: sh1LoginFull.json.token });
+    assert.equal(sh1MeRes.status, 200);
+    const sh1MeJwk = verifySignedOfflineGrantBundle(sh1MeRes.json, 'User', 'shop-1', 'QASHOP1 me');
+    assert.deepEqual(sh1MeJwk, pinnedServerJwk, 'Phase3Closure: /me reuses pinned server ECDSA JWK');
+
+    const admLoginFull = await api('/api/auth.php?action=login', {
+      method: 'POST', body: { username: 'QAADMIN', password: creds.admin, loginMode: 'admin' }
+    });
+    assert.equal(admLoginFull.status, 200);
+    const admLoginJwk = verifySignedOfflineGrantBundle(admLoginFull.json, 'Administrator', 'shop-1', 'QAADMIN login');
+    assert.deepEqual(admLoginJwk, pinnedServerJwk, 'Phase3Closure: Admin login reuses pinned server ECDSA JWK');
+    const admTtlMs = Date.parse(admLoginFull.json.offlineGrant.expiresAt) - Date.parse(admLoginFull.json.offlineGrant.issuedAt);
+    assert.ok(admTtlMs > 0 && admTtlMs <= 24 * 3600 * 1000, 'Phase3Closure: Admin offline grant bounded <= 24h');
+
+    const admMeRes = await api('/api/auth.php?action=me', { token: admLoginFull.json.token });
+    assert.equal(admMeRes.status, 200);
+    const admMeJwk = verifySignedOfflineGrantBundle(admMeRes.json, 'Administrator', 'shop-1', 'QAADMIN me');
+    assert.deepEqual(admMeJwk, pinnedServerJwk, 'Phase3Closure: Admin /me reuses pinned server ECDSA JWK');
+    const closureAdminTok = admLoginFull.json.token;
+
+    // 22b. Repeated concurrent loyalty redemption stress test (5 rounds of 15+15 vs 22 pts)
+    // Ensure ample shop-1 stock of qa-manjal-kombu before 5 concurrency rounds + deadlock recovery checks
+    await api('/api/delta.php?action=allocate_stock', {
+      method: 'POST', token: closureAdminTok,
+      body: {
+        operationId: 'op-p3c-alloc-manjal',
+        productId: 'qa-manjal-kombu',
+        allocations: [{ id: 'alloc-p3c-manjal', toShopId: 'shop-1', toShopName: 'QA Store 1', qty: 20 }]
+      }
+    });
+
+    for (let r = 1; r <= 5; r++) {
+      const cCode = `LCON${r}`;
+      assert.equal((await api('/api/delta.php?action=upsert_customer', {
+        method: 'POST', token: closureAdminTok,
+        body: { customer: { code: cCode, name: `Race Cust ${r}`, phone1: `984001000${r}`, balance: 0, points: 22, customerType: 'Retail' } }
+      })).status, 200);
+
+      const preRoundSnap = runSeeder('inspect');
+      const preRoundStock = preRoundSnap.shop_stock_balances['shop-1:qa-manjal-kombu'];
+      const makeRacePayload = (tag) => ({
+        operationId: `op-p3c-loy-${r}-${tag}`,
+        id: `bill-p3c-loy-${r}-${tag}`,
+        billNo: `SH1-P3C-L${r}-${tag.toUpperCase()}`,
+        shopId: 'shop-1',
+        date: '2026-12-28',
+        time: '12:30 PM',
+        customerCode: cCode,
+        customerName: `Race Cust ${r}`,
+        cashier: 'QASHOP1',
+        itemsCount: 1,
+        totalQty: 1,
+        grossAmount: 100,
+        discountAmount: 0,
+        pointsRedeemed: 15,
+        deliveryCharge: 0,
+        miscAmount: 0,
+        costTotal: 70,
+        roundOff: 0,
+        netAmount: 85,
+        paidAmount: 85,
+        pendingAmount: 0,
+        paymentMode: 'CASH',
+        items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+      });
+
+      const [resA, resB] = await Promise.all([
+        api('/api/pos_bill.php', { method: 'POST', token: sh1LoginFull.json.token, body: makeRacePayload('a') }),
+        api('/api/pos_bill.php', { method: 'POST', token: sh1LoginFull.json.token, body: makeRacePayload('b') })
+      ]);
+      const statuses = [resA.status, resB.status].sort();
+      assert.deepEqual(statuses, [201, 422], `Phase3Closure round ${r}: concurrent 15+15 vs 22 pts must yield exactly [201, 422], got ${JSON.stringify([resA, resB])}`);
+      const winTag = resA.status === 201 ? 'a' : 'b';
+      const postRoundSnap = runSeeder('inspect');
+      assert.equal(postRoundSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], preRoundStock - 1, `Round ${r}: single stock deduction`);
+      assert.ok(postRoundSnap.customers[cCode].points >= 7 && postRoundSnap.customers[cCode].points <= 9, `Round ${r}: valid loyalty points remaining (${postRoundSnap.customers[cCode].points})`);
+
+      // Idempotent replay produces zero additional effects
+      const replayWin = await api('/api/pos_bill.php', { method: 'POST', token: sh1LoginFull.json.token, body: makeRacePayload(winTag) });
+      assert.equal(replayWin.status, 201);
+      assert.equal(replayWin.json.idempotent, true);
+      const postReplaySnap = runSeeder('inspect');
+      assert.equal(postReplaySnap.customers[cCode].points, postRoundSnap.customers[cCode].points);
+      assert.equal(postReplaySnap.shop_stock_balances['shop-1:qa-manjal-kombu'], preRoundStock - 1);
+      assert.equal(postReplaySnap.store_revision, postRoundSnap.store_revision);
+    }
+
+    // 22c. Deterministic MariaDB 1213 deadlock retry recovery before commit
+    assert.equal((await api('/api/delta.php?action=upsert_customer', {
+      method: 'POST', token: closureAdminTok,
+      body: { customer: { code: 'LDL01', name: 'Deadlock Recovery Cust', phone1: '9840020001', balance: 0, points: 22, customerType: 'Retail' } }
+    })).status, 200);
+    const preDlSnap = runSeeder('inspect');
+    const dlBody = {
+      operationId: 'op-p3c-dl-retry-1',
+      id: 'bill-p3c-dl-retry-1',
+      billNo: 'SH1-DL-REC-1',
+      shopId: 'shop-1',
+      date: '2026-12-28',
+      time: '01:00 PM',
+      customerCode: 'LDL01',
+      customerName: 'Deadlock Recovery Cust',
+      cashier: 'QASHOP1',
+      itemsCount: 1,
+      totalQty: 1,
+      grossAmount: 100,
+      discountAmount: 0,
+      pointsRedeemed: 15,
+      roundOff: 0,
+      netAmount: 85,
+      paidAmount: 85,
+      pendingAmount: 0,
+      paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 100, cost: 70, total: 100 }]
+    };
+    const dlRes = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: sh1LoginFull.json.token,
+      headers: { 'X-QA-Fault-Inject': 'pos_bill_deadlock_once_before_commit' },
+      body: dlBody
+    });
+    assert.equal(dlRes.status, 201, `Simulated 1213 deadlock before commit must cleanly recover and commit 201: ${JSON.stringify(dlRes.json)}`);
+    const postDlSnap = runSeeder('inspect');
+    assert.equal(postDlSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], preDlSnap.shop_stock_balances['shop-1:qa-manjal-kombu'] - 1, 'Deadlock retry deducts stock exactly once');
+    assert.ok(postDlSnap.customers['LDL01'].points >= 7 && postDlSnap.customers['LDL01'].points <= 9, 'Deadlock retry deducts points once');
+    assert.equal(postDlSnap.store_revision, preDlSnap.store_revision + 1, 'Deadlock retry bumps revision once');
+    assert.equal(
+      postDlSnap.sync_operation_receipts.filter(rc => rc.operation_id === 'op-p3c-dl-retry-1').length,
+      1,
+      'Original operationId receipt recorded exactly once after deadlock retry'
+    );
+    const dlTamperedReplay = await api('/api/pos_bill.php', {
+      method: 'POST', token: sh1LoginFull.json.token,
+      body: { ...dlBody, netAmount: 84, paidAmount: 84 }
+    });
+    assert.equal(dlTamperedReplay.status, 409, 'Original request fingerprint preserved across deadlock recovery');
+
+    // 22d. Deterministic unknown commit outcome reconciliation via authoritative receipt
+    const preUnkSnap = runSeeder('inspect');
+    const unkBody = {
+      ...dlBody,
+      operationId: 'op-p3c-unk-commit-1',
+      id: 'bill-p3c-unk-commit-1',
+      billNo: 'SH1-UNK-REC-1',
+      pointsRedeemed: 5,
+      netAmount: 95,
+      paidAmount: 95
+    };
+    const unkRes = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: sh1LoginFull.json.token,
+      headers: { 'X-QA-Fault-Inject': 'pos_bill_ambiguous_after_commit' },
+      body: unkBody
+    });
+    assert.equal(unkRes.status, 201, `Unknown commit outcome after DB commit must reconcile cleanly via receipt: ${JSON.stringify(unkRes.json)}`);
+    assert.equal(unkRes.json.idempotent, true, 'Unknown commit reconciliation reports authoritative receipt replay');
+    const postUnkSnap = runSeeder('inspect');
+    assert.equal(postUnkSnap.shop_stock_balances['shop-1:qa-manjal-kombu'], preUnkSnap.shop_stock_balances['shop-1:qa-manjal-kombu'] - 1, 'Unknown commit outcome did not double-deduct stock');
+    assert.equal(postUnkSnap.store_revision, preUnkSnap.store_revision + 1);
+
+    // 22e. Repeated concurrent Legacy Staff PIN compatibility & race-free hash migration
+    for (let pinRound = 1; pinRound <= 3; pinRound++) {
+      if (pinRound > 1) {
+        const [del1, del2] = await Promise.all([
+          api('/api/delta.php?action=delete_staff', { method: 'POST', token: closureAdminTok, body: { staffId: 'stf-leg-pin-1' } }),
+          api('/api/delta.php?action=delete_staff', { method: 'POST', token: closureAdminTok, body: { staffId: 'stf-leg-pin-2' } })
+        ]);
+        assert.equal(del1.status, 200, `Round ${pinRound}: concurrent delete_staff 1 must succeed`);
+        assert.equal(del2.status, 200, `Round ${pinRound}: concurrent delete_staff 2 must succeed`);
+      }
+
+      const legPinSeed = runSeeder('seed_legacy_staff_pins');
+      assert.equal(legPinSeed.ok, true);
+      const prePinSnap = runSeeder('inspect');
+      assert.equal(prePinSnap.staff['stf-leg-pin-1'].pin_fallback, '2580', `Round ${pinRound}: legacy PIN 1 seeded`);
+      assert.equal(prePinSnap.staff['stf-leg-pin-2'].pin_fallback, '3690', `Round ${pinRound}: legacy PIN 2 seeded`);
+      assert.equal(prePinSnap.staff_pin_hashes['stf-leg-pin-1'], undefined, `Round ${pinRound}: PIN 1 hash absent before migration`);
+      assert.equal(prePinSnap.staff_pin_hashes['stf-leg-pin-2'], undefined, `Round ${pinRound}: PIN 2 hash absent before migration`);
+
+      const concurrentPinBatch = await Promise.all([
+        api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-1', pin: '2580' } }),
+        api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-2', pin: '3690' } }),
+        api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-1', pin: '2580' } }),
+        api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-2', pin: '3690' } })
+      ]);
+      for (const [idx, pinRes] of concurrentPinBatch.entries()) {
+        assert.equal(pinRes.status, 200, `Round ${pinRound} batch[${idx}]: concurrent legacy PIN migration must return 200 (never 500 deadlock), got ${JSON.stringify(pinRes)}`);
+      }
+
+      const postPinSnap = runSeeder('inspect');
+      assert.equal(postPinSnap.staff['stf-leg-pin-1'].pin_fallback, '__HASHED__', `Round ${pinRound}: Legacy PIN 1 migrated cleanly`);
+      assert.equal(postPinSnap.staff['stf-leg-pin-2'].pin_fallback, '__HASHED__', `Round ${pinRound}: Legacy PIN 2 migrated cleanly`);
+      assert.ok(String(postPinSnap.staff_pin_hashes['stf-leg-pin-1'] || '').startsWith('$2y$') && String(postPinSnap.staff_pin_hashes['stf-leg-pin-1'] || '').length > 20, `Round ${pinRound}: PIN 1 bcrypt hash persisted`);
+      assert.ok(String(postPinSnap.staff_pin_hashes['stf-leg-pin-2'] || '').startsWith('$2y$') && String(postPinSnap.staff_pin_hashes['stf-leg-pin-2'] || '').length > 20, `Round ${pinRound}: PIN 2 bcrypt hash persisted (zero lost update)`);
+
+      assert.equal((await api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-1', pin: '9999' } })).status, 403, `Round ${pinRound}: Wrong PIN 1 rejected 403`);
+      assert.equal((await api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-2', pin: '8888' } })).status, 403, `Round ${pinRound}: Wrong PIN 2 rejected 403`);
+      assert.equal((await api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-1', pin: '2580' } })).status, 200, `Round ${pinRound}: Migrated PIN 1 hash verifies cleanly`);
+      assert.equal((await api('/api/delta.php?action=verify_staff_pin', { method: 'POST', token: sh1LoginFull.json.token, body: { staffId: 'stf-leg-pin-2', pin: '3690' } })).status, 200, `Round ${pinRound}: Migrated PIN 2 hash verifies cleanly`);
+    }
+
+    // 22f. Same-shop cross-user sync ownership & HQ Admin cross-shop receipt access
+    const userBPass = 'SameShopB!2026';
+    assert.equal((await api('/api/users.php', {
+      method: 'POST', token: closureAdminTok,
+      body: { username: 'QASHOP1B', password: userBPass, level: 'User', shopId: 'shop-1' }
+    })).status, 201);
+    assert.equal((await api('/api/users.php?action=save_permissions', {
+      method: 'POST', token: closureAdminTok,
+      body: { username: 'QASHOP1B', permissions: { salesInformation: true } }
+    })).status, 200);
+    const userBTok = await login('QASHOP1B', userBPass);
+
+    const preSameShopStock = runSeeder('inspect').shop_stock_balances['shop-1:qa-manjal-kombu'];
+    const sameShopBill = {
+      operationId: 'op-p3c-same-shop-1',
+      id: 'bill-p3c-same-shop-1',
+      billNo: 'SH1-CROSSUSR-1',
+      shopId: 'shop-1',
+      date: '2026-12-28',
+      time: '02:00 PM',
+      customerCode: 'F1',
+      customerName: 'CASH',
+      cashier: 'QASHOP1',
+      itemsCount: 1,
+      totalQty: 1,
+      grossAmount: 50,
+      discountAmount: 0,
+      roundOff: 0,
+      netAmount: 50,
+      paidAmount: 50,
+      pendingAmount: 0,
+      paymentMode: 'CASH',
+      items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 50, cost: 30, total: 50 }]
+    };
+    assert.equal((await api('/api/pos_bill.php', { method: 'POST', token: sh1LoginFull.json.token, body: sameShopBill })).status, 201);
+
+    // Same-shop authorized user QASHOP1B replaying QASHOP1's operationId receives idempotent cached receipt without duplicate deduction
+    const replaySameShop = await api('/api/pos_bill.php', {
+      method: 'POST', token: userBTok,
+      body: { ...sameShopBill, ownerUsername: 'QASHOP1B', ownerLevel: 'User', ownerShopId: 'shop-1' }
+    });
+    assert.equal(replaySameShop.status, 201);
+    assert.equal(replaySameShop.json.idempotent, true, 'Same-shop authorized user replay hits store-scoped idempotent receipt');
+    assert.equal(runSeeder('inspect').shop_stock_balances['shop-1:qa-manjal-kombu'], preSameShopStock - 1, 'Same-shop replay caused 0 duplicate stock deduction');
+
+    // Cross-shop user QASHOP2 gets 403 on QASHOP1's receipt, while HQ Admin gets 200
+    assert.equal((await api('/api/delta.php?action=operation_receipt&operationId=op-p3c-same-shop-1', { token: shop2Token })).status, 403, 'Cross-shop SHOP2 blocked from shop-1 receipt');
+    const adminRecCheck = await api('/api/delta.php?action=operation_receipt&operationId=op-p3c-same-shop-1', { token: closureAdminTok });
+    assert.equal(adminRecCheck.status, 200);
+    assert.equal(adminRecCheck.json.found, true, 'HQ Admin can inspect shop-scoped operation receipt without false 403');
+    await api('/api/users.php?username=QASHOP1B', { method: 'DELETE', token: closureAdminTok });
   }
 
   console.log(JSON.stringify({

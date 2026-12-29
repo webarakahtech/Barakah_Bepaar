@@ -33,7 +33,7 @@ import {
   resetAdminStore
 } from '../../lib/shopStore';
 import { APP_VERSION_TAG } from '../../lib/version';
-import { ApiError, AdminDeltaAction, fetchStoreFromApi, getApiSessionIdentity, getApiToken, pollLiveAdminUpdatesFromApi, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
+import { ApiError, AdminDeltaAction, BARAKAH_AUTH_REQUIRED_EVENT, checkAndEnforceActiveAuthExpiry, fetchStoreFromApi, getApiSessionIdentity, getApiToken, markAuthRevalidationNeeded, pollLiveAdminUpdatesFromApi, revalidateServerAuth, saveStoreToApi, sendAdminDeltaToApi, setApiSessionIdentity } from '../../lib/apiClient';
 import {
   acknowledgeQueuedDeltaOp,
   canAcceptServerSnapshot,
@@ -169,6 +169,16 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const handleUpdateStore = (next: AdminStoreData, options?: { explicitFullReplace?: boolean }) => {
+    const authExpiry = checkAndEnforceActiveAuthExpiry();
+    if (authExpiry.expired) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Expired' : 'அனுமதி முடிந்தது',
+        message: authExpiry.message || (isEnglish ? 'Please sign in online to save changes.' : 'மாற்றங்களைச் சேமிக்க மீண்டும் உள்நுழையவும்.')
+      });
+      return;
+    }
+
     const isInitializedStore = store.shops.length > 0 && storeRevisionRef.current !== null;
     if (isInitializedStore && !options?.explicitFullReplace) {
       handleNotify({
@@ -301,6 +311,21 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     const operationId = typeof data.operationId === 'string' && data.operationId.trim() !== ''
       ? data.operationId.trim()
       : generateOperationId('adm');
+
+    const authExpiry = checkAndEnforceActiveAuthExpiry();
+    if (authExpiry.expired) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Expired' : 'அனுமதி முடிந்தது',
+        message: authExpiry.message || (isEnglish ? 'Please sign in online to save changes.' : 'மாற்றங்களைச் சேமிக்க மீண்டும் உள்நுழையவும்.')
+      });
+      return {
+        ok: false,
+        status: 'auth_required',
+        operationId,
+        error: authExpiry.message || 'Authorization expired. Sign in online to save changes.'
+      };
+    }
 
     // Phase 01B: Never return fake ok:true/queued:true when API token is unavailable
     if (!getApiToken()) {
@@ -468,6 +493,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   };
 
   const handleResetDemo = () => {
+    const authExpiry = checkAndEnforceActiveAuthExpiry();
+    if (authExpiry.expired) {
+      handleNotify({
+        type: 'error',
+        title: isEnglish ? 'Authorization Expired' : 'அனுமதி முடிந்தது',
+        message: authExpiry.message || (isEnglish ? 'Please sign in online to continue.' : 'தொடர மீண்டும் உள்நுழையவும்.')
+      });
+      return;
+    }
     const baseRev = storeRevisionRef.current ?? getPersistedStoreRevision();
     snapshotEpochRef.current += 1;
     const fresh = resetAdminStore();
@@ -564,6 +598,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
     let cancelled = false;
     const hydrate = async () => {
+      const authCheck = await revalidateServerAuth();
+      if (cancelled || !authCheck.ok) return;
       if (hasPendingAdminSync()) {
         await syncOfflineData();
       }
@@ -602,8 +638,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       }
     };
 
-    void hydrate().catch(() => {
-      // Keep cached local store if server is temporarily unreachable
+    void hydrate().catch(err => {
+      if (!cancelled && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        markAuthRevalidationNeeded();
+        window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: err.status, message: err.message } }));
+      }
     });
 
     // Live 20s background poll for real-time shop bills, stock & KPIs
@@ -677,7 +716,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               setStore(merged);
             }
           })
-          .catch(() => {});
+          .catch(err => {
+            if (!cancelled && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+              markAuthRevalidationNeeded();
+              window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: err.status, message: err.message } }));
+            }
+          });
       }
     }, 20000);
 
@@ -851,7 +895,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             {/* Phase 01I: Accurate Sync Status Pill */}
             <button
               onClick={() => {
-                if (rejectedCount > 0 || outcomeUnknownCount > 0) {
+                if (authRequired) {
+                  window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: 401, message: 'Session expired or offline authorization requires re-authentication to resume cloud sync.' } }));
+                } else if (rejectedCount > 0 || outcomeUnknownCount > 0) {
                   setRejectedDialogOpen(true);
                 } else {
                   void syncNow();

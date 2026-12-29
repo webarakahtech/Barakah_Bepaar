@@ -2,10 +2,18 @@ import { useEffect, useState } from 'react';
 import {
   AdminDeltaAction,
   ApiError,
+  BARAKAH_AUTH_REQUIRED_EVENT,
+  BARAKAH_AUTH_VALIDATED_EVENT,
+  checkAndEnforceActiveAuthExpiry,
   fetchCatalogFromApi,
   fetchOperationReceiptFromApi,
   getApiSessionIdentity,
   getApiToken,
+  isAuthRevalidationNeeded,
+  isDevLoginFallbackAllowed,
+  isOfflineAuthorizationExpired,
+  markAuthRevalidationNeeded,
+  revalidateServerAuth,
   saveStoreToApi,
   sendAdminDeltaToApi,
   syncBatchToApi
@@ -510,6 +518,27 @@ export function hasPendingAdminSync(): boolean {
   return Boolean(ob.pendingAdminStore) || unresolvedDelta || isOutboxUnreadable();
 }
 
+function blockMutationIfAuthExpired(fallbackMessage: string): string | null {
+  const identity = getApiSessionIdentity();
+  if (isDevLoginFallbackAllowed() && !identity) {
+    return null;
+  }
+  if (!isOfflineAuthorizationExpired(identity)) {
+    return null;
+  }
+  const expiry = checkAndEnforceActiveAuthExpiry();
+  const message = expiry.message || fallbackMessage;
+  if (!expiry.expired) {
+    markAuthRevalidationNeeded();
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: 401, message } }));
+    }
+  }
+  authRequiredState = true;
+  emitSyncState();
+  return message;
+}
+
 export async function enqueueAdminDeltaOp(
   action: AdminDeltaAction,
   data: Record<string, unknown>,
@@ -521,8 +550,18 @@ export async function enqueueAdminDeltaOp(
     inFlightUntil?: string;
   } = {}
 ): Promise<{ ok: boolean; operationId: string; generation?: number; payloadHash?: string; error?: string }> {
-  const identity = getApiSessionIdentity();
   const requestedOpId = options.operationId?.trim() ? options.operationId.trim().slice(0, 64) : generateOperationId('op');
+  const authBlockedMsg = blockMutationIfAuthExpired(
+    'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online before submitting new changes.'
+  );
+  if (authBlockedMsg) {
+    return {
+      ok: false,
+      operationId: requestedOpId,
+      error: authBlockedMsg
+    };
+  }
+  const identity = getApiSessionIdentity();
   const payloadHash = computeDeltaPayloadIdentity(action, data);
   let committedOpId = requestedOpId;
   let committedGen = 0;
@@ -1135,6 +1174,13 @@ export async function dismissRejectedBill(
 }
 
 export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
+  if (
+    blockMutationIfAuthExpired(
+      'Offline authorization has expired. Pending local bills are safely preserved. Please sign in online before saving new bills.'
+    )
+  ) {
+    return false;
+  }
   const payloadHash = computeBillPayloadIdentity(bill);
   const identity = getApiSessionIdentity();
   let queuedBill: AdminBill | null = null;
@@ -1197,6 +1243,13 @@ export function getPendingAdminSyncState(): {
 }
 
 export async function enqueueAdminStoreSync(expectedRevision?: number | null, storeSnapshot?: unknown): Promise<boolean> {
+  if (
+    blockMutationIfAuthExpired(
+      'Offline authorization has expired. Pending local changes are safely preserved. Please sign in online before saving new changes.'
+    )
+  ) {
+    return false;
+  }
   const identity = getApiSessionIdentity();
   const snapshot = storeSnapshot ?? loadAdminStore();
   const payloadHash = computeStorePayloadIdentity(snapshot);
@@ -1346,7 +1399,14 @@ function computeBackoffMs(attempts: number): number {
   return Math.min(300_000, 5_000 * Math.pow(2, Math.max(0, attempts)));
 }
 
-export async function syncOfflineData(): Promise<{ synced: number; remaining: number }> {
+export function isAuthRequired(): boolean {
+  if (authRequiredState || !getApiToken()) return true;
+  const identity = getApiSessionIdentity();
+  if (!identity && isDevLoginFallbackAllowed()) return false;
+  return isOfflineAuthorizationExpired(identity);
+}
+
+export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): Promise<{ synced: number; remaining: number }> {
   if (activeSyncPromise) {
     return activeSyncPromise;
   }
@@ -1358,10 +1418,50 @@ export async function syncOfflineData(): Promise<{ synced: number; remaining: nu
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { synced: 0, remaining: getPendingOutboxCount() };
   }
+  if (
+    blockMutationIfAuthExpired(
+      'Offline authorization has expired. Pending local transactions are safely preserved. Please sign in online to resume cloud sync.'
+    )
+  ) {
+    return { synced: 0, remaining: getPendingOutboxCount() };
+  }
   if (!getApiToken()) {
+    const identityNoTok = getApiSessionIdentity();
+    if (
+      identityNoTok?.authMode === 'offline_grant' &&
+      !isOfflineAuthorizationExpired(identityNoTok)
+    ) {
+      const probeRes = await revalidateServerAuth({ force: Boolean(options?.forceAuthCheck) });
+      if (!probeRes.ok && probeRes.reason === 'network_unavailable') {
+        emitSyncState();
+        return { synced: 0, remaining: getPendingOutboxCount() };
+      }
+    }
     authRequiredState = true;
+    markAuthRevalidationNeeded();
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(BARAKAH_AUTH_REQUIRED_EVENT, { detail: { status: 401, message: 'Authentication required to sync offline transactions.' } }));
+    }
     emitSyncState();
     return { synced: 0, remaining: getPendingOutboxCount() };
+  }
+
+  // Revalidate server session/permissions BEFORE replaying any queued offline ops or bills
+  // whenever reconnecting or holding an unvalidated/offline-grant/expired session.
+  const identityNow = getApiSessionIdentity();
+  const mustRevalidate =
+    Boolean(options?.forceAuthCheck) ||
+    isAuthRevalidationNeeded() ||
+    identityNow?.authMode === 'offline_grant';
+  if (mustRevalidate) {
+    const authCheck = await revalidateServerAuth({ force: Boolean(options?.forceAuthCheck) });
+    if (!authCheck.ok) {
+      if (authCheck.reason === 'auth_required') {
+        authRequiredState = true;
+      }
+      emitSyncState();
+      return { synced: 0, remaining: getPendingOutboxCount() };
+    }
   }
 
   const initialRead = readOutboxSafe();
@@ -1886,17 +1986,27 @@ export function initOfflineSyncEngine(): void {
   engineStarted = true;
 
   window.addEventListener('online', () => {
+    markAuthRevalidationNeeded();
     emitSyncState();
-    void syncOfflineData();
+    void syncOfflineData({ forceAuthCheck: true });
   });
   window.addEventListener('offline', () => {
+    markAuthRevalidationNeeded();
+    emitSyncState();
+  });
+  window.addEventListener(BARAKAH_AUTH_REQUIRED_EVENT, () => {
+    authRequiredState = true;
+    emitSyncState();
+  });
+  window.addEventListener(BARAKAH_AUTH_VALIDATED_EVENT, () => {
+    authRequiredState = false;
     emitSyncState();
   });
 
-  // Periodic 30-second background sync loop
+  // Periodic 30-second background sync loop (revalidates session whenever stale)
   window.setInterval(() => {
     if (navigator.onLine && getPendingOutboxCount() > 0 && !authRequiredState) {
-      void syncOfflineData();
+      void syncOfflineData({ forceAuthCheck: isAuthRevalidationNeeded() });
     }
   }, 30000);
 }
@@ -1945,7 +2055,7 @@ export function useNetworkStatus(): {
   const compute = () => {
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const isSyncing = isSyncInProgress;
-    const authRequired = authRequiredState || !getApiToken();
+    const authRequired = isAuthRequired();
     const outboxUnreadable = isOutboxUnreadable();
     const pendingCount = getPendingOutboxCount();
     const rejectedCount = getRejectedOutboxCount();

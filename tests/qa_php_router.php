@@ -11,6 +11,54 @@ $root = dirname(__DIR__);
 
 if (
     PHP_SAPI === 'cli-server' &&
+    $uriPath === '/api/pos_bill.php' &&
+    ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' &&
+    getenv('BARAKAH_QA_ALLOW_FAULT_INJECTION') === '1'
+) {
+    $requestedFault = trim((string) ($_SERVER['HTTP_X_QA_FAULT_INJECT'] ?? ''));
+    if (in_array($requestedFault, ['pos_bill_deadlock_once_before_commit', 'pos_bill_ambiguous_after_commit'], true)) {
+        require_once $root . '/api/db.php';
+        $pdo = get_pdo();
+        ensure_bill_metadata_table($pdo);
+        $auth = require_auth($pdo);
+        require_permission($pdo, $auth, 'salesInformation');
+        $b = read_json_body();
+        if (empty($b['id']) || empty($b['billNo'])) {
+            json_error('Invalid bill payload.', 400);
+        }
+        $cb = static function (string $cp, int $attempt) use ($requestedFault): void {
+            if ($requestedFault === 'pos_bill_deadlock_once_before_commit' && $cp === 'before_commit' && $attempt === 1) {
+                $ex = new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction', 40001);
+                $ex->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock; try restarting transaction'];
+                throw $ex;
+            }
+            if ($requestedFault === 'pos_bill_ambiguous_after_commit' && $cp === 'after_commit' && $attempt === 1) {
+                $ex = new PDOException('SQLSTATE[08S01]: Communication link failure: 2013 Lost connection to server during query', 2013);
+                $ex->errorInfo = ['08S01', 2013, 'Lost connection to server during query'];
+                throw $ex;
+            }
+        };
+        try {
+            $payload = pos_bill_transaction($pdo, $auth, $b, $cb);
+            json_ok($payload, 201);
+        } catch (ForbiddenException $e) {
+            json_error($e->getMessage(), 403);
+        } catch (DomainException $e) {
+            json_error($e->getMessage(), 409);
+        } catch (InvalidArgumentException $e) {
+            json_error($e->getMessage(), 422);
+        } catch (PDOException $e) {
+            error_log('Barakah QA pos_bill PDO error: ' . $e->getMessage());
+            json_error('Failed to commit POS bill.', 500);
+        } catch (Throwable $e) {
+            error_log('Barakah QA pos_bill error: ' . $e->getMessage());
+            json_error('Failed to commit POS bill.', 500);
+        }
+    }
+}
+
+if (
+    PHP_SAPI === 'cli-server' &&
     $uriPath === '/api/delta.php' &&
     ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' &&
     in_array(($_GET['action'] ?? ''), ['allocate_stock', 'purchase_inward'], true) &&

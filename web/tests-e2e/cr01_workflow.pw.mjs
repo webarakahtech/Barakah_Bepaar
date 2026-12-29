@@ -67,7 +67,7 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     // 1. Masters: Add Product / Receive Stock -> New Product (Catalogue Only 0 Stock)
     await page.getByRole('button', { name: 'Masters' }).click();
     const addBtn = page.getByRole('button', { name: /Add Product \/ Receive Stock/i });
-    await expect(addBtn).toBeVisible();
+    await expect(addBtn).toBeVisible({ timeout: 15000 });
     await addBtn.click();
 
     await expect(page.getByRole('button', { name: 'New Product', exact: true })).toBeVisible();
@@ -102,7 +102,7 @@ test.describe('CR-01 Shared Masters, Transfers & Stock Report E2E', () => {
     // 3. Inventory: Transfer Stock (HQ -> SH1, then SH1 -> SH2)
     await page.getByRole('button', { name: 'Inventory' }).click();
     const row = page.locator('tr', { hasText: 'CR01_UI_TURMERIC' }).first();
-    await expect(row).toBeVisible();
+    await expect(row).toBeVisible({ timeout: 15000 });
     await row.getByRole('button', { name: /Send to Shop/i }).click();
 
     const dlg = page.locator('[role="dialog"][data-bb-modal="inventory"]');

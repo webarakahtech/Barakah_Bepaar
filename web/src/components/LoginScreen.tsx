@@ -29,9 +29,11 @@ import {
 import {
   ApiError,
   cacheOfflineCredential,
+  establishOfflineSessionIdentity,
   fetchStoreFromApi,
-  isLocalDevHost,
+  isDevLoginFallbackAllowed,
   loginWithApi,
+  revokeCachedOfflineCredential,
   setApiToken,
   verifyOfflineCredential
 } from '../lib/apiClient';
@@ -200,7 +202,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (apiRes.permissions) {
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
       }
-      void cacheOfflineCredential(apiRes.user.username, trimmedPass, apiRes.user, apiRes.permissions);
+      try {
+        await cacheOfflineCredential(
+          apiRes.user.username,
+          trimmedPass,
+          apiRes.user,
+          apiRes.permissions,
+          {
+            offlineGrantAvailable: apiRes.offlineGrantAvailable,
+            offlineGrant: apiRes.offlineGrant,
+            offlineGrantCanonical: apiRes.offlineGrantCanonical,
+            offlineGrantHmac: apiRes.offlineGrantHmac,
+            offlineGrantSig: apiRes.offlineGrantSig,
+            offlineGrantPubKeyJwk: apiRes.offlineGrantPubKeyJwk
+          }
+        );
+      } catch {
+        // Offline credential caching failing closed must never block legitimate online login
+      }
       if (
         !hasPendingAdminSync() &&
         getPendingOutboxCount() === 0 &&
@@ -235,16 +254,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       if (err instanceof ApiError) {
         // Explicit server rejection (wrong credentials, wrong tab role, disabled account, rate-limited)
         if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 429) {
+          if (err.status === 403 && /disabled/i.test(err.message)) {
+            revokeCachedOfflineCredential(trimmedUser);
+          }
           recordFailure(err.status === 401 ? undefined : err.message);
           return;
         }
-        // Server DB not yet configured -> surface clearly unless on localhost dev
-        if (err.status === 503 && !isLocalDevHost()) {
+        // Unconfigured backend / packaged desktop with no backend URL -> never allow dev fallback
+        if (err.status === 503 && (err.code === 'DESKTOP_NO_BACKEND' || !isDevLoginFallbackAllowed())) {
           setErrorMsg(err.message);
           return;
         }
-        // Offline / network down: allow cached offline credential login if previously authenticated
-        if (err.code === 'NETWORK_ERROR' || err.status === 0) {
+        // Offline / upstream backend unreachable (including packaged Electron bridge 502/504):
+        // validate against PBKDF2-SHA256 + bounded signed offline authorization grant only.
+        const isTransportOffline =
+          err.code === 'NETWORK_ERROR' ||
+          err.status === 0 ||
+          err.code === 'TIMEOUT' ||
+          err.status === 408 ||
+          err.code === 'DESKTOP_BACKEND_UNREACHABLE' ||
+          err.status === 502 ||
+          err.code === 'DESKTOP_BACKEND_TIMEOUT' ||
+          err.status === 504;
+
+        if (isTransportOffline) {
           const cached = await verifyOfflineCredential(trimmedUser, trimmedPass);
           if (cached) {
             if (loginMode === 'admin' && cached.role !== 'Administrator') {
@@ -255,31 +288,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               setErrorMsg('This is an Admin account. Please use the "Admin" tab to access HQ Dashboard.');
               return;
             }
-            if (cached.permissions) {
-              savePermissionsForUser(cached.username, cached.permissions);
-            }
+            establishOfflineSessionIdentity(cached.grant);
+            savePermissionsForUser(cached.username, cached.permissions);
             rememberAdminIfNeeded();
             setFailedAttempts([]);
             onLogin({ username: cached.username, role: cached.role, shopId: cached.shopId });
             return;
           }
-          if (!isLocalDevHost()) {
+          if (!isDevLoginFallbackAllowed()) {
             setErrorMsg(
               isEnglish
-                ? 'Internet offline and no cached offline login found for this user. Connect once online first.'
-                : 'இணையம் இல்லை. முதலில் ஒருமுறை இணையத்துடன் உள்நுழையவும்.'
+                ? 'Offline or backend unreachable, and no valid unexpired offline authorization was found for this user. Connect online to authenticate.'
+                : 'இணையம் இல்லை அல்லது செல்லுபடியாகும் ஆஃப்லைன் அனுமதி இல்லை. ஆன்லைனில் உள்நுழையவும்.'
             );
             return;
           }
         } else {
           const isUnreachableDevProxy =
-            isLocalDevHost() && (err.code === 'INVALID_RESPONSE' || err.status === 502 || err.status === 503 || err.status === 504);
+            isDevLoginFallbackAllowed() && (err.code === 'INVALID_RESPONSE' || err.status === 502 || err.status === 503 || err.status === 504);
           if (!isUnreachableDevProxy) {
             setErrorMsg(err.message || 'Unable to reach authentication server.');
             return;
           }
         }
-      } else if (!isLocalDevHost()) {
+      } else if (!isDevLoginFallbackAllowed()) {
         setErrorMsg('Unable to reach authentication server.');
         return;
       }
@@ -287,29 +319,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setIsSubmitting(false);
     }
 
-    // Localhost-only fallback when Vite runs without PHP backend
-    setApiToken(null);
-    const storedUser = findStoredUser(trimmedUser);
-    if (storedUser && storedUser.password === trimmedPass) {
-      if (loginMode === 'admin' && storedUser.level !== 'Administrator') {
-        setErrorMsg('This is a Shop/Staff account. Please use the "Shop / Staff" tab to open POS.');
-        return;
-      }
-      if (loginMode === 'shop' && storedUser.level === 'Administrator') {
-        setErrorMsg('This is an Admin account. Please use the "Admin" tab to access HQ Dashboard.');
-        return;
-      }
+    // Explicit development-build-only fallback (dead-code eliminated in production & packaged Electron)
+    if (isDevLoginFallbackAllowed()) {
+      setApiToken(null);
+      const storedUser = findStoredUser(trimmedUser);
+      if (storedUser && storedUser.password === trimmedPass) {
+        if (loginMode === 'admin' && storedUser.level !== 'Administrator') {
+          setErrorMsg('This is a Shop/Staff account. Please use the "Shop / Staff" tab to open POS.');
+          return;
+        }
+        if (loginMode === 'shop' && storedUser.level === 'Administrator') {
+          setErrorMsg('This is an Admin account. Please use the "Admin" tab to access HQ Dashboard.');
+          return;
+        }
 
-      rememberAdminIfNeeded();
-      setFailedAttempts([]);
-      const matchedShop =
-        storedUser.level === 'User'
-          ? loadAdminStore().shops.find(
-              s => s.cashierUsername.trim().toUpperCase() === storedUser.username.trim().toUpperCase()
-            )
-          : undefined;
-      onLogin({ username: storedUser.username, role: storedUser.level, shopId: matchedShop?.id });
-      return;
+        rememberAdminIfNeeded();
+        setFailedAttempts([]);
+        const matchedShop =
+          storedUser.level === 'User'
+            ? loadAdminStore().shops.find(
+                s => s.cashierUsername.trim().toUpperCase() === storedUser.username.trim().toUpperCase()
+              )
+            : undefined;
+        onLogin({ username: storedUser.username, role: storedUser.level, shopId: matchedShop?.id });
+        return;
+      }
     }
 
     recordFailure();

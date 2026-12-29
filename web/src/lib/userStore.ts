@@ -80,25 +80,49 @@ export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
   ...createAllPermissions(true)
 };
 
+function isExplicitDevBuild(): boolean {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, unknown> })?.env;
+    if (!env || env.DEV !== true || env.PROD === true || env.MODE !== 'development') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && (window.isElectron === true || window.electronAPI?.isElectron === true)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function loadUsers(): UserAccount[] {
   try {
     const raw = localStorage.getItem(USERS_STORAGE_KEY);
-    if (!raw) return DEFAULT_USERS;
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return isExplicitDevBuild()
+          ? parsed
+          : (parsed as UserAccount[]).map(u => ({ ...u, password: '' }));
+      }
     }
   } catch {}
-  return DEFAULT_USERS;
+  return isExplicitDevBuild() ? DEFAULT_USERS : [];
 }
 
 export function saveUsers(users: UserAccount[]): void {
   try {
-    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(users));
+    const toStore = isExplicitDevBuild()
+      ? users
+      : users.map(u => ({ ...u, password: '' }));
+    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(toStore));
   } catch {}
 }
 
 export function findStoredUser(username: string): UserAccount | undefined {
+  if (!isExplicitDevBuild()) {
+    return undefined;
+  }
   const key = username.trim().toUpperCase();
   return loadUsers().find(u => u.username.toUpperCase() === key);
 }
@@ -143,14 +167,48 @@ export function loadAllPermissions(): Record<string, UserPermissions> {
   };
 }
 
+function readActiveSessionIdentity(): {
+  username?: string;
+  role?: UserLevel;
+  permissions?: UserPermissions;
+} | null {
+  try {
+    const raw = sessionStorage.getItem('barakah_api_identity_v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getPermissionsForUser(username: string, level?: UserLevel): UserPermissions {
-  const all = loadAllPermissions();
   const key = username.trim().toUpperCase();
+  const activeIdentity = readActiveSessionIdentity();
+  if (
+    activeIdentity &&
+    typeof activeIdentity.username === 'string' &&
+    activeIdentity.username.trim().toUpperCase() === key
+  ) {
+    if (activeIdentity.role === 'Administrator') {
+      return createAllPermissions(true);
+    }
+    if (activeIdentity.permissions && typeof activeIdentity.permissions === 'object') {
+      return { ...createAllPermissions(false), ...activeIdentity.permissions };
+    }
+  }
+
+  const all = loadAllPermissions();
   if (all[key]) {
     return { ...createAllPermissions(false), ...all[key] };
   }
   if (level === 'Administrator' || key === 'ADMIN') {
     return createAllPermissions(true);
+  }
+  // Active authenticated User sessions without explicit permissions must fail closed
+  // rather than self-elevating to all-true DEFAULT_USER_PERMISSIONS.
+  if (activeIdentity && typeof activeIdentity.username === 'string' && activeIdentity.username.trim().toUpperCase() === key) {
+    return createAllPermissions(false);
   }
   return { ...DEFAULT_USER_PERMISSIONS };
 }

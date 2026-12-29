@@ -748,4 +748,100 @@ $fpA = canonicalize_for_fingerprint(['billNo' => 'SH1-1', 'ownerUsername' => 'QA
 $fpB = canonicalize_for_fingerprint(['netAmount' => 100, 'billNo' => 'SH1-1']);
 assert_true(json_encode($fpA) === json_encode($fpB), 'canonicalize_for_fingerprint strips transient owner metadata and normalizes key order');
 
-echo "All PHP stock_rules & security unit tests passed (132 assertions).\n";
+// 8. Bounded deadlock retry & unknown commit outcome safety helpers (Phase 3 Closure)
+$mockClass = new class () extends PDO {
+    public int $begins = 0;
+    public int $commits = 0;
+    public int $rollbacks = 0;
+    private bool $inTxFlag = false;
+    public function __construct() {}
+    public function beginTransaction(): bool { $this->begins++; $this->inTxFlag = true; return true; }
+    public function commit(): bool { $this->commits++; $this->inTxFlag = false; return true; }
+    public function rollBack(): bool { $this->rollbacks++; $this->inTxFlag = false; return true; }
+    public function inTransaction(): bool { return $this->inTxFlag; }
+};
+$dlPdoMock = $mockClass;
+
+$attemptCounter = 0;
+$commitPendingMock = false;
+$retryResult = run_with_deadlock_retry($dlPdoMock, static function (int $attempt) use ($dlPdoMock, &$attemptCounter, &$commitPendingMock): string {
+    $attemptCounter = $attempt;
+    $dlPdoMock->beginTransaction();
+    if ($attempt === 1) {
+        $e = new PDOException('Deadlock found', 40001);
+        $e->errorInfo = ['40001', 1213, 'Deadlock found when trying to get lock'];
+        throw $e;
+    }
+    if ($attempt === 2) {
+        $e = new PDOException('Record changed', 1020);
+        $e->errorInfo = ['HY000', 1020, 'Record has changed since last read in table customers'];
+        throw $e;
+    }
+    $commitPendingMock = true;
+    $dlPdoMock->commit();
+    $commitPendingMock = false;
+    return 'committed-once';
+}, 4, $commitPendingMock);
+assert_true($retryResult === 'committed-once' && $attemptCounter === 3 && $dlPdoMock->rollbacks === 2 && $dlPdoMock->commits === 1, 'run_with_deadlock_retry must roll back cleanly on 1213/1020 and commit once on recovery');
+
+// Unknown commit outcome (08S01 / 2013) MUST NEVER blind-retry
+$unkAttempts = 0;
+$unkPending = false;
+$unkThrew = false;
+try {
+    run_with_deadlock_retry($dlPdoMock, static function () use ($dlPdoMock, &$unkAttempts, &$unkPending): void {
+        $unkAttempts++;
+        $dlPdoMock->beginTransaction();
+        $unkPending = true;
+        $e = new PDOException('Lost connection during commit', 2013);
+        $e->errorInfo = ['08S01', 2013, 'Lost connection to server during query'];
+        throw $e;
+    }, 4, $unkPending);
+} catch (PDOException $e) {
+    $unkThrew = true;
+}
+assert_true($unkThrew && $unkAttempts === 1, 'Unknown commit outcome (2013/08S01) must never blind-retry as a fresh mutation');
+
+// Non-retryable validation errors (422) fail in 1 attempt
+$valAttempts = 0;
+$valThrew = false;
+try {
+    run_with_deadlock_retry($dlPdoMock, static function () use ($dlPdoMock, &$valAttempts): void {
+        $valAttempts++;
+        $dlPdoMock->beginTransaction();
+        throw new InvalidArgumentException('Insufficient loyalty points.');
+    }, 4);
+} catch (InvalidArgumentException $e) {
+    $valThrew = true;
+}
+assert_true($valThrew && $valAttempts === 1, 'Non-retryable validation error must not retry');
+
+// Exhausted retries propagate cleanly after maxAttempts
+$exAttempts = 0;
+$exThrew = false;
+try {
+    run_with_deadlock_retry($dlPdoMock, static function () use ($dlPdoMock, &$exAttempts): void {
+        $exAttempts++;
+        $dlPdoMock->beginTransaction();
+        $e = new PDOException('Persistent deadlock', 40001);
+        $e->errorInfo = ['40001', 1213, 'Deadlock found'];
+        throw $e;
+    }, 3);
+} catch (PDOException $e) {
+    $exThrew = true;
+}
+assert_true($exThrew && $exAttempts === 3, 'Deadlock retry loop must be strictly bounded to maxAttempts');
+
+// Clean up any leftover rollback tx state on mock
+if ($dlPdoMock->inTransaction()) {
+    $dlPdoMock->rollBack();
+}
+
+// Verify DER -> P1363 ECDSA helper produces exact 64 bytes when fed synthetic ASN.1 DER
+$fakeR = str_repeat("\x11", 32);
+$fakeS = str_repeat("\x22", 32);
+$fakeDer = "\x30\x44\x02\x20" . $fakeR . "\x02\x20" . $fakeS;
+$p1363 = der_ecdsa_p256_to_p1363($fakeDer);
+assert_true($p1363 === ($fakeR . $fakeS) && strlen($p1363) === 64, 'der_ecdsa_p256_to_p1363 must convert ASN.1 DER signature to 64-byte raw P1363');
+
+echo "All PHP stock_rules & security unit tests passed (138 assertions).\n";
