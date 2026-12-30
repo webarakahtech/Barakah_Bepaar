@@ -7,9 +7,10 @@
   ; Refresh branded Desktop and Start Menu shortcuts pointing explicitly at bundled icon.ico
   SetShellVarContext current
   CreateDirectory "$SMPROGRAMS\Barakah Tech"
-  IfFileExists "$INSTDIR\resources\icon.ico" 0 +3
+  ${If} ${FileExists} "$INSTDIR\resources\icon.ico"
     CreateShortCut "$DESKTOP\Barakah Bepaar.lnk" "$INSTDIR\Barakah Bepaar.exe" "" "$INSTDIR\resources\icon.ico" 0
     CreateShortCut "$SMPROGRAMS\Barakah Tech\Barakah Bepaar.lnk" "$INSTDIR\Barakah Bepaar.exe" "" "$INSTDIR\resources\icon.ico" 0
+  ${EndIf}
 
   ; Optional managed HTTPS backend seeding: /BACKEND_URL=https://pos.example.com
   ; Never overwrites existing backend.json during upgrade unless /OVERWRITE_BACKEND=1 is specified.
@@ -58,10 +59,10 @@
       CreateDirectory "$APPDATA\Barakah Bepaar"
       CreateDirectory "$APPDATA\Barakah Bepaar\barakah-data"
       CreateDirectory "$0"
-      IfFileExists "$0\backend.json" 0 +2
-        ${If} $R3 != "1"
-          Goto skip_backend_write
-        ${EndIf}
+      ${If} ${FileExists} "$0\backend.json"
+      ${AndIf} $R3 != "1"
+        Goto skip_backend_write
+      ${EndIf}
       FileOpen $1 "$0\backend.json" w
       IfErrors skip_backend_write
         FileWrite $1 '{"apiTarget":"$R1","allowLoopbackHttp":$R9,"provisionedBy":"nsis-installer"}'

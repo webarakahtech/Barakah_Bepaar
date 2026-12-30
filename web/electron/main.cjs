@@ -566,6 +566,17 @@ async function bootstrap() {
   sqliteStore = initializeSqliteWithRecovery(dataDir, { syncMetaFn: syncSqliteReadinessMeta });
   syncOutboxMetaCounts();
 
+  // Clear stale ServiceWorker/CacheStorage/HTTP caches across version upgrades while preserving
+  // localStorage, IndexedDB (offline grants/keys), and barakah-data SQLite storage.
+  try {
+    await session.defaultSession.clearStorageData({
+      storages: ['serviceworkers', 'cachestorage']
+    });
+    await session.defaultSession.clearCache();
+  } catch {
+    // Best-effort cache cleanup
+  }
+
   // Deny unexpected browser permission requests by default
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
     callback(false);
