@@ -480,6 +480,11 @@ try {
     for (const rel of ['build/icon.ico', 'build/icon.png', 'build/installerHeader.bmp', 'build/installerSidebar.bmp', 'build/installer.nsh']) {
       assert.ok(fs.existsSync(path.join(webRoot, rel)), `Missing Phase 7 asset: ${rel}`);
     }
+    const nshSrc = fs.readFileSync(path.join(webRoot, 'build/installer.nsh'), 'utf8');
+    assert.doesNotMatch(nshSrc, /IfFileExists\s+.*\s+\+\d+/, 'installer.nsh must use LogicLib ${If} ${FileExists} instead of brittle relative opcode jumps');
+    assert.match(nshSrc, /\$\{If\}\s+\$\{FileExists\}/);
+    const mainSrc = fs.readFileSync(path.join(webRoot, 'electron/main.cjs'), 'utf8');
+    assert.match(mainSrc, /clearStorageData\(\{\s*storages:\s*\['serviceworkers',\s*'cachestorage'\]\s*\}\)/);
   });
 
   // 9. Phase 7 backend-config IPC validation & live reload without origin switch

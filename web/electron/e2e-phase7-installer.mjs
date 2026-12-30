@@ -18,6 +18,9 @@ const PKG_DESKTOP = JSON.parse(fs.readFileSync(path.join(webRoot, 'package.deskt
 const SETUP_EXE = process.env.BARAKAH_SETUP_EXE
   ? path.resolve(process.env.BARAKAH_SETUP_EXE)
   : path.join(webRoot, 'release', `Barakah-Bepaar-Setup-${PKG_DESKTOP.version}-x64.exe`);
+const PREV_SETUP_EXE = process.env.BARAKAH_PREV_SETUP_EXE
+  ? path.resolve(process.env.BARAKAH_PREV_SETUP_EXE)
+  : null;
 const PHP_BIN = process.env.PHP_BIN || 'php';
 const MYSQLD_BIN = process.env.MYSQLD_BIN || 'C:\\Program Files\\MySQL\\MySQL Server 8.0\\bin\\mysqld.exe';
 const MYSQLADMIN_BIN = process.env.MYSQLADMIN_BIN || 'C:\\Program Files\\MySQL\\MySQL Server 8.0\\bin\\mysqladmin.exe';
@@ -436,6 +439,16 @@ async function launchInstalledExeWithoutNode(exePath, userDataDir, caCertPath) {
   return { app, page, pageErrors };
 }
 
+async function simulateOsNetworkOffline(page, isOffline) {
+  await page.evaluate((offline) => {
+    Object.defineProperty(Navigator.prototype, 'onLine', {
+      configurable: true,
+      get: () => !offline
+    });
+    window.dispatchEvent(new Event(offline ? 'offline' : 'online'));
+  }, isOffline);
+}
+
 async function loginShop1(page, password) {
   const shopTab = page.getByRole('button', { name: /Shop \/ Staff/i });
   await shopTab.waitFor({ state: 'visible', timeout: 15000 });
@@ -445,8 +458,9 @@ async function loginShop1(page, password) {
   await page.getByRole('button', { name: /Start Shop Counter/i }).click();
 }
 
-async function addCartLineAndSaveBill(page, code, qty) {
-  const codeInput = page.locator('input[data-nav-order="100"]');
+async function addCartLineAndSaveBill(page, code, qty, { legacyV1211Ui = false } = {}) {
+  const barcodeOrder = legacyV1211Ui ? '90' : '100';
+  const codeInput = page.locator(`input[data-nav-order="${barcodeOrder}"]`);
   await codeInput.waitFor({ state: 'visible', timeout: 15000 });
   await codeInput.fill(code);
   await codeInput.press('Enter');
@@ -461,13 +475,20 @@ async function addCartLineAndSaveBill(page, code, qty) {
   const cartRows = page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])');
   await cartRows.first().waitFor({ state: 'visible', timeout: 6000 });
 
-  await page.locator('.action-btn[title*="Save Bill"]').click();
-  const creditAsk = page.locator('[role="dialog"][aria-label="Credit Confirmation"]');
-  await creditAsk.waitFor({ state: 'visible', timeout: 10000 });
-  await creditAsk.getByTestId('wizard-credit-no').click();
-  const gpayAsk = page.locator('[role="dialog"][aria-label="GPay Confirmation"]');
-  await gpayAsk.waitFor({ state: 'visible', timeout: 10000 });
-  await gpayAsk.getByTestId('wizard-gpay-no').click();
+  if (legacyV1211Ui) {
+    await page.keyboard.press('Control+s');
+    const saveDialog = page.locator('[role="dialog"][aria-label*="Finalize Bill"]');
+    await saveDialog.waitFor({ state: 'visible', timeout: 10000 });
+    await saveDialog.getByRole('button', { name: /Finalize & Save Bill/i }).click();
+  } else {
+    await page.locator('.action-btn[title*="Save Bill"]').click();
+    const creditAsk = page.locator('[role="dialog"][aria-label="Credit Confirmation"]');
+    await creditAsk.waitFor({ state: 'visible', timeout: 10000 });
+    await creditAsk.getByTestId('wizard-credit-no').click();
+    const gpayAsk = page.locator('[role="dialog"][aria-label="GPay Confirmation"]');
+    await gpayAsk.waitFor({ state: 'visible', timeout: 10000 });
+    await gpayAsk.getByTestId('wizard-gpay-no').click();
+  }
 
   const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
   await receiptDialog.waitFor({ state: 'visible', timeout: 10000 });
@@ -476,8 +497,16 @@ async function addCartLineAndSaveBill(page, code, qty) {
 }
 
 console.log('Running Phase 7 Windows Installer & Desktop Distribution Verification...');
-console.log(`Installer  : ${SETUP_EXE}`);
-console.log(`PHP Binary : ${phpRuntime.executable}`);
+if (PREV_SETUP_EXE) {
+  if (!fs.existsSync(PREV_SETUP_EXE)) {
+    throw new Error(`BARAKAH_PREV_SETUP_EXE not found: ${PREV_SETUP_EXE}`);
+  }
+  console.log(`Initial Installer  : ${PREV_SETUP_EXE}`);
+  console.log(`Upgrade Installer  : ${SETUP_EXE}`);
+} else {
+  console.log(`Installer          : ${SETUP_EXE}`);
+}
+console.log(`PHP Binary         : ${phpRuntime.executable}`);
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'barakah-phase7-e2e-'));
 const installDir1 = path.join(tempRoot, 'InstallV1');
@@ -520,7 +549,9 @@ try {
   // =========================================================================
   // 1. Clean Windows NSIS Installation + Shortcuts & Branding
   // =========================================================================
-  runSilentInstaller(SETUP_EXE, installDir1);
+  const initialSetupExe = PREV_SETUP_EXE || SETUP_EXE;
+  const expectedInitialVer = PREV_SETUP_EXE ? '1.21.1' : PKG_DESKTOP.version;
+  runSilentInstaller(initialSetupExe, installDir1);
   const installedExe1 = path.join(installDir1, 'Barakah Bepaar.exe');
   const installedIcon1 = path.join(installDir1, 'resources', 'icon.ico');
   const installedAsar1 = path.join(installDir1, 'resources', 'app.asar');
@@ -539,11 +570,12 @@ try {
   assert.equal(smInfo.TargetPath.toLowerCase(), installedExe1.toLowerCase());
   assert.ok(dtInfo.IconLocation.toLowerCase().includes('icon.ico'), `Desktop shortcut icon mismatch: ${dtInfo.IconLocation}`);
   assert.ok(smInfo.IconLocation.toLowerCase().includes('icon.ico'), `Start Menu shortcut icon mismatch: ${smInfo.IconLocation}`);
-  console.log('  PASS  1/5: Clean NSIS installation created binaries, uninstall entry, Desktop & Start Menu shortcuts');
+  console.log(`  PASS  1/5: Clean NSIS v${expectedInitialVer} installation created binaries, uninstall entry, Desktop & Start Menu shortcuts`);
 
   // =========================================================================
   // 2. Self-contained execution WITHOUT external Node.js or npm + UI Backend Setup
   // =========================================================================
+  let firstPendingOpId = null;
   {
     const { app, page, pageErrors } = await launchInstalledExeWithoutNode(installedExe1, userDataTestDir, caCertPath);
     try {
@@ -553,6 +585,7 @@ try {
         const cfg = await window.barakahFs.getBackendConfigStatus();
         return { diag, cfg };
       });
+      assert.equal(runtimeCheck.diag.version, expectedInitialVer, `Expected initial app version ${expectedInitialVer}`);
       assert.ok(runtimeCheck.diag.electronVersion && runtimeCheck.diag.electronVersion.startsWith('36.'), 'Expected Electron 36');
       assert.equal(runtimeCheck.cfg.configured, false, 'Fresh clean install should start unconfigured');
 
@@ -593,24 +626,67 @@ try {
       }, undefined, { timeout: 20000 });
 
       await page.context().setOffline(true);
-      await addCartLineAndSaveBill(page, '9108', 2);
+      await addCartLineAndSaveBill(page, '9108', 2, { legacyV1211Ui: Boolean(PREV_SETUP_EXE) });
       await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 8000 });
+      firstPendingOpId = await page.evaluate(async () => {
+        const rows = await window.barakahDb.listOutbox({ username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+        return rows[0]?.operationId || null;
+      });
+      assert.ok(firstPendingOpId, 'First offline bill operationId must be persisted in SQLite');
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02-phase7-offline-queued-before-upgrade.png') });
       assert.deepEqual(pageErrors, []);
-      console.log('  PASS  2/5: Launched without external Node.js/npm, validated HTTPS UI setup, and queued SQLite offline bill');
+      console.log(`  PASS  2/5: v${expectedInitialVer} launched without external Node.js/npm, validated HTTPS setup, and queued SQLite bill (${firstPendingOpId})`);
     } finally {
       await app.close();
     }
   }
 
   // =========================================================================
-  // 3. In-place Upgrade preserves SQLite DB, backend.json & pending bill
+  // 3. Cross-version / In-place Upgrade preserves SQLite DB, backend.json & pending bill
   // =========================================================================
   runSilentInstaller(SETUP_EXE, installDir1);
   assert.ok(fs.existsSync(installedExe1), 'Upgraded binary missing');
   assert.ok(fs.existsSync(path.join(userDataTestDir, 'barakah-data', 'database', 'barakah.sqlite')), 'SQLite DB lost during upgrade');
   assert.ok(fs.existsSync(path.join(userDataTestDir, 'barakah-data', 'config', 'backend.json')), 'backend.json lost during upgrade');
-  console.log('  PASS  3/5: In-place NSIS upgrade preserved binaries, shortcuts, SQLite DB, and backend config');
+
+  // Verify upgraded v1.21.3 binary directly against preserved SQLite outbox + backend.json (while offline!)
+  await tlsProxy.stop(); tlsProxy = null;
+  await phpServer.stop(); phpServer = null;
+  {
+    const { app, page, pageErrors } = await launchInstalledExeWithoutNode(installedExe1, userDataTestDir, caCertPath);
+    try {
+      const upgradedDiag = await page.evaluate(async () => {
+        const diag = await window.barakahFs.getDiagnostic();
+        const cfg = await window.barakahFs.getBackendConfigStatus();
+        const rec = window.barakahDb.getRecoveryStatus ? await window.barakahDb.getRecoveryStatus() : null;
+        return { diag, cfg, rec };
+      });
+      assert.equal(upgradedDiag.diag.version, PKG_DESKTOP.version, `Upgraded binary must report v${PKG_DESKTOP.version}`);
+      assert.equal(upgradedDiag.cfg.configured, true, 'backend.json must remain configured after upgrade');
+      assert.ok(upgradedDiag.rec && upgradedDiag.rec.integrity?.ok, 'Phase 8 WAL integrity check must pass on upgraded v1.21.1 SQLite DB');
+
+      await page.getByRole('button', { name: /Server Configured/i }).waitFor({ timeout: 8000 });
+      // Real Windows offline: external backend is stopped & OS network is offline, while 127.0.0.1 bridge serves app.asar assets
+      await simulateOsNetworkOffline(page, true);
+      await loginShop1(page, creds.shop1);
+      await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 12000 });
+
+      const preservedOps = await page.evaluate(async () => {
+        return await window.barakahDb.listOutbox({ username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+      });
+      assert.equal(preservedOps.length, 1);
+      assert.equal(preservedOps[0].operationId, firstPendingOpId, 'Preserved v1.21.1 pending operationId must match after upgrade');
+
+      // Queue a 2nd offline bill inside upgraded v1.21.3 CR-02 UI
+      await addCartLineAndSaveBill(page, '9108', 1, { legacyV1211Ui: false });
+      await page.getByText(/Offline \(2 queued\)/).waitFor({ timeout: 8000 });
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03-phase7-upgraded-v1213-offline-queued.png') });
+      assert.deepEqual(pageErrors, []);
+      console.log(`  PASS  3/5: NSIS upgrade (v${expectedInitialVer} -> v${PKG_DESKTOP.version}) preserved SQLite DB, backend.json & outbox, and queued 2nd bill`);
+    } finally {
+      await app.close();
+    }
+  }
 
   // =========================================================================
   // 4. Clean Uninstall removes shortcuts while preserving userData SQLite & outbox
@@ -623,27 +699,24 @@ try {
   console.log('  PASS  4/5: Uninstall cleanly removed shortcuts while preserving userData SQLite & backend.json');
 
   // =========================================================================
-  // 5. Reinstall recovers preserved SQLite outbox & syncs exactly once without Node
+  // 5. Reinstall recovers BOTH preserved SQLite bills & syncs exactly once without Node
   // =========================================================================
   runSilentInstaller(SETUP_EXE, installDir2);
   const installedExe2 = path.join(installDir2, 'Barakah Bepaar.exe');
   assert.ok(fs.existsSync(installedExe2), 'Reinstalled Barakah Bepaar.exe missing');
   assert.ok(fs.existsSync(desktopShortcut), 'Reinstall must restore Desktop shortcut');
 
-  // Temporarily drop backend so reinstall launches offline first, then reconnects & reconciles
-  await tlsProxy.stop(); tlsProxy = null;
-  await phpServer.stop(); phpServer = null;
   {
     const { app, page, pageErrors } = await launchInstalledExeWithoutNode(installedExe2, userDataTestDir, caCertPath);
     try {
       await page.getByRole('button', { name: /Server Configured/i }).waitFor({ timeout: 8000 });
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await loginShop1(page, creds.shop1);
-      await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 10000 });
+      await page.getByText(/Offline \(2 queued\)/).waitFor({ timeout: 10000 });
 
       phpServer = await startPhpServer(phpPort);
       tlsProxy = await startHttpsReverseProxy(phpPort, { cert, key }, savedTlsPort);
-      await page.context().setOffline(false);
+      await simulateOsNetworkOffline(page, false);
       await page.waitForFunction(() => navigator.onLine === true, undefined, { timeout: 10000 });
 
       const reAuthModal = page.getByRole('dialog', { name: 'Session Re-Authentication Required' });
@@ -654,18 +727,18 @@ try {
 
       await pollEval(page, async () => {
         const c = await window.barakahDb.getOutboxCounts({ username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
-        return c.pendingCount === 0 && c.committedCount === 1;
-      }, 20000, 'Phase 7 preserved bill committed');
+        return c.pendingCount === 0 && c.committedCount === 2;
+      }, 20000, 'Phase 7 preserved bills committed');
       await page.getByText('Online · Synced').waitFor({ timeout: 10000 });
 
       const inspectSnap = runPhpSeeder('inspect');
-      assert.equal(inspectSnap.bills.length, 1);
-      assert.equal(inspectSnap.sync_operation_receipts.length, 1);
-      assert.equal(inspectSnap.products['qa-offer'].shop_stocks['shop-1'], 18); // 20 - 2
+      assert.equal(inspectSnap.bills.length, 2);
+      assert.equal(inspectSnap.sync_operation_receipts.length, 2);
+      assert.equal(inspectSnap.products['qa-offer'].shop_stocks['shop-1'], 17); // 20 - 2 (v1.21.1) - 1 (v1.21.3)
       console.log(`  RECONCILIATION_P7: bills=${inspectSnap.bills.length}, receipts=${inspectSnap.sync_operation_receipts.length}, qa-offer[shop-1]=${inspectSnap.products['qa-offer'].shop_stocks['shop-1']}`);
-      await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03-phase7-upgraded-reinstalled-synced.png') });
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, '04-phase7-upgraded-reinstalled-synced.png') });
       assert.deepEqual(pageErrors, []);
-      console.log('  PASS  5/5: Reinstalled executable recovered preserved SQLite bill and synced once cleanly');
+      console.log(`  PASS  5/5: Reinstalled v${PKG_DESKTOP.version} recovered both preserved SQLite bills and synced once cleanly`);
     } finally {
       await app.close();
     }
