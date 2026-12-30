@@ -3361,7 +3361,7 @@ async function main() {
     assert.equal(cr02DupPhone.status, 409, 'CR-02-05: Duplicate normalized phone under different code must reject 409');
 
     // 23c. CR-02-08 Paid transfer metadata & isolation from bills
-    const preCr02TrStore = (await api('/api/store.php', { token: closureAdminTok })).json;
+    const preCr02TrStore = (await api('/api/store.php', { token: closureAdminTok })).json.store;
     const billsCountBeforeTr = (preCr02TrStore.bills || []).length;
     const cr02TrId = 'ist-cr02-paid-1';
     assert.equal((await api('/api/delta.php?action=shop_transfer', {
@@ -3386,7 +3386,7 @@ async function main() {
         transfer: { id: cr02TrId, transferNo: 'IST-CR02-1', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-manjal-kombu', qty: 1 }
       }
     })).status, 200);
-    const postCr02TrStore = (await api('/api/store.php', { token: closureAdminTok })).json;
+    const postCr02TrStore = (await api('/api/store.php', { token: closureAdminTok })).json.store;
     const savedCr02Tr = (postCr02TrStore.shopTransfers || []).find(t => t.id === cr02TrId);
     assert.ok(savedCr02Tr && savedCr02Tr.status === 'Received', 'CR-02-08: Transfer persisted Received');
     assert.equal(savedCr02Tr.creditStatus, 'Settled', 'CR-02-08: Paid settlement status preserved');
