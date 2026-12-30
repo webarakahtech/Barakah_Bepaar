@@ -3620,7 +3620,7 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         hqBaseRate: v.rate,
         wholesaleRate: v.wholesaleRate,
         branchRate: v.branchRate,
-        taxSlabId: v.taxSlabId,
+        taxSlabId: v.taxSlabId || p.taxSlabId || '',
         currentStock: Math.max(0, roundStock3(shopQty / Math.max(1e-6, v.factorToBase)))
       };
     });

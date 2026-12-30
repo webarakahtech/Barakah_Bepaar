@@ -1963,3 +1963,73 @@ function resolve_bill_line_authoritative_cost_php(
     $deltaQty = $soldQty - $oldSoldQty;
     return round((($oldSoldQty * $oldUnitCost) + ($deltaQty * $currentUnitCost)) / $soldQty, 6);
 }
+
+/**
+ * Returns only verified, unambiguous legacy GST slab ID remappings (never guesses uncertain/0%/empty slabs).
+ * Maps:
+ *   'T1' -> 'TAX-5'  (only if 'T1' is NOT in $taxSlabsByUpper and 'TAX-5' exists as 5% TAXABLE)
+ *   'T4' -> 'TAX-18' (only if 'T4' is NOT in $taxSlabsByUpper and 'TAX-18' exists as 18% TAXABLE)
+ */
+function resolve_confirmed_legacy_gst_slab_map(array $taxSlabsByUpper): array
+{
+    $candidates = [
+        'T1' => ['targetUpper' => 'TAX-5', 'expectedTotalPct' => 5.0],
+        'T4' => ['targetUpper' => 'TAX-18', 'expectedTotalPct' => 18.0],
+    ];
+    $confirmed = [];
+    foreach ($candidates as $legacyUpper => $spec) {
+        if (isset($taxSlabsByUpper[$legacyUpper])) {
+            continue;
+        }
+        $targetUpper = $spec['targetUpper'];
+        if (!isset($taxSlabsByUpper[$targetUpper])) {
+            continue;
+        }
+        $target = $taxSlabsByUpper[$targetUpper];
+        $cgst = (float) ($target['cgst'] ?? 0.0);
+        $sgst = (float) ($target['sgst'] ?? 0.0);
+        $cess = (float) ($target['cess'] ?? 0.0);
+        $totalPct = round($cgst + $sgst + $cess, 4);
+        $cls = strtoupper(trim((string) ($target['taxClassification'] ?? $target['tax_classification'] ?? '')));
+        if (abs($totalPct - $spec['expectedTotalPct']) < 0.001 && $cls === 'TAXABLE') {
+            $targetId = trim((string) ($target['id'] ?? $targetUpper));
+            if ($targetId !== '') {
+                $confirmed[$legacyUpper] = $targetId;
+            }
+        }
+    }
+    return $confirmed;
+}
+
+/**
+ * Applies confirmed legacy GST slab mappings to a Sub-Master variant array without guessing
+ * missing/empty or non-legacy slabs.
+ */
+function apply_legacy_gst_mapping_to_variants(array $variants, array $confirmedMap): array
+{
+    $updated = [];
+    $changes = [];
+    foreach ($variants as $v) {
+        if (!is_array($v)) {
+            $updated[] = $v;
+            continue;
+        }
+        $rawSlab = trim((string) ($v['taxSlabId'] ?? ''));
+        $upperSlab = strtoupper($rawSlab);
+        if ($upperSlab !== '' && isset($confirmedMap[$upperSlab]) && $rawSlab !== $confirmedMap[$upperSlab]) {
+            $v['taxSlabId'] = $confirmedMap[$upperSlab];
+            $changes[] = [
+                'variantId' => (string) ($v['id'] ?? ''),
+                'code' => (string) ($v['code'] ?? ''),
+                'from' => $rawSlab,
+                'to' => $confirmedMap[$upperSlab],
+            ];
+        }
+        $updated[] = $v;
+    }
+    return [
+        'variants' => $updated,
+        'changedCount' => count($changes),
+        'changes' => $changes,
+    ];
+}

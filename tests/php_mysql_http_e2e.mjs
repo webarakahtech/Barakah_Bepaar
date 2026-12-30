@@ -3396,6 +3396,144 @@ async function main() {
     await api('/api/users.php?username=CR02BILLONLY', { method: 'DELETE', token: closureAdminTok });
   }
 
+  // 24. v1.21.3: Confirmed legacy GST mapping ('T1' -> 'TAX-5', 'T4' -> 'TAX-18') & uncertain-slab preservation in real MariaDB
+  {
+    const legacyAdminTok = await login('QAADMIN', creds.admin);
+    const seedLegacySqls = [
+      "INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago) VALUES ('prod-leg-t1', '9191', 'LEGACY-T1-MANJAL', 'மஞ்சள்', 'Spices & Masala', 'Nos', 1.00, 30.00, 50.00, 45.00, 42.00, 44.00, '{\"extraRates\":[],\"variants\":[{\"id\":\"var-leg-t1\",\"code\":\"9191-S1\",\"label\":\"T1 Sub\",\"unit\":\"Nos\",\"factorToBase\":1,\"mrp\":50,\"rate\":45,\"wholesaleRate\":42,\"branchRate\":44,\"taxSlabId\":\"T1\"}]}', 20.000, 5.000, 10.000, '{\"shop-1\":20}', '890919100001', 'T1', 0)",
+      "INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago) VALUES ('prod-leg-t4', '9192', 'LEGACY-T4-CLINIC', 'கிளினிக்', 'Personal Care', 'Nos', 1.00, 34.00, 47.00, 44.00, 42.00, 40.00, '{\"extraRates\":[],\"variants\":[{\"id\":\"var-leg-t4\",\"code\":\"9192-S1\",\"label\":\"T4 Sub\",\"unit\":\"Nos\",\"factorToBase\":1,\"mrp\":47,\"rate\":44,\"wholesaleRate\":42,\"branchRate\":40,\"taxSlabId\":\"T4\"}]}', 20.000, 5.000, 10.000, '{\"shop-1\":20}', '890919200001', 'T4', 0)",
+      "INSERT INTO products (id, code, name, tamil_name, category, unit, box_size, purchase_price, mrp, rate, wholesale_rate, branch_rate, extra_rates_json, current_stock, low_stock_threshold, central_stock, shop_stocks_json, barcode, tax_slab_id, last_sold_days_ago) VALUES ('prod-leg-empty', '9193', 'UNCERTAIN-EMPTY-613', 'டெஸ்ட்', 'Spices & Masala', 'Nos', 1.00, 20.00, 33.00, 33.00, 30.00, 31.00, '{\"extraRates\":[],\"variants\":[{\"id\":\"var-leg-empty\",\"code\":\"9193-S1\",\"label\":\"Empty Sub\",\"unit\":\"Nos\",\"factorToBase\":1,\"mrp\":33,\"rate\":33,\"wholesaleRate\":30,\"branchRate\":31,\"taxSlabId\":\"\"}]}', 20.000, 5.000, 10.000, '{\"shop-1\":20}', '890919300001', '', 0)",
+      "INSERT IGNORE INTO shop_stock_balances (shop_id, product_id, qty) VALUES ('shop-1', 'prod-leg-t1', 20.000), ('shop-1', 'prod-leg-t4', 20.000), ('shop-1', 'prod-leg-empty', 20.000)"
+    ];
+    const b64Sqls = Buffer.from(JSON.stringify(seedLegacySqls), 'utf8').toString('base64');
+    execFileSync(
+      'php',
+      ['-r', `require __DIR__ . '/api/db.php'; $pdo = get_pdo(); foreach (json_decode(base64_decode('${b64Sqls}'), true) as $q) { $pdo->exec($q); }`],
+      { cwd: ROOT, stdio: 'pipe' }
+    );
+
+    // Hit store.php which invokes ensure_all_runtime_tables -> ensure_legacy_gst_slab_mappings
+    const migratedStoreRes = await api('/api/store.php', { token: legacyAdminTok });
+    assert.equal(migratedStoreRes.status, 200);
+    const prodsAfterMig = migratedStoreRes.json.store.products || [];
+    const t1ProdAfter = prodsAfterMig.find(p => p.id === 'prod-leg-t1');
+    const t4ProdAfter = prodsAfterMig.find(p => p.id === 'prod-leg-t4');
+    const emptyProdAfter = prodsAfterMig.find(p => p.id === 'prod-leg-empty');
+    assert.equal(t1ProdAfter?.taxSlabId, 'TAX-5', 'v1.21.3: T1 product migrated to TAX-5');
+    assert.equal(t1ProdAfter?.variants?.[0]?.taxSlabId, 'TAX-5', 'v1.21.3: T1 Sub-Master migrated to TAX-5');
+    assert.equal(t4ProdAfter?.taxSlabId, 'TAX-18', 'v1.21.3: T4 product migrated to TAX-18');
+    assert.equal(t4ProdAfter?.variants?.[0]?.taxSlabId, 'TAX-18', 'v1.21.3: T4 Sub-Master migrated to TAX-18');
+    assert.equal(emptyProdAfter?.taxSlabId || '', '', 'v1.21.3: Empty uncertain slab must NOT be guessed');
+    assert.equal(emptyProdAfter?.variants?.[0]?.taxSlabId || '', '', 'v1.21.3: Empty Sub-Master slab must NOT be guessed');
+
+    // Verify GST billing now succeeds cleanly for migrated T1 (TAX-5) & T4 (TAX-18) and still blocks uncertain empty slab
+    const sh1TokMig = await login('QASHOP1', creds.shop1);
+    const billMigOk = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: sh1TokMig,
+      body: {
+        id: 'bill-mig-v1213-1',
+        billNo: 'SH1-MIG-1',
+        operationId: 'op-bill-mig-v1213-1',
+        shopId: 'shop-1',
+        shopName: 'QA Store 1',
+        date: '2026-12-30',
+        time: '11:00 AM',
+        customerCode: 'F1',
+        customerName: 'Cash',
+        cashier: 'QASHOP1',
+        paymentMode: 'CASH',
+        isGstEnabled: true,
+        grossAmount: 89,
+        discountAmount: 0,
+        netAmount: 89,
+        paidAmount: 89,
+        pendingAmount: 0,
+        items: [
+          {
+            productId: 'prod-leg-t1__var-leg-t1',
+            baseProductId: 'prod-leg-t1',
+            variantId: 'var-leg-t1',
+            code: '9191-S1',
+            name: 'T1 Sub',
+            qty: 1,
+            unit: 'Nos',
+            factorToBase: 1,
+            baseQtyDeducted: 1,
+            rate: 45,
+            total: 45,
+            taxSlabId: 'TAX-5'
+          },
+          {
+            productId: 'prod-leg-t4__var-leg-t4',
+            baseProductId: 'prod-leg-t4',
+            variantId: 'var-leg-t4',
+            code: '9192-S1',
+            name: 'T4 Sub',
+            qty: 1,
+            unit: 'Nos',
+            factorToBase: 1,
+            baseQtyDeducted: 1,
+            rate: 44,
+            total: 44,
+            taxSlabId: 'TAX-18'
+          }
+        ]
+      }
+    });
+    assert.ok(billMigOk.status === 200 || billMigOk.status === 201, 'Migrated T1 (TAX-5) and T4 (TAX-18) Sub-Masters must bill cleanly under GST');
+    const billUncertainRej = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: sh1TokMig,
+      body: {
+        id: 'bill-mig-v1213-uncert',
+        billNo: 'SH1-MIG-2',
+        operationId: 'op-bill-mig-v1213-2',
+        shopId: 'shop-1',
+        shopName: 'QA Store 1',
+        date: '2026-12-30',
+        time: '11:01 AM',
+        customerCode: 'F1',
+        customerName: 'Cash',
+        cashier: 'QASHOP1',
+        paymentMode: 'CASH',
+        isGstEnabled: true,
+        grossAmount: 33,
+        discountAmount: 0,
+        netAmount: 33,
+        paidAmount: 33,
+        pendingAmount: 0,
+        items: [
+          {
+            productId: 'prod-leg-empty__var-leg-empty',
+            baseProductId: 'prod-leg-empty',
+            variantId: 'var-leg-empty',
+            code: '9193-S1',
+            name: 'Empty Sub',
+            qty: 1,
+            unit: 'Nos',
+            factorToBase: 1,
+            baseQtyDeducted: 1,
+            rate: 33,
+            total: 33
+          }
+        ]
+      }
+    });
+    assert.equal(billUncertainRej.status, 422, 'Unassigned uncertain product must remain blocked from GST billing until configured');
+  }
+
+  // Refresh snapshot after v1.21.3 section
+  dbSnap = runSeeder('inspect');
+  assert.ok(
+    dbSnap.admin_audit_logs.some(a => a.action_type === 'LEGACY_GST_SLAB_MAPPED' && a.entity_id === 'prod-leg-t1'),
+    'v1.21.3: Legacy T1 migration must record LEGACY_GST_SLAB_MAPPED audit log'
+  );
+  assert.ok(
+    dbSnap.admin_audit_logs.some(a => a.action_type === 'LEGACY_GST_SLAB_MAPPED' && a.entity_id === 'prod-leg-t4'),
+    'v1.21.3: Legacy T4 migration must record LEGACY_GST_SLAB_MAPPED audit log'
+  );
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',
