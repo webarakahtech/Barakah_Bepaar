@@ -12,7 +12,8 @@ import {
   AlertCircle,
   Info,
   Globe,
-  Power
+  Power,
+  Server
 } from 'lucide-react';
 import { APP_VERSION_TAG } from '../lib/version';
 import { posConfirm } from '../lib/posDialog';
@@ -92,6 +93,58 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   // Slideshow state
   const [currentSlide, setCurrentSlide] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+
+  // Desktop backend configuration (Phase 7 Windows distribution)
+  const [backendStatus, setBackendStatus] = useState<{
+    configured: boolean;
+    apiTarget: string | null;
+    origin: string | null;
+    rejectedReason: string | null;
+    envLocked: boolean;
+    hasUnresolvedOperations: boolean;
+    pendingOperationsCount: number;
+  } | null>(null);
+  const [showBackendModal, setShowBackendModal] = useState(false);
+  const [backendInput, setBackendInput] = useState('');
+  const [backendModalError, setBackendModalError] = useState('');
+  const [savingBackend, setSavingBackend] = useState(false);
+
+  useEffect(() => {
+    if (window.isElectron && window.barakahFs?.getBackendConfigStatus) {
+      window.barakahFs
+        .getBackendConfigStatus()
+        .then((st) => {
+          setBackendStatus(st);
+          if (st.apiTarget) {
+            setBackendInput(st.apiTarget);
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const handleSaveBackendConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!window.barakahFs?.saveBackendConfig) return;
+    setBackendModalError('');
+    setSavingBackend(true);
+    try {
+      const next = await window.barakahFs.saveBackendConfig({ apiTarget: backendInput.trim() });
+      setBackendStatus(next);
+      setBackendInput(next.apiTarget || '');
+      setShowBackendModal(false);
+      setErrorMsg('');
+      setInfoNotice(
+        isEnglish
+          ? `Server configured: ${next.origin || next.apiTarget}`
+          : `சர்வர் இணைக்கப்பட்டது: ${next.origin || next.apiTarget}`
+      );
+    } catch (err) {
+      setBackendModalError(err instanceof Error ? err.message : 'Unable to save backend server URL.');
+    } finally {
+      setSavingBackend(false);
+    }
+  };
 
   // Skywalk-style rate limiter (5 attempts per 2-min window -> 60s lockout)
   const [failedAttempts, setFailedAttempts] = useState<number[]>([]);
@@ -480,9 +533,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </button>
           </div>
 
-          <div className="bb-secure-pill">
-            <ShieldCheck size={14} color="#0EA5E9" />
-            <span>Secure Access</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {window.isElectron && backendStatus && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBackendModalError('');
+                  setBackendInput(backendStatus.apiTarget || 'https://');
+                  setShowBackendModal(true);
+                }}
+                disabled={backendStatus.envLocked}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  background: backendStatus.configured ? '#F0FDF4' : '#FFFBEB',
+                  border: `1px solid ${backendStatus.configured ? '#86EFAC' : '#FCD34D'}`,
+                  borderRadius: 999,
+                  padding: '5px 10px',
+                  fontSize: 11.5,
+                  color: backendStatus.configured ? '#166534' : '#92400E',
+                  fontWeight: 600,
+                  cursor: backendStatus.envLocked ? 'not-allowed' : 'pointer'
+                }}
+                title={backendStatus.apiTarget || 'Configure Backend HTTPS Server'}
+              >
+                <Server size={13} />
+                <span>{backendStatus.configured ? 'Server Configured' : 'Server Setup'}</span>
+              </button>
+            )}
+            <div className="bb-secure-pill">
+              <ShieldCheck size={14} color="#0EA5E9" />
+              <span>Secure Access</span>
+            </div>
           </div>
         </div>
 
@@ -684,6 +767,87 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
         </div>
       </div>
+
+      {showBackendModal && (
+        <div className="win-modal-overlay" style={{ zIndex: 1200 }}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Configure Desktop Backend Server"
+            className="win-modal-window"
+            style={{ width: 460 }}
+          >
+            <div className="win-modal-titlebar">
+              <span>Server Connection Setup (HTTPS)</span>
+              <button
+                type="button"
+                aria-label="Close"
+                className="win-control-btn"
+                style={{ color: '#B91C1C' }}
+                onClick={() => setShowBackendModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <form onSubmit={handleSaveBackendConfig} style={{ padding: 14 }}>
+              <div style={{ fontSize: 12.5, color: '#334155', marginBottom: 8 }}>
+                Enter your Barakah Bepaar cloud or branch HTTPS server URL:
+              </div>
+              <input
+                type="url"
+                value={backendInput}
+                onChange={(e) => setBackendInput(e.target.value)}
+                placeholder="https://pos.yourstore.com"
+                autoFocus
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  border: '1px solid #94A3B8',
+                  borderRadius: 4,
+                  fontSize: 13,
+                  marginBottom: 8
+                }}
+              />
+              <div style={{ fontSize: 11, color: '#64748B', marginBottom: 10 }}>
+                HTTPS is strictly enforced for remote servers. Saved locally outside installation files and preserved across updates.
+              </div>
+              {backendModalError && (
+                <div
+                  style={{
+                    background: '#FEF2F2',
+                    border: '1px solid #FECACA',
+                    color: '#B91C1C',
+                    borderRadius: 4,
+                    padding: '6px 8px',
+                    fontSize: 12,
+                    marginBottom: 10
+                  }}
+                >
+                  {backendModalError}
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button
+                  type="submit"
+                  className="win-btn-classic"
+                  style={{ minWidth: 110, height: 26, fontWeight: 'bold' }}
+                  disabled={savingBackend}
+                >
+                  {savingBackend ? 'Saving...' : 'Save Server URL'}
+                </button>
+                <button
+                  type="button"
+                  className="win-btn-classic"
+                  style={{ minWidth: 70, height: 26 }}
+                  onClick={() => setShowBackendModal(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

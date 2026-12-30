@@ -439,6 +439,21 @@ function validateUpdateCheckpointArgs(scope, checkpoint) {
   return { scope: validScope, checkpoint };
 }
 
+function validateBackendConfigArgs(payload) {
+  assertPlainObject(payload, 'backendConfig');
+  assertAllowlistedKeys(payload, new Set(['apiTarget', 'allowLoopbackHttp']), 'backendConfig');
+  if (typeof payload.apiTarget !== 'string' || !payload.apiTarget.trim() || payload.apiTarget.trim().length > 512) {
+    throw new Error('apiTarget must be a non-empty URL string (max 512 characters).');
+  }
+  if (payload.allowLoopbackHttp !== undefined && typeof payload.allowLoopbackHttp !== 'boolean') {
+    throw new Error('allowLoopbackHttp must be a boolean when provided.');
+  }
+  return {
+    apiTarget: payload.apiTarget.trim(),
+    allowLoopbackHttp: Boolean(payload.allowLoopbackHttp)
+  };
+}
+
 function validateApplyPullChangesArgs(scope, pullData) {
   const validScope = validateAuthScope(scope);
   assertPlainObject(pullData, 'pullData');
@@ -484,5 +499,6 @@ module.exports = {
   validateTransitionOutboxArgs,
   validateRecordServerReceiptArgs,
   validateUpdateCheckpointArgs,
-  validateApplyPullChangesArgs
+  validateApplyPullChangesArgs,
+  validateBackendConfigArgs
 };

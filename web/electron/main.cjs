@@ -19,7 +19,8 @@ const {
   validateTransitionOutboxArgs,
   validateRecordServerReceiptArgs,
   validateUpdateCheckpointArgs,
-  validateApplyPullChangesArgs
+  validateApplyPullChangesArgs,
+  validateBackendConfigArgs
 } = require('./ipc-validation.cjs');
 const {
   initializeLocalDataDir,
@@ -54,9 +55,14 @@ const {
   planBrowserOutboxMigration,
   migrateBrowserOutboxToSqlite
 } = require('./sqlite/migration-browser.cjs');
-const { createBridgeServer } = require('./bridge-server.cjs');
+const { createBridgeServer, getBackendConfigStatus, writeBackendConfig } = require('./bridge-server.cjs');
 
 const APP_NAME = 'BarakahBepaar';
+const APP_USER_MODEL_ID = 'com.barakahtech.bepaar.desktop';
+
+if (typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
 
 if (typeof process.env.BARAKAH_USER_DATA_DIR === 'string' && process.env.BARAKAH_USER_DATA_DIR.trim()) {
   app.setPath('userData', path.resolve(process.env.BARAKAH_USER_DATA_DIR.trim()));
@@ -262,6 +268,21 @@ function registerIpcHandlers() {
     });
   });
 
+  ipcMain.handle('barakah:fs:get-backend-config', (event) => {
+    assertTrustedIpc(event);
+    return getBackendConfigStatus(dataDir);
+  });
+
+  ipcMain.handle('barakah:fs:save-backend-config', (event, payload) => {
+    assertTrustedIpc(event);
+    const validated = validateBackendConfigArgs(payload);
+    const status = writeBackendConfig(dataDir, validated);
+    if (bridgeHandle && typeof bridgeHandle.reloadBackendConfig === 'function') {
+      bridgeHandle.reloadBackendConfig();
+    }
+    return status;
+  });
+
   ipcMain.handle('barakah:db:get-readiness', (event) => {
     assertTrustedIpc(event);
     return getDatabaseReadiness(dataDir);
@@ -387,6 +408,20 @@ function registerIpcHandlers() {
   });
 }
 
+function resolveWindowIconPath() {
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, 'icon.ico') : '',
+    path.resolve(__dirname, '../build/icon.ico'),
+    path.resolve(__dirname, '../public/icon-512x512.png')
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 function createMainWindow(startUrl, isDevMode) {
   const win = new BrowserWindow({
     width: 1366,
@@ -394,6 +429,7 @@ function createMainWindow(startUrl, isDevMode) {
     minWidth: 1024,
     minHeight: 640,
     title: `Barakah Bepaar Retail Management v${APP_VERSION}`,
+    icon: resolveWindowIconPath(),
     backgroundColor: '#3A6EA5',
     show: false,
     webPreferences: {

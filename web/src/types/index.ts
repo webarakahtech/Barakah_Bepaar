@@ -215,6 +215,28 @@ declare global {
       listSnapshots: () => Promise<string[]>;
       readSnapshot: (name: string) => Promise<unknown>;
       getDiagnostic: () => Promise<BarakahBridgeDiagnostic>;
+      getBackendConfigStatus?: () => Promise<{
+        configured: boolean;
+        apiTarget: string | null;
+        origin: string | null;
+        source: string | null;
+        rejectedReason: string | null;
+        allowLoopbackHttp: boolean;
+        envLocked: boolean;
+        hasUnresolvedOperations: boolean;
+        pendingOperationsCount: number;
+      }>;
+      saveBackendConfig?: (payload: { apiTarget: string; allowLoopbackHttp?: boolean }) => Promise<{
+        configured: boolean;
+        apiTarget: string | null;
+        origin: string | null;
+        source: string | null;
+        rejectedReason: string | null;
+        allowLoopbackHttp: boolean;
+        envLocked: boolean;
+        hasUnresolvedOperations: boolean;
+        pendingOperationsCount: number;
+      }>;
       getDatabaseReadiness?: () => Promise<unknown>;
       getOriginLockStatus?: () => Promise<unknown>;
       reportOutboxStatus?: (counts: unknown) => Promise<unknown>;

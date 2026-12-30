@@ -15,7 +15,7 @@ const webRoot = path.resolve(__dirname, '..');
 const ipcVal = require('./ipc-validation.cjs');
 const localStorageMod = require('./local-storage.cjs');
 const bridgeMod = require('./bridge-server.cjs');
-const { createBridgeServer, validateApiTarget, isSafeRedirectLocation, PRIMARY_BRIDGE_PORT } = bridgeMod;
+const { createBridgeServer, validateApiTarget, isSafeRedirectLocation, PRIMARY_BRIDGE_PORT, getBackendConfigStatus, writeBackendConfig } = bridgeMod;
 
 let passed = 0;
 async function test(name, fn) {
@@ -466,13 +466,60 @@ try {
     }
   });
 
-  // 8. electron-builder.json validity
-  await test('electron-builder.json is valid JSON with asar enabled and safe NSIS data retention', () => {
+  // 8. electron-builder.json validity & Phase 7 Windows branding assets
+  await test('electron-builder.json is valid JSON with asar enabled, safe NSIS data retention, and Phase 7 assets', () => {
     const builderPath = path.join(webRoot, 'electron-builder.json');
     const cfg = JSON.parse(fs.readFileSync(builderPath, 'utf8'));
     assert.equal(cfg.asar, true);
     assert.equal(cfg.nsis.deleteAppDataOnUninstall, false);
+    assert.equal(cfg.nsis.createDesktopShortcut, true);
+    assert.equal(cfg.nsis.createStartMenuShortcut, true);
+    assert.equal(cfg.nsis.oneClick, false);
     assert.equal(cfg.extraMetadata.main, 'electron/main.cjs');
+    assert.equal(cfg.extraMetadata.productName, 'Barakah Bepaar');
+    for (const rel of ['build/icon.ico', 'build/icon.png', 'build/installerHeader.bmp', 'build/installerSidebar.bmp', 'build/installer.nsh']) {
+      assert.ok(fs.existsSync(path.join(webRoot, rel)), `Missing Phase 7 asset: ${rel}`);
+    }
+  });
+
+  // 9. Phase 7 backend-config IPC validation & live reload without origin switch
+  await test('writeBackendConfig validates HTTPS, blocks switch with unresolved ops, and hot-reloads bridge', async () => {
+    const fakeDistP7 = path.join(tempRoot, 'fake-dist-phase7');
+    const cfgDataDir = path.join(tempRoot, 'data-phase7-cfg');
+    fs.mkdirSync(fakeDistP7, { recursive: true });
+    fs.writeFileSync(path.join(fakeDistP7, 'index.html'), '<!doctype html><html><body>Phase 7</body></html>', 'utf8');
+    localStorageMod.initializeLocalDataDir(cfgDataDir, { appVersion: '1.21.1' });
+
+    assert.throws(() => ipcVal.validateBackendConfigArgs({ apiTarget: 'https://x.test', sql: 'SELECT 1' }), /disallowed field/);
+    assert.throws(() => writeBackendConfig(cfgDataDir, { apiTarget: 'http://retail.example.com' }), /https:\/\//i);
+    assert.throws(() => writeBackendConfig(cfgDataDir, { apiTarget: 'https://user:pass@retail.example.com' }), /credentials/i);
+
+    const bridge = await createBridgeServer({ distDir: fakeDistP7, dataDir: cfgDataDir, port: 0 });
+    try {
+      const beforeHealth = await httpGet(`${bridge.origin}/__barakah_health`);
+      assert.equal(JSON.parse(beforeHealth.body).backendConfigured, false);
+
+      const saved = writeBackendConfig(cfgDataDir, { apiTarget: 'https://pos-a.example.com/api-root/' });
+      assert.equal(saved.configured, true);
+      assert.equal(saved.apiTarget, 'https://pos-a.example.com/api-root');
+      const reloaded = bridge.reloadBackendConfig();
+      assert.equal(reloaded.origin, 'https://pos-a.example.com');
+
+      const afterHealth = await httpGet(`${bridge.origin}/__barakah_health`);
+      const healthJson = JSON.parse(afterHealth.body);
+      assert.equal(healthJson.backendConfigured, true);
+      assert.equal(healthJson.backendOrigin, 'https://pos-a.example.com');
+
+      localStorageMod.updatePendingOperationsState(cfgDataDir, { pendingCount: 2 });
+      assert.throws(
+        () => writeBackendConfig(cfgDataDir, { apiTarget: 'https://pos-b.example.com' }),
+        /unresolved offline transaction/i
+      );
+      const sameOriginUpdate = writeBackendConfig(cfgDataDir, { apiTarget: 'https://pos-a.example.com/v2' });
+      assert.equal(sameOriginUpdate.apiTarget, 'https://pos-a.example.com/v2');
+    } finally {
+      await bridge.close();
+    }
   });
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
