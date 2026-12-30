@@ -978,6 +978,131 @@ function normalizeStr(v?: string): string {
   return (v || '').trim().toLowerCase();
 }
 
+export interface PosProductSearchEntry {
+  prod: Product;
+  code: string;
+  barcode: string;
+  name: string;
+  tamil: string;
+  vLabel: string;
+  extraBarcodes: string[];
+  idx: number;
+}
+
+export interface PosProductSearchIndex {
+  entries: PosProductSearchEntry[];
+  exactCodeMap: Map<string, Product>;
+  exactBarcodeMap: Map<string, Product>;
+  exactExtraBarcodeMap: Map<string, Product>;
+  exactNameMap: Map<string, Product>;
+}
+
+/**
+ * Builds a pre-normalized O(1) lookup and fast scan index for POS product search
+ * so 10,000+ SKU catalogues remain responsive during barcode scans and keystrokes.
+ */
+export function buildPosProductSearchIndex(products: Product[]): PosProductSearchIndex {
+  const entries: PosProductSearchEntry[] = new Array(products.length);
+  const exactCodeMap = new Map<string, Product>();
+  const exactBarcodeMap = new Map<string, Product>();
+  const exactExtraBarcodeMap = new Map<string, Product>();
+  const exactNameMap = new Map<string, Product>();
+
+  for (let idx = 0; idx < products.length; idx++) {
+    const prod = products[idx];
+    const code = normalizeStr(prod.code);
+    const barcode = normalizeStr(prod.barcode);
+    const name = normalizeStr(prod.name);
+    const tamil = normalizeStr(prod.tamilName);
+    const vLabel = normalizeStr(prod.variantLabel);
+    const extraBarcodes = (prod.extraBarcodes || []).map(eb => normalizeStr(eb.barcode)).filter(Boolean);
+
+    entries[idx] = { prod, code, barcode, name, tamil, vLabel, extraBarcodes, idx };
+
+    if (code && !exactCodeMap.has(code)) exactCodeMap.set(code, prod);
+    if (barcode && !exactBarcodeMap.has(barcode)) exactBarcodeMap.set(barcode, prod);
+    for (const eb of extraBarcodes) {
+      if (!exactExtraBarcodeMap.has(eb)) exactExtraBarcodeMap.set(eb, prod);
+    }
+    if (name && !exactNameMap.has(name)) exactNameMap.set(name, prod);
+  }
+
+  return { entries, exactCodeMap, exactBarcodeMap, exactExtraBarcodeMap, exactNameMap };
+}
+
+/**
+ * Fast indexed ranking & filtering capped cleanly (default 80 rows) to prevent DOM lag on large catalogues.
+ */
+export function filterAndRankPosProductsIndexed(
+  index: PosProductSearchIndex,
+  rawQuery: string,
+  limit = 80,
+  options?: { includeBarcode?: boolean }
+): Product[] {
+  const query = normalizeStr(rawQuery);
+  if (!query) return [];
+  const includeBarcode = options?.includeBarcode !== false;
+
+  const tier0: Product[] = [];
+  const tier1: Product[] = [];
+  const tier2: Product[] = [];
+  const tier3: Product[] = [];
+  const entries = index.entries;
+
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.code === query || (includeBarcode && e.barcode === query)) {
+      tier0.push(e.prod);
+    } else if (includeBarcode && e.extraBarcodes.some(eb => eb === query)) {
+      tier1.push(e.prod);
+    } else if (
+      e.code.startsWith(query) ||
+      (includeBarcode && e.barcode.startsWith(query)) ||
+      e.vLabel.startsWith(query) ||
+      e.name.startsWith(query)
+    ) {
+      if (tier2.length < limit) tier2.push(e.prod);
+    } else if (
+      tier0.length + tier1.length + tier2.length + tier3.length < limit &&
+      (e.code.includes(query) ||
+        (includeBarcode && e.barcode.includes(query)) ||
+        e.name.includes(query) ||
+        e.tamil.includes(query) ||
+        e.vLabel.includes(query) ||
+        (includeBarcode && e.extraBarcodes.some(eb => eb.includes(query))))
+    ) {
+      tier3.push(e.prod);
+    }
+  }
+
+  const combined = tier0.concat(tier1, tier2, tier3);
+  return combined.length > limit ? combined.slice(0, limit) : combined;
+}
+
+/**
+ * O(1) indexed direct product lookup by scanned barcode, code, extraBarcodes, or exact name.
+ */
+export function findDirectPosProductMatchIndexed(
+  index: PosProductSearchIndex,
+  rawScan: string,
+  entryName?: string,
+  options?: { includeBarcode?: boolean }
+): Product | undefined {
+  const qScan = normalizeStr(rawScan);
+  const includeBarcode = options?.includeBarcode !== false;
+  if (qScan) {
+    const hit =
+      index.exactCodeMap.get(qScan) ||
+      (includeBarcode ? index.exactBarcodeMap.get(qScan) || index.exactExtraBarcodeMap.get(qScan) : undefined);
+    if (hit) return hit;
+  }
+  const qName = normalizeStr(entryName);
+  if (qName) {
+    return index.exactNameMap.get(qName);
+  }
+  return undefined;
+}
+
 /**
  * Ranks & filters POS products case-insensitively so exact code/barcode matches
  * always rank first ahead of prefix or substring matches (e.g. "101" before "1010").

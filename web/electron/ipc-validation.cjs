@@ -474,6 +474,47 @@ function validateApplyPullChangesArgs(scope, pullData) {
   return { scope: validScope, pullData };
 }
 
+function validatePrintReceiptJob(job) {
+  assertPlainObject(job, 'printReceiptJob');
+  assertAllowlistedKeys(
+    job,
+    new Set(['printerName', 'paperWidth', 'silent', 'receiptHtml', 'receiptData']),
+    'printReceiptJob'
+  );
+  if (job.printerName !== undefined && typeof job.printerName !== 'string') {
+    throw new Error('printReceiptJob.printerName must be a string.');
+  }
+  if (job.paperWidth !== undefined && job.paperWidth !== '58mm' && job.paperWidth !== '80mm') {
+    throw new Error('printReceiptJob.paperWidth must be 58mm or 80mm.');
+  }
+  if (job.silent !== undefined && typeof job.silent !== 'boolean') {
+    throw new Error('printReceiptJob.silent must be a boolean.');
+  }
+  if (job.receiptHtml !== undefined) {
+    if (typeof job.receiptHtml !== 'string' || Buffer.byteLength(job.receiptHtml, 'utf8') > 512 * 1024) {
+      throw new Error('printReceiptJob.receiptHtml must be a string <= 512 KB.');
+    }
+  }
+  if (job.receiptData !== undefined && job.receiptData !== null) {
+    assertPlainObject(job.receiptData, 'printReceiptJob.receiptData');
+    validateJsonPayload(job.receiptData, MAX_TXN_BYTES, 'printReceiptJob.receiptData');
+  }
+  return job;
+}
+
+function validateCashDrawerRequest(req) {
+  if (req === undefined || req === null) return { authorized: false };
+  assertPlainObject(req, 'cashDrawerRequest');
+  assertAllowlistedKeys(req, new Set(['printerName', 'authorized', 'reason', 'paymentMode']), 'cashDrawerRequest');
+  if (req.printerName !== undefined && typeof req.printerName !== 'string') {
+    throw new Error('cashDrawerRequest.printerName must be a string.');
+  }
+  if (req.authorized !== undefined && typeof req.authorized !== 'boolean') {
+    throw new Error('cashDrawerRequest.authorized must be a boolean.');
+  }
+  return req;
+}
+
 module.exports = {
   ALLOWED_SEND_CHANNELS,
   ALLOWED_RECEIVE_CHANNELS,
@@ -500,5 +541,7 @@ module.exports = {
   validateRecordServerReceiptArgs,
   validateUpdateCheckpointArgs,
   validateApplyPullChangesArgs,
-  validateBackendConfigArgs
+  validateBackendConfigArgs,
+  validatePrintReceiptJob,
+  validateCashDrawerRequest
 };

@@ -446,7 +446,7 @@ async function loginShop1(page, password) {
 }
 
 async function addCartLineAndSaveBill(page, code, qty) {
-  const codeInput = page.locator('input[data-nav-order="90"]');
+  const codeInput = page.locator('input[data-nav-order="100"]');
   await codeInput.waitFor({ state: 'visible', timeout: 15000 });
   await codeInput.fill(code);
   await codeInput.press('Enter');
@@ -461,10 +461,13 @@ async function addCartLineAndSaveBill(page, code, qty) {
   const cartRows = page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])');
   await cartRows.first().waitFor({ state: 'visible', timeout: 6000 });
 
-  await page.keyboard.press('Control+s');
-  const saveDialog = page.locator('[role="dialog"][aria-label*="Finalize Bill"]');
-  await saveDialog.waitFor({ state: 'visible', timeout: 10000 });
-  await saveDialog.getByRole('button', { name: /Finalize & Save Bill/i }).click();
+  await page.locator('.action-btn[title*="Save Bill"]').click();
+  const creditAsk = page.locator('[role="dialog"][aria-label="Credit Confirmation"]');
+  await creditAsk.waitFor({ state: 'visible', timeout: 10000 });
+  await creditAsk.getByTestId('wizard-credit-no').click();
+  const gpayAsk = page.locator('[role="dialog"][aria-label="GPay Confirmation"]');
+  await gpayAsk.waitFor({ state: 'visible', timeout: 10000 });
+  await gpayAsk.getByTestId('wizard-gpay-no').click();
 
   const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
   await receiptDialog.waitFor({ state: 'visible', timeout: 10000 });

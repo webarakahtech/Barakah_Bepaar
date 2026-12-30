@@ -110,13 +110,24 @@ function openSqliteDatabase(dbPath, options = {}) {
     }
   };
 
-  // Configure durable WAL & strict integrity PRAGMAs
-  if (!isMemory) {
-    rawDb.exec('PRAGMA journal_mode = WAL;');
+  // Configure durable WAL, memory cache & strict integrity PRAGMAs; close handle if setup fails
+  try {
+    if (!isMemory && !options.skipWal) {
+      rawDb.exec('PRAGMA journal_mode = WAL;');
+    }
+    rawDb.exec('PRAGMA synchronous = FULL;');
+    rawDb.exec('PRAGMA foreign_keys = ON;');
+    rawDb.exec('PRAGMA busy_timeout = 5000;');
+    rawDb.exec('PRAGMA cache_size = -16384;');
+    rawDb.exec('PRAGMA temp_store = MEMORY;');
+  } catch (setupErr) {
+    try {
+      rawDb.close();
+    } catch {
+      // Best-effort handle cleanup
+    }
+    throw setupErr;
   }
-  rawDb.exec('PRAGMA synchronous = FULL;');
-  rawDb.exec('PRAGMA foreign_keys = ON;');
-  rawDb.exec('PRAGMA busy_timeout = 5000;');
 
   const adapter = {
     driverName: backend.name,

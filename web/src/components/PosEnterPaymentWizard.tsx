@@ -8,6 +8,7 @@ import {
   findCustomerByPhone,
   normalizePhoneDigits
 } from '../lib/posBillingHelpers';
+import { isPaymentAuthorizedForCashDrawer, loadHardwareSettings } from '../lib/hardwareBridge';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
@@ -154,6 +155,31 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const selectedUpiCfg = upiAccounts.find(a => a.id === upiSlot) || upiAccounts[0];
   const creditCalc = computeCreditAllocationBreakdown(netAmount, creditInput);
   const gpayCalc = computeGPayCashSplitBreakdown(netAmount, gpayInput, cashInput);
+  const hwSettings = loadHardwareSettings();
+  const creditDrawerAuthorized =
+    hwSettings.cashDrawerEnabled &&
+    isPaymentAuthorizedForCashDrawer({
+      paymentMode: creditCalc.isFullCredit ? 'CREDIT' : upfrontMode === 'CASH' ? 'SPLIT' : upfrontMode,
+      cashAmount: !creditCalc.isFullCredit && upfrontMode === 'CASH' ? creditCalc.payableNowAmount : 0,
+      isEstimate: false,
+      openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+    });
+  const gpayAskCashAuthorized =
+    hwSettings.cashDrawerEnabled &&
+    isPaymentAuthorizedForCashDrawer({
+      paymentMode: 'CASH',
+      cashAmount: netAmount,
+      isEstimate: false,
+      openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+    });
+  const gpayDetailsDrawerAuthorized =
+    hwSettings.cashDrawerEnabled &&
+    isPaymentAuthorizedForCashDrawer({
+      paymentMode: gpayCalc.mode,
+      cashAmount: gpayCalc.cashAmount,
+      isEstimate: false,
+      openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+    });
 
   const runFinalizeOnce = async (payload: EnterWizardSubmitPayload) => {
     if (submitLockRef.current || isSubmitting) return;
@@ -649,6 +675,26 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                 </div>
               )}
 
+              {hwSettings.cashDrawerEnabled && (
+                <div
+                  data-testid="wizard-drawer-status"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: creditDrawerAuthorized ? '#166534' : '#475569',
+                    background: creditDrawerAuthorized ? '#F0FDF4' : '#F8FAFC',
+                    border: `1px solid ${creditDrawerAuthorized ? '#86EFAC' : '#CBD5E1'}`,
+                    padding: '3px 8px'
+                  }}
+                >
+                  {creditDrawerAuthorized
+                    ? 'Cash Drawer: Opens on Save (Cash received upfront)'
+                    : creditCalc.isFullCredit
+                      ? 'Cash Drawer: Locked (Full Credit sale)'
+                      : 'Cash Drawer: Stays closed (Non-cash upfront)'}
+                </div>
+              )}
+
               {errorMsg && (
                 <div role="alert" style={{ fontSize: 11.5, fontWeight: 'bold', color: '#B91C1C', background: '#FEE2E2', padding: '5px 8px', border: '1px solid #EF4444' }}>
                   {errorMsg}
@@ -746,6 +792,21 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                   ஆம் (GPay)
                 </button>
               </div>
+              {hwSettings.cashDrawerEnabled && (
+                <div
+                  data-testid="wizard-drawer-status"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: gpayAskCashAuthorized ? '#166534' : '#475569',
+                    marginBottom: 6
+                  }}
+                >
+                  {gpayAskCashAuthorized
+                    ? 'Cash Drawer: Auto-opens on இல்லை (Cash) save'
+                    : 'Cash Drawer: Disabled / Manual'}
+                </div>
+              )}
               {errorMsg && (
                 <div role="alert" style={{ fontSize: 11.5, fontWeight: 'bold', color: '#B91C1C', background: '#FEE2E2', padding: '5px 8px', border: '1px solid #EF4444', marginBottom: 8 }}>
                   {errorMsg}
@@ -847,6 +908,24 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                   />
                 </div>
               </div>
+
+              {hwSettings.cashDrawerEnabled && (
+                <div
+                  data-testid="wizard-drawer-status"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: gpayDetailsDrawerAuthorized ? '#166534' : '#475569',
+                    background: gpayDetailsDrawerAuthorized ? '#F0FDF4' : '#F8FAFC',
+                    border: `1px solid ${gpayDetailsDrawerAuthorized ? '#86EFAC' : '#CBD5E1'}`,
+                    padding: '3px 8px'
+                  }}
+                >
+                  {gpayDetailsDrawerAuthorized
+                    ? `Cash Drawer: Opens on Save (Cash ₹${gpayCalc.cashAmount.toFixed(2)})`
+                    : 'Cash Drawer: Locked (GPay / UPI only — ₹0 Cash)'}
+                </div>
+              )}
 
               {errorMsg && (
                 <div role="alert" style={{ fontSize: 11.5, fontWeight: 'bold', color: '#B91C1C', background: '#FEE2E2', padding: '5px 8px', border: '1px solid #EF4444' }}>

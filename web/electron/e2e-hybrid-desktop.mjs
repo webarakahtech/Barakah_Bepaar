@@ -476,11 +476,11 @@ async function loginShop1(page, password) {
 }
 
 async function addCartLineAndSaveBill(page, lines) {
-  const barcodeInput = page.locator('input[data-nav-order="90"]');
+  const codeInput = page.locator('input[data-nav-order="100"]');
   const qtyInput = page.locator('input[data-nav-order="140"]');
   for (const { code, qty } of lines) {
-    await barcodeInput.fill(code);
-    await barcodeInput.press('Enter');
+    await codeInput.fill(code);
+    await codeInput.press('Enter');
     await page.waitForFunction(
       () => document.activeElement === document.querySelector('input[data-nav-order="140"]'),
       undefined,
@@ -493,10 +493,13 @@ async function addCartLineAndSaveBill(page, lines) {
   await cartRows.first().waitFor({ state: 'visible', timeout: 6000 });
   assert.equal(await cartRows.count(), lines.length);
 
-  await page.keyboard.press('Control+s');
-  const saveDialog = page.locator('[role="dialog"][aria-label*="Finalize Bill"]');
-  await saveDialog.waitFor({ state: 'visible', timeout: 10000 });
-  await saveDialog.getByRole('button', { name: /Finalize & Save Bill/i }).click();
+  await page.locator('.action-btn[title*="Save Bill"]').click();
+  const creditAsk = page.locator('[role="dialog"][aria-label="Credit Confirmation"]');
+  await creditAsk.waitFor({ state: 'visible', timeout: 10000 });
+  await creditAsk.getByTestId('wizard-credit-no').click();
+  const gpayAsk = page.locator('[role="dialog"][aria-label="GPay Confirmation"]');
+  await gpayAsk.waitFor({ state: 'visible', timeout: 10000 });
+  await gpayAsk.getByTestId('wizard-gpay-no').click();
 
   const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
   await receiptDialog.waitFor({ state: 'visible', timeout: 10000 });
@@ -755,12 +758,12 @@ try {
         Date.now = () => window.__origDateNow() + off;
       });
       // Put an item in cart and attempt save -> must block & show Re-Auth Modal preserving queued SQLite tx
-      await page.locator('input[data-nav-order="90"]').fill('9109');
-      await page.locator('input[data-nav-order="90"]').press('Enter');
+      await page.locator('input[data-nav-order="100"]').fill('9109');
+      await page.locator('input[data-nav-order="100"]').press('Enter');
       await page.waitForFunction(() => document.activeElement === document.querySelector('input[data-nav-order="140"]'), undefined, { timeout: 5000 });
       await page.locator('input[data-nav-order="140"]').fill('1');
       await page.locator('input[data-nav-order="140"]').press('Enter');
-      await page.keyboard.press('Control+s');
+      await page.locator('.action-btn[title*="Save Bill"]').click();
 
       const reAuthModal = page.getByRole('dialog', { name: 'Session Re-Authentication Required' });
       await reAuthModal.waitFor({ state: 'visible', timeout: 10000 });

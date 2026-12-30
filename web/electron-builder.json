@@ -16,6 +16,8 @@
     "!electron/e2e-desktop-runtime.mjs",
     "!electron/e2e-real-php-runtime.mjs",
     "!electron/test-phase5-sqlite.mjs",
+    "!electron/test-phase8-hardware-recovery.mjs",
+    "!electron/e2e-phase8-hardware-runtime.mjs",
     "!electron/e2e-hybrid-desktop.mjs",
     "!electron/e2e-phase7-installer.mjs",
     "!**/*.map",
