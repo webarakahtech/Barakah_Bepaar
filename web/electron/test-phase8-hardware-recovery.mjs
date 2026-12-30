@@ -156,13 +156,59 @@ try {
       hardwareMod.clearDrawerDedupForTests();
       hardwareMod.setSimulationConfig({ enabled: true, disconnectedPrinters: [], failNextDrawerReason: null });
 
-      // Uncommitted / fabricated billId blocked
+      // Uncommitted / fabricated billId blocked even if caller attempts spoofed flags
       const fakeBill = await hardwareMod.openCashDrawer(
         { dataDir, sqliteDb: store.db },
         { authorized: true, billId: 'non-existent-bill', billNo: 'FAKE', paymentMode: 'CASH', cashAmount: 55 }
       );
       assert.equal(fakeBill.ok, false);
       assert.equal(fakeBill.code, 'CASH_DRAWER_INVOICE_NOT_COMMITTED');
+
+      // ADMIN_SETTINGS_TEST cannot be spoofed when unauthenticated or logged in as non-Administrator
+      hardwareMod.setDesktopAuthSession({ authenticated: false });
+      const unauthDiag = await hardwareMod.openCashDrawer(
+        { dataDir, sqliteDb: store.db },
+        { authorized: true, triggerType: 'ADMIN_SETTINGS_TEST', reason: 'SETTINGS_AUTHORIZED_TEST' }
+      );
+      assert.equal(unauthDiag.ok, false);
+      assert.equal(unauthDiag.code, 'CASH_DRAWER_UNAUTHORIZED');
+
+      hardwareMod.setDesktopAuthSession({ authenticated: true, username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+      const userDiag = await hardwareMod.openCashDrawer(
+        { dataDir, sqliteDb: store.db },
+        { authorized: true, triggerType: 'ADMIN_SETTINGS_TEST', reason: 'SETTINGS_AUTHORIZED_TEST' }
+      );
+      assert.equal(userDiag.ok, false);
+      assert.equal(userDiag.code, 'CASH_DRAWER_UNAUTHORIZED');
+
+      hardwareMod.setDesktopAuthSession({ authenticated: true, username: 'QAADMIN', role: 'Administrator', shopId: 'shop-1' });
+      const adminDiag = await hardwareMod.openCashDrawer(
+        { dataDir, sqliteDb: store.db },
+        { authorized: true, triggerType: 'ADMIN_SETTINGS_TEST', reason: 'SETTINGS_AUTHORIZED_TEST' }
+      );
+      assert.equal(adminDiag.ok, true);
+
+      // Authoritative main-process API commit registry permits online CASH invoice once without SQLite row
+      hardwareMod.registerCommittedCashInvoice({
+        id: 'api-bill-cash-1',
+        billNo: 'API-C1',
+        operationId: 'op-api-cash-1',
+        paymentMode: 'CASH',
+        paidAmount: 99
+      });
+      const apiKick = await hardwareMod.openCashDrawer(
+        { dataDir, sqliteDb: store.db },
+        { authorized: true, billId: 'api-bill-cash-1', billNo: 'API-C1', paymentMode: 'CASH', cashAmount: 99 }
+      );
+      assert.equal(apiKick.ok, true);
+
+      // Duplicate attempt on same API invoice via alternate billNo/operationId key is blocked
+      const apiDupByOp = await hardwareMod.openCashDrawer(
+        { dataDir, sqliteDb: store.db },
+        { authorized: true, operationId: 'op-api-cash-1', paymentMode: 'CASH', cashAmount: 99 }
+      );
+      assert.equal(apiDupByOp.ok, false);
+      assert.equal(apiDupByOp.code, 'CASH_DRAWER_DUPLICATE_BLOCKED');
 
       // UPI bill in SQLite blocked even if caller claims CASH
       const upiSpoof = await hardwareMod.openCashDrawer(
@@ -189,14 +235,12 @@ try {
       assert.equal(okKick.ok, true);
       assert.equal(okKick.commandHex, '1b700019fa');
 
-      // Duplicate trigger for same bill blocked
+      // Duplicate trigger for same bill (even via billNo alone) blocked
       const dupKick = await hardwareMod.openCashDrawer(
         { dataDir, sqliteDb: store.db },
         {
           authorized: true,
-          billId: cashBill.billId,
           billNo: 'HW-C1',
-          operationId: cashBill.operationId,
           paymentMode: 'CASH',
           cashAmount: 55,
           printerName: 'Barakah-Thermal-80mm-Sim'
@@ -205,13 +249,18 @@ try {
       assert.equal(dupKick.ok, false);
       assert.equal(dupKick.code, 'CASH_DRAWER_DUPLICATE_BLOCKED');
 
-      // Production lockout check: even if BARAKAH_HARDWARE_SIMULATION=1 is set without isolated test flags,
-      // isPackaged=true must lock out simulation completely!
+      // Production lockout check: even when ALL simulation & harness env flags are set,
+      // isPackaged=true MUST lock out simulation unconditionally!
       const prevSim = process.env.BARAKAH_HARDWARE_SIMULATION;
+      const prevAllow = process.env.BARAKAH_ALLOW_HW_SIM;
       const prevHeadless = process.env.BARAKAH_HEADLESS_TEST;
+      const prevUd = process.env.BARAKAH_USER_DATA_DIR;
       process.env.BARAKAH_HARDWARE_SIMULATION = '1';
-      delete process.env.BARAKAH_HEADLESS_TEST;
+      process.env.BARAKAH_ALLOW_HW_SIM = '1';
+      process.env.BARAKAH_HEADLESS_TEST = '1';
+      process.env.BARAKAH_USER_DATA_DIR = dataDir;
       try {
+        assert.equal(hardwareMod.canEnableSimulation({ isPackaged: true }), false);
         const prodEnv = hardwareMod.configureHardwareEnvironment({ isPackaged: true, dataDir });
         assert.equal(prodEnv.simulationAllowed, false);
         assert.equal(prodEnv.enabled, false);
@@ -223,7 +272,12 @@ try {
       } finally {
         if (prevSim === undefined) delete process.env.BARAKAH_HARDWARE_SIMULATION;
         else process.env.BARAKAH_HARDWARE_SIMULATION = prevSim;
-        if (prevHeadless !== undefined) process.env.BARAKAH_HEADLESS_TEST = prevHeadless;
+        if (prevAllow === undefined) delete process.env.BARAKAH_ALLOW_HW_SIM;
+        else process.env.BARAKAH_ALLOW_HW_SIM = prevAllow;
+        if (prevHeadless === undefined) delete process.env.BARAKAH_HEADLESS_TEST;
+        else process.env.BARAKAH_HEADLESS_TEST = prevHeadless;
+        if (prevUd === undefined) delete process.env.BARAKAH_USER_DATA_DIR;
+        else process.env.BARAKAH_USER_DATA_DIR = prevUd;
         hardwareMod.configureHardwareEnvironment({ isPackaged: false, dataDir });
       }
     } finally {
@@ -231,12 +285,13 @@ try {
     }
   });
 
-  // 3. IPC validation for print & cash drawer payloads
-  await test('ipc-validation rejects malformed print jobs and cash drawer payloads', () => {
+  // 3. IPC validation for print & cash drawer payloads (including rejecting committedServerOrStore spoof field)
+  await test('ipc-validation rejects malformed print jobs and spoofable cash drawer fields', () => {
     assert.throws(() => ipcVal.validatePrintReceiptJob({ paperWidth: '99mm' }));
     assert.throws(() => ipcVal.validatePrintReceiptJob({ printerName: 123 }));
     assert.throws(() => ipcVal.validatePrintReceiptJob({ sql: 'SELECT 1' }));
     assert.throws(() => ipcVal.validateCashDrawerRequest({ authorized: 'yes' }));
+    assert.throws(() => ipcVal.validateCashDrawerRequest({ authorized: true, committedServerOrStore: true }));
     assert.doesNotThrow(() => ipcVal.validatePrintReceiptJob({ paperWidth: '80mm', silent: true }));
   });
 
@@ -343,7 +398,7 @@ try {
       const backupRes1 = recoveryMod.createVerifiedSqliteBackup(store.db, dataDir);
       assert.equal(backupRes1.ok, true);
 
-      // Record newer pending Bill #2 AFTER backup B1 and update watermark
+      // Record newer pending Bill #2 AFTER backup B1 (auto-updates recovery-watermark via _onCommitWatermark)
       const billRes2 = txMod.recordLocalBillTransaction(store.db, scope, {
         id: 'bill-rec-2',
         billNo: 'REC-002',
@@ -352,7 +407,6 @@ try {
         items: [{ productId: 'prod-rec-1', code: '5001', name: 'Recovery Sugar 1Kg', unit: 'Kg', qty: 1, rate: 46, total: 46 }]
       });
       opId2 = billRes2.operationId;
-      recoveryMod.captureSqliteWatermark(store.db, dataDir);
       store.close();
     }
 
@@ -382,29 +436,53 @@ try {
     // Corrupt file must NOT have been silently overwritten with stale backup B1
     assert.match(fs.readFileSync(dbFile, 'utf8'), /CORRUPTED_SQLITE_HEADER_BYTES/);
 
-    // Restore valid DB, create complete up-to-date backup B2 covering BOTH bills, then corrupt -> restores safely!
+    // Restore valid DB, create backup B2 covering BOTH bills, then commit receipt AFTER B2 -> B2 is ALSO stale now!
     fs.writeFileSync(dbFile, savedValidBytes);
     {
       const healthy = recoveryMod.initializeSqliteWithRecovery(dataDir);
       const b2 = recoveryMod.createVerifiedSqliteBackup(healthy.db, dataDir);
       assert.equal(b2.ok, true);
+      storeMod.recordServerReceipt(healthy.db, scope, {
+        operationId: opId2,
+        operationType: 'pos_bill',
+        entityId: 'bill-rec-2',
+        storeRevision: 20,
+        committedAt: new Date().toISOString()
+      });
       healthy.close();
     }
 
-    fs.writeFileSync(dbFile, Buffer.from('CORRUPTED_AFTER_B2_BYTES_000000000000000000000000000'));
+    // Even if only B2 exists, B2 is missing the server receipt committed after B2 -> MUST FAIL SAFELY!
+    const savedWithReceipt = fs.readFileSync(dbFile);
+    fs.writeFileSync(dbFile, Buffer.from('CORRUPTED_AFTER_RECEIPT_00000000000000000000000000'));
+    assert.throws(
+      () => recoveryMod.initializeSqliteWithRecovery(dataDir),
+      (err) => err && err.code === 'ERR_INCOMPLETE_RECOVERY_UNSAFE'
+    );
+
+    // Restore healthy DB, take current backup B3 (with committed receipt), corrupt -> restores cleanly!
+    fs.writeFileSync(dbFile, savedWithReceipt);
+    {
+      const healthy2 = recoveryMod.initializeSqliteWithRecovery(dataDir);
+      const b3 = recoveryMod.createVerifiedSqliteBackup(healthy2.db, dataDir);
+      assert.equal(b3.ok, true);
+      healthy2.close();
+    }
+
+    fs.writeFileSync(dbFile, Buffer.from('CORRUPTED_AFTER_B3_BYTES_000000000000000000000000000'));
     const restored = recoveryMod.initializeSqliteWithRecovery(dataDir);
     try {
       assert.equal(restored.recoveredFromBackup, true);
       assert.ok(restored.quarantinedCorruptPath && fs.existsSync(restored.quarantinedCorruptPath));
       assert.equal(restored.db.integrityCheck().ok, true);
 
-      // Verify BOTH committed bills (2 + 1 = 3 Kg deducted -> 17 Kg left) & outbox rows survived!
+      // Verify BOTH committed bills (2 + 1 = 3 Kg deducted -> 17 Kg left) & outbox rows + receipt survived!
       const bal = storeMod.getShopStockBalance(restored.db, 'shop-1', 'prod-rec-1');
       assert.equal(bal.qty, 17);
-      const outbox = storeMod.listOutboxForActor(restored.db, scope);
+      const outbox = storeMod.listOutboxForActor(restored.db, scope, { includeCommitted: true });
       assert.equal(outbox.length, 2);
       assert.ok(outbox.some((o) => o.operationId === opId1));
-      assert.ok(outbox.some((o) => o.operationId === opId2));
+      assert.ok(outbox.some((o) => o.operationId === opId2 && o.status === 'committed'));
     } finally {
       restored.close();
     }

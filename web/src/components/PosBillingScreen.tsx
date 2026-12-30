@@ -1737,7 +1737,6 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         billId: savedBill.id,
         billNo: savedBill.billNo,
         operationId: savedBill.operationId,
-        committedServerOrStore: persistedOk,
         isEstimate: false,
         authorized: true,
         reason: `BILL_${savedBill.billNo}_${finalPayment.mode}`

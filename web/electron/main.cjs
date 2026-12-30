@@ -49,7 +49,9 @@ const {
   printThermalReceipt,
   openCashDrawer,
   getSimulationConfig,
-  setSimulationConfig
+  setSimulationConfig,
+  registerCommittedCashInvoice,
+  setDesktopAuthSession
 } = require('./hardware.cjs');
 const {
   upsertCatalogSnapshot,
@@ -582,6 +584,82 @@ async function bootstrap() {
     callback(false);
   });
 
+  const handleBridgeApiResponse = ({ pathname, requestPathWithQuery, status, requestJson, responseJson }) => {
+    if (pathname === '/api/auth.php') {
+      if (status === 401) {
+        setDesktopAuthSession({ authenticated: false });
+        return;
+      }
+      if (status >= 200 && status < 300 && responseJson && responseJson.ok !== false) {
+        if (requestPathWithQuery.includes('action=logout') || responseJson.loggedOut) {
+          setDesktopAuthSession({ authenticated: false });
+        } else if (responseJson.user && typeof responseJson.user === 'object') {
+          setDesktopAuthSession({
+            authenticated: true,
+            username: responseJson.user.username,
+            role: responseJson.user.role,
+            shopId: responseJson.user.shopId
+          });
+        }
+      }
+      return;
+    }
+
+    if (status < 200 || status >= 300 || !responseJson || responseJson.ok === false) {
+      return;
+    }
+
+    if (pathname === '/api/pos_bill.php' && requestJson && typeof requestJson === 'object') {
+      registerCommittedCashInvoice(
+        {
+          ...requestJson,
+          billNo: responseJson.billNo || requestJson.billNo
+        },
+        'api_pos_bill'
+      );
+      return;
+    }
+
+    if (pathname === '/api/sync.php' && requestJson && typeof requestJson === 'object') {
+      if (Array.isArray(requestJson.bills)) {
+        const syncedIds = new Set(Array.isArray(responseJson.syncedBillIds) ? responseJson.syncedBillIds.map(String) : []);
+        const syncedOps = new Set(
+          Array.isArray(responseJson.syncedOperations)
+            ? responseJson.syncedOperations.map((o) => String(o && (o.operationId || o.id || '')))
+            : []
+        );
+        for (const bill of requestJson.bills) {
+          if (!bill || typeof bill !== 'object') continue;
+          if (syncedIds.has(String(bill.id)) || (bill.operationId && syncedOps.has(String(bill.operationId)))) {
+            registerCommittedCashInvoice(bill, 'api_sync_batch');
+          }
+        }
+      }
+      if (Array.isArray(requestJson.operations)) {
+        const committedOpIds = new Set();
+        if (Array.isArray(responseJson.committedOperationIds)) {
+          responseJson.committedOperationIds.forEach((id) => committedOpIds.add(String(id)));
+        }
+        if (Array.isArray(responseJson.syncedOperations)) {
+          responseJson.syncedOperations.forEach((o) => committedOpIds.add(String(o && (o.operationId || o.id || ''))));
+        }
+        if (Array.isArray(responseJson.results)) {
+          for (const resItem of responseJson.results) {
+            if (resItem && (resItem.ok === true || resItem.status === 'committed' || resItem.alreadyCommitted) && resItem.operationId) {
+              committedOpIds.add(String(resItem.operationId));
+            }
+          }
+        }
+        for (const op of requestJson.operations) {
+          if (!op || op.opType !== 'pos_bill' || !op.payload) continue;
+          if (committedOpIds.size === 0 || committedOpIds.has(String(op.operationId))) {
+            registerCommittedCashInvoice({ ...op.payload, operationId: op.operationId }, 'api_sync_push');
+          }
+        }
+      }
+    }
+  };
+
   let startUrl;
   if (isDevMode) {
     const parsedDev = new URL(devUrl);
@@ -593,7 +671,8 @@ async function bootstrap() {
       distDir,
       appName: APP_NAME,
       appVersion: APP_VERSION,
-      dataDir
+      dataDir,
+      onApiResponse: handleBridgeApiResponse
     });
     allowedOrigin = bridgeHandle.origin;
     startUrl = `${bridgeHandle.origin}/`;

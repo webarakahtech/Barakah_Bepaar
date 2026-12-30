@@ -13,21 +13,26 @@ function getRecoveryWatermarkPath(dataDir) {
 }
 
 function readRecoveryWatermark(dataDir) {
+  const p = getRecoveryWatermarkPath(dataDir);
+  if (!fs.existsSync(p)) return null;
   try {
-    const p = getRecoveryWatermarkPath(dataDir);
-    if (!fs.existsSync(p)) return null;
     const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object') {
+      return { unreadable: true, reason: 'INVALID_WATERMARK_OBJECT' };
+    }
     return {
+      unreadable: false,
       maxOutboxSeq: Number(parsed.maxOutboxSeq || 0),
       billCount: Number(parsed.billCount || 0),
+      committedCount: Number(parsed.committedCount || 0),
+      receiptCount: Number(parsed.receiptCount || 0),
       unresolvedOperationIds: Array.isArray(parsed.unresolvedOperationIds)
         ? parsed.unresolvedOperationIds.map(String)
         : [],
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null
     };
   } catch {
-    return null;
+    return { unreadable: true, reason: 'CORRUPT_RECOVERY_WATERMARK' };
   }
 }
 
@@ -36,6 +41,10 @@ function captureSqliteWatermark(db, dataDir) {
   try {
     const seqRow = db.prepare('SELECT COALESCE(MAX(local_seq), 0) AS maxSeq FROM local_outbox').get();
     const billRow = db.prepare('SELECT COUNT(*) AS billCount FROM local_bills').get();
+    const committedRow = db
+      .prepare("SELECT COUNT(*) AS committedCount FROM local_outbox WHERE status = 'committed'")
+      .get();
+    const receiptRow = db.prepare('SELECT COUNT(*) AS receiptCount FROM local_sync_receipts').get();
     const unresolvedRows = db
       .prepare(
         "SELECT operation_id FROM local_outbox WHERE status IN ('pending', 'syncing', 'rejected', 'outcome_unknown') ORDER BY local_seq ASC"
@@ -45,6 +54,8 @@ function captureSqliteWatermark(db, dataDir) {
     const watermark = {
       maxOutboxSeq: Number(seqRow ? seqRow.maxSeq : 0),
       billCount: Number(billRow ? billRow.billCount : 0),
+      committedCount: Number(committedRow ? committedRow.committedCount : 0),
+      receiptCount: Number(receiptRow ? receiptRow.receiptCount : 0),
       unresolvedOperationIds: unresolvedRows.map((r) => String(r.operation_id)),
       updatedAt: new Date().toISOString()
     };
@@ -62,10 +73,22 @@ function captureSqliteWatermark(db, dataDir) {
 
 function isBackupSafeAgainstWatermark(candidateDb, watermark) {
   if (!watermark) return { safe: true, reason: 'NO_WATERMARK' };
+  if (watermark.unreadable) {
+    return {
+      safe: false,
+      reason: watermark.reason || 'CORRUPT_RECOVERY_WATERMARK'
+    };
+  }
   const seqRow = candidateDb.prepare('SELECT COALESCE(MAX(local_seq), 0) AS maxSeq FROM local_outbox').get();
   const billRow = candidateDb.prepare('SELECT COUNT(*) AS billCount FROM local_bills').get();
+  const committedRow = candidateDb
+    .prepare("SELECT COUNT(*) AS committedCount FROM local_outbox WHERE status = 'committed'")
+    .get();
+  const receiptRow = candidateDb.prepare('SELECT COUNT(*) AS receiptCount FROM local_sync_receipts').get();
   const candMaxSeq = Number(seqRow ? seqRow.maxSeq : 0);
   const candBillCount = Number(billRow ? billRow.billCount : 0);
+  const candCommittedCount = Number(committedRow ? committedRow.committedCount : 0);
+  const candReceiptCount = Number(receiptRow ? receiptRow.receiptCount : 0);
 
   if (candMaxSeq < watermark.maxOutboxSeq) {
     return {
@@ -81,6 +104,22 @@ function isBackupSafeAgainstWatermark(candidateDb, watermark) {
       reason: 'MISSING_LOCAL_BILLS',
       candidateBillCount: candBillCount,
       watermarkBillCount: watermark.billCount
+    };
+  }
+  if (candCommittedCount < watermark.committedCount) {
+    return {
+      safe: false,
+      reason: 'MISSING_COMMITTED_TRANSACTIONS',
+      candidateCommittedCount: candCommittedCount,
+      watermarkCommittedCount: watermark.committedCount
+    };
+  }
+  if (candReceiptCount < watermark.receiptCount) {
+    return {
+      safe: false,
+      reason: 'MISSING_SYNC_RECEIPTS',
+      candidateReceiptCount: candReceiptCount,
+      watermarkReceiptCount: watermark.receiptCount
     };
   }
 
@@ -100,7 +139,9 @@ function isBackupSafeAgainstWatermark(candidateDb, watermark) {
   return {
     safe: true,
     candidateMaxSeq: candMaxSeq,
-    candidateBillCount: candBillCount
+    candidateBillCount: candBillCount,
+    candidateCommittedCount: candCommittedCount,
+    candidateReceiptCount: candReceiptCount
   };
 }
 
@@ -327,6 +368,8 @@ function initializeSqliteWithRecovery(dataDir, options = {}) {
   ensurePerformanceIndexes(db);
   const syncRecovery = recoverInterruptedSyncOperations(db);
   const walInfo = db.checkpoint('PASSIVE');
+  db._barakahDataDir = dataDir;
+  db._onCommitWatermark = () => captureSqliteWatermark(db, dataDir);
   captureSqliteWatermark(db, dataDir);
 
   return {

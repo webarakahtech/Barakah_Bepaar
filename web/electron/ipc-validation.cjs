@@ -517,8 +517,7 @@ function validateCashDrawerRequest(req) {
       'billNo',
       'operationId',
       'cashAmount',
-      'isEstimate',
-      'committedServerOrStore'
+      'isEstimate'
     ]),
     'cashDrawerRequest'
   );

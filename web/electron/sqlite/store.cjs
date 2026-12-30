@@ -500,7 +500,7 @@ function transitionOutboxStatus(db, authScope, rawOperationId, nextStatus, meta 
     throw createTypedError('ERR_INVALID_OUTBOX_STATUS', `Unsupported outbox status: ${nextStatus}`);
   }
 
-  return db.runInTransaction(() => {
+  const result = db.runInTransaction(() => {
     const existing = db
       .prepare('SELECT * FROM local_outbox WHERE operation_id = ? LIMIT 1')
       .get(operationId);
@@ -577,6 +577,10 @@ function transitionOutboxStatus(db, authScope, rawOperationId, nextStatus, meta 
     const updated = db.prepare('SELECT * FROM local_outbox WHERE operation_id = ? LIMIT 1').get(operationId);
     return mapOutboxRow(updated);
   }, 'IMMEDIATE');
+  if (typeof db._onCommitWatermark === 'function') {
+    db._onCommitWatermark();
+  }
+  return result;
 }
 
 function recordServerReceipt(db, authScope, receipt) {
@@ -587,7 +591,7 @@ function recordServerReceipt(db, authScope, receipt) {
   }
   const operationId = validateOperationId(receipt.operationId);
 
-  return db.runInTransaction(() => {
+  const result = db.runInTransaction(() => {
     const outboxRow = db
       .prepare('SELECT * FROM local_outbox WHERE operation_id = ? LIMIT 1')
       .get(operationId);
@@ -683,6 +687,10 @@ function recordServerReceipt(db, authScope, receipt) {
       committedAt
     };
   }, 'IMMEDIATE');
+  if (typeof db._onCommitWatermark === 'function') {
+    db._onCommitWatermark();
+  }
+  return result;
 }
 
 function updateSyncCheckpoint(db, authScope, checkpoint) {
@@ -1239,7 +1247,7 @@ function enqueueDeltaOperation(db, authScope, opSpec) {
     ? Math.max(0, Math.floor(Number(opSpec.baseRevision) || 0))
     : null;
 
-  return db.runInTransaction(() => {
+  const result = db.runInTransaction(() => {
     const existing = db
       .prepare('SELECT * FROM local_outbox WHERE operation_id = ? LIMIT 1')
       .get(operationId);
@@ -1292,6 +1300,10 @@ function enqueueDeltaOperation(db, authScope, opSpec) {
       .get(operationId);
     return { ok: true, idempotent: false, entry: mapOutboxRow(inserted) };
   }, 'IMMEDIATE');
+  if (typeof db._onCommitWatermark === 'function') {
+    db._onCommitWatermark();
+  }
+  return result;
 }
 
 function applyCatalogPullChanges(db, authScope, pullData = {}) {

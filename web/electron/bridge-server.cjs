@@ -329,9 +329,52 @@ function proxyApiRequest(req, res, targetBaseUrl, requestPathWithQuery, proxyOpt
           resHeaders[key] = value;
         }
       }
-      setSecurityHeaders(res);
-      res.writeHead(status, resHeaders);
-      upstreamRes.pipe(res);
+
+      const [pathnameOnly] = requestPathWithQuery.split('?');
+      const shouldInspectJson =
+        typeof proxyOptions.onApiResponse === 'function' &&
+        (pathnameOnly === '/api/auth.php' ||
+          (method === 'POST' && (pathnameOnly === '/api/pos_bill.php' || pathnameOnly === '/api/sync.php')));
+
+      if (!shouldInspectJson) {
+        setSecurityHeaders(res);
+        res.writeHead(status, resHeaders);
+        upstreamRes.pipe(res);
+        return;
+      }
+
+      const resChunks = [];
+      let resBytes = 0;
+      let exceedLimit = false;
+      upstreamRes.on('data', (chunk) => {
+        resChunks.push(chunk);
+        resBytes += chunk.length;
+        if (resBytes > 1024 * 1024) {
+          exceedLimit = true;
+        }
+      });
+      upstreamRes.on('end', () => {
+        const resBuffer = Buffer.concat(resChunks);
+        setSecurityHeaders(res);
+        res.writeHead(status, resHeaders);
+        res.end(resBuffer);
+        if (!exceedLimit) {
+          try {
+            const responseJson = JSON.parse(resBuffer.toString('utf8'));
+            const requestJson = bodyBuffer.length > 0 ? JSON.parse(bodyBuffer.toString('utf8')) : null;
+            proxyOptions.onApiResponse({
+              method,
+              pathname: pathnameOnly,
+              requestPathWithQuery,
+              status,
+              requestJson,
+              responseJson
+            });
+          } catch {
+            // Non-JSON response ignored
+          }
+        }
+      });
     });
 
     upstreamReq.on('timeout', () => {
@@ -396,6 +439,7 @@ async function createBridgeServer(options = {}) {
   const appVersion = options.appVersion || '0.0.0';
   const allowLoopbackHttp = Boolean(options.allowLoopbackHttp);
   const caCert = options.caCert;
+  const onApiResponse = typeof options.onApiResponse === 'function' ? options.onApiResponse : null;
 
   let backendConfig;
   if (options.apiTarget !== undefined) {
@@ -480,7 +524,8 @@ async function createBridgeServer(options = {}) {
       }
       proxyApiRequest(req, res, backendConfig.targetUrl, `${requestPath}${requestSearch}`, {
         allowLoopbackHttp: backendConfig.allowLoopbackHttp,
-        caCert
+        caCert,
+        onApiResponse
       });
       return;
     }

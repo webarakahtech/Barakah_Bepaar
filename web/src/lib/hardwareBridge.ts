@@ -76,7 +76,6 @@ export async function triggerAuthorizedCashDrawer(params: {
   billId?: string;
   billNo?: string;
   operationId?: string;
-  committedServerOrStore?: boolean;
   reason?: string;
 }): Promise<CashDrawerResult> {
   const settings = loadHardwareSettings();
@@ -127,7 +126,6 @@ export async function triggerAuthorizedCashDrawer(params: {
       paymentMode: params.paymentMode,
       cashAmount: cashAmt,
       isEstimate: Boolean(params.isEstimate),
-      committedServerOrStore: params.committedServerOrStore ?? true,
       reason: params.reason || `FINALIZED_${params.paymentMode}_PAYMENT`
     });
     if (res.ok) {

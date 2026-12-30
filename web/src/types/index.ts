@@ -452,10 +452,10 @@ declare global {
         operationId?: string;
         cashAmount?: number;
         isEstimate?: boolean;
-        committedServerOrStore?: boolean;
       }) => Promise<CashDrawerResult>;
       getSimulation: () => Promise<{
         enabled: boolean;
+        lockedOutInProduction?: boolean;
         disconnectedPrinters: string[];
         failNextPrintReason: string | null;
         failNextDrawerReason: string | null;
