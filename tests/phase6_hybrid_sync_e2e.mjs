@@ -82,6 +82,16 @@ function computeContractFingerprint(opType, payload) {
   return crypto.createHash('sha256').update(json, 'utf8').digest('hex');
 }
 
+function computeInvoiceRoundOffPaise(rawPaise) {
+  const safe = Math.trunc(Number(rawPaise) || 0);
+  if (safe <= 0) return { netPaise: 0, roundOffPaise: 0 };
+  if (safe < 100) return { netPaise: safe, roundOffPaise: 0 };
+  const rem = safe % 100;
+  const rupees = Math.trunc(safe / 100) + (rem >= 50 ? 1 : 0);
+  const netPaise = rupees * 100;
+  return { netPaise, roundOffPaise: netPaise - safe };
+}
+
 function makeBillPayload({
   id,
   billNo,
@@ -106,9 +116,15 @@ function makeBillPayload({
   isGstBill = false,
   taxSlabId = null,
 } = {}) {
-  const total = Math.round(rate * qty * 100) / 100;
-  const net = total;
-  const paid = paidAmount === null ? net - pendingAmount : paidAmount;
+  const rawLinePaise = Math.round(rate * qty * 100 + 1e-9);
+  const total = Number((rawLinePaise / 100).toFixed(2));
+  const roundInfo = computeInvoiceRoundOffPaise(rawLinePaise);
+  const net = Number((roundInfo.netPaise / 100).toFixed(2));
+  const roundOff = Number((roundInfo.roundOffPaise / 100).toFixed(2));
+  const pendingPaise = Math.round(pendingAmount * 100);
+  const paid = paidAmount === null
+    ? Number(((roundInfo.netPaise - pendingPaise) / 100).toFixed(2))
+    : paidAmount;
   const item = {
     productId,
     variantId,
@@ -140,6 +156,7 @@ function makeBillPayload({
     grossAmount: total,
     discountAmount: 0,
     costTotal: Math.round(cost * qty * 100) / 100,
+    roundOff,
     netAmount: net,
     paidAmount: paid,
     pendingAmount,
@@ -1411,6 +1428,61 @@ async function main() {
     assert.equal(r.status, 'committed', `Priority 4 admin op ${r.opType} failed: ${JSON.stringify(r)}`);
   }
 
+  // Verify settlement rounding boundary policy (< ₹1 preserves 2 decimals; >= ₹1 rounds nearest rupee HALF_UP)
+  assert.deepEqual(computeInvoiceRoundOffPaise(49), { netPaise: 49, roundOffPaise: 0 });
+  assert.deepEqual(computeInvoiceRoundOffPaise(99), { netPaise: 99, roundOffPaise: 0 });
+  assert.deepEqual(computeInvoiceRoundOffPaise(100), { netPaise: 100, roundOffPaise: 0 });
+  assert.deepEqual(computeInvoiceRoundOffPaise(149), { netPaise: 100, roundOffPaise: -49 });
+  assert.deepEqual(computeInvoiceRoundOffPaise(150), { netPaise: 200, roundOffPaise: 50 });
+  assert.deepEqual(computeInvoiceRoundOffPaise(308642), { netPaise: 308600, roundOffPaise: -42 });
+
+  // Verify authoritative 6-decimal settlement & rounding reconciliation on p4BillPayload
+  assert.equal(p4BillPayload.grossAmount, 3086.42);
+  assert.equal(p4BillPayload.roundOff, -0.42);
+  assert.equal(p4BillPayload.netAmount, 3086);
+  assert.equal(p4BillPayload.paidAmount, 3086);
+  assert.equal(p4BillPayload.pendingAmount, 0);
+
+  const p4SubRupeeBill = makeBillPayload({
+    id: 'p6-bill-sub1',
+    billNo: 'SH1-P6-SUB1',
+    customerCode: 'P6CUST1',
+    customerName: 'Sub-Rupee Customer',
+    productId: 'qa-manjal-kombu',
+    variantId: '__base__',
+    code: '9109',
+    name: 'QA-MANJAL-KOMBU',
+    unit: 'g',
+    qty: 250,
+    factorToBase: 0.001,
+    baseQtyDeducted: 0.25,
+    rate: 0.00196, // 250 * 0.00196 = 0.49 (< ₹1 preserves 2-decimal settlement)
+    cost: 0.00078,
+  });
+  assert.equal(p4SubRupeeBill.grossAmount, 0.49);
+  assert.equal(p4SubRupeeBill.roundOff, 0);
+  assert.equal(p4SubRupeeBill.netAmount, 0.49);
+
+  const p4HalfUpBill = makeBillPayload({
+    id: 'p6-bill-halfup',
+    billNo: 'SH1-P6-HLF',
+    customerCode: 'P6CUST1',
+    customerName: 'Half-Up Customer',
+    productId: 'qa-manjal-kombu',
+    variantId: '__base__',
+    code: '9109',
+    name: 'QA-MANJAL-KOMBU',
+    unit: 'g',
+    qty: 250,
+    factorToBase: 0.001,
+    baseQtyDeducted: 0.25,
+    rate: 0.006, // 250 * 0.006 = 1.50 (>= ₹1 HALF_UP -> ₹2.00, roundOff +0.50)
+    cost: 0.00078,
+  });
+  assert.equal(p4HalfUpBill.grossAmount, 1.5);
+  assert.equal(p4HalfUpBill.roundOff, 0.5);
+  assert.equal(p4HalfUpBill.netAmount, 2);
+
   const p4ShopPush = await api('/api/sync.php?action=push_operations', {
     method: 'POST',
     token: shop1Token,
@@ -1425,11 +1497,27 @@ async function main() {
           fingerprint: computeContractFingerprint('pos_bill', p4BillPayload),
           payload: p4BillPayload,
         },
+        {
+          operationId: 'op-p4-bill-sub1',
+          opType: 'pos_bill',
+          localSeq: 71,
+          fingerprint: computeContractFingerprint('pos_bill', p4SubRupeeBill),
+          payload: p4SubRupeeBill,
+        },
+        {
+          operationId: 'op-p4-bill-halfup',
+          opType: 'pos_bill',
+          localSeq: 72,
+          fingerprint: computeContractFingerprint('pos_bill', p4HalfUpBill),
+          payload: p4HalfUpBill,
+        },
       ],
     },
   });
   assert.equal(p4ShopPush.status, 200);
-  assert.equal(p4ShopPush.json.results[0].status, 'committed', `Priority 4 6-decimal bill failed: ${JSON.stringify(p4ShopPush.json)}`);
+  for (const r of p4ShopPush.json.results) {
+    assert.equal(r.status, 'committed', `Priority 4 rounding bill ${r.operationId} failed: ${JSON.stringify(r)}`);
+  }
 
   const inspectP4 = runSeeder('inspect');
   const p4BillItem = inspectP4.bill_items.find(it => it.bill_id === 'p6-bill-p4-6dec');
@@ -1437,6 +1525,13 @@ async function main() {
   assert.equal(Number(p4BillItem.rate), 12.345678, 'bill_items.rate must retain full 6-decimal precision without paise truncation');
   assert.equal(Number(p4BillItem.cost), 0.00078, 'bill_items.cost must retain sub-paisa weighted gram/kg precision without paise truncation');
   assert.equal(p4BillItem.name, 'பாசுமதி அரிசி - QA-MANJAL-KOMBU', 'Tamil Unicode item name must survive MySQL round-trip');
+  const p4BillHdr = inspectP4.bills.find(b => b.id === 'p6-bill-p4-6dec');
+  assert.equal(Number(p4BillHdr.gross_amount), 3086.42);
+  assert.equal(Number(p4BillHdr.net_amount), 3086);
+  const subBillHdr = inspectP4.bills.find(b => b.id === 'p6-bill-sub1');
+  assert.equal(Number(subBillHdr.net_amount), 0.49, 'Sub-rupee bill must keep 2-decimal settlement ₹0.49');
+  const halfUpHdr = inspectP4.bills.find(b => b.id === 'p6-bill-halfup');
+  assert.equal(Number(halfUpHdr.net_amount), 2, '₹1.50 bill must settle HALF_UP at ₹2.00');
 
   const p4Purchase = inspectP4.purchases.find(p => p.id === 'p6-pur-6dec');
   assert.ok(p4Purchase, 'Priority 4 6-decimal purchase must exist in purchases');
@@ -1449,6 +1544,9 @@ async function main() {
   const pulledP4Bill = (p4PullAdmin.json.changes?.bills || []).find(b => b.id === 'p6-bill-p4-6dec');
   assert.ok(pulledP4Bill, 'Admin pull_changes must return Priority 4 6-decimal bill');
   assert.equal(pulledP4Bill.customerName, 'பாசுமதி அரிசி வாடிக்கையாளர்');
+  assert.equal(pulledP4Bill.grossAmount, 3086.42);
+  assert.equal(pulledP4Bill.roundOff, -0.42);
+  assert.equal(pulledP4Bill.netAmount, 3086);
   assert.equal(pulledP4Bill.items[0].rate, 12.345678, 'Pulled bill item rate must retain 6-decimal precision');
   assert.equal(pulledP4Bill.items[0].cost, 0.00078, 'Pulled bill item cost must retain sub-paisa weighted precision');
   const pulledP4Prod = (p4PullAdmin.json.changes?.products || []).find(p => p.id === 'qa-p4-tamil');
