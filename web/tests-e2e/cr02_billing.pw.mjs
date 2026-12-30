@@ -12,6 +12,8 @@ const CREDS_PATH = process.env.QA_CREDS_PATH
   ? path.resolve(process.env.QA_CREDS_PATH)
   : path.resolve(import.meta.dirname, '../../qa-staging/.qa-runtime.json');
 const IS_REAL_PHP_MYSQL = process.env.QA_PHP_MYSQL_SEED === '1';
+const PRICE_FLOOR_BARCODE = IS_REAL_PHP_MYSQL ? '890910700001' : '8909900009107';
+const OFFER_UNIT_RATE = IS_REAL_PHP_MYSQL ? 50 : 55;
 const SHOT_DIR = process.env.CR02_SCREENSHOT_DIR || '';
 
 function getQaCreds() {
@@ -102,7 +104,7 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
     await snap(page, 'cr02-pos-default-bcode-off.png');
 
     // Barcode-only scan while BCODE is disabled must NOT match product by barcode
-    await codeInput.fill('8909900009107');
+    await codeInput.fill(PRICE_FLOOR_BARCODE);
     await codeInput.press('Enter');
     const notFoundAlert = page.locator('[data-bb-top-modal="pos-dialog"] [role="alertdialog"]');
     await expect(notFoundAlert).toBeVisible();
@@ -124,7 +126,7 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
 
     // Hardware scanner burst test: rapid scan of barcode + Enter selects item into Qty; after Qty Enter, trailing Enter within burst window must NOT open finalize
     await page.locator('input[data-nav-order="90"]').focus();
-    await page.keyboard.type('8909900009107', { delay: 8 });
+    await page.keyboard.type(PRICE_FLOOR_BARCODE, { delay: 8 });
     await page.keyboard.press('Enter');
     await expect(page.locator('input[data-nav-order="140"]')).toBeFocused();
     await page.locator('input[data-nav-order="140"]').press('Enter');
@@ -236,7 +238,7 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
     const creditDetails = page.getByRole('dialog', { name: 'Credit Customer Details' });
     await expect(creditDetails).toBeVisible();
     await creditDetails.getByTestId('wizard-credit-amt').fill('20');
-    await expect(creditDetails.getByTestId('wizard-payable-now')).toContainText('₹35.00');
+    await expect(creditDetails.getByTestId('wizard-payable-now')).toContainText(`₹${(OFFER_UNIT_RATE - 20).toFixed(2)}`);
     await creditDetails.getByTestId('wizard-cust-phone').fill('+91 98401-55667');
     await creditDetails.getByTestId('wizard-cust-name').fill('Karthik Traders');
     await snap(page, 'cr02-credit-details.png');
