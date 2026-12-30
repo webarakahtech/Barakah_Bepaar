@@ -34,6 +34,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cardTerminal, setCardTerminal] = useState(settings.cardTerminal);
   const modalRef = useRef<HTMLDivElement>(null);
   const [diag, setDiag] = useState<BarakahBridgeDiagnostic | null>(null);
+  const [backendStatus, setBackendStatus] = useState<{
+    configured: boolean;
+    apiTarget: string | null;
+    envLocked: boolean;
+    hasUnresolvedOperations: boolean;
+  } | null>(null);
+  const [editingBackend, setEditingBackend] = useState(false);
+  const [backendInput, setBackendInput] = useState('');
+  const [backendMsg, setBackendMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [scaleProbeMsg, setScaleProbeMsg] = useState<string | null>(null);
 
   const supportsWebSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
@@ -46,8 +55,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setBaudRate(settings.baudRate);
       setScaleModel(settings.scaleModel);
       setCardTerminal(settings.cardTerminal);
+      setEditingBackend(false);
+      setBackendMsg(null);
       if (window.barakahFs) {
         window.barakahFs.getDiagnostic().then(setDiag).catch(() => {});
+        window.barakahFs.getBackendConfigStatus?.().then((st) => {
+          setBackendStatus(st);
+          setBackendInput(st.apiTarget || 'https://');
+        }).catch(() => {});
       }
     }
   }, [isOpen, settings]);
@@ -250,6 +265,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div style={{ fontFamily: 'monospace' }}>
                     {diag.bridgePort ? `http://127.0.0.1:${diag.bridgePort}` : (isEng ? 'Initializing...' : 'தொடங்குகிறது...')}
                   </div>
+                  {backendStatus && (
+                    <>
+                      <div>{isEng ? 'Backend API:' : 'சர்வர் முகவரி:'}</div>
+                      <div>
+                        {!editingBackend ? (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: backendStatus.configured ? '#15803D' : '#B45309' }}>
+                              {backendStatus.apiTarget || (isEng ? 'Not Configured' : 'அமைக்கப்படவில்லை')}
+                            </span>
+                            {!backendStatus.envLocked && (
+                              <button
+                                type="button"
+                                className="win-btn-classic"
+                                style={{ fontSize: 10, height: 20 }}
+                                onClick={() => {
+                                  setBackendMsg(null);
+                                  setBackendInput(backendStatus.apiTarget || 'https://');
+                                  setEditingBackend(true);
+                                }}
+                              >
+                                {isEng ? 'Configure' : 'அமை'}
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              type="url"
+                              className="win-input-classic"
+                              value={backendInput}
+                              onChange={(e) => setBackendInput(e.target.value)}
+                              placeholder="https://pos.yourstore.com"
+                              style={{ flex: 1, height: 22, fontSize: 10.5 }}
+                            />
+                            <button
+                              type="button"
+                              className="win-btn-classic"
+                              style={{ fontSize: 10, height: 22 }}
+                              onClick={async () => {
+                                try {
+                                  const next = await window.barakahFs?.saveBackendConfig?.({ apiTarget: backendInput.trim() });
+                                  if (next) {
+                                    setBackendStatus(next);
+                                    setEditingBackend(false);
+                                    setBackendMsg({ ok: true, text: isEng ? 'Saved backend URL.' : 'சர்வர் முகவரி சேமிக்கப்பட்டது.' });
+                                  }
+                                } catch (err) {
+                                  setBackendMsg({ ok: false, text: err instanceof Error ? err.message : 'Invalid URL' });
+                                }
+                              }}
+                            >
+                              {isEng ? 'Save' : 'சேமி'}
+                            </button>
+                            <button
+                              type="button"
+                              className="win-btn-classic"
+                              style={{ fontSize: 10, height: 22 }}
+                              onClick={() => setEditingBackend(false)}
+                            >
+                              {isEng ? 'Cancel' : 'ரத்து'}
+                            </button>
+                          </div>
+                        )}
+                        {backendMsg && (
+                          <div style={{ fontSize: 10, color: backendMsg.ok ? '#15803D' : '#B91C1C', marginTop: 2 }}>
+                            {backendMsg.text}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                   <div>{isEng ? 'Local Data Dir:' : 'தரவு கோப்புறை:'}</div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontFamily: 'monospace', fontSize: 10.5 }}>{diag.dataDir}</span>

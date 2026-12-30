@@ -1,8 +1,14 @@
 {
   "name": "barakah-bepaar-retail",
+  "productName": "Barakah Bepaar",
   "private": true,
   "version": "1.21.2",
   "description": "Barakah Bepaar - Retail Management Software [GST Version]",
+  "author": {
+    "name": "Barakah Tech",
+    "email": "support@barakahtech.com"
+  },
+  "homepage": "https://barakahtech.com",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -28,8 +34,8 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^33.0.0",
-    "electron-builder": "^25.0.0",
+    "electron": "36.9.5",
+    "electron-builder": "25.1.8",
     "typescript": "^5.6.3",
     "vite": "^6.0.0"
   }

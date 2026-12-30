@@ -53,6 +53,8 @@ jobs:
           npm ci
           npm test
           npm run build
+          node electron/verify-electron.mjs
+          node electron/test-phase5-sqlite.mjs
 
       - name: Setup PHP 8.3 & Test PHP Rules
         uses: shivammathur/setup-php@v2
@@ -95,6 +97,7 @@ jobs:
           PHP_PID=$!
           sleep 2
           PHP_QA_BASE_URL=http://127.0.0.1:8085 node tests/php_mysql_http_e2e.mjs
+          PHP_QA_BASE_URL=http://127.0.0.1:8085 node tests/phase6_hybrid_sync_e2e.mjs
           (
             cd web
             QA_BASE_URL=http://127.0.0.1:8085 QA_PHP_MYSQL_SEED=1 QA_CREDS_PATH=../tests/.qa-php-creds.json npx playwright test --reporter=list

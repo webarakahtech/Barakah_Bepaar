@@ -243,11 +243,26 @@ if ($mode === 'inspect') {
     exit(0);
 }
 
+if ($mode === 'prune_sync_log') {
+    $maxRev = isset($argv[2]) && is_numeric($argv[2]) ? (int) $argv[2] : 0;
+    $keepFullReset = (($argv[3] ?? '') === 'keep_full_reset');
+    if ($maxRev <= 0) {
+        fwrite(STDERR, "Usage: seed_mysql_qa.php prune_sync_log <maxRevision> [keep_full_reset]\n");
+        exit(1);
+    }
+    if ($keepFullReset) {
+        $stmt = $pdo->prepare("DELETE FROM sync_change_log WHERE store_revision <= ? AND entity_type <> 'full_reset'");
+    } else {
+        $stmt = $pdo->prepare('DELETE FROM sync_change_log WHERE store_revision <= ?');
+    }
+    $stmt->execute([$maxRev]);
+    echo json_encode(['ok' => true, 'deletedRows' => $stmt->rowCount(), 'prunedThroughRevision' => $maxRev, 'keepFullReset' => $keepFullReset]) . "\n";
+    exit(0);
+}
+
 // Strict MySQL mode check & schema reset (QA database ONLY)
 $pdo->exec("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'");
-ensure_relational_stock_tables($pdo);
-ensure_bill_metadata_table($pdo);
-ensure_shop_transfer_meta_table($pdo);
+ensure_all_runtime_tables($pdo);
 
 $tables = [
     'bill_items', 'bill_metadata', 'bills', 'sales_returns',
@@ -261,11 +276,11 @@ $tables = [
 foreach ($tables as $t) {
     $pdo->exec("DELETE FROM `{$t}`");
 }
-foreach (['login_rate_limits', 'staff_pin_rate_limits'] as $rlTable) {
+foreach (['sync_change_log', 'sync_device_checkpoints', 'sync_operation_receipts', 'login_rate_limits', 'staff_pin_rate_limits'] as $auxTable) {
     try {
-        $pdo->exec("DELETE FROM `{$rlTable}`");
+        $pdo->exec("DELETE FROM `{$auxTable}`");
     } catch (Throwable $e) {
-        // Table created lazily by auth/delta endpoints
+        // Auxiliary table may be created lazily on first use
     }
 }
 

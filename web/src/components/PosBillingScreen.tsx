@@ -8,19 +8,26 @@ import { ThermalReceiptModal } from './ThermalReceiptModal';
 import { TransferSlipModal } from './TransferSlipModal';
 import { GridNumericInput } from './GridCellInput';
 import {
+  awaitPendingBillEnqueue,
+  loadAdminStore,
   recordPosInvoiceToAdminStore,
+  saveAdminStore,
   getSharedProductsForPos,
   getSharedCustomersForPos,
   getSharedInvoicesForPos,
   getNextInvoiceSeqForShop,
   getConfiguredUpiAccounts,
-  loadAdminStore,
   upsertCustomerInStore,
   AdminCustomer,
   ShopTransferRecord,
   UpiAccountConfig
 } from '../lib/shopStore';
-import { generateOperationId, STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import {
+  generateOperationId,
+  getOutboxStorageError,
+  hasSqliteDesktopBridge,
+  STORE_SYNCED_EVENT
+} from '../lib/offlineSync';
 import { checkAndEnforceActiveAuthExpiry, getApiSessionIdentity, getApiToken, sendAdminDeltaToApi } from '../lib/apiClient';
 import { getPermissionsForUser } from '../lib/userStore';
 import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../lib/uom';
@@ -1380,7 +1387,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   // Unified Finalize & Save Invoice (used by Enter Wizard and F2 PaymentModal)
-  const finalizeAndSaveInvoice = (finalPayment: PaymentDetails, shouldPrint: boolean, customerOverride?: Customer): boolean => {
+  const finalizeAndSaveInvoice = async (
+    finalPayment: PaymentDetails,
+    shouldPrint: boolean,
+    customerOverride?: Customer
+  ): Promise<boolean> => {
     const effectiveCustomer = customerOverride || activeCustomer;
     if (checkAndEnforceActiveAuthExpiry().expired) {
       setIsSaveConfirmOpen(false);
@@ -1607,7 +1618,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       createdAt: editingOriginalInv?.createdAt || new Date().toISOString()
     };
 
+    const preSaveStoreSnapshot = hasSqliteDesktopBridge() ? loadAdminStore() : null;
     const savedBill = recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId, editingBillId || undefined);
+    const persistedOk = await awaitPendingBillEnqueue();
+    if (!persistedOk && preSaveStoreSnapshot) {
+      saveAdminStore(preSaveStoreSnapshot);
+      setProducts(getSharedProductsForPos(shopId));
+      const rolledCust = getSharedCustomersForPos();
+      setCustomers(rolledCust);
+      setInvoicesHistory(getSharedInvoicesForPos(shopId));
+      void posAlert(
+        getOutboxStorageError() ||
+          (isEnglishOnly
+            ? 'Failed to commit bill into local SQLite database. Transaction was rolled back.'
+            : 'உள்ளூர் SQLite தரவுத்தளத்தில் பில்லை சேமிக்க முடியவில்லை. பரிவர்த்தனை ரத்து செய்யப்பட்டது.'),
+        { title: isEnglishOnly ? 'Local Database Rollback' : 'தரவுத்தளப் பிழை', tone: 'warning' }
+      );
+      return false;
+    }
     setProducts(getSharedProductsForPos(shopId));
     const freshCustomers = getSharedCustomersForPos();
     setCustomers(freshCustomers);
@@ -1703,7 +1731,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     setChangeReturnedAmt((payload.payment.changeAmount || 0).toFixed(2));
-    const saved = finalizeAndSaveInvoice(payload.payment, true, resolvedCustomer);
+    const saved = await finalizeAndSaveInvoice(payload.payment, true, resolvedCustomer);
     return saved ? { ok: true } : { ok: false, error: 'Invoice validation blocked saving. Check bill details.' };
   };
 
@@ -4070,7 +4098,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         onConfirmPayment={p => {
           setIsPaymentModalOpen(false);
           setChangeReturnedAmt(p.changeAmount.toFixed(2));
-          finalizeAndSaveInvoice(p, true);
+          void finalizeAndSaveInvoice(p, true);
         }}
       />
 

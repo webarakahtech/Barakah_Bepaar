@@ -844,4 +844,32 @@ $fakeDer = "\x30\x44\x02\x20" . $fakeR . "\x02\x20" . $fakeS;
 $p1363 = der_ecdsa_p256_to_p1363($fakeDer);
 assert_true($p1363 === ($fakeR . $fakeS) && strlen($p1363) === 64, 'der_ecdsa_p256_to_p1363 must convert ASN.1 DER signature to 64-byte raw P1363');
 
-echo "All PHP stock_rules & security unit tests passed (138 assertions).\n";
+// 9. Canonical contract fingerprint determinism, {} vs [] distinction, Unicode, negatives & 6-decimal precision
+$fpEmptyObj = compute_contract_fingerprint('upsert_product', json_decode('{"product":{"shopRates":{}}}', false));
+$fpEmptyArr = compute_contract_fingerprint('upsert_product', json_decode('{"product":{"shopRates":[]}}', false));
+assert_true($fpEmptyObj !== $fpEmptyArr, 'compute_contract_fingerprint must distinguish empty object {} from empty array []');
+
+$fpOrderedA = compute_contract_fingerprint('pos_bill', json_decode(
+    '{"b":12.345678,"a":-12.5,"tamil":"பாசுமதி அரிசி","nested":{"z":{},"a":[]},"operationId":"op-1","localSeq":1,"deviceId":"d1"}',
+    false
+));
+$fpOrderedB = compute_contract_fingerprint('pos_bill', json_decode(
+    '{"nested":{"a":[],"z":{}},"tamil":"பாசுமதி அரிசி","a":-12.5,"b":12.345678,"operationId":"op-999","localSeq":99,"deviceId":"d2","contractVersion":"1.0","expectedRevision":42}',
+    false
+));
+assert_true($fpOrderedA === $fpOrderedB && strlen($fpOrderedA) === 64, 'compute_contract_fingerprint must canonicalize nested key order and ignore volatile keys');
+
+$all13OpTypes = [
+    'pos_bill', 'purchase_inward', 'allocate_stock', 'return_to_hq',
+    'shop_transfer', 'collect_udhar', 'cancel_return_bill', 'vendor_payment',
+    'record_pos_event', 'upsert_customer', 'upsert_product', 'upsert_shop_rates', 'stock_adjust',
+];
+$seenOpHashes = [];
+foreach ($all13OpTypes as $opT) {
+    $h = compute_contract_fingerprint($opT, json_decode('{"rate":12.345678,"cost":0.000789,"note":"பாசுமதி அரிசி","delta":-12.5,"meta":{},"tags":[]}', false));
+    assert_true(preg_match('/^[a-f0-9]{64}$/', $h) === 1, "Fingerprint for {$opT} must be 64-char hex");
+    assert_true(!isset($seenOpHashes[$h]), "Distinct opType {$opT} must produce distinct fingerprint");
+    $seenOpHashes[$h] = true;
+}
+
+echo "All PHP stock_rules & security unit tests passed (153 assertions).\n";

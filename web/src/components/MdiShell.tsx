@@ -484,7 +484,7 @@ export const MdiShell: React.FC<MdiShellProps> = ({
             onClick={() => {
               if (authRequired) {
                 window.dispatchEvent(new CustomEvent('barakah:auth-required', { detail: { status: 401, message: 'Session expired or offline authorization must be verified online to resume sync.' } }));
-              } else if (rejectedCount > 0) {
+              } else if (rejectedCount > 0 || outcomeUnknownCount > 0) {
                 setRejectedDialogOpen(true);
               } else {
                 void syncNow();
