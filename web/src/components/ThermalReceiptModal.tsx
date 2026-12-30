@@ -1,7 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Invoice } from '../types';
-import { formatPosQty, formatPosUnitRate } from '../lib/posBillingHelpers';
-import { extractTamilSegment } from '../lib/tamilKeyboard';
+import { formatPosQty, formatPosUnitRate, formatReceiptLineDescription } from '../lib/posBillingHelpers';
 import { loadAdminStore } from '../lib/shopStore';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
@@ -21,12 +20,18 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const printBtnRef = useRef<HTMLButtonElement>(null);
+  const isPrintingLockRef = useRef(false);
   const handlePrint = () => {
+    if (isPrintingLockRef.current) return;
+    isPrintingLockRef.current = true;
     document.body.classList.add('bb-printing-receipt');
-    const cleanup = () => document.body.classList.remove('bb-printing-receipt');
+    const cleanup = () => {
+      document.body.classList.remove('bb-printing-receipt');
+      isPrintingLockRef.current = false;
+    };
     window.addEventListener('afterprint', cleanup, { once: true });
     window.print();
-    window.setTimeout(cleanup, 4000);
+    window.setTimeout(cleanup, 1200);
   };
 
   useModalFocusTrap({
@@ -36,6 +41,14 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
     onClose,
     onKeyDown: e => {
+      if (e.repeat) {
+        if (e.key === 'Enter' || (e.altKey && e.key.toLowerCase() === 'p')) {
+          e.preventDefault();
+          e.stopPropagation();
+          return true;
+        }
+        return false;
+      }
       if (e.altKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         e.stopPropagation();
@@ -164,6 +177,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             <span>{invoice.time}</span>
             <span>{invoice.date}</span>
           </div>
+          {invoice.customer && invoice.customer.code.toUpperCase() !== 'F1' && (
+            <div style={{ fontSize: 11, fontWeight: 'bold', marginBottom: 4 }}>
+              Customer: {invoice.customer.name}{invoice.customer.phone1 ? ` (${invoice.customer.phone1})` : ''}
+            </div>
+          )}
 
           <div style={{ borderTop: '1px dashed #000', margin: '3px 0' }}></div>
 
@@ -186,11 +204,13 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
               !rawUnit || rawUnit.toLowerCase() === cleanNameLower || cleanNameLower.includes(rawUnit.toLowerCase())
                 ? item.product.unit
                 : rawUnit;
+            const receiptDesc = formatReceiptLineDescription(item);
+            const hsnText = item.product.hsnCode ? `HSN:${item.product.hsnCode}` : '';
             return (
             <div key={idx} style={{ marginBottom: 2 }}>
-              <div style={{ display: 'flex', fontSize: 11.5 }}>
-                <span style={{ width: '40%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {item.product.name}
+              <div style={{ display: 'flex', fontSize: 11.5, alignItems: 'flex-start' }}>
+                <span style={{ width: '40%', whiteSpace: 'normal', wordBreak: 'break-word', fontFamily: "'Noto Sans Tamil', 'Times New Roman', serif" }}>
+                  {receiptDesc}
                 </span>
                 <span style={{ width: '16%', textAlign: 'right' }}>
                   {formatPosQty(item.quantity)}{receiptUnit ? ` ${receiptUnit}` : ''}
@@ -199,26 +219,11 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
                 <span style={{ width: '14%', textAlign: 'right' }}>{formatPosUnitRate(item.rate)}</span>
                 <span style={{ width: '15%', textAlign: 'right' }}>{item.lineValue.toFixed(2)}</span>
               </div>
-              {(() => {
-                const embeddedTa = extractTamilSegment(item.product.name);
-                const rawTa = (item.product.tamilName || '').trim();
-                const isRedundantAsciiPrefix =
-                  rawTa !== '' &&
-                  cleanNameLower.startsWith(rawTa.toLowerCase()) &&
-                  !/[\u0B80-\u0BFF]/.test(rawTa);
-                const cleanTa = rawTa && !embeddedTa && !isRedundantAsciiPrefix && rawTa.toLowerCase() !== cleanNameLower
-                  ? rawTa
-                  : '';
-                const hsnText = item.product.hsnCode ? `HSN:${item.product.hsnCode}` : '';
-                if (!cleanTa && !hsnText) return null;
-                return (
-                  <div style={{ fontSize: 10, color: '#222', fontFamily: "'Noto Sans Tamil', sans-serif" }}>
-                    {cleanTa}
-                    {cleanTa && hsnText ? ' · ' : ''}
-                    {hsnText}
-                  </div>
-                );
-              })()}
+              {hsnText && (
+                <div style={{ fontSize: 10, color: '#222' }}>
+                  {hsnText}
+                </div>
+              )}
             </div>
             );
           })}
@@ -296,8 +301,20 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
         })()}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: 6, background: '#ECE9D8', borderTop: '1px solid #808080' }}>
-          <button ref={printBtnRef} type="button" className="win-btn-classic" style={{ width: 95, fontWeight: 'bold' }} onClick={handlePrint}>
-            {isEnglish ? 'Print (Alt+P)' : 'அச்சிடு (Alt+P)'}
+          <button
+            ref={printBtnRef}
+            type="button"
+            className="win-btn-classic"
+            style={{ width: 110, fontWeight: 'bold' }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && e.repeat) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
+            onClick={handlePrint}
+          >
+            {isEnglish ? 'Print (Enter / Alt+P)' : 'அச்சிடு (Enter)'}
           </button>
           <button type="button" className="win-btn-classic" style={{ width: 70 }} onClick={onClose}>
             {isEnglish ? 'Close' : 'மூடு'}

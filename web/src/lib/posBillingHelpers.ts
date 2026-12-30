@@ -1,4 +1,4 @@
-import type { CartItem, Invoice, InvoiceTaxClassification, Product, TaxClassification } from '../types';
+import type { CartItem, Customer, Invoice, InvoiceTaxClassification, Product, TaxClassification } from '../types';
 import type { AdminBill, AdminProduct, AdminStoreData, AdminTaxSlab, RetailSchemeRule } from './shopStore';
 import {
   UomDefinitionLike,
@@ -982,7 +982,12 @@ function normalizeStr(v?: string): string {
  * Ranks & filters POS products case-insensitively so exact code/barcode matches
  * always rank first ahead of prefix or substring matches (e.g. "101" before "1010").
  */
-export function filterAndRankPosProducts(products: Product[], rawQuery: string): Product[] {
+export function filterAndRankPosProducts(
+  products: Product[],
+  rawQuery: string,
+  opts?: { includeBarcode?: boolean }
+): Product[] {
+  const includeBarcode = opts?.includeBarcode ?? true;
   const query = normalizeStr(rawQuery);
   if (!query) return [];
 
@@ -990,21 +995,21 @@ export function filterAndRankPosProducts(products: Product[], rawQuery: string):
   for (let idx = 0; idx < products.length; idx++) {
     const p = products[idx];
     const code = normalizeStr(p.code);
-    const barcode = normalizeStr(p.barcode);
+    const barcode = includeBarcode ? normalizeStr(p.barcode) : '';
     const name = normalizeStr(p.name);
     const tamil = normalizeStr(p.tamilName);
     const vLabel = normalizeStr(p.variantLabel);
-    const extraMatch = (p.extraBarcodes || []).some(eb => normalizeStr(eb.barcode) === query);
-    const extraSubMatch = (p.extraBarcodes || []).some(eb => normalizeStr(eb.barcode).includes(query));
+    const extraMatch = includeBarcode && (p.extraBarcodes || []).some(eb => normalizeStr(eb.barcode) === query);
+    const extraSubMatch = includeBarcode && (p.extraBarcodes || []).some(eb => normalizeStr(eb.barcode).includes(query));
 
     let score = -1;
-    if (code === query || barcode === query) {
+    if (code === query || (includeBarcode && barcode === query)) {
       score = 0;
     } else if (extraMatch) {
       score = 1;
-    } else if (code.startsWith(query) || barcode.startsWith(query) || vLabel.startsWith(query) || name.startsWith(query)) {
+    } else if (code.startsWith(query) || (includeBarcode && barcode.startsWith(query)) || vLabel.startsWith(query) || name.startsWith(query)) {
       score = 2;
-    } else if (code.includes(query) || barcode.includes(query) || name.includes(query) || tamil.includes(query) || vLabel.includes(query) || extraSubMatch) {
+    } else if (code.includes(query) || (includeBarcode && barcode.includes(query)) || name.includes(query) || tamil.includes(query) || vLabel.includes(query) || extraSubMatch) {
       score = 3;
     }
 
@@ -1023,16 +1028,19 @@ export function filterAndRankPosProducts(products: Product[], rawQuery: string):
 export function findDirectPosProductMatch(
   products: Product[],
   rawScan: string,
-  entryName?: string
+  entryName?: string,
+  opts?: { includeBarcode?: boolean }
 ): Product | undefined {
+  const includeBarcode = opts?.includeBarcode ?? true;
   const qScan = normalizeStr(rawScan);
   const qName = normalizeStr(entryName);
   if (qScan) {
     const byExact = products.find(
       p =>
         normalizeStr(p.code) === qScan ||
-        normalizeStr(p.barcode) === qScan ||
-        (p.extraBarcodes || []).some(eb => normalizeStr(eb.barcode) === qScan)
+        (includeBarcode &&
+          (normalizeStr(p.barcode) === qScan ||
+            (p.extraBarcodes || []).some(eb => normalizeStr(eb.barcode) === qScan)))
     );
     if (byExact) return byExact;
   }
@@ -1475,4 +1483,334 @@ export function formatStrictStockBlockMessage(
     return `${res.productName} is Out of Stock in ${shopCode} (0 ${res.masterUnit}). Record a Purchase Inward or Opening Stock first.`;
   }
   return `Insufficient Shop Stock! Requested ${res.requestedBaseQty} ${res.masterUnit} exceeds available ${shopCode} pool (${res.availableMasterStock} ${res.masterUnit}).`;
+}
+
+/**
+ * CR-02-03: Prints the saved product description captured on the line item as-is
+ * without translation, Tamil-only extraction, or duplicate text concatenation.
+ */
+export function formatReceiptLineDescription(item: Pick<CartItem, 'product'> & { savedDescription?: string }): string {
+  return String(item.savedDescription ?? item.product?.name ?? '').trim();
+}
+
+function roundQty3(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 1000 + 1e-9) / 1000;
+}
+
+/**
+ * CR-02-09: Finds an existing cart row eligible for merging only when product,
+ * variant, unit, conversion factor, rate, cost basis, offer/promo treatment, and
+ * GST attributes all match identically.
+ */
+export function findMatchingCartLineIndex(
+  cartItems: CartItem[],
+  candidate: CartItem,
+  adminProducts?: AdminProduct[]
+): number {
+  const candMasterId = candidate.product.baseProductId || candidate.product.id;
+  const candVariantId = candidate.product.variantId || '';
+  const candUnit = normalizeStr(candidate.unit || candidate.product.unit);
+  const candFactor = Number(candidate.factorToBase ?? 1);
+  const candRate = roundRate6(candidate.rate);
+  const candHqFloor = roundRate6(candidate.hqBaseRate ?? 0);
+  const candMasterProd = adminProducts?.find(p => p.id === candMasterId);
+  const candCost = Number(candMasterProd?.purchasePrice ?? 0) * candFactor;
+  const candSlab = normalizeStr(candidate.taxSlabId);
+  const candClass = candidate.taxClassification || '';
+  const candPromo = (candidate.promoNote || '').trim();
+
+  return cartItems.findIndex(existing => {
+    const exMasterId = existing.product.baseProductId || existing.product.id;
+    if (existing.product.id !== candidate.product.id || exMasterId !== candMasterId) return false;
+    if ((existing.product.variantId || '') !== candVariantId) return false;
+    if (normalizeStr(existing.unit || existing.product.unit) !== candUnit) return false;
+    const exFactor = Number(existing.factorToBase ?? 1);
+    if (Math.abs(exFactor - candFactor) >= 1e-8) return false;
+    if (Math.abs(roundRate6(existing.rate) - candRate) >= 1e-6) return false;
+    if (Math.abs(roundRate6(existing.hqBaseRate ?? 0) - candHqFloor) >= 1e-6) return false;
+    const exMasterProd = adminProducts?.find(p => p.id === exMasterId);
+    const exCost = Number(exMasterProd?.purchasePrice ?? 0) * exFactor;
+    if (Math.abs(exCost - candCost) >= 1e-6) return false;
+    if (normalizeStr(existing.taxSlabId) !== candSlab) return false;
+    if ((existing.taxClassification || '') !== candClass) return false;
+    if (Math.abs((existing.taxPercent || 0) - (candidate.taxPercent || 0)) >= 0.001) return false;
+    if (Math.abs((existing.cgstRate ?? 0) - (candidate.cgstRate ?? 0)) >= 0.001) return false;
+    if (Math.abs((existing.sgstRate ?? 0) - (candidate.sgstRate ?? 0)) >= 0.001) return false;
+    if (Math.abs((existing.cessRate ?? 0) - (candidate.cessRate ?? 0)) >= 0.001) return false;
+    if (Math.abs((existing.additionalCess || 0) - (candidate.additionalCess || 0)) >= 0.005) return false;
+    if ((existing.promoNote || '').trim() !== candPromo) return false;
+    if (candidate.product.name.trim() !== existing.product.name.trim()) return false;
+    return true;
+  });
+}
+
+/**
+ * CR-02-09: Merges identical lines into an existing row (preserving weighted/3-decimal
+ * quantity precision and verifying offer/tax equivalence) or appends a new row.
+ */
+export function mergeOrAppendCartItem(params: {
+  cartItems: CartItem[];
+  candidate: CartItem;
+  isGstEnabled: boolean;
+  taxSlabs?: AdminTaxSlab[];
+  schemes?: RetailSchemeRule[];
+  adminProducts?: AdminProduct[];
+}): { cartItems: CartItem[]; rowIndex: number; merged: boolean } {
+  const { cartItems, candidate, isGstEnabled, taxSlabs = [], schemes = [], adminProducts = [] } = params;
+  const matchIdx = findMatchingCartLineIndex(cartItems, candidate, adminProducts);
+  if (matchIdx < 0) {
+    const next = [...cartItems, { ...candidate, serialNo: cartItems.length + 1 }];
+    return { cartItems: next, rowIndex: next.length - 1, merged: false };
+  }
+
+  const existing = cartItems[matchIdx];
+  const mergedQty = roundQty3(existing.quantity + candidate.quantity);
+  const mergedBaseQty = roundQty3((existing.baseQtyDeducted ?? 0) + (candidate.baseQtyDeducted ?? 0));
+  const sellingUnit = existing.unit || existing.product.unit;
+
+  const offerEval =
+    schemes.length > 0 && adminProducts.length > 0
+      ? applyActiveOfferWithSubMasters({
+          prod: existing.product,
+          qty: mergedQty,
+          rate: existing.rate,
+          schemes,
+          adminProducts,
+          factorToBase: existing.factorToBase,
+          sellingUnit
+        })
+      : { lineVal: computePosLineTotal(mergedQty, existing.rate), promoNote: existing.promoNote };
+
+  // Keep rows separate if combining quantities triggers a different offer/discount outcome
+  const mergedPromo = (offerEval.promoNote || '').trim();
+  const basePromo = (existing.promoNote || '').trim();
+  const expectedAdditiveVal = round2(existing.lineValue + candidate.lineValue);
+  if (mergedPromo !== basePromo || Math.abs(offerEval.lineVal - expectedAdditiveVal) > 0.02) {
+    const next = [...cartItems, { ...candidate, serialNo: cartItems.length + 1 }];
+    return { cartItems: next, rowIndex: next.length - 1, merged: false };
+  }
+
+  let taxAmount = 0;
+  let cgstAmount = 0;
+  let sgstAmount = 0;
+  let cessAmount = 0;
+  if (isGstEnabled) {
+    const taxSlabId = existing.taxSlabId || existing.product.taxSlabId || '';
+    const taxBreak = taxSlabId ? computePosTaxBreakdown(offerEval.lineVal, taxSlabId, taxSlabs, true) : null;
+    if (taxBreak && taxBreak.valid) {
+      taxAmount = taxBreak.totalTaxAmount;
+      cgstAmount = taxBreak.cgstAmount;
+      sgstAmount = taxBreak.sgstAmount;
+      cessAmount = taxBreak.cessAmount;
+    } else if (existing.taxPercent > 0 || (existing.cessPercent || 0) > 0) {
+      const cg = typeof existing.cgstRate === 'number' ? existing.cgstRate : existing.taxPercent / 2;
+      const sg = typeof existing.sgstRate === 'number' ? existing.sgstRate : existing.taxPercent / 2;
+      const ce = typeof existing.cessRate === 'number' ? existing.cessRate : (existing.cessPercent || 0);
+      const totalRate = cg + sg + ce;
+      const taxable = totalRate > 0 ? offerEval.lineVal / (1 + totalRate / 100) : offerEval.lineVal;
+      cgstAmount = round2(taxable * (cg / 100));
+      sgstAmount = round2(taxable * (sg / 100));
+      cessAmount = round2(taxable * (ce / 100));
+      taxAmount = round2(cgstAmount + sgstAmount + cessAmount);
+    }
+  }
+
+  const next = cartItems.map((it, idx) =>
+    idx === matchIdx
+      ? {
+          ...it,
+          quantity: mergedQty,
+          baseQtyDeducted: mergedBaseQty,
+          lineValue: offerEval.lineVal,
+          taxAmount,
+          cgstAmount,
+          sgstAmount,
+          cessAmount
+        }
+      : it
+  );
+  return { cartItems: next, rowIndex: matchIdx, merged: true };
+}
+
+export function toPaise(amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round(amount * 100 + Math.sign(amount) * 1e-6);
+}
+
+export function fromPaise(paise: number): number {
+  if (!Number.isFinite(paise)) return 0;
+  return Math.round(paise) / 100;
+}
+
+export interface CreditAllocationResult {
+  valid: boolean;
+  error?: string;
+  totalPaise: number;
+  creditPaise: number;
+  payableNowPaise: number;
+  creditAmount: number;
+  payableNowAmount: number;
+  isFullCredit: boolean;
+  isPartialCredit: boolean;
+}
+
+/**
+ * CR-02-05: Computes authoritative integer-paisa split between credit owed and immediate payable amount.
+ */
+export function computeCreditAllocationBreakdown(
+  netAmount: number,
+  creditAmountInput: string | number
+): CreditAllocationResult {
+  const totalPaise = toPaise(Math.max(0, Number(netAmount) || 0));
+  const rawStr = typeof creditAmountInput === 'string' ? creditAmountInput.trim() : String(creditAmountInput ?? '');
+  const parsed = rawStr === '' ? NaN : Number(rawStr);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return {
+      valid: false,
+      error: 'Enter a valid credit amount greater than ₹0.00.',
+      totalPaise,
+      creditPaise: 0,
+      payableNowPaise: totalPaise,
+      creditAmount: 0,
+      payableNowAmount: fromPaise(totalPaise),
+      isFullCredit: false,
+      isPartialCredit: false
+    };
+  }
+  const creditPaise = toPaise(parsed);
+  if (creditPaise > totalPaise) {
+    return {
+      valid: false,
+      error: `Credit amount ₹${fromPaise(creditPaise).toFixed(2)} cannot exceed bill total ₹${fromPaise(totalPaise).toFixed(2)}.`,
+      totalPaise,
+      creditPaise,
+      payableNowPaise: 0,
+      creditAmount: fromPaise(creditPaise),
+      payableNowAmount: 0,
+      isFullCredit: false,
+      isPartialCredit: false
+    };
+  }
+  const payableNowPaise = totalPaise - creditPaise;
+  return {
+    valid: true,
+    totalPaise,
+    creditPaise,
+    payableNowPaise,
+    creditAmount: fromPaise(creditPaise),
+    payableNowAmount: fromPaise(payableNowPaise),
+    isFullCredit: payableNowPaise === 0,
+    isPartialCredit: payableNowPaise > 0
+  };
+}
+
+export interface GPayCashSplitResult {
+  valid: boolean;
+  error?: string;
+  payablePaise: number;
+  gpayPaise: number;
+  cashPaise: number;
+  gpayAmount: number;
+  cashAmount: number;
+  mode: 'UPI' | 'SPLIT' | 'CASH';
+}
+
+/**
+ * CR-02-06: Validates GPay/UPI + Cash allocation in integer paise so total allocated
+ * payment equals the final payable invoice amount.
+ */
+export function computeGPayCashSplitBreakdown(
+  payableAmount: number,
+  gpayInput: string | number,
+  cashInput?: string | number
+): GPayCashSplitResult {
+  const payablePaise = toPaise(Math.max(0, Number(payableAmount) || 0));
+  const rawGpay = typeof gpayInput === 'string' ? gpayInput.trim() : String(gpayInput ?? '0');
+  const gpayNum = rawGpay === '' ? 0 : Number(rawGpay);
+  if (!Number.isFinite(gpayNum) || gpayNum < 0) {
+    return {
+      valid: false,
+      error: 'GPay amount cannot be negative or invalid.',
+      payablePaise,
+      gpayPaise: 0,
+      cashPaise: 0,
+      gpayAmount: 0,
+      cashAmount: 0,
+      mode: 'CASH'
+    };
+  }
+  const gpayPaise = toPaise(gpayNum);
+  const cashNum =
+    cashInput === undefined
+      ? fromPaise(Math.max(0, payablePaise - gpayPaise))
+      : (typeof cashInput === 'string' && cashInput.trim() === '' ? 0 : Number(cashInput));
+  if (!Number.isFinite(cashNum) || cashNum < 0) {
+    return {
+      valid: false,
+      error: 'Cash amount cannot be negative or invalid.',
+      payablePaise,
+      gpayPaise,
+      cashPaise: 0,
+      gpayAmount: fromPaise(gpayPaise),
+      cashAmount: 0,
+      mode: 'CASH'
+    };
+  }
+  const cashPaise = toPaise(cashNum);
+  if (gpayPaise + cashPaise !== payablePaise) {
+    return {
+      valid: false,
+      error: `GPay (₹${fromPaise(gpayPaise).toFixed(2)}) + Cash (₹${fromPaise(cashPaise).toFixed(2)}) must equal ₹${fromPaise(payablePaise).toFixed(2)}.`,
+      payablePaise,
+      gpayPaise,
+      cashPaise,
+      gpayAmount: fromPaise(gpayPaise),
+      cashAmount: fromPaise(cashPaise),
+      mode: gpayPaise > 0 && cashPaise > 0 ? 'SPLIT' : gpayPaise > 0 ? 'UPI' : 'CASH'
+    };
+  }
+  const mode: 'UPI' | 'SPLIT' | 'CASH' =
+    gpayPaise > 0 && cashPaise > 0 ? 'SPLIT' : gpayPaise > 0 ? 'UPI' : 'CASH';
+  return {
+    valid: true,
+    payablePaise,
+    gpayPaise,
+    cashPaise,
+    gpayAmount: fromPaise(gpayPaise),
+    cashAmount: fromPaise(cashPaise),
+    mode
+  };
+}
+
+export function normalizePhoneDigits(raw?: string): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.length > 10) return digits.slice(-10);
+  return digits;
+}
+
+export function findCustomerByPhone(customers: Customer[], phoneQuery: string): Customer | undefined {
+  const norm = normalizePhoneDigits(phoneQuery);
+  if (norm.length < 7) return undefined;
+  return customers.find(c => {
+    if (!c.code || c.code.toUpperCase() === 'F1') return false;
+    return (
+      normalizePhoneDigits(c.phone1) === norm ||
+      normalizePhoneDigits(c.phone2) === norm
+    );
+  });
+}
+
+export function buildNextCustomerCode(customers: Customer[], phoneQuery?: string): string {
+  const existing = new Set(customers.map(c => (c.code || '').trim().toUpperCase()));
+  const phoneTail = normalizePhoneDigits(phoneQuery).slice(-4);
+  let seq = customers.length + 1;
+  while (seq < 100000) {
+    const candidate = phoneTail ? `C${phoneTail}_${seq}` : `CUST${String(seq).padStart(3, '0')}`;
+    if (!existing.has(candidate.toUpperCase()) && candidate.toUpperCase() !== 'F1') {
+      return candidate.toUpperCase();
+    }
+    seq += 1;
+  }
+  return `CUST${Date.now().toString().slice(-6)}`;
 }

@@ -298,9 +298,9 @@ export function buildQaFixtures() {
   const cashierPerms = {
     companyInformation: false, userInformation: false, configuration: false, denomination: true,
     receiptInformation: true, salesReturnInformation: true, itemGroupCreation: false,
-    itemInformation: false, customerInformation: true, purchaseInformation: false,
+    itemInformation: false, addCustomer: true, customerInformation: true, purchaseInformation: false,
     purchaseReturnInformation: false, voucherInformation: false, salesInformation: true,
-    salesOrder: true, deliveryNote: true, closingStock: true, stockUpdate: false, stockConvertor: false
+    salesOrder: true, deliveryNote: true, closingStock: true, stockUpdate: true, stockConvertor: false
   };
   const restrictedPerms = {
     companyInformation: false, userInformation: false, configuration: false, denomination: false,

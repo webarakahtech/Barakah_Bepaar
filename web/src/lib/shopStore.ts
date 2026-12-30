@@ -27,6 +27,8 @@ import {
   fromMilliUnits,
   generateSubMasterBarcode,
   generateUniqueSubMasterCode,
+  getCompatibleUnits,
+  getUnitFactorToBase,
   getUomFamily,
   inferUomMetadata,
   isDiscreteSellingUnit,
@@ -34,7 +36,8 @@ import {
   roundStock3,
   subStock3,
   sumShopStocks,
-  toMilliUnits
+  toMilliUnits,
+  validatePosSellingAndBaseQty
 } from './uom';
 import { roundRate6 } from './posBillingHelpers';
 
@@ -289,6 +292,12 @@ export interface ShopTransferItem {
   unitLabel: string;
   unitRate: number;
   lineValue: number;
+  variantId?: string;
+  variantLabel?: string;
+  displayUnit?: string;
+  displayQty?: number;
+  displayRate?: number;
+  factorToBase?: number;
 }
 
 export interface ShopTransferRecord {
@@ -3289,9 +3298,20 @@ function syncShopTransferOp(
 export function dispatchShopTransferTicket(params: {
   fromShopId: string;
   toShopId: string;
-  items: { productId: string; qty: number; unitRate?: number }[];
+  items: {
+    productId: string;
+    qty: number;
+    unitRate?: number;
+    variantId?: string;
+    variantLabel?: string;
+    selectedUnit?: string;
+    factorToBase?: number;
+  }[];
   reason?: string;
   dispatchedBy?: string;
+  settlementStatus?: 'Paid' | 'Balance';
+  settlementMode?: 'CASH' | 'UPI' | 'BANK';
+  settlementNote?: string;
 }): { ok: true; transfer: ShopTransferRecord; store: AdminStoreData } | { ok: false; error: string } {
   const store = loadAdminStore();
   if (params.fromShopId === params.toShopId) {
@@ -3311,25 +3331,72 @@ export function dispatchShopTransferTicket(params: {
 
   for (const row of params.items) {
     const prod = store.products.find(p => p.id === row.productId);
-    const qty = Number(row.qty || 0);
-    if (!prod || qty <= 0) continue;
-    qtyByProduct[prod.id] = (qtyByProduct[prod.id] || 0) + qty;
+    const displayQty = Number(row.qty || 0);
+    if (!prod || !Number.isFinite(displayQty) || displayQty <= 0) continue;
+
+    const variant = row.variantId ? (prod.variants || []).find(v => v.id === row.variantId) : undefined;
+    const sellingUnit = (row.selectedUnit || '').trim() || prod.unit;
+    const variantDisplayLabel = variant ? (variant.label || variant.unit || '') : '';
+    const isVariantUnit = Boolean(
+      variant && sellingUnit.toLowerCase() === variantDisplayLabel.trim().toLowerCase()
+    );
+    const explicitVariantFactor =
+      typeof row.factorToBase === 'number' && Number.isFinite(row.factorToBase) && row.factorToBase > 0
+        ? row.factorToBase
+        : isVariantUnit
+          ? Math.max(1e-6, Number(variant?.factorToBase || 1))
+          : undefined;
+
+    const qCheck = validatePosSellingAndBaseQty(
+      displayQty,
+      sellingUnit,
+      prod.unit,
+      prod.boxSize || 1,
+      explicitVariantFactor,
+      store.baseUnits,
+      prod.baseUnitId
+    );
+    if (!qCheck.ok || qCheck.baseQty === undefined) {
+      return { ok: false, error: `${prod.name}: ${qCheck.error || 'Invalid transfer quantity.'}` };
+    }
+
+    const baseQty = qCheck.baseQty;
+    const factorToBase = roundStock3(baseQty / Math.max(1e-6, displayQty));
+    qtyByProduct[prod.id] = roundStock3((qtyByProduct[prod.id] || 0) + baseQty);
     const avail = roundStock3(prod.shopStocks?.[fromShop.id] ?? 0);
     if (toMilliUnits(qtyByProduct[prod.id]) > toMilliUnits(avail)) {
       return {
         ok: false,
-        error: `Insufficient stock for ${prod.name} at ${fromShop.code} (Available: ${avail} ${prod.unit}).`
+        error: `Insufficient stock for ${prod.name} at ${fromShop.code} (Requested: ${qtyByProduct[prod.id]} ${prod.unit}, Available: ${avail} ${prod.unit}).`
       };
     }
-    const unitRate = Number(row.unitRate ?? (prod.branchRate || prod.purchasePrice || prod.rate) ?? 0);
+
+    const defaultDisplayRate = variant
+      ? (variant.branchRate || prod.branchRate * factorToBase || prod.purchasePrice * factorToBase || variant.rate || 0)
+      : (prod.branchRate || prod.purchasePrice || prod.rate || 0) * factorToBase;
+    const displayRate = Number(
+      row.unitRate !== undefined && Number.isFinite(Number(row.unitRate))
+        ? Math.max(0, Number(row.unitRate))
+        : defaultDisplayRate
+    );
+    const lineValue = Number((displayQty * displayRate).toFixed(2));
+    const normalizedBaseRate = baseQty > 0 ? roundRate6(lineValue / baseQty) : 0;
+
     lineItems.push({
       productId: prod.id,
-      code: prod.code,
-      productName: prod.name,
-      qty,
+      code: variant?.code || prod.code,
+      productName: variant ? `${prod.name} — ${variant.label}` : prod.name,
+      qty: baseQty,
       unitLabel: prod.unit,
-      unitRate,
-      lineValue: Number((qty * unitRate).toFixed(2))
+      unitRate: normalizedBaseRate,
+      lineValue,
+      ...(variant?.id ? { variantId: variant.id, variantLabel: variantDisplayLabel || variant.unit } : {}),
+      ...(row.selectedUnit ? {
+        displayUnit: sellingUnit,
+        displayQty,
+        displayRate,
+        factorToBase
+      } : {})
     });
   }
 
@@ -3353,6 +3420,8 @@ export function dispatchShopTransferTicket(params: {
 
   const totalQty = Number(lineItems.reduce((s, it) => s + it.qty, 0).toFixed(3));
   const totalValue = Number(lineItems.reduce((s, it) => s + it.lineValue, 0).toFixed(2));
+  const isPaidNow = params.settlementStatus === 'Paid';
+  const nowIso = new Date().toISOString();
   const newTransfer: ShopTransferRecord = {
     id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     transferNo: `IST-${String((store.shopTransfers?.length || 0) + 1).padStart(3, '0')}`,
@@ -3369,10 +3438,15 @@ export function dispatchShopTransferTicket(params: {
     status: 'Dispatched',
     reason: (params.reason || '').trim() || 'Shop-to-shop stock transfer',
     dispatchedBy: params.dispatchedBy || fromShop.cashierUsername,
-    dispatchedAt: new Date().toISOString(),
+    dispatchedAt: nowIso,
     totalValue,
-    paidAmount: 0,
-    creditStatus: totalValue > 0 ? 'Credit (Due)' : 'Settled'
+    paidAmount: isPaidNow ? totalValue : 0,
+    creditStatus: isPaidNow || totalValue <= 0 ? 'Settled' : 'Credit (Due)',
+    ...(isPaidNow ? {
+      settlementMode: params.settlementMode || 'BANK',
+      settlementNote: (params.settlementNote || '').trim() || 'Settled at branch dispatch',
+      settledAt: nowIso
+    } : {})
   };
 
   const nextStore: AdminStoreData = {
@@ -3808,7 +3882,8 @@ export function getSharedInvoicesForPos(shopId?: string): Invoice[] {
             id: it.variantId ? `${it.productId}__${it.variantId}` : (it.productId || prod?.id || `prod-${idx}`),
             code: it.code,
             name: it.name,
-            tamilName: prod?.tamilName || it.name,
+            tamilName: '',
+            hsnCode: it.hsnCode || prod?.hsnCode || '',
             mrp: lineMrp,
             rate: activeVariant?.rate ?? prod?.rate ?? it.rate,
             hqBaseRate: trueFloor,
