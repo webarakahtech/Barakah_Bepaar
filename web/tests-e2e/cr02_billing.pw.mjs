@@ -92,12 +92,17 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
     const t2 = (await liveTimeEl.innerText()).trim();
     expect(t2).not.toBe(t1);
 
-    // CR-02-02: BCODE defaults DISABLED -> Barcode input hidden, focus on Code
+    // CR-02-02: BCODE defaults DISABLED -> Barcode input hidden, focus on Code, and footer does not invite barcode scanning
     const bcodeCheckbox = page.locator('label', { hasText: 'BCODE' }).locator('input[type="checkbox"]');
     await expect(bcodeCheckbox).not.toBeChecked();
     const barcodeInput = page.locator('input[data-nav-order="90"]');
     const codeInput = page.locator('input[data-nav-order="100"]');
     const qtyInput = page.locator('input[data-nav-order="140"]');
+    const infoFooterInput = page.locator('input[data-nav-order="340"]');
+    await expect(infoFooterInput).toBeVisible();
+    const footerDisabledPlaceholder = (await infoFooterInput.getAttribute('placeholder')) || '';
+    expect(footerDisabledPlaceholder.toLowerCase()).not.toContain('barcode');
+    expect(footerDisabledPlaceholder.toLowerCase()).toContain('item code');
     await expect(barcodeInput).toBeHidden();
     await expect(codeInput).toBeVisible();
     await expect(codeInput).toBeFocused();
@@ -112,11 +117,13 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
     await expect(notFoundAlert).toBeHidden();
     await expect(page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])')).toHaveCount(0);
 
-    // Toggle BCODE ON -> Barcode bar appears, gets focused, and persists after reload
+    // Toggle BCODE ON -> Barcode bar appears, gets focused, footer updates, and persists after reload
     await codeInput.fill('');
     await bcodeCheckbox.check();
     await expect(barcodeInput).toBeVisible();
     await expect(barcodeInput).toBeFocused();
+    const footerEnabledPlaceholder = (await infoFooterInput.getAttribute('placeholder')) || '';
+    expect(footerEnabledPlaceholder.toLowerCase()).toContain('barcode');
     await snap(page, 'cr02-pos-bcode-enabled.png');
 
     await page.reload({ waitUntil: 'networkidle' });
@@ -135,10 +142,12 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
     await expect(page.getByRole('dialog', { name: 'Credit Confirmation' })).toHaveCount(0);
     await page.waitForTimeout(550);
 
-    // Uncheck BCODE -> reverts to Code input focus
+    // Uncheck BCODE -> reverts to Code input focus and hides barcode prompt in footer
     await bcodeAfterReload.uncheck();
     await expect(page.locator('input[data-nav-order="90"]')).toBeHidden();
     await expect(page.locator('input[data-nav-order="100"]')).toBeFocused();
+    const footerRevertedPlaceholder = (await page.locator('input[data-nav-order="340"]').getAttribute('placeholder')) || '';
+    expect(footerRevertedPlaceholder.toLowerCase()).not.toContain('barcode');
 
     // CR-02-09: Add identical SKU 9107 (rate 185) qty 2 -> merges into 1 row with qty = 3
     await page.locator('input[data-nav-order="100"]').fill('9107');

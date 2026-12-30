@@ -704,6 +704,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         id: v.id.startsWith('var-new-') ? `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : v.id,
         code: finalCode,
         barcode: finalBc,
+        taxSlabId: pTaxSlabId,
         stockMode: 'master',
         archived: Boolean(v.archived),
         factorToBase: roundFactorPrecision(Math.max(0.000001, Number(v.factorToBase) || 1))

@@ -1814,3 +1814,18 @@ export function buildNextCustomerCode(customers: Customer[], phoneQuery?: string
   }
   return `CUST${Date.now().toString().slice(-6)}`;
 }
+
+/**
+ * CR-02-02: Returns the Classic POS footer Information input placeholder gated by BCODE state,
+ * avoiding any invitation to scan barcodes when barcode mode is disabled.
+ */
+export function getPosInfoFooterPlaceholder(showBarcodeCol: boolean, isEnglishOnly: boolean): string {
+  if (showBarcodeCol) {
+    return isEnglishOnly
+      ? 'Scan barcode or press F1 / type product name above...'
+      : 'மேலே உள்ள மஞ்சள் பெட்டியில் பார்கோடு ஸ்கேன் செய்யவும்...';
+  }
+  return isEnglishOnly
+    ? 'Enter item code or press F1 / type product name above...'
+    : 'மேலே பொருள் எண் அல்லது பெயரை உள்ளிடவும் / F1 அழுத்தவும்...';
+}
