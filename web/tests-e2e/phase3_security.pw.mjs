@@ -389,8 +389,10 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
     await context.setOffline(false);
 
     // 4. Server response without ECDSA grant (offlineGrantAvailable: false) STILL allows online login
-    //    while failing closed on offline cache and preserving existing outbox
-    await page.evaluate(() => {
+    //    while failing closed on offline cache, preserving pending + rejected outbox across offline/online
+    //    transitions, and syncing valid bills idempotently once backend sync becomes reachable.
+    const itemUnit = IS_REAL_PHP_MYSQL ? 'Kg' : 'Nos';
+    await page.evaluate(unitLabel => {
       localStorage.setItem('barakah_sync_outbox_v1', JSON.stringify({
         bills: [{
           id: 'pw-keep-openssl',
@@ -403,11 +405,11 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
           cashier: 'QASHOP1',
           itemsCount: 1,
           totalQty: 1,
-          grossAmount: 50,
+          grossAmount: 185,
           discountAmount: 0,
-          costTotal: 40,
-          netAmount: 50,
-          paidAmount: 50,
+          costTotal: 140,
+          netAmount: 185,
+          paidAmount: 185,
           pendingAmount: 0,
           paymentMode: 'CASH',
           status: 'Completed',
@@ -416,15 +418,74 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
           ownerUsername: 'QASHOP1',
           ownerLevel: 'User',
           ownerShopId: 'shop-1',
-          items: [{ productId: 'qa-price-floor', code: '9107', name: 'QA-PRICE-FLOOR', qty: 1, rate: 185, cost: 140, total: 185 }]
+          items: [{
+            productId: 'qa-price-floor',
+            code: '9107',
+            name: 'QA-PRICE-FLOOR',
+            unit: unitLabel,
+            factorToBase: 1,
+            baseQtyDeducted: 1,
+            qty: 1,
+            rate: 185,
+            cost: 140,
+            total: 185
+          }]
         }],
         deltaOps: [],
-        rejectedBills: [],
-        nextGeneration: 1,
+        rejectedBills: [{
+          bill: {
+            id: 'pw-rej-openssl',
+            billNo: 'SH1-REJ-OSSL',
+            shopId: 'shop-1',
+            date: '2026-12-28',
+            time: '10:55 AM',
+            customerCode: 'F1',
+            customerName: 'CASH',
+            cashier: 'QASHOP1',
+            itemsCount: 1,
+            totalQty: 1,
+            grossAmount: 50,
+            discountAmount: 0,
+            costTotal: 140,
+            netAmount: 50,
+            paidAmount: 50,
+            pendingAmount: 0,
+            paymentMode: 'CASH',
+            status: 'Completed',
+            saleType: 'Retail',
+            operationId: 'op-pw-rej-openssl',
+            ownerUsername: 'QASHOP1',
+            ownerLevel: 'User',
+            ownerShopId: 'shop-1',
+            items: [{
+              productId: 'qa-price-floor',
+              code: '9107',
+              name: 'QA-PRICE-FLOOR',
+              unit: unitLabel,
+              factorToBase: 1,
+              baseQtyDeducted: 1,
+              qty: 1,
+              rate: 185,
+              cost: 140,
+              total: 185
+            }]
+          },
+          operationId: 'op-pw-rej-openssl',
+          generation: 1,
+          error: 'Simulated pre-existing server validation rejection',
+          status: 422,
+          rejectedAt: '2026-12-28T10:55:00.000Z',
+          opStatus: 'rejected',
+          ownerUsername: 'QASHOP1',
+          ownerLevel: 'User',
+          ownerShopId: 'shop-1'
+        }],
+        nextGeneration: 2,
         _rev: 1
       }));
-    });
-    await page.route('**/api/auth.php?action=login', async route => {
+    }, itemUnit);
+
+    const stripOfflineGrantRoute = async route => {
       const realResp = await route.fetch();
       const json = await realResp.json();
       delete json.offlineGrant;
@@ -438,19 +499,197 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
         contentType: 'application/json',
         body: JSON.stringify(json)
       });
+    };
+    await page.route('**/api/auth.php?action=login*', stripOfflineGrantRoute);
+    await page.route('**/api/auth.php?action=me*', stripOfflineGrantRoute);
+    // Defer sync deterministically while testing login/reauth preservation (avoids login-vs-sync race)
+    await page.route('**/api/sync.php*', async route => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, error: 'Simulated transient sync outage' })
+        });
+        return;
+      }
+      await route.continue();
     });
+
+    const meNoGrantPromise = page.waitForResponse(
+      r => r.url().includes('/api/auth.php') && r.url().includes('action=me') && r.status() === 200,
+      { timeout: 15000 }
+    );
+    const deferredSyncPromise = page.waitForResponse(
+      r => r.url().includes('/api/sync.php') && r.request().method() === 'POST' && r.status() === 503,
+      { timeout: 15000 }
+    );
     await page.getByPlaceholder('SHOP1').fill('QASHOP1');
     await page.getByPlaceholder('••••••••').fill(creds.shop1);
     await page.locator('button[type="submit"]').click();
     await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toBeVisible({ timeout: 15000 });
-    await page.unroute('**/api/auth.php?action=login');
+    await Promise.all([meNoGrantPromise, deferredSyncPromise]);
 
-    const postNoGrant = await page.evaluate(() => ({
-      creds: JSON.parse(localStorage.getItem('barakah_offline_creds_v1') || '{}'),
-      outbox: JSON.parse(localStorage.getItem('barakah_sync_outbox_v1') || '{}')
-    }));
+    await expect.poll(async () => page.evaluate(() => {
+      const outbox = JSON.parse(localStorage.getItem('barakah_sync_outbox_v1') || '{}');
+      return (outbox.bills || []).some(b => b.operationId === 'op-pw-preserve-openssl');
+    })).toBe(true);
+
+    const postNoGrant = await page.evaluate(async () => {
+      const tok = sessionStorage.getItem('barakah_api_token_v1');
+      const storeResp = await fetch('/api/store.php', { headers: { Authorization: `Bearer ${tok}` } });
+      const storeJson = await storeResp.json();
+      const prod = (storeJson.store?.products || []).find(p => p.id === 'qa-price-floor');
+      const billPresent = (storeJson.store?.bills || []).some(b => b.id === 'pw-keep-openssl');
+      return {
+        creds: JSON.parse(localStorage.getItem('barakah_offline_creds_v1') || '{}'),
+        outbox: JSON.parse(localStorage.getItem('barakah_sync_outbox_v1') || '{}'),
+        stockBefore: Number(prod?.shopStocks?.['shop-1'] ?? 0),
+        billPresent
+      };
+    });
     expect(postNoGrant.creds.QASHOP1).toBeUndefined();
-    expect((postNoGrant.outbox.bills || []).some(b => b.operationId === 'op-pw-preserve-openssl')).toBe(true);
+    expect(postNoGrant.billPresent).toBe(false);
+    expect((postNoGrant.outbox.bills || []).some(b => b.operationId === 'op-pw-preserve-openssl' && b.netAmount === 185)).toBe(true);
+    expect((postNoGrant.outbox.rejectedBills || []).some(r => r.operationId === 'op-pw-rej-openssl' && r.opStatus === 'rejected')).toBe(true);
+
+    // Log off and attempt offline login while no ECDSA grant is cached -> fails closed and preserves both outbox queues
+    await page.locator('.win-menubar-item').first().click();
+    await page.locator('.win-dropdown-item', { hasText: /Log Off/i }).click();
+    await page.getByRole('button', { name: /Yes, Exit/i }).click();
+    await expect(page.getByRole('button', { name: /Shop \/ Staff/i })).toBeVisible({ timeout: 10000 });
+    // Unroute auth interceptors before simulating network offline (Playwright route.fetch() bypasses browser offline mode)
+    await page.unroute('**/api/auth.php?action=login*');
+    await page.unroute('**/api/auth.php?action=me*');
+    await context.setOffline(true);
+    await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
+    await page.getByPlaceholder('SHOP1').fill('QASHOP1');
+    await page.getByPlaceholder('••••••••').fill(creds.shop1);
+    await page.locator('button[type="submit"]').click();
+    await expect(page.getByRole('button', { name: /Start Shop Counter/i })).toBeEnabled({ timeout: 10000 });
+    await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toHaveCount(0);
+
+    const offlineBlockedOutbox = await page.evaluate(() => JSON.parse(localStorage.getItem('barakah_sync_outbox_v1') || '{}'));
+    expect((offlineBlockedOutbox.bills || []).some(b => b.operationId === 'op-pw-preserve-openssl')).toBe(true);
+    expect((offlineBlockedOutbox.rejectedBills || []).some(r => r.operationId === 'op-pw-rej-openssl')).toBe(true);
+
+    // Return online, allow sync to complete while OpenSSL grant remains disabled, and verify authoritative commit & receipt
+    await context.setOffline(false);
+    await page.route('**/api/auth.php?action=login*', stripOfflineGrantRoute);
+    await page.route('**/api/auth.php?action=me*', stripOfflineGrantRoute);
+    await page.unroute('**/api/sync.php*');
+
+    const syncSuccessPromise = page.waitForResponse(
+      r => r.url().includes('/api/sync.php') && r.request().method() === 'POST' && r.status() === 200,
+      { timeout: 15000 }
+    );
+    await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
+    await page.getByPlaceholder('SHOP1').fill('QASHOP1');
+    await page.getByPlaceholder('••••••••').fill(creds.shop1);
+    await page.locator('button[type="submit"]').click();
+    await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toBeVisible({ timeout: 15000 });
+    const syncSuccessResp = await syncSuccessPromise;
+    const syncSuccessJson = await syncSuccessResp.json();
+    expect(syncSuccessJson.ok).toBe(true);
+
+    if (IS_REAL_PHP_MYSQL) {
+      expect(syncSuccessJson.syncedBillIds || []).toContain('pw-keep-openssl');
+      expect((syncSuccessJson.syncedOperations || []).some(op => op.operationId === 'op-pw-preserve-openssl' && op.id === 'pw-keep-openssl')).toBe(true);
+
+      await expect.poll(async () => page.evaluate(() => {
+        const ob = JSON.parse(localStorage.getItem('barakah_sync_outbox_v1') || '{}');
+        return {
+          hasPending: (ob.bills || []).some(b => b.operationId === 'op-pw-preserve-openssl'),
+          hasRejected: (ob.rejectedBills || []).some(r => r.operationId === 'op-pw-rej-openssl' && r.opStatus === 'rejected')
+        };
+      })).toEqual({ hasPending: false, hasRejected: true });
+
+      const verifyRealEffects = await page.evaluate(async expectedBefore => {
+        const tok = sessionStorage.getItem('barakah_api_token_v1');
+        const headers = { Authorization: `Bearer ${tok}` };
+
+        const recResp = await fetch('/api/delta.php?action=operation_receipt&operationId=op-pw-preserve-openssl', { headers });
+        const recJson = await recResp.json();
+
+        // Replay identical operationId+payload to verify idempotency causes zero duplicate bill or stock deduction
+        const replayResp = await fetch('/api/sync.php', {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bills: [{
+              id: 'pw-keep-openssl',
+              billNo: 'SH1-KEEP-OSSL',
+              shopId: 'shop-1',
+              date: '2026-12-28',
+              time: '11:00 AM',
+              customerCode: 'F1',
+              customerName: 'CASH',
+              cashier: 'QASHOP1',
+              itemsCount: 1,
+              totalQty: 1,
+              grossAmount: 185,
+              discountAmount: 0,
+              costTotal: 140,
+              netAmount: 185,
+              paidAmount: 185,
+              pendingAmount: 0,
+              paymentMode: 'CASH',
+              status: 'Completed',
+              saleType: 'Retail',
+              operationId: 'op-pw-preserve-openssl',
+              ownerUsername: 'QASHOP1',
+              ownerLevel: 'User',
+              ownerShopId: 'shop-1',
+              items: [{
+                productId: 'qa-price-floor',
+                code: '9107',
+                name: 'QA-PRICE-FLOOR',
+                unit: 'Kg',
+                factorToBase: 1,
+                baseQtyDeducted: 1,
+                qty: 1,
+                rate: 185,
+                cost: 140,
+                total: 185
+              }]
+            }]
+          })
+        });
+        const replayJson = await replayResp.json();
+
+        const recAfterResp = await fetch('/api/delta.php?action=operation_receipt&operationId=op-pw-preserve-openssl', { headers });
+        const recAfterJson = await recAfterResp.json();
+
+        const storeResp = await fetch('/api/store.php', { headers });
+        const storeJson = await storeResp.json();
+        const prod = (storeJson.store?.products || []).find(p => p.id === 'qa-price-floor');
+        const matchingBills = (storeJson.store?.bills || []).filter(b => b.id === 'pw-keep-openssl');
+        return {
+          recStatus: recResp.status,
+          recJson,
+          recAfterJson,
+          replayStatus: replayResp.status,
+          replayJson,
+          stockAfter: Number(prod?.shopStocks?.['shop-1'] ?? -1),
+          expectedAfter: Number((expectedBefore - 1).toFixed(3)),
+          matchingBillCount: matchingBills.length
+        };
+      }, postNoGrant.stockBefore);
+
+      expect(verifyRealEffects.recStatus).toBe(200);
+      expect(verifyRealEffects.recJson.found).toBe(true);
+      expect(verifyRealEffects.recJson.entityId).toBe('pw-keep-openssl');
+      expect(verifyRealEffects.recJson.operationType).toBe('pos_bill');
+      expect(verifyRealEffects.replayStatus).toBe(200);
+      expect(verifyRealEffects.replayJson.syncedBillIds || []).toContain('pw-keep-openssl');
+      expect((verifyRealEffects.replayJson.syncedOperations || []).some(op => op.operationId === 'op-pw-preserve-openssl' && op.id === 'pw-keep-openssl')).toBe(true);
+      expect(verifyRealEffects.replayJson.storeRevision).toBe(syncSuccessJson.storeRevision);
+      expect(verifyRealEffects.recAfterJson.committedAt).toBe(verifyRealEffects.recJson.committedAt);
+      expect(verifyRealEffects.matchingBillCount).toBe(1);
+      expect(verifyRealEffects.stockAfter).toBe(verifyRealEffects.expectedAfter);
+    }
+
+    await page.unroute('**/api/auth.php?action=login*');
+    await page.unroute('**/api/auth.php?action=me*');
   });
 
   test('AUTH-EXP-01: active offline grant expiry locks open POS session, blocks save/sync, survives reload, and preserves cart & outbox', async ({ page }) => {
