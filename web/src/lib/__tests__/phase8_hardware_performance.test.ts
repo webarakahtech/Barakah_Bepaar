@@ -5,6 +5,7 @@ import {
   findDirectPosProductMatchIndexed
 } from '../posBillingHelpers';
 import {
+  clearTriggeredDrawerCacheForTests,
   isPaymentAuthorizedForCashDrawer,
   loadHardwareSettings,
   printThermalReceiptWithBridge,
@@ -61,11 +62,12 @@ describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
   });
 
   afterEach(() => {
+    clearTriggeredDrawerCacheForTests();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it('indexes and searches 10,000+ SKUs rapidly with O(1) barcode/extraBarcode lookup and capped dropdown results', () => {
+  it('indexes and searches 10,000+ SKUs rapidly and disables barcode lookup when BCODE is unchecked', () => {
     const largeCatalogue = makeSyntheticCatalogue(10_000);
     const index = buildPosProductSearchIndex(largeCatalogue);
 
@@ -80,6 +82,14 @@ describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
     expect(byPrefix.length).toBeGreaterThan(0);
     expect(byPrefix.length).toBeLessThanOrEqual(60);
     expect(elapsedMs).toBeLessThan(100);
+
+    // BCODE unchecked ({ allowBarcodeLookup: false }): blocks barcode/extraBarcode, preserves manual code & name
+    expect(findDirectPosProductMatchIndexed(index, '8900000007777', undefined, { allowBarcodeLookup: false })).toBeUndefined();
+    expect(findDirectPosProductMatchIndexed(index, 'alt-chilli-777', undefined, { allowBarcodeLookup: false })).toBeUndefined();
+    expect(findDirectPosProductMatchIndexed(index, '17777', undefined, { allowBarcodeLookup: false })?.id).toBe('prod-7777');
+    expect(findDirectPosProductMatchIndexed(index, '', 'Aachi Masala Chilli Powder 100g', { allowBarcodeLookup: false })?.id).toBe('prod-7777');
+    expect(filterAndRankPosProductsIndexed(index, '8900000007777', 60, { allowBarcodeLookup: false })).toEqual([]);
+    expect(filterAndRankPosProductsIndexed(index, '17777', 60, { allowBarcodeLookup: false })[0]?.id).toBe('prod-7777');
   });
 
   it('authorizes cash drawer strictly for finalized CASH or SPLIT (with cash > 0) payments', () => {
@@ -111,14 +121,27 @@ describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
 
     const unauth = await triggerAuthorizedCashDrawer({
       paymentMode: 'CASH',
+      cashAmount: 500,
+      billId: 'bill-unauth',
       authorized: false
     });
     expect(unauth.ok).toBe(false);
     expect(unauth.code).toBe('CASH_DRAWER_UNAUTHORIZED');
     expect(openSpy).not.toHaveBeenCalled();
 
+    const noBillRef = await triggerAuthorizedCashDrawer({
+      paymentMode: 'CASH',
+      cashAmount: 500,
+      authorized: true
+    });
+    expect(noBillRef.ok).toBe(false);
+    expect(noBillRef.code).toBe('CASH_DRAWER_UNAUTHORIZED');
+    expect(openSpy).not.toHaveBeenCalled();
+
     const upiBlocked = await triggerAuthorizedCashDrawer({
       paymentMode: 'UPI',
+      billId: 'bill-upi',
+      cashAmount: 500,
       authorized: true
     });
     expect(upiBlocked.ok).toBe(false);
@@ -127,12 +150,35 @@ describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
     const disconn = await triggerAuthorizedCashDrawer({
       paymentMode: 'CASH',
       cashAmount: 500,
+      billId: 'bill-10',
+      billNo: 'SI10',
       authorized: true,
       reason: 'BILL_SI10_CASH'
     });
     expect(disconn.ok).toBe(false);
     expect(disconn.code).toBe('CASH_DRAWER_PRINTER_DISCONNECTED');
     expect(openSpy).toHaveBeenCalledTimes(1);
+
+    // Once a committed bill's drawer kick succeeds, a second trigger for the same bill is blocked as duplicate
+    openSpy.mockResolvedValueOnce({ ok: true, code: 'OK', message: 'Opened' });
+    const firstOk = await triggerAuthorizedCashDrawer({
+      paymentMode: 'CASH',
+      cashAmount: 500,
+      billId: 'bill-11',
+      billNo: 'SI11',
+      authorized: true
+    });
+    expect(firstOk.ok).toBe(true);
+    const dupBlocked = await triggerAuthorizedCashDrawer({
+      paymentMode: 'CASH',
+      cashAmount: 500,
+      billId: 'bill-11',
+      billNo: 'SI11',
+      authorized: true
+    });
+    expect(dupBlocked.ok).toBe(false);
+    expect(dupBlocked.code).toBe('CASH_DRAWER_DUPLICATE_BLOCKED');
+    expect(openSpy).toHaveBeenCalledTimes(2);
   });
 
   it('routes thermal receipt printing through Electron bridge with settings and falls back to window.print in browser', async () => {

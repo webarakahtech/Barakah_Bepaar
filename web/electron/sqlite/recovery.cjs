@@ -6,6 +6,103 @@ const { openSqliteDatabase, getSqliteDatabasePath } = require('./driver.cjs');
 const { runSqliteMigrations } = require('./migrations.cjs');
 
 const MAX_ROTATED_BACKUPS = 5;
+const WATERMARK_FILENAME = 'recovery-watermark.json';
+
+function getRecoveryWatermarkPath(dataDir) {
+  return path.join(path.resolve(dataDir), 'database', WATERMARK_FILENAME);
+}
+
+function readRecoveryWatermark(dataDir) {
+  try {
+    const p = getRecoveryWatermarkPath(dataDir);
+    if (!fs.existsSync(p)) return null;
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      maxOutboxSeq: Number(parsed.maxOutboxSeq || 0),
+      billCount: Number(parsed.billCount || 0),
+      unresolvedOperationIds: Array.isArray(parsed.unresolvedOperationIds)
+        ? parsed.unresolvedOperationIds.map(String)
+        : [],
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null
+    };
+  } catch {
+    return null;
+  }
+}
+
+function captureSqliteWatermark(db, dataDir) {
+  if (!db || db.isClosed() || db.isMemory || !dataDir) return null;
+  try {
+    const seqRow = db.prepare('SELECT COALESCE(MAX(local_seq), 0) AS maxSeq FROM local_outbox').get();
+    const billRow = db.prepare('SELECT COUNT(*) AS billCount FROM local_bills').get();
+    const unresolvedRows = db
+      .prepare(
+        "SELECT operation_id FROM local_outbox WHERE status IN ('pending', 'syncing', 'rejected', 'outcome_unknown') ORDER BY local_seq ASC"
+      )
+      .all();
+
+    const watermark = {
+      maxOutboxSeq: Number(seqRow ? seqRow.maxSeq : 0),
+      billCount: Number(billRow ? billRow.billCount : 0),
+      unresolvedOperationIds: unresolvedRows.map((r) => String(r.operation_id)),
+      updatedAt: new Date().toISOString()
+    };
+
+    const targetPath = getRecoveryWatermarkPath(dataDir);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(watermark, null, 2), 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+    return watermark;
+  } catch {
+    return null;
+  }
+}
+
+function isBackupSafeAgainstWatermark(candidateDb, watermark) {
+  if (!watermark) return { safe: true, reason: 'NO_WATERMARK' };
+  const seqRow = candidateDb.prepare('SELECT COALESCE(MAX(local_seq), 0) AS maxSeq FROM local_outbox').get();
+  const billRow = candidateDb.prepare('SELECT COUNT(*) AS billCount FROM local_bills').get();
+  const candMaxSeq = Number(seqRow ? seqRow.maxSeq : 0);
+  const candBillCount = Number(billRow ? billRow.billCount : 0);
+
+  if (candMaxSeq < watermark.maxOutboxSeq) {
+    return {
+      safe: false,
+      reason: 'STALE_OUTBOX_SEQ',
+      candidateMaxSeq: candMaxSeq,
+      watermarkMaxSeq: watermark.maxOutboxSeq
+    };
+  }
+  if (candBillCount < watermark.billCount) {
+    return {
+      safe: false,
+      reason: 'MISSING_LOCAL_BILLS',
+      candidateBillCount: candBillCount,
+      watermarkBillCount: watermark.billCount
+    };
+  }
+
+  if (watermark.unresolvedOperationIds.length > 0) {
+    const candRows = candidateDb.prepare('SELECT operation_id FROM local_outbox').all();
+    const candSet = new Set(candRows.map((r) => String(r.operation_id)));
+    const missingOps = watermark.unresolvedOperationIds.filter((opId) => !candSet.has(opId));
+    if (missingOps.length > 0) {
+      return {
+        safe: false,
+        reason: 'MISSING_UNRESOLVED_OPERATIONS',
+        missingOps
+      };
+    }
+  }
+
+  return {
+    safe: true,
+    candidateMaxSeq: candMaxSeq,
+    candidateBillCount: candBillCount
+  };
+}
 
 function listBackupFiles(backupsDir) {
   if (!fs.existsSync(backupsDir)) return [];
@@ -48,12 +145,10 @@ function createVerifiedSqliteBackup(db, dataDir, options = {}) {
     const escapedPath = tmpPath.replace(/'/g, "''");
     db.exec(`VACUUM INTO '${escapedPath}';`);
   } catch {
-    // Fallback atomic file copy when VACUUM INTO is unsupported
     db.checkpoint('TRUNCATE');
     fs.copyFileSync(db.dbPath, tmpPath);
   }
 
-  // Verify the newly created backup file opens and passes quick_check without mutating WAL sidecars
   let verifyDb = null;
   try {
     verifyDb = openSqliteDatabase(tmpPath, { ...options, skipWal: true });
@@ -66,6 +161,7 @@ function createVerifiedSqliteBackup(db, dataDir, options = {}) {
     }
     fs.renameSync(tmpPath, backupPath);
     pruneOldBackups(backupsDir, options.keepCount || MAX_ROTATED_BACKUPS);
+    captureSqliteWatermark(db, dataDir);
     return {
       ok: true,
       backupPath,
@@ -158,17 +254,30 @@ function initializeSqliteWithRecovery(dataDir, options = {}) {
       db = null;
     }
 
-    // Attempt automatic restoration from newest verified backup
+    const watermark = readRecoveryWatermark(dataDir);
     const candidates = listBackupFiles(backupsDir);
     let restored = false;
+    let unsafeRejection = null;
+
     for (const candidatePath of candidates) {
       let testDb = null;
       try {
         testDb = openSqliteDatabase(candidatePath, { ...options, skipWal: true });
         const testCheck = testDb.integrityCheck();
+        if (!testCheck.ok) {
+          testDb.close();
+          testDb = null;
+          continue;
+        }
+
+        const safety = isBackupSafeAgainstWatermark(testDb, watermark);
         testDb.close();
         testDb = null;
-        if (!testCheck.ok) continue;
+
+        if (!safety.safe) {
+          unsafeRejection = { candidate: path.basename(candidatePath), ...safety };
+          continue;
+        }
 
         if (fs.existsSync(dbPath)) {
           const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -186,7 +295,10 @@ function initializeSqliteWithRecovery(dataDir, options = {}) {
         restored = true;
         break;
       } catch (candidateErr) {
-        console.warn(`[barakah-sqlite] Backup candidate ${candidatePath} skipped:`, candidateErr && candidateErr.message ? candidateErr.message : String(candidateErr));
+        console.warn(
+          `[barakah-sqlite] Backup candidate ${candidatePath} skipped:`,
+          candidateErr && candidateErr.message ? candidateErr.message : String(candidateErr)
+        );
         if (testDb) {
           try { testDb.close(); } catch {}
         }
@@ -194,6 +306,15 @@ function initializeSqliteWithRecovery(dataDir, options = {}) {
     }
 
     if (!restored) {
+      if (unsafeRejection) {
+        const unsafeErr = new Error(
+          `SQLite database failed integrity check and automatic backup restore was aborted (${unsafeRejection.reason}) because backup "${unsafeRejection.candidate}" would lose newer committed transactions. Manual inspection required on ${dbPath}.`
+        );
+        unsafeErr.code = 'ERR_INCOMPLETE_RECOVERY_UNSAFE';
+        unsafeErr.details = unsafeRejection;
+        unsafeErr.cause = openErr;
+        throw unsafeErr;
+      }
       throw openErr;
     }
     db = openSqliteDatabase(dbPath, options);
@@ -206,6 +327,7 @@ function initializeSqliteWithRecovery(dataDir, options = {}) {
   ensurePerformanceIndexes(db);
   const syncRecovery = recoverInterruptedSyncOperations(db);
   const walInfo = db.checkpoint('PASSIVE');
+  captureSqliteWatermark(db, dataDir);
 
   return {
     db,
@@ -226,6 +348,8 @@ function initializeSqliteWithRecovery(dataDir, options = {}) {
 
 module.exports = {
   createVerifiedSqliteBackup,
+  captureSqliteWatermark,
+  readRecoveryWatermark,
   ensurePerformanceIndexes,
   recoverInterruptedSyncOperations,
   initializeSqliteWithRecovery,

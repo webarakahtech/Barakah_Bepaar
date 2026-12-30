@@ -490,12 +490,31 @@ function validatePrintReceiptJob(job) {
 function validateCashDrawerRequest(req) {
   if (req === undefined || req === null) return { authorized: false };
   assertPlainObject(req, 'cashDrawerRequest');
-  assertAllowlistedKeys(req, new Set(['printerName', 'authorized', 'reason', 'paymentMode']), 'cashDrawerRequest');
+  assertAllowlistedKeys(
+    req,
+    new Set([
+      'printerName',
+      'authorized',
+      'reason',
+      'paymentMode',
+      'triggerType',
+      'billId',
+      'billNo',
+      'operationId',
+      'cashAmount',
+      'isEstimate',
+      'committedServerOrStore'
+    ]),
+    'cashDrawerRequest'
+  );
   if (req.printerName !== undefined && typeof req.printerName !== 'string') {
     throw new Error('cashDrawerRequest.printerName must be a string.');
   }
   if (req.authorized !== undefined && typeof req.authorized !== 'boolean') {
     throw new Error('cashDrawerRequest.authorized must be a boolean.');
+  }
+  if (req.cashAmount !== undefined && (typeof req.cashAmount !== 'number' || !Number.isFinite(req.cashAmount))) {
+    throw new Error('cashDrawerRequest.cashAmount must be a finite number.');
   }
   return req;
 }

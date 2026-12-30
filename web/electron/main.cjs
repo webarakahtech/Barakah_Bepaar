@@ -39,9 +39,11 @@ const {
 const {
   initializeSqliteWithRecovery,
   createVerifiedSqliteBackup,
+  captureSqliteWatermark,
   listBackupFiles
 } = require('./sqlite/recovery.cjs');
 const {
+  configureHardwareEnvironment,
   listPrinters,
   printThermalReceipt,
   openCashDrawer,
@@ -120,6 +122,7 @@ function syncOutboxMetaCounts() {
     rejectedCount: counts.rejectedCount,
     outcomeUnknownCount: counts.outcomeUnknownCount
   });
+  captureSqliteWatermark(sqliteStore.db, dataDir);
 }
 
 function isTrustedSender(event) {
@@ -438,7 +441,8 @@ function registerIpcHandlers() {
   ipcMain.handle('barakah:hw:open-cash-drawer', (event, request) => {
     assertTrustedIpc(event);
     const validReq = validateCashDrawerRequest(request);
-    return openCashDrawer({ webContents: event.sender, dataDir }, validReq);
+    const db = sqliteStore && sqliteStore.db && !sqliteStore.db.isClosed() ? sqliteStore.db : null;
+    return openCashDrawer({ webContents: event.sender, dataDir, sqliteDb: db }, validReq);
   });
 
   ipcMain.handle('barakah:hw:get-simulation', (event) => {
@@ -448,9 +452,6 @@ function registerIpcHandlers() {
 
   ipcMain.handle('barakah:hw:set-simulation', (event, cfg) => {
     assertTrustedIpc(event);
-    if (app.isPackaged && process.env.BARAKAH_ALLOW_HW_SIM !== '1' && process.env.BARAKAH_HARDWARE_SIMULATION !== '1') {
-      throw new Error('Hardware simulation override is disabled in production builds.');
-    }
     return setSimulationConfig(cfg || {});
   });
 }
@@ -525,6 +526,7 @@ async function bootstrap() {
   const userDataRoot = path.join(app.getPath('userData'), 'barakah-data');
   const initResult = initializeLocalDataDir(userDataRoot, { appVersion: APP_VERSION });
   dataDir = initResult.dataDir;
+  configureHardwareEnvironment({ isPackaged: app.isPackaged, dataDir });
   sqliteStore = initializeSqliteWithRecovery(dataDir, { syncMetaFn: syncSqliteReadinessMeta });
   syncOutboxMetaCounts();
 

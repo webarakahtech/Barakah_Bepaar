@@ -201,12 +201,21 @@ try {
     await row0Name.waitFor({ timeout: 5000 });
     assert.match(await row0Name.inputValue(), /QA-PRICE-FLOOR/i);
 
-    // Toggle BCODE unchecked -> Barcode row hides, Code box accepts barcode scan seamlessly!
+    // Toggle BCODE unchecked -> Barcode row hides, barcode lookup in Code is DISABLED while manual code works!
     const bcodeCheckbox = page.locator('label', { hasText: 'BCODE' }).locator('input[type="checkbox"]');
     await bcodeCheckbox.uncheck();
     assert.equal(await page.locator('.win-input-barcode-yellow').count(), 0);
+
+    // Barcode string must NOT match via barcode lookup when BCODE is unchecked
     const codeBox = page.locator('input[data-nav-order="100"]');
     await codeBox.fill('8909900009107');
+    await codeBox.press('Enter');
+    const notFoundDlg = page.locator('[data-bb-top-modal="pos-dialog"]');
+    await notFoundDlg.waitFor({ timeout: 5000 });
+    await notFoundDlg.getByRole('button', { name: /^OK$/i }).click();
+
+    // Manual product code ("9107") still works cleanly when BCODE is unchecked
+    await codeBox.fill('9107');
     await codeBox.press('Enter');
     await page.locator('input[data-nav-order="140"]').press('Enter');
     const row1Name = page.locator('[data-grid-cell="true"][data-row="1"][data-col="1"]');
@@ -214,7 +223,7 @@ try {
     assert.match(await row1Name.inputValue(), /QA-PRICE-FLOOR/i);
     // Re-enable BCODE so default state stays clean
     await bcodeCheckbox.check();
-    console.log('  PASS  2. Barcode scanner works seamlessly with CR-02 BCODE checked and unchecked');
+    console.log('  PASS  2. Barcode lookup disabled when BCODE unchecked while manual code & BCODE scan both work');
 
     // 1c. Finalize CASH payment via F2 PaymentModal -> triggers authorized cash drawer & opens ThermalReceiptModal preview
     await page.keyboard.press('F2');
@@ -297,6 +306,37 @@ try {
       await app.close();
     }
   }
+
+  // 3. Verify production simulation lockout: launching packaged EXE with BARAKAH_HARDWARE_SIMULATION=1 alone stays disabled
+  {
+    const prodSimApp = await electron.launch({
+      executablePath: EXE_PATH,
+      env: cleanEnv({
+        BARAKAH_USER_DATA_DIR: path.join(tempRoot, 'ud-prod-lock'),
+        BARAKAH_HARDWARE_SIMULATION: '1'
+      })
+    });
+    try {
+      const prodPage = await prodSimApp.firstWindow();
+      await prodPage.waitForLoadState('domcontentloaded');
+      const simStatus = await prodPage.evaluate(async () => {
+        const cfg = await window.barakahHardware.getSimulation();
+        let setBlocked = false;
+        try {
+          await window.barakahHardware.setSimulation({ enabled: true });
+        } catch {
+          setBlocked = true;
+        }
+        return { cfg, setBlocked };
+      });
+      assert.equal(simStatus.cfg.enabled, false);
+      assert.equal(simStatus.cfg.lockedOutInProduction, true);
+      assert.equal(simStatus.setBlocked, true);
+      console.log('  PASS  5. Production packaged launch locked out hardware simulation even when env flag was set');
+    } finally {
+      await prodSimApp.close();
+    }
+  }
 } finally {
   if (qaServer) await qaServer.stop();
   try {
@@ -304,4 +344,4 @@ try {
   } catch {}
 }
 
-console.log('\nPhase 8 Live Windows Electron Hardware & Recovery E2E PASSED (4/4 scenarios).');
+console.log('\nPhase 8 Live Windows Electron Hardware & Recovery E2E PASSED (5/5 scenarios).');

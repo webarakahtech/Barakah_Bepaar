@@ -160,6 +160,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     try {
       localStorage.setItem(POS_BCODE_PREF_KEY, String(showBarcodeCol));
     } catch {}
+    if (!showBarcodeCol) {
+      setEntryBarcode('');
+      setIsAutoCompleteOpen(false);
+    }
   }, [showBarcodeCol]);
 
   // Active Tab
@@ -340,7 +344,13 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Pre-normalized O(1) barcode/code lookup index + capped ranking for 10,000+ SKU responsiveness
   const productSearchIndex = useMemo(() => buildPosProductSearchIndex(products), [products]);
   const filteredProducts = useMemo(
-    () => filterAndRankPosProductsIndexed(productSearchIndex, entryName || entryBarcode || (!showBarcodeCol ? entryCode : ''), 80),
+    () =>
+      filterAndRankPosProductsIndexed(
+        productSearchIndex,
+        showBarcodeCol ? (entryName || entryBarcode) : (entryName || entryCode),
+        80,
+        { allowBarcodeLookup: showBarcodeCol }
+      ),
     [productSearchIndex, entryName, entryBarcode, entryCode, showBarcodeCol]
   );
 
@@ -394,7 +404,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const handleSelectProduct = (prod: Product) => {
     setSelectedProduct(prod);
     setEntryCode(prod.code);
-    setEntryBarcode(prod.barcode);
+    setEntryBarcode(showBarcodeCol ? prod.barcode : '');
     setEntryName(prod.name);
     setEntryMrp(formatPosUnitRate(prod.mrp));
     const r = getProductRate(prod);
@@ -734,30 +744,35 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryValue(computePosLineTotal(q, r).toFixed(2));
   };
 
-  // Add Item to Table (supports barcode scanner input regardless of BCODE visibility)
+  // Add Item to Table (barcode-specific scanning/lookup runs only when BCODE is checked; manual code/name always preserved)
   const resolveScanOrEntryProduct = (explicitScan?: string) => {
-    const rawScan = (explicitScan !== undefined ? explicitScan : (entryBarcode || entryCode)).trim();
-    const directFound = findDirectPosProductMatchIndexed(productSearchIndex, rawScan, entryName);
+    const rawScan = (explicitScan !== undefined ? explicitScan : (showBarcodeCol ? entryBarcode : entryCode)).trim();
+    const directFound = findDirectPosProductMatchIndexed(
+      productSearchIndex,
+      rawScan,
+      entryName,
+      { allowBarcodeLookup: showBarcodeCol }
+    );
     if (directFound) {
       handleSelectProduct(directFound);
       return true;
     }
-    const scaleAdminStore = loadAdminStore();
-    const scaleHit = !disableWeighingMachine
-      ? findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits)
-      : null;
-    if (scaleHit) {
-      const baseRate = getProductRate(scaleHit.prod);
-      const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
-      addProductLineToCart(
-        scaleHit.prod,
-        scaleHit.qty,
-        baseRate,
-        unitSel,
-        scaleHit.prod.mrp,
-        getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
-      );
-      return true;
+    if (showBarcodeCol && !disableWeighingMachine) {
+      const scaleAdminStore = loadAdminStore();
+      const scaleHit = findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits);
+      if (scaleHit) {
+        const baseRate = getProductRate(scaleHit.prod);
+        const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
+        addProductLineToCart(
+          scaleHit.prod,
+          scaleHit.qty,
+          baseRate,
+          unitSel,
+          scaleHit.prod.mrp,
+          getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
+        );
+        return true;
+      }
     }
     return false;
   };
@@ -1682,16 +1697,22 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     window.barakahFs?.appendTransaction({ type: isEdit ? 'INVOICE_EDIT' : 'INVOICE', ...enrichedInv }).catch(() => {});
     window.barakahFs?.saveSnapshot(`invoice_${savedBill.billNo}`, enrichedInv).catch(() => {});
 
-    // Trigger cash drawer kick ONLY on authorized finalized cash payments (or split with cash > 0)
+    // Trigger cash drawer kick ONLY after invoice commit is confirmed for valid cash payments (deduped per bill)
     setHardwareWarningMsg(null);
-    if (
-      !isEdit &&
-      (finalPayment.mode === 'CASH' ||
-        (finalPayment.mode === 'SPLIT' && Number(finalPayment.split?.cashAmount || 0) > 0))
-    ) {
+    const cashPaidForDrawer =
+      finalPayment.mode === 'CASH'
+        ? Number(finalPayment.paidAmount || 0)
+        : finalPayment.mode === 'SPLIT'
+          ? Number(finalPayment.split?.cashAmount || 0)
+          : 0;
+    if (!isEdit && persistedOk && cashPaidForDrawer > 0 && (finalPayment.mode === 'CASH' || finalPayment.mode === 'SPLIT')) {
       void triggerAuthorizedCashDrawer({
         paymentMode: finalPayment.mode,
-        cashAmount: finalPayment.mode === 'SPLIT' ? Number(finalPayment.split?.cashAmount || 0) : finalPayment.paidAmount,
+        cashAmount: cashPaidForDrawer,
+        billId: savedBill.id,
+        billNo: savedBill.billNo,
+        operationId: savedBill.operationId,
+        committedServerOrStore: persistedOk,
         isEstimate: false,
         authorized: true,
         reason: `BILL_${savedBill.billNo}_${finalPayment.mode}`
@@ -3170,7 +3191,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 className="win-input-classic"
                 style={{ width: '100%' }}
                 value={entryCode}
-                placeholder={!showBarcodeCol ? (isEnglishOnly ? 'Code / Scan...' : 'குறியீடு...') : undefined}
+                placeholder={!showBarcodeCol ? (isEnglishOnly ? 'Manual Code...' : 'குறியீடு...') : undefined}
                 onChange={e => {
                   if (selectedProduct) {
                     setSelectedProduct(null);
@@ -3189,15 +3210,21 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     const raw = entryCode.trim();
-                    if (!resolveScanOrEntryProduct(raw)) {
-                      if (!showBarcodeCol && isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
-                        handleSelectProduct(filteredProducts[autoCompleteIndex]);
-                      } else {
-                        void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item.' : 'பொருள் காணப்படவில்லை!', {
-                          title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
-                          tone: 'warning'
-                        });
-                      }
+                    const exactManualCode = findDirectPosProductMatchIndexed(
+                      productSearchIndex,
+                      raw,
+                      undefined,
+                      { allowBarcodeLookup: false }
+                    );
+                    if (exactManualCode) {
+                      handleSelectProduct(exactManualCode);
+                    } else if (!showBarcodeCol && isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+                      handleSelectProduct(filteredProducts[autoCompleteIndex]);
+                    } else {
+                      void posAlert(isEnglishOnly ? 'Product not found for entered code.' : 'பொருள் காணப்படவில்லை!', {
+                        title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
+                        tone: 'warning'
+                      });
                     }
                   }
                 }}

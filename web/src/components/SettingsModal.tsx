@@ -356,6 +356,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         const res = await window.barakahHardware!.openCashDrawer({
                           printerName: hwSettings.printerName || undefined,
                           authorized: true,
+                          triggerType: 'ADMIN_SETTINGS_TEST',
                           reason: 'SETTINGS_AUTHORIZED_TEST'
                         });
                         setHwFeedback({

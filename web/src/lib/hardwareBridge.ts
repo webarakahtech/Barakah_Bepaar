@@ -62,22 +62,37 @@ export function isPaymentAuthorizedForCashDrawer(params: {
   return false;
 }
 
+const triggeredDrawerBills = new Set<string>();
+
+export function clearTriggeredDrawerCacheForTests(): void {
+  triggeredDrawerBills.clear();
+}
+
 export async function triggerAuthorizedCashDrawer(params: {
   paymentMode: PosPaymentMode;
   cashAmount?: number;
   isEstimate?: boolean;
   authorized: boolean;
+  billId?: string;
+  billNo?: string;
+  operationId?: string;
+  committedServerOrStore?: boolean;
   reason?: string;
 }): Promise<CashDrawerResult> {
   const settings = loadHardwareSettings();
   if (!settings.cashDrawerEnabled) {
     return { ok: true, triggerReason: 'DRAWER_DISABLED_IN_SETTINGS' };
   }
+  const billRef = (params.billId || params.operationId || params.billNo || '').trim();
+  const cashAmt = Number(params.cashAmount || 0);
   if (
     !params.authorized ||
+    !billRef ||
+    !Number.isFinite(cashAmt) ||
+    cashAmt <= 0 ||
     !isPaymentAuthorizedForCashDrawer({
       paymentMode: params.paymentMode,
-      cashAmount: params.cashAmount,
+      cashAmount: cashAmt,
       isEstimate: params.isEstimate,
       openDrawerOnCashOnly: settings.openDrawerOnCashOnly
     })
@@ -85,7 +100,15 @@ export async function triggerAuthorizedCashDrawer(params: {
     return {
       ok: false,
       code: 'CASH_DRAWER_UNAUTHORIZED',
-      message: 'Cash drawer only opens on authorized finalized cash payments.'
+      message: 'Cash drawer only opens on genuinely committed invoices with valid cash payment.'
+    };
+  }
+
+  if (triggeredDrawerBills.has(billRef)) {
+    return {
+      ok: false,
+      code: 'CASH_DRAWER_DUPLICATE_BLOCKED',
+      message: 'Cash drawer was already triggered for this committed invoice.'
     };
   }
 
@@ -94,12 +117,23 @@ export async function triggerAuthorizedCashDrawer(params: {
   }
 
   try {
-    return await window.barakahHardware.openCashDrawer({
+    const res = await window.barakahHardware.openCashDrawer({
       printerName: settings.printerName || undefined,
       authorized: true,
+      triggerType: 'COMMITTED_INVOICE',
+      billId: params.billId,
+      billNo: params.billNo,
+      operationId: params.operationId,
       paymentMode: params.paymentMode,
+      cashAmount: cashAmt,
+      isEstimate: Boolean(params.isEstimate),
+      committedServerOrStore: params.committedServerOrStore ?? true,
       reason: params.reason || `FINALIZED_${params.paymentMode}_PAYMENT`
     });
+    if (res.ok) {
+      triggeredDrawerBills.add(billRef);
+    }
+    return res;
   } catch (err) {
     return {
       ok: false,

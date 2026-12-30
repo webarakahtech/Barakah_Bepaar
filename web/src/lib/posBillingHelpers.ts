@@ -1032,14 +1032,17 @@ export function buildPosProductSearchIndex(products: Product[]): PosProductSearc
 
 /**
  * Fast indexed ranking & filtering capped cleanly (default 80 rows) to prevent DOM lag on large catalogues.
+ * When allowBarcodeLookup is false (BCODE unchecked), excludes barcode & extraBarcodes matching.
  */
 export function filterAndRankPosProductsIndexed(
   index: PosProductSearchIndex,
   rawQuery: string,
-  limit = 80
+  limit = 80,
+  options: { allowBarcodeLookup?: boolean } = {}
 ): Product[] {
   const query = normalizeStr(rawQuery);
   if (!query) return [];
+  const allowBarcode = options.allowBarcodeLookup !== false;
 
   const tier0: Product[] = [];
   const tier1: Product[] = [];
@@ -1049,13 +1052,13 @@ export function filterAndRankPosProductsIndexed(
 
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    if (e.code === query || e.barcode === query) {
+    if (e.code === query || (allowBarcode && e.barcode === query)) {
       tier0.push(e.prod);
-    } else if (e.extraBarcodes.some(eb => eb === query)) {
+    } else if (allowBarcode && e.extraBarcodes.some(eb => eb === query)) {
       tier1.push(e.prod);
     } else if (
       e.code.startsWith(query) ||
-      e.barcode.startsWith(query) ||
+      (allowBarcode && e.barcode.startsWith(query)) ||
       e.vLabel.startsWith(query) ||
       e.name.startsWith(query)
     ) {
@@ -1063,11 +1066,11 @@ export function filterAndRankPosProductsIndexed(
     } else if (
       tier0.length + tier1.length + tier2.length + tier3.length < limit &&
       (e.code.includes(query) ||
-        e.barcode.includes(query) ||
+        (allowBarcode && e.barcode.includes(query)) ||
         e.name.includes(query) ||
         e.tamil.includes(query) ||
         e.vLabel.includes(query) ||
-        e.extraBarcodes.some(eb => eb.includes(query)))
+        (allowBarcode && e.extraBarcodes.some(eb => eb.includes(query))))
     ) {
       tier3.push(e.prod);
     }
@@ -1078,19 +1081,20 @@ export function filterAndRankPosProductsIndexed(
 }
 
 /**
- * O(1) indexed direct product lookup by scanned barcode, code, extraBarcodes, or exact name.
+ * O(1) indexed direct product lookup by code, optional barcode/extraBarcodes, or exact name.
  */
 export function findDirectPosProductMatchIndexed(
   index: PosProductSearchIndex,
   rawScan: string,
-  entryName?: string
+  entryName?: string,
+  options: { allowBarcodeLookup?: boolean } = {}
 ): Product | undefined {
+  const allowBarcode = options.allowBarcodeLookup !== false;
   const qScan = normalizeStr(rawScan);
   if (qScan) {
     const hit =
       index.exactCodeMap.get(qScan) ||
-      index.exactBarcodeMap.get(qScan) ||
-      index.exactExtraBarcodeMap.get(qScan);
+      (allowBarcode ? index.exactBarcodeMap.get(qScan) || index.exactExtraBarcodeMap.get(qScan) : undefined);
     if (hit) return hit;
   }
   const qName = normalizeStr(entryName);
