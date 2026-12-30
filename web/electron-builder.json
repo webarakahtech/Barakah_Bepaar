@@ -13,6 +13,7 @@
     "package.json",
     "!electron/verify-electron.mjs",
     "!electron/e2e-desktop-runtime.mjs",
+    "!electron/e2e-real-php-runtime.mjs",
     "!**/*.map",
     "!**/tests-e2e/**"
   ],

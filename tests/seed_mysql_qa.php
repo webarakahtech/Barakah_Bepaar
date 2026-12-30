@@ -152,6 +152,20 @@ if ($mode === 'seed_legacy_r2a') {
     exit(0);
 }
 
+if ($mode === 'seed_legacy_staff_pins') {
+    $pdo->prepare('INSERT IGNORE INTO shifts (id, name, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier) VALUES (?, ?, ?, ?, 15, 240, 1.5)')
+        ->execute(['shf-day', 'Day Shift', '09:00', '21:00']);
+    $insLegacyStf = $pdo->prepare(
+        'INSERT INTO staff (id, emp_code, device_user_id, name, phone, shop_id, role, shift_id, pay_type, base_pay, finger_enrolled, enrolled_fingers, rfid_card_no, pin_fallback, status, joined_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE pin_fallback = VALUES(pin_fallback), status = VALUES(status)'
+    );
+    $insLegacyStf->execute(['stf-leg-pin-1', 'E901', '901', 'Legacy Pin One', '9840000901', 'shop-1', 'Cashier', 'shf-day', 'Monthly', 12000, '2580', 'Active', '2026-01-01']);
+    $insLegacyStf->execute(['stf-leg-pin-2', 'E902', '902', 'Legacy Pin Two', '9840000902', 'shop-1', 'Cashier', 'shf-day', 'Monthly', 12000, '3690', 'Active', '2026-01-01']);
+    echo json_encode(['ok' => true, 'seededLegacyStaffPins' => ['stf-leg-pin-1', 'stf-leg-pin-2']]) . "\n";
+    exit(0);
+}
+
 if ($mode === 'inspect') {
     $products = [];
     foreach ($pdo->query('SELECT id, central_stock, current_stock, shop_stocks_json FROM products ORDER BY id')->fetchAll() as $r) {
@@ -195,6 +209,16 @@ if ($mode === 'inspect') {
     $receipts = $pdo->query('SELECT store_id, operation_id, operation_type, entity_id FROM sync_operation_receipts ORDER BY committed_at ASC, operation_id ASC')->fetchAll();
     $allocations = $pdo->query('SELECT id, to_shop_id, product_id, qty FROM stock_allocations ORDER BY id')->fetchAll();
     $transfers = $pdo->query('SELECT id, status, qty, from_shop_id, to_shop_id FROM shop_transfers')->fetchAll();
+    $staffRows = [];
+    foreach ($pdo->query('SELECT id, emp_code, shop_id, pin_fallback, status FROM staff ORDER BY id ASC')->fetchAll() as $stRow) {
+        $staffRows[$stRow['id']] = [
+            'emp_code' => $stRow['emp_code'],
+            'shop_id' => $stRow['shop_id'],
+            'pin_fallback' => $stRow['pin_fallback'],
+            'status' => $stRow['status'],
+        ];
+    }
+    $staffPinHashes = load_app_setting_json($pdo, 'staff_pin_hashes');
     echo json_encode([
         'ok' => true,
         'store_revision' => get_store_revision($pdo),
@@ -213,6 +237,8 @@ if ($mode === 'inspect') {
         'sync_operation_receipts' => $receipts,
         'stock_allocations' => $allocations,
         'shop_transfers' => $transfers,
+        'staff' => $staffRows,
+        'staff_pin_hashes' => $staffPinHashes,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit(0);
 }
