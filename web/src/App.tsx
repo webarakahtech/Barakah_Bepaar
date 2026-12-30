@@ -22,6 +22,7 @@ import { useModalFocusTrap } from './lib/useModalFocusTrap';
 import {
   bootstrapDesktopSqliteForSession,
   getActiveSyncPromise,
+  getLocalStoreEpoch,
   getOutcomeUnknownCount,
   getPendingOutboxCount,
   getPersistedStoreRevision,
@@ -700,6 +701,7 @@ export const App: React.FC = () => {
         }
         if (cancelled) return;
         const revBeforeFetch = getPersistedStoreRevision();
+        const epochBeforeFetch = getLocalStoreEpoch();
         const storeRes = await fetchStoreFromApi();
         if (
           !cancelled &&
@@ -713,13 +715,14 @@ export const App: React.FC = () => {
         ) {
           const latestRev = getPersistedStoreRevision();
           const revAdvancedDuringFetch = revBeforeFetch !== null && latestRev !== null && latestRev > revBeforeFetch;
+          const epochAdvancedDuringFetch = getLocalStoreEpoch() !== epochBeforeFetch;
           const incomingOld =
             typeof storeRes.storeRevision === 'number' &&
             latestRev !== null &&
             Math.floor(storeRes.storeRevision) < latestRev;
-          if (!revAdvancedDuringFetch && !incomingOld) {
+          if (!revAdvancedDuringFetch && !epochAdvancedDuringFetch && !incomingOld) {
             const hydrated = hydrateAdminStoreDefaults(storeRes.store);
-            if (saveAdminStore(hydrated)) {
+            if (saveAdminStore(hydrated, { fromServerSync: true })) {
               if (typeof storeRes.storeRevision === 'number') {
                 setPersistedStoreRevision(storeRes.storeRevision);
               }

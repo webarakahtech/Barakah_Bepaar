@@ -26,6 +26,7 @@ import {
   generateOperationId,
   getOutboxStorageError,
   hasSqliteDesktopBridge,
+  setPersistedStoreRevision,
   STORE_SYNCED_EVENT
 } from '../lib/offlineSync';
 import { checkAndEnforceActiveAuthExpiry, getApiSessionIdentity, getApiToken, sendAdminDeltaToApi } from '../lib/apiClient';
@@ -1807,11 +1808,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       };
       try {
         const res = await sendAdminDeltaToApi('upsert_customer', { customer: newAdminCust }, generateOperationId('cust'));
+        if (typeof res?.storeRevision === 'number') {
+          setPersistedStoreRevision(res.storeRevision);
+        }
         const serverCust = (res && typeof res === 'object' && 'customer' in res && (res as { customer?: AdminCustomer }).customer)
           ? (res as { customer: AdminCustomer }).customer
           : newAdminCust;
         const safeCust: AdminCustomer = { ...serverCust, balance: Number(serverCust.balance) || 0 };
-        upsertCustomerInStore(safeCust);
+        upsertCustomerInStore(safeCust, { skipApiSync: true });
         setCustomers(getSharedCustomersForPos());
         selectCustomer(safeCust);
         resolvedCustomer = safeCust;

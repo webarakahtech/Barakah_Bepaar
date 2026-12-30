@@ -392,7 +392,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
             }}
           >
             <span style={{ flex: 1 }}>{printStatusMsg.text}</span>
-            {!printStatusMsg.ok && window.barakahHardware && (
+            {!printStatusMsg.ok && typeof window !== 'undefined' && window.barakahHardware && (
               <button
                 type="button"
                 className="win-btn-classic"
@@ -407,7 +407,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: 6, background: '#ECE9D8', borderTop: '1px solid #808080' }}>
           <span style={{ fontSize: 10, color: '#475569' }}>
-            {window.barakahHardware
+            {typeof window !== 'undefined' && window.barakahHardware
               ? `${loadHardwareSettings().paperWidth} · ${loadHardwareSettings().printerName || (isEnglish ? 'Default Printer' : 'இயல்புநிலை')}`
               : ''}
           </span>

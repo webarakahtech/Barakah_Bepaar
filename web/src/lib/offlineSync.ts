@@ -71,6 +71,16 @@ let outboxStorageError: string | null = null;
 let authRequiredState = false;
 let activeSyncPromise: Promise<{ synced: number; remaining: number }> | null = null;
 let lastOnlineAutoSyncAtMs = 0;
+let localStoreEpoch = 0;
+
+export function bumpLocalStoreEpoch(): number {
+  localStoreEpoch += 1;
+  return localStoreEpoch;
+}
+
+export function getLocalStoreEpoch(): number {
+  return localStoreEpoch;
+}
 
 export function getActiveSyncPromise(): Promise<{ synced: number; remaining: number }> | null {
   return getActiveDesktopSyncPromise() || activeSyncPromise;
@@ -2094,12 +2104,14 @@ export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): P
       ) {
         try {
           const revBeforeCatalog = getPersistedStoreRevision();
+          const epochBeforeCatalog = getLocalStoreEpoch();
           const catRes = await fetchCatalogFromApi();
+          const revAdvanced = revBeforeCatalog !== null && getPersistedStoreRevision() !== revBeforeCatalog;
           const acceptCatalog = canAcceptServerSnapshot({
             currentRevision: getPersistedStoreRevision(),
             incomingRevision: catRes?.storeRevision,
-            requestEpoch: 0,
-            currentEpoch: getPersistedStoreRevision() !== revBeforeCatalog ? 1 : 0,
+            requestEpoch: epochBeforeCatalog,
+            currentEpoch: revAdvanced ? getLocalStoreEpoch() + 1 : getLocalStoreEpoch(),
             hasPendingLocalMutations:
               hasPendingAdminSync() ||
               getPendingOutboxCount() > 0 ||
@@ -2132,7 +2144,7 @@ export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): P
               ...(catRes.catalog.posFinancialConfig ? { posFinancialConfig: catRes.catalog.posFinancialConfig } : {}),
               ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
             };
-            if (saveAdminStore(merged)) {
+            if (saveAdminStore(merged, { fromServerSync: true })) {
               if (typeof catRes.storeRevision === 'number') {
                 setPersistedStoreRevision(catRes.storeRevision);
               }

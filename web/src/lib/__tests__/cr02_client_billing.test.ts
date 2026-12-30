@@ -1,5 +1,14 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, beforeEach } from 'vitest';
+import { ThermalReceiptModal } from '../../components/ThermalReceiptModal';
 import {
+  bumpLocalStoreEpoch,
+  canAcceptServerSnapshot,
+  getLocalStoreEpoch
+} from '../offlineSync';
+import {
+  buildNextCustomerCode,
   computeCreditAllocationBreakdown,
   computeGPayCashSplitBreakdown,
   filterAndRankPosProducts,
@@ -17,7 +26,8 @@ import {
   loadAdminStore,
   receiveShopTransferTicket,
   saveAdminStore,
-  settleShopTransferCredit
+  settleShopTransferCredit,
+  upsertCustomerInStore
 } from '../shopStore';
 import { CartItem, Product } from '../../types';
 
@@ -413,6 +423,173 @@ describe('CR-02 Client Billing Customizations', () => {
 
       expect(loadAdminStore().bills.length).toBe(initialBillsLen);
       expect(loadAdminStore().customers.reduce((s, c) => s + c.balance, 0)).toBe(initialCustBal);
+    });
+  });
+
+  describe('CR-02 Edge Cases: Customer Creation, Payment Splits, Receipt Rendering & Sync Epoch Guard', () => {
+    it('handles boundary credit and GPay/Cash split edge cases (zero, sub-rupee, 1-paisa mismatch, negative)', () => {
+      const zeroCredit = computeCreditAllocationBreakdown(500, '0');
+      expect(zeroCredit.valid).toBe(false);
+      expect(zeroCredit.error).toContain('greater than');
+
+      const overCredit = computeCreditAllocationBreakdown(500, '500.01');
+      expect(overCredit.valid).toBe(false);
+      expect(overCredit.error).toContain('cannot exceed');
+
+      const subRupeeCredit = computeCreditAllocationBreakdown(0.5, '0.25');
+      expect(subRupeeCredit.valid).toBe(true);
+      expect(subRupeeCredit.creditAmount).toBe(0.25);
+      expect(subRupeeCredit.payableNowAmount).toBe(0.25);
+
+      expect(computeCreditAllocationBreakdown(100, '-5').valid).toBe(false);
+      expect(computeCreditAllocationBreakdown(100, 'abc').valid).toBe(false);
+
+      const subRupeeSplit = computeGPayCashSplitBreakdown(0.75, '0.50', '0.25');
+      expect(subRupeeSplit.valid).toBe(true);
+      expect(subRupeeSplit.mode).toBe('SPLIT');
+
+      const cashOnlySplit = computeGPayCashSplitBreakdown(185, '0', '185');
+      expect(cashOnlySplit.valid).toBe(true);
+      expect(cashOnlySplit.mode).toBe('CASH');
+
+      expect(computeGPayCashSplitBreakdown(185, '100', '85.01').valid).toBe(false);
+      expect(computeGPayCashSplitBreakdown(185, '-10', '195').valid).toBe(false);
+    });
+
+    it('generates collision-safe customer codes and ignores F1 or <7 digit phone matches', () => {
+      const custs = [
+        { code: 'F1', name: 'Cash', phone1: '9999999999', balance: 0, points: 0 },
+        { code: 'C5667_3', name: 'Existing 1', phone1: '9840155666', phone2: '+91 98409-33445', balance: 0, points: 0 },
+        { code: 'CUST004', name: 'Existing 2', phone1: '9840011223', balance: 0, points: 0 }
+      ];
+      expect(findCustomerByPhone(custs, '9999999999')).toBeUndefined();
+      expect(findCustomerByPhone(custs, '123456')).toBeUndefined();
+      expect(findCustomerByPhone(custs, '9840933445')?.code).toBe('C5667_3');
+
+      const nextTailCode = buildNextCustomerCode(custs, '+91 98401-55667');
+      expect(nextTailCode).toBe('C5667_4');
+      const fallbackCode = buildNextCustomerCode(custs, '');
+      expect(fallbackCode).toBe('CUST005');
+    });
+
+    it('renders Credit, Split, Estimate, and Revised receipts accurately without duplicating Tamil text', () => {
+      saveAdminStore(loadAdminStore());
+      const creditInvoice: any = {
+        id: 'inv-cr-1',
+        invoiceNo: 'SH1-CR-1',
+        date: '30/12/2026',
+        time: '10:15 AM',
+        customer: { code: 'C1122_1', name: 'Selvam Traders', phone1: '9840911122', balance: 0, points: 0 },
+        rateType: '1 RRate',
+        items: [
+          {
+            serialNo: 1,
+            product: makeProduct({ hsnCode: '3401', name: 'ARASAN SOAP / அரசன் சோப்', tamilName: 'அரசன் சோப்' }),
+            savedDescription: 'ARASAN SOAP / அரசன் சோப்',
+            quantity: 2,
+            unit: 'Nos',
+            factorToBase: 1,
+            baseQtyDeducted: 2,
+            mrp: 50,
+            rate: 45,
+            taxSlabId: 'TAX-5',
+            taxClassification: 'TAXABLE',
+            taxPercent: 5,
+            cgstRate: 2.5,
+            sgstRate: 2.5,
+            cessRate: 0,
+            taxAmount: 4.29,
+            cgstAmount: 2.15,
+            sgstAmount: 2.14,
+            cessAmount: 0,
+            additionalCess: 0,
+            lineValue: 90
+          }
+        ],
+        itemsCount: 1,
+        grossAmount: 90,
+        pointsRedeemed: 0,
+        taxAmount: 4.29,
+        cessAmount: 0,
+        additionalCess: 0,
+        discountAmount: 0,
+        deliveryCharge: 0,
+        miscAmount: 0,
+        isGstBill: true,
+        isEdited: true,
+        roundOff: 0,
+        netAmount: 90,
+        payment: { mode: 'CREDIT', amount: 90, paidAmount: 0, changeAmount: 0 },
+        isEstimate: false
+      };
+
+      const creditHtml = renderToStaticMarkup(
+        React.createElement(ThermalReceiptModal, { isOpen: true, onClose: () => {}, invoice: creditInvoice, isEnglish: true })
+      );
+      expect(creditHtml).toContain('Selvam Traders (9840911122)');
+      expect(creditHtml).toContain('HSN:3401');
+      expect(creditHtml).toContain('Paid Amt: 0.00');
+      expect(creditHtml).toContain('Mode: CREDIT');
+      expect(creditHtml).toContain('[REVISED BILL]');
+      expect(creditHtml.match(/அரசன் சோப்/g)?.length).toBe(1);
+
+      const estHtml = renderToStaticMarkup(
+        React.createElement(ThermalReceiptModal, {
+          isOpen: true,
+          onClose: () => {},
+          invoice: {
+            ...creditInvoice,
+            isEstimate: true,
+            isEdited: false,
+            payment: {
+              mode: 'SPLIT',
+              amount: 90,
+              paidAmount: 90,
+              changeAmount: 0,
+              upiSlot: 'UPI_1',
+              upiLabel: 'Main GPay',
+              split: { cashAmount: 40, upiAmount: 50, cardAmount: 0, creditAmount: 0 }
+            }
+          },
+          isEnglish: true
+        })
+      );
+      expect(estHtml).toContain('Estimate Slip');
+      expect(estHtml).toContain('Non Taxable Sales : 90.00');
+      expect(estHtml).toContain('Cash ₹40.00 + UPI ₹50.00');
+    });
+
+    it('protects in-flight server catalog overwrites via localStoreEpoch & supports skipApiSync customer save', () => {
+      const beforeEpoch = getLocalStoreEpoch();
+      const updated = upsertCustomerInStore(
+        { code: 'CSYNC1', name: 'Epoch Test Cust', phone1: '9840988776', balance: 0, points: 0 },
+        { skipApiSync: true }
+      );
+      const afterEpoch = getLocalStoreEpoch();
+      expect(afterEpoch).toBeGreaterThan(beforeEpoch);
+      expect(updated.customers.some(c => c.code === 'CSYNC1')).toBe(true);
+      expect(
+        canAcceptServerSnapshot({
+          currentRevision: null,
+          incomingRevision: undefined,
+          requestEpoch: beforeEpoch,
+          currentEpoch: afterEpoch,
+          hasPendingLocalMutations: false
+        })
+      ).toBe(false);
+
+      const syncSavedEpoch = getLocalStoreEpoch();
+      saveAdminStore(updated, { fromServerSync: true });
+      expect(getLocalStoreEpoch()).toBe(syncSavedEpoch);
+      expect(
+        canAcceptServerSnapshot({
+          currentRevision: 5,
+          incomingRevision: 5,
+          requestEpoch: syncSavedEpoch,
+          currentEpoch: getLocalStoreEpoch(),
+          hasPendingLocalMutations: false
+        })
+      ).toBe(true);
     });
   });
 });

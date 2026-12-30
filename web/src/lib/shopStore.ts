@@ -12,6 +12,7 @@ import {
 } from './apiClient';
 import {
   acknowledgeQueuedDeltaOp,
+  bumpLocalStoreEpoch,
   enqueueAdminDeltaOp,
   enqueueBillForSync,
   generateOperationId,
@@ -1994,9 +1995,12 @@ export function collectCustomerUdharPayment(
   };
 }
 
-export function saveAdminStore(data: AdminStoreData): boolean {
+export function saveAdminStore(data: AdminStoreData, options: { fromServerSync?: boolean } = {}): boolean {
   try {
     localStorage.setItem(ADMIN_STORE_KEY, JSON.stringify(data));
+    if (!options.fromServerSync) {
+      bumpLocalStoreEpoch();
+    }
     return true;
   } catch {
     return false;
@@ -4815,7 +4819,7 @@ export function upsertProductInStore(product: AdminProduct): AdminStoreData {
   return nextStore;
 }
 
-export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
+export function upsertCustomerInStore(customer: AdminCustomer, options: { skipApiSync?: boolean } = {}): AdminStoreData {
   const store = loadAdminStore();
   const cleanCode = customer.code.trim().toUpperCase();
   const normalized: AdminCustomer = { ...customer, code: cleanCode };
@@ -4825,8 +4829,10 @@ export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
   else nextCusts.push(normalized);
   const nextStore = { ...store, customers: nextCusts };
   saveAdminStore(nextStore);
-  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
-  if (getApiToken()) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  }
+  if (getApiToken() && !options.skipApiSync) {
     const payload = { customer: normalized };
     sendShopDeltaWithRevision('upsert_customer', payload);
   }

@@ -371,4 +371,201 @@ test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('CR-02 Wizard Background-Sync Persistence & Keyboard Edge Cases (Arrows/Y/N/F2/Esc/Alt+P/Split Validation)', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const creds = getQaCreds();
+
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+      if (!sessionStorage.getItem('__cr02_init_bcode_cleared')) {
+        sessionStorage.setItem('__cr02_init_bcode_cleared', '1');
+        localStorage.removeItem('barakah_pos_bcode_enabled_v1');
+      }
+    });
+    await loginShop(page, 'QASHOP1', creds.shop1);
+
+    const codeInput = page.locator('input[data-nav-order="100"]');
+    const qtyInput = page.locator('input[data-nav-order="140"]');
+
+    // Add 1x 9107 (QA-PRICE-FLOOR ₹185)
+    await codeInput.fill('9107');
+    await codeInput.press('Enter');
+    await expect(qtyInput).toBeFocused();
+    await qtyInput.press('Enter');
+    await codeInput.press('Enter');
+
+    const creditAsk = page.getByRole('dialog', { name: 'Credit Confirmation' });
+    await expect(creditAsk).toBeVisible();
+    await expect(creditAsk.getByTestId('wizard-credit-no')).toBeFocused();
+    // ArrowRight -> Yes, ArrowLeft -> No, then 'y' -> credit_details
+    await page.keyboard.press('ArrowRight');
+    await expect(creditAsk.getByTestId('wizard-credit-yes')).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(creditAsk.getByTestId('wizard-credit-no')).toBeFocused();
+    await page.keyboard.press('y');
+
+    const creditDetails = page.getByRole('dialog', { name: 'Credit Customer Details' });
+    await expect(creditDetails).toBeVisible();
+    await creditDetails.getByTestId('wizard-credit-amt').fill('85');
+    await creditDetails.getByTestId('wizard-cust-phone').fill('9840911122');
+    await creditDetails.getByTestId('wizard-cust-name').fill('Sync Safe Buyer');
+
+    // Simulate background sync while wizard is open (changes upiAccounts array identity in PosBillingScreen)
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('barakah_admin_store');
+      const parsed = raw ? JSON.parse(raw) : null;
+      window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: parsed }));
+    });
+    await page.waitForTimeout(150);
+
+    // Wizard MUST stay on Credit Customer Details with all typed values intact
+    await expect(creditDetails).toBeVisible();
+    await expect(creditDetails.getByTestId('wizard-credit-amt')).toHaveValue('85');
+    await expect(creditDetails.getByTestId('wizard-cust-phone')).toHaveValue('9840911122');
+    await expect(creditDetails.getByTestId('wizard-cust-name')).toHaveValue('Sync Safe Buyer');
+
+    // Over-net credit amount shows inline alert on Enter without submitting
+    await creditDetails.getByTestId('wizard-credit-amt').fill('999');
+    await creditDetails.getByTestId('wizard-credit-amt').press('Enter');
+    await expect(creditDetails.getByRole('alert')).toContainText(/exceed|total|invalid/i);
+
+    // Esc cancels wizard cleanly without losing cart rows, then F2 on gpay_ask opens Settlement Details
+    await page.keyboard.press('Escape');
+    await expect(creditDetails).toBeHidden();
+    await expect(page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])')).toHaveCount(1);
+
+    await codeInput.press('Enter');
+    await expect(creditAsk).toBeVisible();
+    await expect(creditAsk.getByTestId('wizard-credit-no')).toBeFocused();
+    await page.keyboard.press('Enter'); // No -> gpay_ask
+    const gpayAsk = page.getByRole('dialog', { name: 'GPay Confirmation' });
+    await expect(gpayAsk).toBeVisible();
+    await page.keyboard.press('F2');
+    const paymentModal = page.getByRole('dialog', { name: 'Settlement Details' });
+    await expect(paymentModal).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(paymentModal).toBeHidden();
+
+    // Open wizard -> No -> Y -> gpay_details, fire background sync while open & verify state + split error + Alt+P
+    await codeInput.press('Enter');
+    await expect(creditAsk).toBeVisible();
+    await page.keyboard.press('n');
+    await expect(gpayAsk).toBeVisible();
+    await page.keyboard.press('y');
+    const gpayDetails = page.getByRole('dialog', { name: 'GPay and Cash Split' });
+    await expect(gpayDetails).toBeVisible();
+    await gpayDetails.getByTestId('wizard-gpay-amt').fill('100');
+    await expect(gpayDetails.getByTestId('wizard-cash-amt')).toHaveValue('85.00');
+
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('barakah_admin_store');
+      const parsed = raw ? JSON.parse(raw) : null;
+      window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: parsed }));
+    });
+    await page.waitForTimeout(150);
+    await expect(gpayDetails).toBeVisible();
+    await expect(gpayDetails.getByTestId('wizard-gpay-amt')).toHaveValue('100');
+    await expect(gpayDetails.getByTestId('wizard-cash-amt')).toHaveValue('85.00');
+
+    // Invalid split (> payable total) displays validation error and blocks save
+    await gpayDetails.getByTestId('wizard-gpay-amt').fill('250');
+    await gpayDetails.getByTestId('wizard-gpay-save').click();
+    await expect(gpayDetails.getByRole('alert')).toBeVisible();
+
+    // Valid split -> Alt+P prints once cleanly
+    await gpayDetails.getByTestId('wizard-gpay-amt').fill('100');
+    await expect(gpayDetails.getByTestId('wizard-cash-amt')).toHaveValue('85.00');
+    await page.evaluate(() => {
+      window.__printCalls = 0;
+      window.print = () => { window.__printCalls = (window.__printCalls || 0) + 1; };
+    });
+    const splitSave = page.waitForResponse(r => (r.url().includes('/api/pos_bill.php') || r.url().includes('/api/sync.php')) && r.request().method() === 'POST');
+    await gpayDetails.getByTestId('wizard-gpay-save').click();
+    expect((await splitSave).ok()).toBe(true);
+
+    const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
+    await expect(receiptDialog).toBeVisible();
+    expect(await page.evaluate(() => window.__printCalls)).toBe(0);
+    await page.keyboard.press('Alt+p');
+    expect(await page.evaluate(() => window.__printCalls)).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+    expect(errors).toEqual([]);
+  });
+
+  test('CR-02 Customer Creation & Match Edge Cases (Short/Blank Validation, 0 Opening Debt, ReadOnly Lock & Detach)', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const creds = getQaCreds();
+
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+      if (!sessionStorage.getItem('__cr02_init_bcode_cleared')) {
+        sessionStorage.setItem('__cr02_init_bcode_cleared', '1');
+        localStorage.removeItem('barakah_pos_bcode_enabled_v1');
+      }
+    });
+    await loginShop(page, 'QASHOP1', creds.shop1);
+
+    const codeInput = page.locator('input[data-nav-order="100"]');
+    const qtyInput = page.locator('input[data-nav-order="140"]');
+
+    await codeInput.fill('9108');
+    await codeInput.press('Enter');
+    await qtyInput.press('Enter');
+    await codeInput.press('Enter');
+    await page.getByRole('dialog', { name: 'Credit Confirmation' }).getByTestId('wizard-credit-yes').click();
+
+    const creditDetails = page.getByRole('dialog', { name: 'Credit Customer Details' });
+    await expect(creditDetails).toBeVisible();
+
+    // Validation: short phone rejected
+    await creditDetails.getByTestId('wizard-cust-phone').fill('12345');
+    await creditDetails.getByTestId('wizard-credit-save').click();
+    await expect(creditDetails.getByRole('alert')).toContainText(/7|phone/i);
+
+    // Validation: missing name rejected
+    await creditDetails.getByTestId('wizard-cust-phone').fill('+91 98409-22334');
+    await creditDetails.getByTestId('wizard-cust-name').fill('');
+    await creditDetails.getByTestId('wizard-credit-save').click();
+    await expect(creditDetails.getByRole('alert')).toContainText(/name/i);
+
+    // Full Credit customer creation -> payload balance is strictly 0 before invoice debt
+    await creditDetails.getByTestId('wizard-cust-name').fill('Kavitha Stores');
+    const custReqPromise = page.waitForRequest(r => r.url().includes('/api/delta.php?action=upsert_customer') && r.method() === 'POST');
+    const custResPromise = page.waitForResponse(r => r.url().includes('/api/delta.php?action=upsert_customer') && r.request().method() === 'POST');
+    const billResPromise = page.waitForResponse(r => (r.url().includes('/api/pos_bill.php') || r.url().includes('/api/sync.php')) && r.request().method() === 'POST');
+    await creditDetails.getByTestId('wizard-credit-save').click();
+    const custReq = await custReqPromise;
+    const custBody = JSON.parse(custReq.postData() || '{}');
+    expect(custBody.customer?.balance).toBe(0);
+    expect((await custResPromise).ok()).toBe(true);
+    expect((await billResPromise).ok()).toBe(true);
+
+    const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
+    await expect(receiptDialog).toBeVisible();
+    await expect(receiptDialog).toContainText('Kavitha Stores');
+    await expect(receiptDialog).toContainText('Paid Amt: 0.00');
+    await expect(receiptDialog).toContainText('Mode: CREDIT');
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+
+    // Next bill: matched customer locks name input readOnly, and editing phone away detaches readOnly lock cleanly
+    await codeInput.fill('9108');
+    await codeInput.press('Enter');
+    await qtyInput.press('Enter');
+    await codeInput.press('Enter');
+    await page.getByRole('dialog', { name: 'Credit Confirmation' }).getByTestId('wizard-credit-yes').click();
+    const creditDetails2 = page.getByRole('dialog', { name: 'Credit Customer Details' });
+    await creditDetails2.getByTestId('wizard-cust-phone').fill('9840922334');
+    await expect(creditDetails2.getByTestId('wizard-cust-name')).toHaveValue('Kavitha Stores');
+    await expect(creditDetails2.getByTestId('wizard-cust-name')).toHaveAttribute('readonly', '');
+
+    await creditDetails2.getByTestId('wizard-cust-phone').fill('9840999888');
+    await expect(creditDetails2.getByTestId('wizard-cust-name')).not.toHaveAttribute('readonly', '');
+    await page.keyboard.press('Escape');
+    expect(errors).toEqual([]);
+  });
 });

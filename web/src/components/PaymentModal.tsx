@@ -29,6 +29,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 }) => {
   const accounts = upiAccounts && upiAccounts.length > 0 ? upiAccounts : getConfiguredUpiAccounts();
   const modalRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
   const [tenderMode, setTenderMode] = useState<PosPaymentMode>('UPI');
   const [upiSlot, setUpiSlot] = useState<UpiSlotId>('UPI_1');
   const [paidCash, setPaidCash] = useState<string>(netAmount.toFixed(2));
@@ -46,8 +47,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   });
 
   useEffect(() => {
-    if (isOpen) {
-      setPaidCash((initialPayment?.paidAmount || netAmount).toFixed(2));
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = true;
+    setPaidCash((initialPayment?.paidAmount || netAmount).toFixed(2));
       setTenderMode(initialPayment?.mode || 'UPI');
       setUpiSlot(initialPayment?.upiSlot || 'UPI_1');
       if (initialPayment?.split) {
@@ -68,7 +76,6 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           ? { 5: 0, 10: 0, 20: 0, 30: 0, 50: 0, 100: 0, 150: 0, 500: 0, ...initialPayment.sodexhoCoupons }
           : { 5: 0, 10: 0, 20: 0, 30: 0, 50: 0, 100: 0, 150: 0, 500: 0 }
       );
-    }
   }, [isOpen, netAmount, initialPayment]);
 
   useModalFocusTrap({

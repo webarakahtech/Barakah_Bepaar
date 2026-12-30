@@ -65,6 +65,7 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const gpaySubmitRef = useRef<HTMLButtonElement>(null);
 
   const submitLockRef = useRef(false);
+  const wasOpenRef = useRef(false);
   const [step, setStep] = useState<WizardStep>('credit_ask');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -82,9 +83,16 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const [cashInput, setCashInput] = useState('0.00');
   const [gpaySplitTouched, setGpaySplitTouched] = useState(false);
 
-  // Initialize fresh state whenever wizard opens
+  // Initialize fresh state strictly on closed -> open transition so background syncs never wipe open inputs
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = true;
     submitLockRef.current = false;
     setIsSubmitting(false);
     setErrorMsg('');
@@ -146,8 +154,49 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   useModalFocusTrap({
     isOpen,
     containerRef: modalRef,
+    initialFocusRef: creditNoBtnRef,
     higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
-    onClose
+    onClose,
+    onKeyDown: e => {
+      if (e.key === 'F2' && (step === 'credit_ask' || step === 'gpay_ask')) {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenOtherPaymentModal();
+        return true;
+      }
+      if ((step === 'credit_ask' || step === 'gpay_ask') && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'y') {
+          e.preventDefault();
+          e.stopPropagation();
+          setStep(step === 'credit_ask' ? 'credit_details' : 'gpay_details');
+          return true;
+        }
+        if (lower === 'n') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (step === 'credit_ask') {
+            setStep('gpay_ask');
+          } else {
+            void runFinalizeOnce({
+              payment: {
+                mode: 'CASH',
+                amount: netAmount,
+                paidAmount: netAmount,
+                changeAmount: 0
+              }
+            });
+          }
+          return true;
+        }
+      }
+      if (e.repeat && e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        return true;
+      }
+      return false;
+    }
   });
 
   if (!isOpen) return null;
@@ -209,9 +258,14 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
       setNameInput(found.name);
       return;
     }
-    if (matchedCustomer && normalizePhoneDigits(matchedCustomer.phone1) !== normalizePhoneDigits(raw)) {
+    const normRaw = normalizePhoneDigits(raw);
+    if (
+      matchedCustomer &&
+      normalizePhoneDigits(matchedCustomer.phone1) !== normRaw &&
+      normalizePhoneDigits(matchedCustomer.phone2) !== normRaw
+    ) {
       // Only detach matched customer if cashier changed away from that customer's phone
-      if (raw.trim() !== (matchedCustomer.phone1 || '').trim()) {
+      if (raw.trim() !== (matchedCustomer.phone1 || '').trim() && raw.trim() !== (matchedCustomer.phone2 || '').trim()) {
         setMatchedCustomer(undefined);
       }
     }
