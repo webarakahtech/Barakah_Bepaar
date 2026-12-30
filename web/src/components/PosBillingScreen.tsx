@@ -40,6 +40,7 @@ import {
   formatPosQty,
   formatPosUnitRate,
   formatStrictStockBlockMessage,
+  getPosInfoFooterPlaceholder,
   isRateBelowFloor,
   mergeOrAppendCartItem,
   resolveInvoiceBillTaxClassification,
@@ -678,8 +679,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (!navSerial) {
       await posAlert(
         isEnglishOnly
-          ? 'Direct USB scale capture requires Chrome or Edge desktop over HTTPS. For regular scales, scan the printed 20/21/22 weight barcode sticker directly into the Barcode box.'
-          : 'நேரடி தராசு இணைப்புக்கு Chrome/Edge தேவை. சாதாரண தராசுக்கு பார்கோடு ஸ்டிக்கரை ஸ்கேன் செய்யவும்.',
+          ? (showBarcodeCol
+              ? 'Direct USB scale capture requires Chrome or Edge desktop over HTTPS. For regular scales, scan the printed 20/21/22 weight barcode sticker directly into the Barcode box.'
+              : 'Direct USB scale capture requires Chrome or Edge desktop over HTTPS. Enable BCODE to scan printed 20/21/22 weight barcode stickers.')
+          : (showBarcodeCol
+              ? 'நேரடி தராசு இணைப்புக்கு Chrome/Edge தேவை. சாதாரண தராசுக்கு பார்கோடு ஸ்டிக்கரை ஸ்கேன் செய்யவும்.'
+              : 'நேரடி தராசு இணைப்புக்கு Chrome/Edge தேவை. பார்கோடு ஸ்டிக்கரை ஸ்கேன் செய்ய BCODE ஐ இயக்கவும்.'),
         { title: 'Weighing Scale', tone: 'info' }
       );
       return;
@@ -3890,7 +3895,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             data-nav-order="340"
             className="win-input-classic"
             style={{ flex: 1, height: 20, fontSize: 11.5 }}
-            placeholder={isEnglishOnly ? 'Scan barcode or press F1 / type product name above...' : 'மேலே உள்ள மஞ்சள் பெட்டியில் பார்கோடு ஸ்கேன் செய்யவும்...'}
+            placeholder={getPosInfoFooterPlaceholder(showBarcodeCol, isEnglishOnly)}
             value={infoNote}
             onChange={e => setInfoNote(e.target.value)}
           />

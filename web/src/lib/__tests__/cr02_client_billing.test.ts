@@ -6,6 +6,7 @@ import {
   findCustomerByPhone,
   findDirectPosProductMatch,
   formatReceiptLineDescription,
+  getPosInfoFooterPlaceholder,
   mergeOrAppendCartItem,
   normalizePhoneDigits
 } from '../posBillingHelpers';
@@ -108,6 +109,19 @@ describe('CR-02 Client Billing Customizations', () => {
       expect(enabledDirect?.id).toBe('p-bc');
       const enabledRanked = filterAndRankPosProducts([prod], '8909998887771', { includeBarcode: true });
       expect(enabledRanked.map(p => p.id)).toEqual(['p-bc']);
+    });
+
+    it('gates the Information footer placeholder so it never invites barcode scanning when BCODE is disabled', () => {
+      const disabledEn = getPosInfoFooterPlaceholder(false, true);
+      const disabledTa = getPosInfoFooterPlaceholder(false, false);
+      expect(disabledEn.toLowerCase()).not.toContain('barcode');
+      expect(disabledEn.toLowerCase()).toContain('item code');
+      expect(disabledTa).not.toContain('பார்கோடு');
+
+      const enabledEn = getPosInfoFooterPlaceholder(true, true);
+      const enabledTa = getPosInfoFooterPlaceholder(true, false);
+      expect(enabledEn.toLowerCase()).toContain('barcode');
+      expect(enabledTa).toContain('பார்கோடு');
     });
   });
 

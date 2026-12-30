@@ -844,4 +844,39 @@ $fakeDer = "\x30\x44\x02\x20" . $fakeR . "\x02\x20" . $fakeS;
 $p1363 = der_ecdsa_p256_to_p1363($fakeDer);
 assert_true($p1363 === ($fakeR . $fakeS) && strlen($p1363) === 64, 'der_ecdsa_p256_to_p1363 must convert ASN.1 DER signature to 64-byte raw P1363');
 
-echo "All PHP stock_rules & security unit tests passed (138 assertions).\n";
+// v1.21.3: Confirmed legacy GST slab mapping ('T1' -> 'TAX-5', 'T4' -> 'TAX-18') & uncertain-slab preservation
+$prodStyleSlabs = [
+    'TAX-0' => ['id' => 'TAX-0', 'cgst' => 0, 'sgst' => 0, 'cess' => 0, 'tax_classification' => 'EXEMPT'],
+    'TAX-5' => ['id' => 'TAX-5', 'cgst' => 2.5, 'sgst' => 2.5, 'cess' => 0, 'tax_classification' => 'TAXABLE'],
+    'TAX-18' => ['id' => 'TAX-18', 'cgst' => 9, 'sgst' => 9, 'cess' => 0, 'tax_classification' => 'TAXABLE'],
+];
+$legacyConfirmedMap = resolve_confirmed_legacy_gst_slab_map($prodStyleSlabs);
+assert_true($legacyConfirmedMap === ['T1' => 'TAX-5', 'T4' => 'TAX-18'], 'Confirmed legacy map must resolve T1->TAX-5 and T4->TAX-18 when targets match');
+
+$slabsWithActiveT1 = $prodStyleSlabs + ['T1' => ['id' => 'T1', 'cgst' => 2.5, 'sgst' => 2.5, 'cess' => 0, 'tax_classification' => 'TAXABLE']];
+assert_true(resolve_confirmed_legacy_gst_slab_map($slabsWithActiveT1) === ['T4' => 'TAX-18'], 'Must NOT overwrite T1 when T1 is an active slab in tax_slabs');
+
+$slabsWrongRate = [
+    'TAX-5' => ['id' => 'TAX-5', 'cgst' => 6, 'sgst' => 6, 'cess' => 0, 'tax_classification' => 'TAXABLE'],
+    'TAX-18' => ['id' => 'TAX-18', 'cgst' => 14, 'sgst' => 14, 'cess' => 0, 'tax_classification' => 'TAXABLE'],
+];
+assert_true(resolve_confirmed_legacy_gst_slab_map($slabsWrongRate) === [], 'Must refuse mapping when target TAX-5/TAX-18 rates do not match 5%/18%');
+
+$mappedVariantsRes = apply_legacy_gst_mapping_to_variants([
+    ['id' => 'v1', 'code' => '1-S1', 'taxSlabId' => 'T1'],
+    ['id' => 'v2', 'code' => '2-S1', 'taxSlabId' => 'T4'],
+    ['id' => 'v3', 'code' => '613-S1', 'taxSlabId' => ''],
+    ['id' => 'v4', 'code' => '611-S1', 'taxSlabId' => 'TAX-0'],
+    ['id' => 'v5', 'code' => '99-S1', 'taxSlabId' => 'UNKNOWN-99'],
+], $legacyConfirmedMap);
+assert_true($mappedVariantsRes['changedCount'] === 2, 'Only T1 and T4 variants must be migrated; empty/TAX-0/unknown left untouched');
+assert_true(
+    $mappedVariantsRes['variants'][0]['taxSlabId'] === 'TAX-5'
+    && $mappedVariantsRes['variants'][1]['taxSlabId'] === 'TAX-18'
+    && $mappedVariantsRes['variants'][2]['taxSlabId'] === ''
+    && $mappedVariantsRes['variants'][3]['taxSlabId'] === 'TAX-0'
+    && $mappedVariantsRes['variants'][4]['taxSlabId'] === 'UNKNOWN-99',
+    'Variant legacy GST mapping must rewrite confirmed legacy slabs without guessing uncertain slabs'
+);
+
+echo "All PHP stock_rules & security unit tests passed (144 assertions).\n";

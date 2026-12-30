@@ -2513,6 +2513,7 @@ function ensure_all_runtime_tables(PDO $pdo): void
     } catch (PDOException) {
         // Initial pre-schema bootstrap creates app_settings right after connecting.
     }
+    ensure_legacy_gst_slab_mappings($pdo);
 }
 
 function ensure_cr01_stock_workflow_schema(PDO $pdo): void
@@ -3039,6 +3040,133 @@ function ensure_tax_slab_classification_column(PDO $pdo): void
     } catch (PDOException) {
         // Pre-schema bootstrap creates tax_slabs cleanly from database/schema.sql.
     }
+}
+
+/**
+ * Safely migrates confirmed legacy GST slab references ('T1' -> 'TAX-5', 'T4' -> 'TAX-18')
+ * across products and Sub-Master variants without touching uncertain/unassigned slabs or historical bills.
+ */
+function remediate_legacy_gst_slab_mappings(PDO $pdo): array
+{
+    if ($pdo->inTransaction()) {
+        return ['updatedProducts' => 0, 'updatedVariants' => 0, 'skipped' => true];
+    }
+    try {
+        $probe = $pdo->query(
+            "SELECT 1 FROM products
+             WHERE UPPER(TRIM(COALESCE(tax_slab_id, ''))) IN ('T1', 'T4')
+                OR LOWER(COALESCE(extra_rates_json, '')) LIKE '%\"t1\"%'
+                OR LOWER(COALESCE(extra_rates_json, '')) LIKE '%\"t4\"%'
+             LIMIT 1"
+        )->fetchColumn();
+        if (!$probe) {
+            return ['updatedProducts' => 0, 'updatedVariants' => 0];
+        }
+
+        $slabsByUpper = [];
+        foreach ($pdo->query('SELECT id, name, cgst, sgst, cess, tax_classification FROM tax_slabs')->fetchAll() as $ts) {
+            $tid = strtoupper(trim((string) ($ts['id'] ?? '')));
+            if ($tid !== '') {
+                $slabsByUpper[$tid] = $ts;
+            }
+        }
+        $confirmedMap = resolve_confirmed_legacy_gst_slab_map($slabsByUpper);
+        if (empty($confirmedMap)) {
+            return ['updatedProducts' => 0, 'updatedVariants' => 0];
+        }
+
+        $pdo->beginTransaction();
+        $rows = $pdo->query(
+            "SELECT id, code, name, tax_slab_id, extra_rates_json FROM products
+             WHERE UPPER(TRIM(COALESCE(tax_slab_id, ''))) IN ('T1', 'T4')
+                OR LOWER(COALESCE(extra_rates_json, '')) LIKE '%\"t1\"%'
+                OR LOWER(COALESCE(extra_rates_json, '')) LIKE '%\"t4\"%'
+             FOR UPDATE"
+        )->fetchAll();
+
+        $updBothStmt = $pdo->prepare('UPDATE products SET tax_slab_id = ?, extra_rates_json = ? WHERE id = ?');
+        $updParentOnlyStmt = $pdo->prepare('UPDATE products SET tax_slab_id = ? WHERE id = ?');
+        $updatedProducts = 0;
+        $updatedVariants = 0;
+
+        foreach ($rows as $row) {
+            $oldProdSlab = (string) ($row['tax_slab_id'] ?? '');
+            $upperProd = strtoupper(trim($oldProdSlab));
+            $newProdSlab = ($upperProd !== '' && isset($confirmedMap[$upperProd])) ? $confirmedMap[$upperProd] : $oldProdSlab;
+            $prodSlabChanged = ($upperProd !== '' && isset($confirmedMap[$upperProd]) && trim($oldProdSlab) !== $newProdSlab);
+
+            $rawExtra = $row['extra_rates_json'] ?? null;
+            $newExtra = $rawExtra;
+            $variantsChanged = 0;
+            $variantChanges = [];
+            if (is_string($rawExtra) && $rawExtra !== '') {
+                $decoded = json_decode($rawExtra, true);
+                if (is_array($decoded) && is_array($decoded['variants'] ?? null) && !empty($decoded['variants'])) {
+                    $res = apply_legacy_gst_mapping_to_variants($decoded['variants'], $confirmedMap);
+                    if ($res['changedCount'] > 0) {
+                        $decoded['variants'] = $res['variants'];
+                        $newExtra = json_encode($decoded, JSON_UNESCAPED_UNICODE);
+                        $variantsChanged = $res['changedCount'];
+                        $variantChanges = $res['changes'];
+                    }
+                }
+            }
+
+            if (!$prodSlabChanged && $variantsChanged === 0) {
+                continue;
+            }
+            if ($variantsChanged > 0) {
+                $updBothStmt->execute([$newProdSlab, $newExtra, (string) $row['id']]);
+            } else {
+                $updParentOnlyStmt->execute([$newProdSlab, (string) $row['id']]);
+            }
+
+            $updatedProducts++;
+            $updatedVariants += $variantsChanged;
+            record_admin_audit_log(
+                $pdo,
+                'product',
+                (string) $row['id'],
+                'LEGACY_GST_SLAB_MAPPED',
+                'SYSTEM_MIGRATION',
+                sprintf(
+                    '%s (#%s): Migrated legacy GST slab %s -> %s',
+                    (string) ($row['name'] ?? $row['id']),
+                    (string) ($row['code'] ?? ''),
+                    $prodSlabChanged ? trim($oldProdSlab) : 'Sub-Masters',
+                    $prodSlabChanged ? $newProdSlab : 'confirmed slab'
+                ),
+                ['taxSlabId' => $oldProdSlab],
+                ['taxSlabId' => $newProdSlab, 'variantUpdates' => $variantChanges]
+            );
+        }
+
+        if ($updatedProducts > 0) {
+            bump_store_revision($pdo);
+        }
+        $pdo->commit();
+        return ['updatedProducts' => $updatedProducts, 'updatedVariants' => $updatedVariants];
+    } catch (PDOException) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        return ['updatedProducts' => 0, 'updatedVariants' => 0];
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
+}
+
+function ensure_legacy_gst_slab_mappings(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    $checked = true;
+    remediate_legacy_gst_slab_mappings($pdo);
 }
 
 function ensure_sync_operation_receipts_table(PDO $pdo): void
