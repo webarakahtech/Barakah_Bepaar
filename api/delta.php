@@ -2748,8 +2748,30 @@ if ($method === 'POST' && $action === 'upsert_customer') {
         json_error('Invalid customer payload.', 400);
     }
     $isAdm = ($auth['level'] ?? '') === 'Administrator';
+    $cleanCode = strtoupper(api_str($c['code'], 'Customer code', 64));
+    if ($cleanCode === 'F1') {
+        json_error('Walk-in customer code F1 cannot be overwritten.', 422);
+    }
+    $cleanName = api_str($c['name'], 'Customer name', 160);
+    $cleanPhone = api_str($c['phone1'] ?? '', 'Phone', 32);
     $custTypeRaw = api_str($c['customerType'] ?? 'Retail', 'Customer type', 16, 'Retail');
     $custType = in_array($custTypeRaw, ['Retail', 'Wholesale'], true) ? $custTypeRaw : 'Retail';
+
+    $operationId = extract_operation_id($body);
+    $opStoreKey = resolve_authenticated_store_scope($auth);
+    $fpPayload = $body;
+    unset($fpPayload['operationId'], $fpPayload['opId']);
+    $fingerprint = compute_request_fingerprint('upsert_customer', $fpPayload);
+    $opMutex = $operationId !== '' ? acquire_operation_mutex($pdo, "delta:{$opStoreKey}:{$operationId}") : '';
+    if ($operationId !== '') {
+        ensure_sync_operation_receipts_table($pdo);
+    }
+
+    $normPhone = static function (string $raw): string {
+        $d = preg_replace('/\D+/', '', $raw) ?: '';
+        return strlen($d) > 10 ? substr($d, -10) : $d;
+    };
+
     $sql = $isAdm
         ? 'INSERT INTO customers (code, name, tamil_name, phone1, phone2, balance, previous_purchase, points, customer_type, credit_limit, total_orders, total_spent)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -2762,33 +2784,80 @@ if ($method === 'POST' && $action === 'upsert_customer') {
            ON DUPLICATE KEY UPDATE
               name = VALUES(name), tamil_name = VALUES(tamil_name), phone1 = VALUES(phone1), phone2 = VALUES(phone2),
               customer_type = VALUES(customer_type)';
-    $pdo->beginTransaction();
+    $rev = 1;
+    $replayedPayload = null;
     try {
-        $pdo->prepare($sql)->execute([
-            strtoupper(api_str($c['code'], 'Customer code', 64)),
-            api_str($c['name'], 'Customer name', 160),
-            isset($c['tamilName']) ? api_str($c['tamilName'], 'Tamil name', 160) : null,
-            api_str($c['phone1'] ?? '', 'Phone', 32),
-            isset($c['phone2']) ? api_str($c['phone2'], 'Alt phone', 32) : null,
-            $isAdm ? parse_supported_decimal($c['balance'] ?? 0, 'Customer balance', 2, 9999999999.99, true) : 0.0,
-            isset($c['previousPurchase']) ? api_str($c['previousPurchase'], 'Previous purchase', 32) : null,
-            $isAdm ? parse_supported_decimal($c['points'] ?? 0, 'Customer points', 2, 9999999999.99, true) : 0.0,
-            $custType,
-            $isAdm ? parse_supported_decimal($c['creditLimit'] ?? 0, 'Credit limit', 2, 9999999999.99, true) : 0.0,
-            $isAdm ? max(0, (int) ($c['totalOrders'] ?? 0)) : 0,
-            $isAdm ? parse_supported_decimal($c['totalSpent'] ?? 0, 'Total spent', 2, 9999999999.99, true) : 0.0,
-        ]);
-        $rev = bump_store_revision($pdo);
-        $pdo->commit();
+        $pdo->beginTransaction();
+        if ($operationId !== '') {
+            $replayed = check_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'upsert_customer', $fingerprint);
+            if ($replayed !== null) {
+                $curRev = get_store_revision($pdo);
+                $pdo->commit();
+                $replayRes = is_array($replayed['result'] ?? null) ? $replayed['result'] : ['action' => 'upsert_customer'];
+                $replayRes['idempotent'] = true;
+                $replayRes['storeRevision'] = (int) ($replayRes['storeRevision'] ?? $curRev);
+                $replayedPayload = $replayRes;
+            }
+        }
+        if ($replayedPayload === null) {
+            $normIn = $normPhone($cleanPhone);
+            if ($normIn !== '') {
+                $phoneRows = $pdo->query("SELECT code, name, phone1 FROM customers WHERE code <> 'F1' AND phone1 <> '' FOR UPDATE")->fetchAll();
+                foreach ($phoneRows as $pr) {
+                    $rowCode = strtoupper(trim((string) ($pr['code'] ?? '')));
+                    if ($rowCode !== $cleanCode && $normPhone((string) ($pr['phone1'] ?? '')) === $normIn) {
+                        throw new DomainException(sprintf(
+                            'Customer "%s" (%s) already exists for phone number %s.',
+                            (string) ($pr['name'] ?? $rowCode),
+                            $rowCode,
+                            $cleanPhone
+                        ));
+                    }
+                }
+            }
+            $pdo->prepare($sql)->execute([
+                $cleanCode,
+                $cleanName,
+                isset($c['tamilName']) ? api_str($c['tamilName'], 'Tamil name', 160) : null,
+                $cleanPhone,
+                isset($c['phone2']) ? api_str($c['phone2'], 'Alt phone', 32) : null,
+                $isAdm ? parse_supported_decimal($c['balance'] ?? 0, 'Customer balance', 2, 9999999999.99, true) : 0.0,
+                isset($c['previousPurchase']) ? api_str($c['previousPurchase'], 'Previous purchase', 32) : null,
+                $isAdm ? parse_supported_decimal($c['points'] ?? 0, 'Customer points', 2, 9999999999.99, true) : 0.0,
+                $custType,
+                $isAdm ? parse_supported_decimal($c['creditLimit'] ?? 0, 'Credit limit', 2, 9999999999.99, true) : 0.0,
+                $isAdm ? max(0, (int) ($c['totalOrders'] ?? 0)) : 0,
+                $isAdm ? parse_supported_decimal($c['totalSpent'] ?? 0, 'Total spent', 2, 9999999999.99, true) : 0.0,
+            ]);
+            $rev = bump_store_revision($pdo);
+            if ($operationId !== '') {
+                record_sync_operation_receipt($pdo, $opStoreKey, $operationId, 'upsert_customer', $fingerprint, $cleanCode, [
+                    'action' => 'upsert_customer',
+                    'code' => $cleanCode,
+                    'storeRevision' => $rev,
+                ]);
+            }
+            $pdo->commit();
+        }
+    } catch (DomainException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
+        json_error($e->getMessage(), 409);
     } catch (InvalidArgumentException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         json_error($e->getMessage(), 422);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        release_operation_mutex($pdo, $opMutex);
         error_log('Barakah upsert_customer error: ' . $e->getMessage());
         json_error('Failed to save customer.', 500);
     }
-    json_ok(['action' => 'upsert_customer', 'storeRevision' => $rev]);
+    release_operation_mutex($pdo, $opMutex);
+    if ($replayedPayload !== null) {
+        json_ok($replayedPayload);
+    }
+    json_ok(['action' => 'upsert_customer', 'code' => $cleanCode, 'storeRevision' => $rev]);
 }
 
 if ($method === 'POST' && $action === 'delete_customer') {
