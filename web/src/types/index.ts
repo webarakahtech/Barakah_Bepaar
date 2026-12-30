@@ -215,6 +215,153 @@ declare global {
       listSnapshots: () => Promise<string[]>;
       readSnapshot: (name: string) => Promise<unknown>;
       getDiagnostic: () => Promise<BarakahBridgeDiagnostic>;
+      getDatabaseReadiness?: () => Promise<unknown>;
+      getOriginLockStatus?: () => Promise<unknown>;
+      reportOutboxStatus?: (counts: unknown) => Promise<unknown>;
+    };
+    barakahDb?: {
+      getReadiness: () => Promise<{
+        sqliteReady: boolean;
+        sqliteDriver?: string | null;
+        schemaVersion?: number;
+        sqlitePath?: string | null;
+        previousCleanShutdown?: boolean;
+      }>;
+      getSyncCheckpoints: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        filters?: { shopId?: string; deviceId?: string }
+      ) => Promise<Array<{
+        deviceId: string;
+        shopId: string;
+        actorUsername: string;
+        lastLocalSeq: number;
+        lastAckedRevision: number;
+        lastPulledRevision: number;
+        lastSyncedAt: string | null;
+        updatedAt: string;
+      }>>;
+      listOutbox: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        filters?: { status?: string; opType?: string; shopId?: string; actorUsername?: string; limit?: number; includeCommitted?: boolean }
+      ) => Promise<Array<{
+        localSeq: number;
+        operationId: string;
+        opType: string;
+        ownerUsername: string;
+        ownerLevel: 'Administrator' | 'User';
+        ownerShopId: string;
+        deviceId: string;
+        payload: Record<string, unknown>;
+        fingerprint: string;
+        contractVersion: string;
+        schemaVersion: number;
+        status: 'pending' | 'syncing' | 'committed' | 'rejected' | 'outcome_unknown';
+        baseRevision: number | null;
+        serverRevision: number | null;
+        retryCount: number;
+        lastHttpStatus: number | null;
+        lastError: string | null;
+        createdAt: string;
+        updatedAt: string;
+      }>>;
+      upsertCatalogSnapshot: (snapshot: Record<string, unknown>) => Promise<{ ok: boolean; storeRevision: number }>;
+      recordLocalBill: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        billPayload: Record<string, unknown>
+      ) => Promise<{
+        ok: boolean;
+        billId: string;
+        billNo: string;
+        shopId: string;
+        operationId: string;
+        localSeq: number;
+        deviceId: string;
+        fingerprint: string;
+        syncStatus: string;
+        outboxStatus: string;
+        netAmount: number;
+        roundOff: number;
+        baseRevision: number | null;
+      }>;
+      planBrowserMigration: (snapshot: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
+      executeBrowserMigration: (snapshot: Record<string, unknown>, options?: Record<string, unknown>) => Promise<{
+        ok: boolean;
+        alreadyCutOver?: boolean;
+        cutoverActive?: boolean;
+        migratedOperationIds?: string[];
+        backupPath?: string;
+      }>;
+      getBrowserMigrationCutoverStatus: () => Promise<{
+        cutoverActive: boolean;
+        activeSyncEngine: 'legacy' | 'sqlite';
+        migratedOperationIds: string[];
+        migratedCount: number;
+        legacyReplayBlocked: boolean;
+        clearBrowserOutboxAllowed: false;
+      }>;
+      isLegacyOperationMigrated: (operationId: string) => Promise<{
+        operationId: string;
+        migrated: boolean;
+        legacyReplayAllowed: boolean;
+      }>;
+      getCatalogSnapshot: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string }
+      ) => Promise<{
+        storeRevision: number;
+        products: unknown[];
+        customers: unknown[];
+        taxSlabs: unknown[];
+        baseUnits: unknown[];
+        bills: unknown[];
+        posFinancialConfig?: Record<string, unknown>;
+        company?: Record<string, unknown>;
+        checkpoints: Array<{
+          deviceId: string;
+          shopId: string;
+          actorUsername: string;
+          lastLocalSeq: number;
+          lastAckedRevision: number;
+          lastPulledRevision: number;
+        }>;
+      }>;
+      enqueueDeltaOp: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        opSpec: {
+          operationId?: string;
+          opType: string;
+          payload: Record<string, unknown>;
+          shopId?: string;
+          deviceId?: string;
+          baseRevision?: number | null;
+        }
+      ) => Promise<{ ok: boolean; idempotent: boolean; entry: Record<string, unknown> }>;
+      transitionOutboxStatus: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        operationId: string,
+        nextStatus: 'pending' | 'syncing' | 'committed' | 'rejected' | 'outcome_unknown',
+        meta?: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      recordServerReceipt: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        receipt: Record<string, unknown>
+      ) => Promise<{ ok: boolean; operationId: string; serverRevision: number; committedAt: string }>;
+      updateSyncCheckpoint: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        checkpoint: Record<string, unknown>
+      ) => Promise<Record<string, unknown>>;
+      getOutboxCounts: (
+        scope?: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string }
+      ) => Promise<{
+        pendingCount: number;
+        syncingCount: number;
+        rejectedCount: number;
+        outcomeUnknownCount: number;
+        committedCount: number;
+      }>;
+      applyPullChanges: (
+        scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
+        pullData: Record<string, unknown>
+      ) => Promise<{ ok: boolean; storeRevision: number; skippedPendingStockPairs: string[] }>;
     };
   }
 }

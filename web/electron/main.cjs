@@ -14,7 +14,12 @@ const {
   validateCatalogSnapshotPayload,
   validateRecordLocalBillArgs,
   validateBrowserMigrationArgs,
-  validateOperationIdArg
+  validateOperationIdArg,
+  validateEnqueueDeltaOpArgs,
+  validateTransitionOutboxArgs,
+  validateRecordServerReceiptArgs,
+  validateUpdateCheckpointArgs,
+  validateApplyPullChangesArgs
 } = require('./ipc-validation.cjs');
 const {
   initializeLocalDataDir,
@@ -32,7 +37,13 @@ const {
 const {
   initializeSqliteStore,
   upsertCatalogSnapshot,
+  getLocalCatalogSnapshot,
+  enqueueDeltaOperation,
+  applyCatalogPullChanges,
   listOutboxForActor,
+  transitionOutboxStatus,
+  recordServerReceipt,
+  updateSyncCheckpoint,
   getSyncCheckpointsForActor,
   getOutboxCounts,
   getBrowserMigrationCutoverStatus,
@@ -306,6 +317,60 @@ function registerIpcHandlers() {
     assertTrustedIpc(event);
     const validOpId = validateOperationIdArg(operationId);
     return isLegacyOperationMigrated(requireSqliteDb(), validOpId);
+  });
+
+  ipcMain.handle('barakah:db:get-catalog-snapshot', (event, scope) => {
+    assertTrustedIpc(event);
+    const validScope = validateAuthScope(scope);
+    return getLocalCatalogSnapshot(requireSqliteDb(), validScope);
+  });
+
+  ipcMain.handle('barakah:db:enqueue-delta-op', (event, scope, opSpec) => {
+    assertTrustedIpc(event);
+    const validated = validateEnqueueDeltaOpArgs(scope, opSpec);
+    const result = enqueueDeltaOperation(requireSqliteDb(), validated.scope, validated.opSpec);
+    syncOutboxMetaCounts();
+    return result;
+  });
+
+  ipcMain.handle('barakah:db:transition-outbox-status', (event, scope, operationId, nextStatus, meta) => {
+    assertTrustedIpc(event);
+    const validated = validateTransitionOutboxArgs(scope, operationId, nextStatus, meta);
+    const result = transitionOutboxStatus(
+      requireSqliteDb(),
+      validated.scope,
+      validated.operationId,
+      validated.nextStatus,
+      validated.meta
+    );
+    syncOutboxMetaCounts();
+    return result;
+  });
+
+  ipcMain.handle('barakah:db:record-server-receipt', (event, scope, receipt) => {
+    assertTrustedIpc(event);
+    const validated = validateRecordServerReceiptArgs(scope, receipt);
+    const result = recordServerReceipt(requireSqliteDb(), validated.scope, validated.receipt);
+    syncOutboxMetaCounts();
+    return result;
+  });
+
+  ipcMain.handle('barakah:db:update-sync-checkpoint', (event, scope, checkpoint) => {
+    assertTrustedIpc(event);
+    const validated = validateUpdateCheckpointArgs(scope, checkpoint);
+    return updateSyncCheckpoint(requireSqliteDb(), validated.scope, validated.checkpoint);
+  });
+
+  ipcMain.handle('barakah:db:get-outbox-counts', (event, scope) => {
+    assertTrustedIpc(event);
+    const validScope = scope ? validateAuthScope(scope) : null;
+    return getOutboxCounts(requireSqliteDb(), validScope);
+  });
+
+  ipcMain.handle('barakah:db:apply-pull-changes', (event, scope, pullData) => {
+    assertTrustedIpc(event);
+    const validated = validateApplyPullChangesArgs(scope, pullData);
+    return applyCatalogPullChanges(requireSqliteDb(), validated.scope, validated.pullData);
   });
 
   ipcMain.handle('barakah:origin:get-status', (event) => {

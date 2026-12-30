@@ -345,6 +345,120 @@ function validateOperationIdArg(operationId) {
   return trimmed;
 }
 
+function validateEnqueueDeltaOpArgs(scope, opSpec) {
+  const validScope = validateAuthScope(scope);
+  assertPlainObject(opSpec, 'deltaOpSpec');
+  assertAllowlistedKeys(
+    opSpec,
+    new Set(['operationId', 'opType', 'payload', 'shopId', 'deviceId', 'baseRevision']),
+    'deltaOpSpec'
+  );
+  if (typeof opSpec.opType !== 'string' || !/^[a-z0-9_]{1,48}$/i.test(opSpec.opType.trim())) {
+    throw new Error('deltaOpSpec.opType is invalid.');
+  }
+  if (opSpec.operationId !== undefined && opSpec.operationId !== null) {
+    validateOperationIdArg(opSpec.operationId);
+  }
+  assertPlainObject(opSpec.payload, 'deltaOpSpec.payload');
+  assertNoForbiddenKeysShallow(opSpec.payload, 'deltaOpSpec.payload');
+  validateJsonPayload(opSpec, MAX_TXN_BYTES, 'DeltaOpSpec');
+  return { scope: validScope, opSpec };
+}
+
+function validateTransitionOutboxArgs(scope, operationId, nextStatus, meta) {
+  const validScope = validateAuthScope(scope);
+  const validOpId = validateOperationIdArg(operationId);
+  if (typeof nextStatus !== 'string' || !ALLOWED_OUTBOX_STATUS_SET.has(nextStatus)) {
+    throw new Error('nextStatus is invalid.');
+  }
+  let cleanMeta = {};
+  if (meta !== undefined && meta !== null) {
+    assertPlainObject(meta, 'transitionMeta');
+    assertAllowlistedKeys(
+      meta,
+      new Set([
+        'incrementRetry',
+        'retryCount',
+        'lastHttpStatus',
+        'lastError',
+        'serverRevision',
+        'verifiedNotCommitted',
+        'explicitAuthorizedResolution'
+      ]),
+      'transitionMeta'
+    );
+    cleanMeta = meta;
+  }
+  return { scope: validScope, operationId: validOpId, nextStatus, meta: cleanMeta };
+}
+
+function validateRecordServerReceiptArgs(scope, receipt) {
+  const validScope = validateAuthScope(scope);
+  assertPlainObject(receipt, 'serverReceipt');
+  assertAllowlistedKeys(
+    receipt,
+    new Set([
+      'operationId',
+      'operationType',
+      'opType',
+      'entityId',
+      'billId',
+      'storeRevision',
+      'serverRevision',
+      'committedAt',
+      'fingerprint',
+      'result'
+    ]),
+    'serverReceipt'
+  );
+  validateOperationIdArg(receipt.operationId);
+  if (receipt.result !== undefined && receipt.result !== null) {
+    assertPlainObject(receipt.result, 'serverReceipt.result');
+    assertNoForbiddenKeysShallow(receipt.result, 'serverReceipt.result');
+  }
+  validateJsonPayload(receipt, MAX_TXN_BYTES, 'ServerReceipt');
+  return { scope: validScope, receipt };
+}
+
+function validateUpdateCheckpointArgs(scope, checkpoint) {
+  const validScope = validateAuthScope(scope);
+  assertPlainObject(checkpoint, 'syncCheckpoint');
+  assertAllowlistedKeys(
+    checkpoint,
+    new Set([
+      'shopId',
+      'actorUsername',
+      'deviceId',
+      'lastLocalSeq',
+      'lastAckedRevision',
+      'lastPulledRevision',
+      'lastSyncedAt'
+    ]),
+    'syncCheckpoint'
+  );
+  return { scope: validScope, checkpoint };
+}
+
+function validateApplyPullChangesArgs(scope, pullData) {
+  const validScope = validateAuthScope(scope);
+  assertPlainObject(pullData, 'pullData');
+  assertAllowlistedKeys(
+    pullData,
+    new Set(['storeRevision', 'deviceId', 'serverTime', 'changes', 'deleted']),
+    'pullData'
+  );
+  if (pullData.changes !== undefined && pullData.changes !== null) {
+    assertPlainObject(pullData.changes, 'pullData.changes');
+    assertNoForbiddenKeysShallow(pullData.changes, 'pullData.changes');
+  }
+  if (pullData.deleted !== undefined && pullData.deleted !== null) {
+    assertPlainObject(pullData.deleted, 'pullData.deleted');
+    assertNoForbiddenKeysShallow(pullData.deleted, 'pullData.deleted');
+  }
+  validateJsonPayload(pullData, MAX_SNAPSHOT_BYTES, 'PullChangesPayload');
+  return { scope: validScope, pullData };
+}
+
 module.exports = {
   ALLOWED_SEND_CHANNELS,
   ALLOWED_RECEIVE_CHANNELS,
@@ -365,5 +479,10 @@ module.exports = {
   validateCatalogSnapshotPayload,
   validateRecordLocalBillArgs,
   validateBrowserMigrationArgs,
-  validateOperationIdArg
+  validateOperationIdArg,
+  validateEnqueueDeltaOpArgs,
+  validateTransitionOutboxArgs,
+  validateRecordServerReceiptArgs,
+  validateUpdateCheckpointArgs,
+  validateApplyPullChangesArgs
 };

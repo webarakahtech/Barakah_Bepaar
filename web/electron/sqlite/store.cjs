@@ -2,14 +2,19 @@
 
 const { getSqliteDatabasePath, openSqliteDatabase } = require('./driver.cjs');
 const { runSqliteMigrations, getSqliteSchemaStatus } = require('./migrations.cjs');
+const { CONTRACT_VERSION, SQLITE_SCHEMA_VERSION } = require('./schema.cjs');
 const {
+  VALID_OP_TYPES,
   createTypedError,
   toMilliUnits,
   fromMilliUnits,
   toPaise,
   fromPaise,
+  computeOperationFingerprint,
+  generateOperationId,
   validateOperationId,
   validateDeviceId,
+  getOrCreateDeviceId,
   normalizeAuthScope
 } = require('./transactions.cjs');
 
@@ -940,12 +945,463 @@ function isLegacyOperationMigrated(db, rawOperationId) {
   };
 }
 
+const OUTBOX_TO_UI_BILL_SYNC_STATUS = Object.freeze({
+  local_pending: 'pending',
+  syncing: 'pending',
+  committed: 'synced',
+  rejected: 'rejected',
+  outcome_unknown: 'outcome_unknown'
+});
+
+function parseJsonSafe(raw, fallback) {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch {
+    return fallback;
+  }
+}
+
+function getLocalCatalogSnapshot(db, authScope) {
+  if (!db) throw createTypedError('ERR_DB_REQUIRED', 'SQLite database handle is required.');
+  const scope = normalizeAuthScope(authScope);
+  const isAdmin = scope.role === 'Administrator';
+
+  const taxSlabs = db
+    .prepare('SELECT id, name, cgst, sgst, cess, tax_classification FROM local_tax_slabs ORDER BY id ASC')
+    .all()
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      cgst: Number(r.cgst || 0),
+      sgst: Number(r.sgst || 0),
+      cess: Number(r.cess || 0),
+      taxClassification: r.tax_classification || undefined
+    }));
+
+  const baseUnits = db
+    .prepare('SELECT id, code, name, semantic_type, canonical_code, is_default_count FROM local_base_units ORDER BY id ASC')
+    .all()
+    .map((r) => ({
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      semanticType: r.semantic_type || 'count',
+      canonicalCode: r.canonical_code || '',
+      isDefaultCount: Boolean(r.is_default_count)
+    }));
+
+  const balRows = isAdmin
+    ? db.prepare('SELECT shop_id, product_id, qty, central_stock_milli FROM local_shop_stock_balances').all()
+    : db
+        .prepare('SELECT shop_id, product_id, qty, central_stock_milli FROM local_shop_stock_balances WHERE shop_id = ?')
+        .all(scope.shopId);
+
+  const stockByProduct = new Map();
+  for (const row of balRows) {
+    const pid = String(row.product_id);
+    if (!stockByProduct.has(pid)) stockByProduct.set(pid, {});
+    stockByProduct.get(pid)[String(row.shop_id)] = Number(row.qty || 0);
+  }
+
+  const varRows = db.prepare('SELECT * FROM local_product_variants ORDER BY product_id ASC, id ASC').all();
+  const variantsByProduct = new Map();
+  for (const v of varRows) {
+    const pid = String(v.product_id);
+    if (!variantsByProduct.has(pid)) variantsByProduct.set(pid, []);
+    variantsByProduct.get(pid).push({
+      id: v.id,
+      code: v.code,
+      label: v.label,
+      ...(v.tamil_label ? { tamilLabel: v.tamil_label } : {}),
+      barcode: v.barcode,
+      unit: v.unit,
+      factorToBase: Number(v.factor_to_base || 1),
+      stockMode: v.stock_mode === 'independent' ? 'independent' : 'master',
+      ...(v.archived ? { archived: true } : {}),
+      mrp: fromPaise(v.mrp_paise),
+      rate: Number(v.rate_precision || fromPaise(v.rate_paise)),
+      wholesaleRate: Number(v.wholesale_rate_precision || fromPaise(v.wholesale_rate_paise)),
+      branchRate: Number(v.branch_rate_precision || fromPaise(v.branch_rate_paise)),
+      ...(v.tax_slab_id ? { taxSlabId: v.tax_slab_id } : {})
+    });
+  }
+
+  const products = db
+    .prepare('SELECT * FROM local_products ORDER BY code ASC, name ASC')
+    .all()
+    .map((p) => {
+      const shopStocks = stockByProduct.get(p.id) || {};
+      const currentStock = Number(
+        Object.values(shopStocks)
+          .reduce((acc, q) => acc + Number(q || 0), 0)
+          .toFixed(3)
+      );
+      const centralStock = isAdmin ? fromMilliUnits(p.central_stock_milli || 0) : 0;
+      const purchasePrice = isAdmin
+        ? Number(p.purchase_price_precision || fromPaise(p.purchase_price_paise))
+        : 0;
+      const variants = variantsByProduct.get(p.id) || [];
+      return {
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        tamilName: p.tamil_name || '',
+        category: p.category || '',
+        unit: p.unit || 'Nos',
+        ...(p.base_unit_id ? { baseUnitId: p.base_unit_id } : {}),
+        boxSize: Number(p.box_size || 1),
+        purchasePrice,
+        mrp: fromPaise(p.mrp_paise),
+        rate: Number(p.rate_precision || fromPaise(p.rate_paise)),
+        wholesaleRate: Number(p.wholesale_rate_precision || fromPaise(p.wholesale_rate_paise)),
+        branchRate: Number(p.branch_rate_precision || fromPaise(p.branch_rate_paise)),
+        ...(p.tax_slab_id ? { taxSlabId: p.tax_slab_id } : {}),
+        ...(p.hsn_code ? { hsnCode: p.hsn_code } : {}),
+        barcode: p.barcode || '',
+        lowStockThreshold: fromMilliUnits(p.low_stock_threshold_milli || 0),
+        currentStock,
+        centralStock,
+        ...(p.is_decimal ? { isDecimal: true } : {}),
+        ...(p.is_rate_alter ? { isRateAlter: true } : {}),
+        ...(p.is_weighing_machine ? { isWeighingMachine: true } : {}),
+        shopStocks,
+        shopRates: parseJsonSafe(p.shop_rates_json, {}),
+        extraRates: parseJsonSafe(p.extra_rates_json, []),
+        extraBarcodes: parseJsonSafe(p.extra_barcodes_json, []),
+        ...(variants.length > 0 ? { variants } : {})
+      };
+    });
+
+  const customers = db
+    .prepare('SELECT * FROM local_customers ORDER BY name ASC')
+    .all()
+    .map((c) => ({
+      code: c.code,
+      name: c.name,
+      tamilName: c.tamil_name || '',
+      phone1: c.phone1 || '',
+      ...(c.phone2 ? { phone2: c.phone2 } : {}),
+      balance: fromPaise(c.balance_paise),
+      points: Number((Number(c.points_centi || 0) / 100).toFixed(2)),
+      creditLimit: fromPaise(c.credit_limit_paise),
+      customerType: c.customer_type || 'Retail',
+      totalOrders: Number(c.total_orders || 0),
+      totalSpent: fromPaise(c.total_spent_paise)
+    }));
+
+  const billRows = isAdmin
+    ? db.prepare('SELECT * FROM local_bills ORDER BY created_at DESC LIMIT 200').all()
+    : db
+        .prepare('SELECT * FROM local_bills WHERE shop_id = ? ORDER BY created_at DESC LIMIT 200')
+        .all(scope.shopId);
+
+  const bills = billRows.map((b) => {
+    const items = db
+      .prepare('SELECT * FROM local_bill_items WHERE bill_id = ? ORDER BY line_index ASC')
+      .all(b.id)
+      .map((it) => ({
+        productId: it.product_id,
+        ...(it.base_product_id ? { baseProductId: it.base_product_id } : {}),
+        ...(it.variant_id ? { variantId: it.variant_id } : {}),
+        shopId: b.shop_id,
+        code: it.code,
+        name: it.name,
+        unit: it.unit,
+        qty: fromMilliUnits(it.qty_milli),
+        factorToBase: Number(it.factor_to_base || 1),
+        baseQtyDeducted: fromMilliUnits(it.base_qty_deducted_milli),
+        hqBaseRate: Number(it.hq_base_rate_precision || 0),
+        rate: Number(it.rate_precision || fromPaise(it.rate_paise)),
+        cost: isAdmin ? Number(it.cost_precision || fromPaise(it.cost_paise)) : 0,
+        total: fromPaise(it.line_total_paise),
+        ...(it.tax_slab_id ? { taxSlabId: it.tax_slab_id } : {}),
+        taxPercent: Number(it.tax_percent || 0),
+        cgstRate: Number(it.cgst_rate || 0),
+        sgstRate: Number(it.sgst_rate || 0),
+        cessRate: Number(it.cess_rate || 0),
+        ...(it.tax_classification ? { taxClassification: it.tax_classification } : {}),
+        cgstAmount: fromPaise(it.cgst_amount_paise),
+        sgstAmount: fromPaise(it.sgst_amount_paise),
+        cessAmount: fromPaise(it.cess_amount_paise),
+        ...(it.hsn_code ? { hsnCode: it.hsn_code } : {}),
+        ...(it.promo_note ? { promoNote: it.promo_note } : {})
+      }));
+
+    const firstPayment = db
+      .prepare('SELECT * FROM local_payments WHERE bill_id = ? ORDER BY id ASC LIMIT 1')
+      .get(b.id);
+    const paymentBreakdown = firstPayment ? parseJsonSafe(firstPayment.breakdown_json, undefined) : undefined;
+    const outboxRow = b.operation_id
+      ? db.prepare('SELECT last_error FROM local_outbox WHERE operation_id = ? LIMIT 1').get(b.operation_id)
+      : null;
+
+    return {
+      id: b.id,
+      billNo: b.bill_no,
+      shopId: b.shop_id,
+      shopName: b.shop_name || 'Barakah Store',
+      date: b.bill_date,
+      time: b.bill_time || '',
+      customerCode: b.customer_code,
+      customerName: b.customer_name,
+      customerPhone: b.customer_phone || '',
+      cashier: b.cashier,
+      itemsCount: Number(b.items_count || items.length),
+      totalQty: fromMilliUnits(b.total_qty_milli),
+      categorySummary: b.category_summary || '',
+      grossAmount: fromPaise(b.gross_amount_paise),
+      discountAmount: fromPaise(b.discount_amount_paise),
+      deliveryCharge: fromPaise(b.delivery_charge_paise),
+      miscAmount: fromPaise(b.misc_amount_paise),
+      ...(Number(b.card_surcharge_percent || 0) > 0
+        ? {
+            cardSurchargePercent: Number(b.card_surcharge_percent),
+            cardSurchargeAmount: fromPaise(b.card_surcharge_amount_paise)
+          }
+        : {}),
+      taxAmount: fromPaise(b.tax_amount_paise),
+      cessAmount: fromPaise(b.cess_amount_paise),
+      pointsRedeemed: fromPaise(b.points_redeemed_paise),
+      isGstBill: Boolean(b.is_gst_bill),
+      ...(b.tax_classification ? { taxClassification: b.tax_classification } : {}),
+      costTotal: isAdmin ? fromPaise(b.cost_total_paise) : 0,
+      roundOff: fromPaise(b.round_off_paise),
+      netAmount: fromPaise(b.net_amount_paise),
+      paidAmount: fromPaise(b.paid_amount_paise),
+      pendingAmount: fromPaise(b.pending_amount_paise),
+      paymentMode: b.payment_mode,
+      ...(firstPayment?.upi_slot ? { upiSlot: firstPayment.upi_slot } : {}),
+      ...(firstPayment?.upi_label ? { upiLabel: firstPayment.upi_label } : {}),
+      ...(paymentBreakdown && Object.keys(paymentBreakdown).length > 0 ? { paymentBreakdown } : {}),
+      status: b.status || 'Completed',
+      saleType: b.sale_type || 'Retail',
+      syncStatus: OUTBOX_TO_UI_BILL_SYNC_STATUS[b.sync_status] || 'pending',
+      ...(outboxRow?.last_error ? { syncError: outboxRow.last_error } : {}),
+      operationId: b.operation_id || undefined,
+      ownerUsername: b.owner_username || undefined,
+      ownerLevel: b.owner_role || undefined,
+      ownerShopId: b.owner_shop_id || undefined,
+      items
+    };
+  });
+
+  const revRow = db.prepare("SELECT setting_value_json FROM local_app_settings WHERE setting_key = 'store_revision' LIMIT 1").get();
+  const cfgRow = db.prepare("SELECT setting_value_json FROM local_app_settings WHERE setting_key = 'pos_financial_config' LIMIT 1").get();
+  const compRow = db.prepare("SELECT setting_value_json FROM local_app_settings WHERE setting_key = 'company' LIMIT 1").get();
+
+  return {
+    storeRevision: revRow ? Math.max(0, Math.floor(Number(parseJsonSafe(revRow.setting_value_json, 0)) || 0)) : 0,
+    products,
+    customers,
+    taxSlabs,
+    baseUnits,
+    bills,
+    posFinancialConfig: cfgRow ? parseJsonSafe(cfgRow.setting_value_json, undefined) : undefined,
+    company: compRow ? parseJsonSafe(compRow.setting_value_json, undefined) : undefined,
+    checkpoints: getSyncCheckpointsForActor(db, scope)
+  };
+}
+
+function enqueueDeltaOperation(db, authScope, opSpec) {
+  if (!db) throw createTypedError('ERR_DB_REQUIRED', 'SQLite database handle is required.');
+  const scope = normalizeAuthScope(authScope);
+  if (!opSpec || typeof opSpec !== 'object' || Array.isArray(opSpec)) {
+    throw createTypedError('ERR_INVALID_DELTA_OP', 'Delta operation spec must be an object.');
+  }
+
+  const opType = String(opSpec.opType || '').trim();
+  if (!VALID_OP_TYPES.has(opType) || opType === 'pos_bill') {
+    throw createTypedError('ERR_INVALID_OP_TYPE', `Unsupported delta opType '${opType}'.`);
+  }
+  const operationId = opSpec.operationId ? validateOperationId(opSpec.operationId) : generateOperationId('op');
+  const payload = opSpec.payload && typeof opSpec.payload === 'object' && !Array.isArray(opSpec.payload)
+    ? opSpec.payload
+    : null;
+  if (!payload) {
+    throw createTypedError('ERR_INVALID_DELTA_OP', 'Delta operation payload must be a plain object.');
+  }
+  const targetShopId = opSpec.shopId && String(opSpec.shopId).trim()
+    ? String(opSpec.shopId).trim()
+    : scope.shopId;
+  if (scope.role === 'User' && targetShopId !== scope.shopId) {
+    throw createTypedError(
+      'ERR_OUTBOX_SCOPE_FORBIDDEN',
+      `User '${scope.username}' (${scope.shopId}) cannot enqueue operation for '${targetShopId}'.`
+    );
+  }
+
+  const fingerprint = computeOperationFingerprint(opType, payload);
+  const payloadJson = JSON.stringify(payload);
+  const deviceId = opSpec.deviceId ? validateDeviceId(opSpec.deviceId) : (scope.deviceId || getOrCreateDeviceId(db));
+  const baseRevision = opSpec.baseRevision !== undefined && opSpec.baseRevision !== null
+    ? Math.max(0, Math.floor(Number(opSpec.baseRevision) || 0))
+    : null;
+
+  return db.runInTransaction(() => {
+    const existing = db
+      .prepare('SELECT * FROM local_outbox WHERE operation_id = ? LIMIT 1')
+      .get(operationId);
+    if (existing) {
+      if (existing.fingerprint_sha256 === fingerprint) {
+        return { ok: true, idempotent: true, entry: mapOutboxRow(existing) };
+      }
+      throw createTypedError(
+        'ERR_OPERATION_CONFLICT',
+        `Operation '${operationId}' already exists with a different payload fingerprint.`
+      );
+    }
+
+    const receiptRow = db
+      .prepare('SELECT operation_id, fingerprint_sha256 FROM local_sync_receipts WHERE operation_id = ? LIMIT 1')
+      .get(operationId);
+    if (receiptRow) {
+      throw createTypedError(
+        'ERR_DUPLICATE_OPERATION_ID',
+        `Operation '${operationId}' was already committed on server.`
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO local_outbox (
+        operation_id, op_type, actor_username, actor_role, shop_id, device_id,
+        payload_json, fingerprint_sha256, contract_version, schema_version,
+        status, base_revision, server_revision, retry_count,
+        last_http_status, last_error, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, 0, NULL, NULL, ?, ?)`
+    ).run(
+      operationId,
+      opType,
+      scope.username,
+      scope.role,
+      targetShopId,
+      deviceId,
+      payloadJson,
+      fingerprint,
+      CONTRACT_VERSION,
+      SQLITE_SCHEMA_VERSION,
+      baseRevision,
+      nowIso,
+      nowIso
+    );
+
+    const inserted = db
+      .prepare('SELECT * FROM local_outbox WHERE operation_id = ? LIMIT 1')
+      .get(operationId);
+    return { ok: true, idempotent: false, entry: mapOutboxRow(inserted) };
+  }, 'IMMEDIATE');
+}
+
+function applyCatalogPullChanges(db, authScope, pullData = {}) {
+  if (!db) throw createTypedError('ERR_DB_REQUIRED', 'SQLite database handle is required.');
+  const scope = normalizeAuthScope(authScope);
+  if (!pullData || typeof pullData !== 'object' || Array.isArray(pullData)) {
+    throw createTypedError('ERR_INVALID_PULL_CHANGES', 'Pull changes payload must be an object.');
+  }
+
+  return db.runInTransaction(() => {
+    const changes = pullData.changes && typeof pullData.changes === 'object' ? pullData.changes : {};
+    const deleted = pullData.deleted && typeof pullData.deleted === 'object' ? pullData.deleted : {};
+    const nextRev = Number.isFinite(Number(pullData.storeRevision))
+      ? Math.max(0, Math.floor(Number(pullData.storeRevision)))
+      : 0;
+
+    // Identify (shopId:productId) pairs that still have unresolved local outbox bills so incremental
+    // server pulls do not clobber un-synced local stock deductions.
+    const pendingMovements = db
+      .prepare(
+        `SELECT DISTINCT sm.shop_id, sm.product_id
+         FROM local_stock_movements sm
+         INNER JOIN local_outbox ob ON ob.operation_id = sm.operation_id
+         WHERE ob.status IN ('pending', 'syncing', 'outcome_unknown')`
+      )
+      .all();
+    const lockedStockKeys = new Set(pendingMovements.map((r) => `${r.shop_id}:${r.product_id}`));
+
+    let safeShopStocks;
+    if (Array.isArray(changes.shopStockBalances)) {
+      safeShopStocks = [];
+      for (const bal of changes.shopStockBalances) {
+        if (!bal || !bal.shopId || !bal.productId) continue;
+        if (scope.role === 'User' && String(bal.shopId).trim() !== scope.shopId) continue;
+        const pairKey = `${String(bal.shopId).trim()}:${String(bal.productId).trim()}`;
+        if (lockedStockKeys.has(pairKey)) continue;
+        safeShopStocks.push(bal);
+      }
+    }
+
+    const safeProducts = Array.isArray(changes.products)
+      ? changes.products.map((p) => {
+          if (!p || typeof p !== 'object') return p;
+          if (!p.shopStocks || typeof p.shopStocks !== 'object') return p;
+          const nextStocks = {};
+          for (const [sid, qty] of Object.entries(p.shopStocks)) {
+            if (scope.role === 'User' && sid !== scope.shopId) continue;
+            if (lockedStockKeys.has(`${sid}:${p.id}`)) {
+              const existing = db
+                .prepare('SELECT qty FROM local_shop_stock_balances WHERE shop_id = ? AND product_id = ? LIMIT 1')
+                .get(sid, p.id);
+              if (existing) {
+                nextStocks[sid] = Number(existing.qty);
+                continue;
+              }
+            }
+            nextStocks[sid] = qty;
+          }
+          return { ...p, shopStocks: nextStocks };
+        })
+      : undefined;
+
+    const snapshotRes = upsertCatalogSnapshot(db, {
+      ...(safeProducts ? { products: safeProducts } : {}),
+      ...(Array.isArray(changes.customers) ? { customers: changes.customers } : {}),
+      ...(Array.isArray(changes.taxSlabs) ? { taxSlabs: changes.taxSlabs } : {}),
+      ...(Array.isArray(changes.baseUnits) ? { baseUnits: changes.baseUnits } : {}),
+      ...(safeShopStocks ? { shopStocks: safeShopStocks } : {}),
+      ...(changes.posFinancialConfig && typeof changes.posFinancialConfig === 'object'
+        ? { posFinancialConfig: changes.posFinancialConfig }
+        : {}),
+      ...(changes.company && typeof changes.company === 'object' ? { company: changes.company } : {}),
+      ...(nextRev > 0 ? { storeRevision: nextRev } : {})
+    });
+
+    if (Array.isArray(deleted.customers) && deleted.customers.length > 0) {
+      const delCust = db.prepare('DELETE FROM local_customers WHERE UPPER(code) = ?');
+      for (const code of deleted.customers) {
+        if (typeof code === 'string' && code.trim()) {
+          delCust.run(code.trim().toUpperCase());
+        }
+      }
+    }
+
+    if (pullData.deviceId || scope.deviceId) {
+      updateSyncCheckpoint(db, scope, {
+        deviceId: pullData.deviceId || scope.deviceId,
+        lastPulledRevision: nextRev,
+        lastSyncedAt: pullData.serverTime || new Date().toISOString()
+      });
+    }
+
+    return {
+      ok: true,
+      storeRevision: nextRev || snapshotRes.storeRevision,
+      skippedPendingStockPairs: Array.from(lockedStockKeys),
+      counts: snapshotRes.counts
+    };
+  }, 'IMMEDIATE');
+}
+
 module.exports = {
   VALID_OUTBOX_STATUSES,
   BROWSER_CUTOVER_SETTING_KEY,
   initializeSqliteStore,
   getSqliteSchemaStatus,
   upsertCatalogSnapshot,
+  getLocalCatalogSnapshot,
+  enqueueDeltaOperation,
+  applyCatalogPullChanges,
   listOutboxForActor,
   transitionOutboxStatus,
   recordServerReceipt,

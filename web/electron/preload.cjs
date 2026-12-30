@@ -75,7 +75,15 @@ const barakahDb = Object.freeze({
   planBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:plan-browser-migration', snapshot, options),
   executeBrowserMigration: (snapshot, options) => ipcRenderer.invoke('barakah:db:execute-browser-migration', snapshot, options),
   getBrowserMigrationCutoverStatus: () => ipcRenderer.invoke('barakah:db:get-browser-migration-cutover-status'),
-  isLegacyOperationMigrated: (operationId) => ipcRenderer.invoke('barakah:db:is-legacy-operation-migrated', operationId)
+  isLegacyOperationMigrated: (operationId) => ipcRenderer.invoke('barakah:db:is-legacy-operation-migrated', operationId),
+  getCatalogSnapshot: (scope) => ipcRenderer.invoke('barakah:db:get-catalog-snapshot', scope),
+  enqueueDeltaOp: (scope, opSpec) => ipcRenderer.invoke('barakah:db:enqueue-delta-op', scope, opSpec),
+  transitionOutboxStatus: (scope, operationId, nextStatus, meta) =>
+    ipcRenderer.invoke('barakah:db:transition-outbox-status', scope, operationId, nextStatus, meta),
+  recordServerReceipt: (scope, receipt) => ipcRenderer.invoke('barakah:db:record-server-receipt', scope, receipt),
+  updateSyncCheckpoint: (scope, checkpoint) => ipcRenderer.invoke('barakah:db:update-sync-checkpoint', scope, checkpoint),
+  getOutboxCounts: (scope) => ipcRenderer.invoke('barakah:db:get-outbox-counts', scope),
+  applyPullChanges: (scope, pullData) => ipcRenderer.invoke('barakah:db:apply-pull-changes', scope, pullData)
 });
 
 contextBridge.exposeInMainWorld('isElectron', true);

@@ -1062,6 +1062,37 @@ try {
       assert.equal(stored.items[0].rate_precision, 0.145678);
       assert.equal(stored.items[0].cost_paise, 8);
       assert.equal(stored.items[0].cost_precision, 0.081234);
+
+      // 11. Scoped catalog hydration, delta op enqueue, and pending-stock-safe incremental pull
+      const snapShop1 = storeMod.getLocalCatalogSnapshot(store.db, scope);
+      assert.equal(snapShop1.products.length, 2);
+      const riceProd = snapShop1.products.find((p) => p.id === 'prod-rice');
+      assert.ok(riceProd);
+      assert.equal(riceProd.purchasePrice, 0); // User role never receives purchase cost
+      assert.equal(riceProd.shopStocks['shop-1'], 19.625); // 20.000 - 0.375 pending deduction
+      assert.equal(snapShop1.bills.length, 1);
+      assert.equal(snapShop1.bills[0].syncStatus, 'pending');
+
+      const deltaRes = storeMod.enqueueDeltaOperation(store.db, scope, {
+        operationId: 'op-cust-p56-1',
+        opType: 'upsert_customer',
+        payload: { customer: { code: 'CUST-102', name: 'Raja', phone1: '9888877777' } }
+      });
+      assert.equal(deltaRes.ok, true);
+      assert.equal(deltaRes.entry.opType, 'upsert_customer');
+
+      // Pull changes trying to overwrite shop-1 prod-rice with stale server qty 50 must preserve 19.625 because bill-p5-prec-1 is pending!
+      const pullRes = storeMod.applyCatalogPullChanges(store.db, scope, {
+        storeRevision: 15,
+        deviceId: 'TERM-01',
+        changes: {
+          shopStockBalances: [{ shopId: 'shop-1', productId: 'prod-rice', qty: 50 }],
+          customers: [{ code: 'CUST-NEW', name: 'Walkin New', phone1: '9000011111', balance: 0, points: 5 }]
+        }
+      });
+      assert.equal(pullRes.ok, true);
+      assert.ok(pullRes.skippedPendingStockPairs.includes('shop-1:prod-rice'));
+      assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-rice').qty, 19.625);
     } finally {
       store.close();
     }

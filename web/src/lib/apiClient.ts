@@ -91,6 +91,7 @@ export function setApiToken(token: string | null): void {
 
 let authRevalidationNeeded = false;
 let activeRevalidationPromise: Promise<RevalidateAuthResult> | null = null;
+let activeRevalidationToken: string | null = null;
 
 function parseAuthTimestampMs(raw?: string | null): number | null {
   if (typeof raw !== 'string') return null;
@@ -368,6 +369,8 @@ export async function loginWithApi(
     body: JSON.stringify({ username, password, loginMode })
   });
   setApiToken(res.token);
+  activeRevalidationPromise = null;
+  activeRevalidationToken = null;
   const canViewCosts =
     typeof res.canViewFinancialCosts === 'boolean'
       ? res.canViewFinancialCosts
@@ -405,10 +408,16 @@ export type RevalidateAuthResult =
  * Revalidates server authorization before replaying pending offline operations on reconnect.
  * Clears invalid/revoked Bearer tokens while preserving pending offline outbox records intact.
  */
-export async function revalidateServerAuth(_options?: { force?: boolean }): Promise<RevalidateAuthResult> {
-  if (activeRevalidationPromise) {
+export async function revalidateServerAuth(options?: { force?: boolean }): Promise<RevalidateAuthResult> {
+  const currentTokenNow = getApiToken();
+  if (
+    activeRevalidationPromise &&
+    !options?.force &&
+    activeRevalidationToken === currentTokenNow
+  ) {
     return activeRevalidationPromise;
   }
+  const runToken = currentTokenNow;
   const run = async (): Promise<RevalidateAuthResult> => {
     try {
       const token = getApiToken();
@@ -540,10 +549,14 @@ export async function revalidateServerAuth(_options?: { force?: boolean }): Prom
         message: msg
       };
     } finally {
-      activeRevalidationPromise = null;
+      if (activeRevalidationToken === runToken) {
+        activeRevalidationPromise = null;
+        activeRevalidationToken = null;
+      }
     }
   };
 
+  activeRevalidationToken = runToken;
   activeRevalidationPromise = run();
   return activeRevalidationPromise;
 }
@@ -557,6 +570,8 @@ export async function logoutApi(): Promise<void> {
     // Ignore errors during logout cleanup
   } finally {
     clearAuthRevalidationNeeded();
+    activeRevalidationPromise = null;
+    activeRevalidationToken = null;
     setApiToken(null);
   }
 }
@@ -653,6 +668,104 @@ export async function fetchCatalogFromApi(): Promise<{
   };
 }> {
   return apiRequest('/api/sync.php?action=catalog', { method: 'GET' });
+}
+
+export interface HybridPushOperationEnvelope {
+  operationId: string;
+  opType: string;
+  localSeq: number;
+  deviceId?: string;
+  fingerprint?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface HybridPushOperationResultItem {
+  operationId: string;
+  localSeq: number;
+  opType: string;
+  status: 'committed' | 'duplicate' | 'rejected' | 'conflict';
+  httpStatus: number;
+  errorCode?: string;
+  error?: string;
+  receipt?: {
+    found?: boolean;
+    operationId: string;
+    operationType?: string;
+    entityId?: string;
+    storeRevision?: number;
+    committedAt?: string;
+    fingerprint?: string;
+    result?: Record<string, unknown>;
+  };
+}
+
+export interface HybridPushOperationsResponse {
+  storeRevision: number;
+  serverTime: string;
+  checkpoint?: Record<string, unknown>;
+  results: HybridPushOperationResultItem[];
+}
+
+export async function pushOperationsToApi(
+  deviceId: string,
+  operations: HybridPushOperationEnvelope[]
+): Promise<HybridPushOperationsResponse> {
+  return apiRequest<HybridPushOperationsResponse>('/api/sync.php?action=push_operations', {
+    method: 'POST',
+    body: JSON.stringify({
+      contractVersion: '1.0',
+      deviceId,
+      operations
+    })
+  });
+}
+
+export interface HybridReconcileResponse {
+  storeRevision: number;
+  receipts: Record<string, OperationReceiptApiResponse & { storeRevision?: number }>;
+  serverTime: string;
+}
+
+export async function reconcileOperationsFromApi(
+  operationIds: string[],
+  shopId?: string
+): Promise<HybridReconcileResponse> {
+  return apiRequest<HybridReconcileResponse>('/api/sync.php?action=reconcile_operations', {
+    method: 'POST',
+    body: JSON.stringify({
+      operationIds,
+      ...(shopId ? { shopId } : {})
+    })
+  });
+}
+
+export interface HybridPullChangesResponse {
+  fromRevision: number;
+  storeRevision: number;
+  minAvailableRevision: number;
+  resetRequired: boolean;
+  changedEntities: string[];
+  changes: Record<string, unknown>;
+  deleted?: Record<string, string[]>;
+  checkpoint?: Record<string, unknown> | null;
+  canViewFinancialCosts?: boolean;
+  serverTime: string;
+}
+
+export async function pullChangesFromApi(
+  sinceRevision: number,
+  deviceId?: string
+): Promise<HybridPullChangesResponse> {
+  const qs = new URLSearchParams({
+    action: 'pull_changes',
+    sinceRevision: String(Math.max(0, Math.floor(sinceRevision)))
+  });
+  if (deviceId) {
+    qs.set('deviceId', deviceId);
+  }
+  return apiRequest<HybridPullChangesResponse>(`/api/sync.php?${qs.toString()}`, {
+    method: 'GET'
+  });
 }
 
 /* ============================================================================
