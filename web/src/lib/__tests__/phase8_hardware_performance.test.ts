@@ -1,0 +1,180 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildPosProductSearchIndex,
+  filterAndRankPosProductsIndexed,
+  findDirectPosProductMatchIndexed
+} from '../posBillingHelpers';
+import {
+  isPaymentAuthorizedForCashDrawer,
+  loadHardwareSettings,
+  printThermalReceiptWithBridge,
+  saveHardwareSettings,
+  triggerAuthorizedCashDrawer
+} from '../hardwareBridge';
+import { Product } from '../../types';
+
+function makeSyntheticCatalogue(count: number): Product[] {
+  const list: Product[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const code = String(10000 + i);
+    const barcode = `890${String(i).padStart(10, '0')}`;
+    list[i] = {
+      id: `prod-${i}`,
+      code,
+      name: i === 7777 ? 'Aachi Masala Chilli Powder 100g' : `Item ${i} Grocery Pack`,
+      tamilName: i === 7777 ? 'ஆச்சி மிளகாய் தூள்' : `பொருள் ${i}`,
+      unit: 'Nos',
+      boxSize: 10,
+      mrp: 50,
+      rate: 45,
+      wholesaleRate: 42,
+      branchRate: 44,
+      currentStock: 25,
+      barcode,
+      isDecimal: false,
+      isWeighingMachine: false,
+      taxSlabId: 'T0',
+      ...(i === 7777 ? { extraBarcodes: [{ barcode: 'ALT-CHILLI-777', prate: '40', mrp: '50', rate: '45' }] } : {})
+    };
+  }
+  return list;
+}
+
+function createMemoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+    setItem: (k: string, v: string) => map.set(k, String(v)),
+    removeItem: (k: string) => map.delete(k),
+    clear: () => map.clear()
+  };
+}
+
+describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
+  beforeEach(() => {
+    const localMem = createMemoryStorage();
+    vi.stubGlobal('localStorage', localMem);
+    vi.stubGlobal('window', {
+      localStorage: localMem,
+      print: vi.fn()
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('indexes and searches 10,000+ SKUs rapidly with O(1) barcode/extraBarcode lookup and capped dropdown results', () => {
+    const largeCatalogue = makeSyntheticCatalogue(10_000);
+    const index = buildPosProductSearchIndex(largeCatalogue);
+
+    const t0 = performance.now();
+    const byBarcode = findDirectPosProductMatchIndexed(index, '8900000007777');
+    const byExtraBarcode = findDirectPosProductMatchIndexed(index, 'alt-chilli-777');
+    const byPrefix = filterAndRankPosProductsIndexed(index, 'Item 77', 60);
+    const elapsedMs = performance.now() - t0;
+
+    expect(byBarcode?.id).toBe('prod-7777');
+    expect(byExtraBarcode?.id).toBe('prod-7777');
+    expect(byPrefix.length).toBeGreaterThan(0);
+    expect(byPrefix.length).toBeLessThanOrEqual(60);
+    expect(elapsedMs).toBeLessThan(100);
+  });
+
+  it('authorizes cash drawer strictly for finalized CASH or SPLIT (with cash > 0) payments', () => {
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'CASH' })).toBe(true);
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'SPLIT', cashAmount: 100 })).toBe(true);
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'SPLIT', cashAmount: 0 })).toBe(false);
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'UPI' })).toBe(false);
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'CARD' })).toBe(false);
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'CREDIT' })).toBe(false);
+    expect(isPaymentAuthorizedForCashDrawer({ paymentMode: 'CASH', isEstimate: true })).toBe(false);
+  });
+
+  it('blocks unauthorized drawer triggers and surfaces disconnected hardware errors gracefully', async () => {
+    const openSpy = vi.fn(async () => ({
+      ok: false,
+      code: 'CASH_DRAWER_PRINTER_DISCONNECTED',
+      message: 'Printer disconnected'
+    }));
+    vi.stubGlobal('window', {
+      localStorage: globalThis.localStorage,
+      barakahHardware: {
+        listPrinters: vi.fn(),
+        printReceipt: vi.fn(),
+        openCashDrawer: openSpy,
+        getSimulation: vi.fn(),
+        setSimulation: vi.fn()
+      }
+    });
+
+    const unauth = await triggerAuthorizedCashDrawer({
+      paymentMode: 'CASH',
+      authorized: false
+    });
+    expect(unauth.ok).toBe(false);
+    expect(unauth.code).toBe('CASH_DRAWER_UNAUTHORIZED');
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const upiBlocked = await triggerAuthorizedCashDrawer({
+      paymentMode: 'UPI',
+      authorized: true
+    });
+    expect(upiBlocked.ok).toBe(false);
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const disconn = await triggerAuthorizedCashDrawer({
+      paymentMode: 'CASH',
+      cashAmount: 500,
+      authorized: true,
+      reason: 'BILL_SI10_CASH'
+    });
+    expect(disconn.ok).toBe(false);
+    expect(disconn.code).toBe('CASH_DRAWER_PRINTER_DISCONNECTED');
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes thermal receipt printing through Electron bridge with settings and falls back to window.print in browser', async () => {
+    saveHardwareSettings({
+      ...loadHardwareSettings(),
+      printerName: 'Barakah-Thermal-58mm-Sim',
+      paperWidth: '58mm',
+      silentPrint: true
+    });
+
+    const printSpy = vi.fn(async () => ({
+      ok: true,
+      jobId: 'prt-1',
+      printerName: 'Barakah-Thermal-58mm-Sim',
+      paperWidth: '58mm' as const
+    }));
+
+    vi.stubGlobal('window', {
+      localStorage: globalThis.localStorage,
+      barakahHardware: {
+        listPrinters: vi.fn(),
+        printReceipt: printSpy,
+        openCashDrawer: vi.fn(),
+        getSimulation: vi.fn(),
+        setSimulation: vi.fn()
+      }
+    });
+
+    const okRes = await printThermalReceiptWithBridge({ receiptData: { invoiceNo: 'SI1' } });
+    expect(okRes.ok).toBe(true);
+    expect(printSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ printerName: 'Barakah-Thermal-58mm-Sim', paperWidth: '58mm', silent: true })
+    );
+
+    // Browser fallback when barakahHardware is absent
+    const webPrint = vi.fn();
+    vi.stubGlobal('window', {
+      localStorage: globalThis.localStorage,
+      print: webPrint
+    });
+    const fallbackRes = await printThermalReceiptWithBridge({ receiptData: { invoiceNo: 'SI2' } });
+    expect(fallbackRes.ok).toBe(true);
+    expect(webPrint).toHaveBeenCalledTimes(1);
+  });
+});

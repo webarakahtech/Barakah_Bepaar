@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Product, CartItem, Customer, PaymentDetails, PosPaymentMode, UpiSlotId, Invoice, Estimation } from '../types';
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { PaymentModal } from './PaymentModal';
@@ -27,6 +27,7 @@ import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, va
 import {
   applyActiveOfferWithSubMasters,
   apportionPosInvoiceTax,
+  buildPosProductSearchIndex,
   checkCumulativeCartMasterStock,
   computeInclusiveTaxAmount,
   computeInvoiceNetRoundOff,
@@ -34,8 +35,8 @@ import {
   computePosLineTotal,
   computePosTaxBreakdown,
   computePosUnitChangeQuote,
-  filterAndRankPosProducts,
-  findDirectPosProductMatch,
+  filterAndRankPosProductsIndexed,
+  findDirectPosProductMatchIndexed,
   findScaleBarcodeProductMatch,
   formatPosQty,
   formatPosUnitRate,
@@ -48,6 +49,7 @@ import {
   validateEntireCartStrictStock,
   validatePosFinancialInputs
 } from '../lib/posBillingHelpers';
+import { triggerAuthorizedCashDrawer } from '../lib/hardwareBridge';
 import { formatPackAndPiecesBreakdown } from '../lib/masterHelpers';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
@@ -68,6 +70,31 @@ const parseDMY = (rawStr: string): number | null => {
   const fullYear = y < 100 ? 2000 + y : y;
   return new Date(fullYear, m - 1, d).getTime();
 };
+
+const POS_BCODE_PREF_KEY = 'barakah_pos_bcode_enabled_v1';
+
+const loadBcodePreference = (): boolean => {
+  try {
+    const saved = localStorage.getItem(POS_BCODE_PREF_KEY);
+    return saved === null ? true : saved === 'true';
+  } catch {
+    return true;
+  }
+};
+
+// Isolated 1-second clock prevents full 4,000-line POS tree re-renders every second
+const PosLiveClock: React.FC = React.memo(() => {
+  const [timeText, setTimeText] = useState(() =>
+    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  );
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTimeText(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span>{timeText}</span>;
+});
 
 interface PosBillingScreenProps {
   onOpenSettings: () => void;
@@ -124,9 +151,16 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [isGstEnabled, setIsGstEnabled] = useState(true);
   const [disableWeighingMachine, setDisableWeighingMachine] = useState(false);
   const [isEstimateMode, setIsEstimateMode] = useState(false);
-  const [showBarcodeCol, setShowBarcodeCol] = useState(true);
+  const [showBarcodeCol, setShowBarcodeCol] = useState<boolean>(() => loadBcodePreference());
   const isEnglishOnly = isEnglishMode;
   const [showName, setShowName] = useState(true);
+  const [hardwareWarningMsg, setHardwareWarningMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(POS_BCODE_PREF_KEY, String(showBarcodeCol));
+    } catch {}
+  }, [showBarcodeCol]);
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'info' | 'list'>('info');
@@ -134,7 +168,6 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Invoice & Customer Fields
   const [invoiceNo, setInvoiceNo] = useState(() => `SI${getNextInvoiceSeqForShop(shopId)}`);
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toLocaleDateString('en-GB'));
-  const [currentTime, setCurrentTime] = useState(() => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
   const [rateType, setRateType] = useState('1 RRate');
   const [customerCodeInput, setCustomerCodeInput] = useState('F1');
   const [customerNameInput, setCustomerNameInput] = useState('Cash');
@@ -256,7 +289,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
   // Input & grid refs
   const barcodeRef = useRef<HTMLInputElement>(null);
+  const codeInputRef = useRef<HTMLInputElement>(null);
   const qtyRef = useRef<HTMLInputElement>(null);
+  const focusProductEntry = () => {
+    if (showBarcodeCol && barcodeRef.current) {
+      barcodeRef.current.focus();
+    } else {
+      codeInputRef.current?.focus();
+    }
+  };
   const nameRef = useRef<HTMLInputElement>(null);
   const cartGridRef = useRef<HTMLDivElement>(null);
   const listGridRef = useRef<HTMLDivElement>(null);
@@ -286,26 +327,22 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (activeTab === 'list') scrollActiveRowIntoView(listGridRef.current);
   }, [activeTab, listSelectedRow]);
 
-  // Clock timer
+  // Initial focus on active product entry box (Barcode when BCODE enabled, Code when disabled)
   useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Initial focus on yellow barcode box
-  useEffect(() => {
-    barcodeRef.current?.focus();
-  }, []);
+    focusProductEntry();
+  }, [showBarcodeCol]);
 
   // Calculate Rate & Floor based on selected product and rate type
   const getProductRate = (prod: Product): number => {
     return resolvePosRateAndFloorForTier(prod, rateType).rate;
   };
 
-  // Filtered products & active sub-masters ranked so exact code/barcode matches appear first
-  const filteredProducts = filterAndRankPosProducts(products, entryName || entryBarcode);
+  // Pre-normalized O(1) barcode/code lookup index + capped ranking for 10,000+ SKU responsiveness
+  const productSearchIndex = useMemo(() => buildPosProductSearchIndex(products), [products]);
+  const filteredProducts = useMemo(
+    () => filterAndRankPosProductsIndexed(productSearchIndex, entryName || entryBarcode || (!showBarcodeCol ? entryCode : ''), 80),
+    [productSearchIndex, entryName, entryBarcode, entryCode, showBarcodeCol]
+  );
 
   const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
     const adminProd = loadAdminStore().products.find(p => p.id === (prod.baseProductId || prod.id) || p.code === prod.code);
@@ -697,30 +734,37 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryValue(computePosLineTotal(q, r).toFixed(2));
   };
 
-  // Add Item to Table
+  // Add Item to Table (supports barcode scanner input regardless of BCODE visibility)
+  const resolveScanOrEntryProduct = (explicitScan?: string) => {
+    const rawScan = (explicitScan !== undefined ? explicitScan : (entryBarcode || entryCode)).trim();
+    const directFound = findDirectPosProductMatchIndexed(productSearchIndex, rawScan, entryName);
+    if (directFound) {
+      handleSelectProduct(directFound);
+      return true;
+    }
+    const scaleAdminStore = loadAdminStore();
+    const scaleHit = !disableWeighingMachine
+      ? findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits)
+      : null;
+    if (scaleHit) {
+      const baseRate = getProductRate(scaleHit.prod);
+      const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
+      addProductLineToCart(
+        scaleHit.prod,
+        scaleHit.qty,
+        baseRate,
+        unitSel,
+        scaleHit.prod.mrp,
+        getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
+      );
+      return true;
+    }
+    return false;
+  };
+
   const handleAddItem = () => {
     if (!selectedProduct) {
-      const rawScan = entryBarcode.trim();
-      const directFound = findDirectPosProductMatch(products, rawScan, entryName);
-      if (directFound) {
-        handleSelectProduct(directFound);
-        return;
-      }
-      const scaleAdminStore = loadAdminStore();
-      const scaleHit = !disableWeighingMachine
-        ? findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits)
-        : null;
-      if (scaleHit) {
-        const baseRate = getProductRate(scaleHit.prod);
-        const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
-        addProductLineToCart(
-          scaleHit.prod,
-          scaleHit.qty,
-          baseRate,
-          unitSel,
-          scaleHit.prod.mrp,
-          getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
-        );
+      if (resolveScanOrEntryProduct()) {
         return;
       }
       void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item from popup.' : 'பொருள் காணப்படவில்லை! பார்கோடு ஸ்கேன் செய்யவும்.', {
@@ -1280,7 +1324,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       const newEst: Estimation = {
         estimateCode: `EST-${Date.now().toString().slice(-4)}`,
         date: invoiceDate,
-        time: currentTime,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
         customer: activeCustomer,
         items: cartItems,
         grossAmount: totalGrossAmt,
@@ -1576,7 +1620,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       id: editingBillId || `inv-${Date.now()}`,
       invoiceNo: invoiceNo,
       date: invoiceDate,
-      time: currentTime,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       customer: activeCustomer,
       rateType,
       items: apportionedForSave.items,
@@ -1638,6 +1682,26 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     window.barakahFs?.appendTransaction({ type: isEdit ? 'INVOICE_EDIT' : 'INVOICE', ...enrichedInv }).catch(() => {});
     window.barakahFs?.saveSnapshot(`invoice_${savedBill.billNo}`, enrichedInv).catch(() => {});
 
+    // Trigger cash drawer kick ONLY on authorized finalized cash payments (or split with cash > 0)
+    setHardwareWarningMsg(null);
+    if (
+      !isEdit &&
+      (finalPayment.mode === 'CASH' ||
+        (finalPayment.mode === 'SPLIT' && Number(finalPayment.split?.cashAmount || 0) > 0))
+    ) {
+      void triggerAuthorizedCashDrawer({
+        paymentMode: finalPayment.mode,
+        cashAmount: finalPayment.mode === 'SPLIT' ? Number(finalPayment.split?.cashAmount || 0) : finalPayment.paidAmount,
+        isEstimate: false,
+        authorized: true,
+        reason: `BILL_${savedBill.billNo}_${finalPayment.mode}`
+      }).then(drawerRes => {
+        if (!drawerRes.ok && drawerRes.code !== 'HARDWARE_BRIDGE_UNAVAILABLE') {
+          setHardwareWarningMsg(drawerRes.message || 'Cash drawer disconnected or failed to open.');
+        }
+      });
+    }
+
     if (shouldPrint) {
       setIsReceiptModalOpen(true);
     }
@@ -1652,7 +1716,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setCartItems([]);
     setSelectedRowIndex(-1);
     resetSummaryInputs();
-    barcodeRef.current?.focus();
+    focusProductEntry();
   };
 
   // Hold Bill (F11 - Slide 34)
@@ -1839,8 +1903,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const totalCessAmt = apportionedFooterTax.cessAmount;
   const netSettlement = computeInvoiceNetRoundOff(totalNetAmt);
 
-  // Computed filtered lists for Sales List (Images 3 & 4) and Inline Search Customer (Image 2)
-  const filteredSalesInvoices = invoicesHistory.filter(inv => {
+  // Computed filtered lists memoized for large-catalogue & sales-history responsiveness
+  const filteredSalesInvoices = useMemo(() => invoicesHistory.filter(inv => {
     if (listFilterInv && !inv.invoiceNo.toLowerCase().includes(listFilterInv.toLowerCase())) return false;
     if (listFilterAmt && !inv.netAmount.toString().includes(listFilterAmt)) return false;
     if (listFilterCust && !inv.customer.name.toLowerCase().includes(listFilterCust.toLowerCase())) return false;
@@ -1854,18 +1918,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       }
     }
     return true;
-  });
+  }), [invoicesHistory, listFilterInv, listFilterAmt, listFilterCust, appliedFromDate, appliedToDate]);
 
-  const filteredSearchCustomers = customers.filter(c => {
+  const filteredSearchCustomers = useMemo(() => customers.filter(c => {
     const q = custSearchTerm.trim().toLowerCase();
     if (!q) return true;
     if (custSearchBy === 'name') return c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q);
     if (custSearchBy === 'phone1') return c.phone1.includes(q);
     if (custSearchBy === 'phone2') return (c.phone2 && c.phone2.includes(q)) || false;
     return c.phone1.includes(q) || (c.phone2 && c.phone2.includes(q)) || c.name.toLowerCase().includes(q);
-  });
+  }), [customers, custSearchTerm, custSearchBy]);
 
-  const customerDropMatches = customers.filter(c => {
+  const customerDropMatches = useMemo(() => customers.filter(c => {
     const q = customerNameInput.trim().toLowerCase();
     if (!q || q === activeCustomer.name.toLowerCase()) return true;
     return (
@@ -1873,7 +1937,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       c.code.toLowerCase().includes(q) ||
       c.phone1.includes(q)
     );
-  });
+  }), [customers, customerNameInput, activeCustomer.name]);
 
   useModalFocusTrap({
     isOpen: isSaveConfirmOpen,
@@ -1909,7 +1973,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
       if (e.key === 'F1') {
         e.preventDefault();
-        barcodeRef.current?.focus();
+        focusProductEntry();
       } else if (e.key === 'F2') {
         e.preventDefault();
         if (cartItems.length > 0) {
@@ -2067,7 +2131,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOverlayOpen, cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
+  }, [isOverlayOpen, cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, showBarcodeCol]);
 
   return (
     <div className="win-pos-docked">
@@ -2149,9 +2213,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               : `${isEnglishOnly ? 'Catalog' : 'பொருட்கள்'} - ${products.length}`}
           </div>
           <div style={{ display: 'flex', gap: 10, fontSize: 10.5, color: '#000080', fontWeight: 'bold' }}>
-            <span>{currentTime}</span>
+            <PosLiveClock />
             <span>{cashierUsername}</span>
           </div>
+          {hardwareWarningMsg && (
+            <div style={{ fontSize: 10, color: '#B45309', fontWeight: 600 }}>
+              ⚠ {hardwareWarningMsg}
+            </div>
+          )}
         </div>
 
         {/* Right: The 5 Iconic Buttons + Checkboxes */}
@@ -2987,42 +3056,50 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
         <span style={{ position: 'absolute', top: -8, left: 70, fontSize: 10, color: '#666' }}>0</span>
 
-        {/* Top line: Barcode + Yellow Input + Green Stock Balance (Images 3, 4, 5) */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2 }}>
+        {/* Top line: Conditional Barcode input (when BCODE checked) + Scale + Stock Balance */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2, minHeight: 22 }}>
           <span style={{ fontSize: 10, color: '#666' }}>0</span>
-          <label style={{ fontSize: 11, fontWeight: 'bold', color: '#800000' }}>
-            {isEnglishOnly ? 'Barcode :' : 'பார்கோடு :'}
-          </label>
-          <input
-            ref={barcodeRef}
-            type="text"
-            data-nav-order="90"
-            className="win-input-barcode-yellow"
-            style={{ flex: 1 }}
-            placeholder={isEnglishOnly ? 'Scan Barcode / Code...' : 'பார்கோடு / குறியீடு...'}
-            value={entryBarcode}
-            onChange={e => {
-              if (selectedProduct) {
-                setSelectedProduct(null);
-                setEntryName('');
-                setEntryCode('');
-              }
-              setEntryBarcode(e.target.value);
-              setIsAutoCompleteOpen(e.target.value.trim().length > 0);
-              setAutoCompleteIndex(0);
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                e.stopPropagation();
-                if (isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
-                  handleSelectProduct(filteredProducts[autoCompleteIndex]);
-                } else {
-                  handleAddItem();
-                }
-              }
-            }}
-          />
+          {showBarcodeCol && (
+            <>
+              <label style={{ fontSize: 11, fontWeight: 'bold', color: '#800000' }}>
+                {isEnglishOnly ? 'Barcode :' : 'பார்கோடு :'}
+              </label>
+              <input
+                ref={barcodeRef}
+                type="text"
+                data-nav-order="90"
+                className="win-input-barcode-yellow"
+                style={{ flex: 1 }}
+                placeholder={isEnglishOnly ? 'Scan Barcode / Code...' : 'பார்கோடு / குறியீடு...'}
+                value={entryBarcode}
+                onChange={e => {
+                  if (selectedProduct) {
+                    setSelectedProduct(null);
+                    setEntryName('');
+                    setEntryCode('');
+                  }
+                  setEntryBarcode(e.target.value);
+                  setIsAutoCompleteOpen(e.target.value.trim().length > 0);
+                  setAutoCompleteIndex(0);
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const raw = entryBarcode.trim();
+                    const exactHit = findDirectPosProductMatchIndexed(productSearchIndex, raw);
+                    if (exactHit) {
+                      handleSelectProduct(exactHit);
+                    } else if (isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+                      handleSelectProduct(filteredProducts[autoCompleteIndex]);
+                    } else {
+                      handleAddItem();
+                    }
+                  }
+                }}
+              />
+            </>
+          )}
           <button
             type="button"
             className="win-btn"
@@ -3087,19 +3164,41 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 {isEnglishOnly ? 'Code' : 'எண்:'}
               </label>
               <input
+                ref={codeInputRef}
                 type="text"
                 data-nav-order="100"
                 className="win-input-classic"
                 style={{ width: '100%' }}
                 value={entryCode}
-                onChange={e => setEntryCode(e.target.value)}
+                placeholder={!showBarcodeCol ? (isEnglishOnly ? 'Code / Scan...' : 'குறியீடு...') : undefined}
+                onChange={e => {
+                  if (selectedProduct) {
+                    setSelectedProduct(null);
+                    setEntryName('');
+                    setEntryBarcode('');
+                  }
+                  const val = e.target.value;
+                  setEntryCode(val);
+                  if (!showBarcodeCol) {
+                    setIsAutoCompleteOpen(val.trim().length > 0);
+                    setAutoCompleteIndex(0);
+                  }
+                }}
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
-                    const q = entryCode.trim().toLowerCase();
-                    const found = products.find(p => p.code.toLowerCase() === q || p.barcode === entryCode.trim());
-                    if (found) handleSelectProduct(found);
+                    const raw = entryCode.trim();
+                    if (!resolveScanOrEntryProduct(raw)) {
+                      if (!showBarcodeCol && isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+                        handleSelectProduct(filteredProducts[autoCompleteIndex]);
+                      } else {
+                        void posAlert(isEnglishOnly ? 'Product not found! Scan barcode or select item.' : 'பொருள் காணப்படவில்லை!', {
+                          title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
+                          tone: 'warning'
+                        });
+                      }
+                    }
                   }
                 }}
               />
@@ -3787,7 +3886,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             { key: 'CTRL+X', label: isEnglishOnly ? 'Delete Row' : 'நீக்கு', primary: true, onClick: () => handleDeleteRow() },
             { key: 'ALT+P', label: isEnglishOnly ? 'Print' : 'அச்சிடு', primary: true, onClick: handlePrintClick },
             { key: 'F2', label: isEnglishOnly ? 'UPI / Split / Card' : 'UPI / கார்டு', primary: true, onClick: () => { if (cartItems.length > 0) { if (isEstimateMode && !editingBillId) handleSaveBill(); else setIsPaymentModalOpen(true); } } },
-            { key: 'F1', label: isEnglishOnly ? 'Product' : 'பொருள்', primary: false, onClick: () => barcodeRef.current?.focus() },
+            { key: 'F1', label: isEnglishOnly ? 'Product' : 'பொருள்', primary: false, onClick: focusProductEntry },
             { key: 'F5', label: isEnglishOnly ? 'Rate Type' : 'விலை வகை', primary: false, onClick: () => setRateType(prev => (prev === '1 RRate' ? '2 SRate' : prev === '2 SRate' ? '3 WRate' : '1 RRate')) },
             { key: 'F6', label: isEnglishOnly ? 'Customer' : 'வாடிக்கையாளர்', primary: false, onClick: () => setIsCustomerSearchOpen(true) },
             { key: 'F7', label: isEnglishOnly ? 'Next Bill' : 'அடுத்த பில்', primary: false, onClick: handleNextBill },

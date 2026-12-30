@@ -19,7 +19,9 @@ const {
   validateTransitionOutboxArgs,
   validateRecordServerReceiptArgs,
   validateUpdateCheckpointArgs,
-  validateApplyPullChangesArgs
+  validateApplyPullChangesArgs,
+  validatePrintReceiptJob,
+  validateCashDrawerRequest
 } = require('./ipc-validation.cjs');
 const {
   initializeLocalDataDir,
@@ -35,7 +37,18 @@ const {
   getDiagnostic
 } = require('./local-storage.cjs');
 const {
-  initializeSqliteStore,
+  initializeSqliteWithRecovery,
+  createVerifiedSqliteBackup,
+  listBackupFiles
+} = require('./sqlite/recovery.cjs');
+const {
+  listPrinters,
+  printThermalReceipt,
+  openCashDrawer,
+  getSimulationConfig,
+  setSimulationConfig
+} = require('./hardware.cjs');
+const {
   upsertCatalogSnapshot,
   getLocalCatalogSnapshot,
   enqueueDeltaOperation,
@@ -385,6 +398,61 @@ function registerIpcHandlers() {
     }
     return updatePendingOperationsState(dataDir, counts);
   });
+
+  ipcMain.handle('barakah:db:get-recovery-status', (event) => {
+    assertTrustedIpc(event);
+    const db = requireSqliteDb();
+    const backups = dataDir ? listBackupFiles(path.join(dataDir, 'backups')).map((p) => path.basename(p)) : [];
+    return {
+      ok: true,
+      integrity: db.integrityCheck(),
+      pragmas: db.getPragmaSnapshot(),
+      recoveredFromBackup: Boolean(sqliteStore && sqliteStore.recoveredFromBackup),
+      restoredBackupFile: sqliteStore ? sqliteStore.restoredBackupFile || null : null,
+      recoveredInterruptedSyncCount: sqliteStore ? Number(sqliteStore.recoveredInterruptedSyncCount || 0) : 0,
+      recoveredInterruptedSyncIds: sqliteStore ? sqliteStore.recoveredInterruptedSyncIds || [] : [],
+      backupCount: backups.length,
+      latestBackup: backups[0] || null
+    };
+  });
+
+  ipcMain.handle('barakah:db:create-backup', (event) => {
+    assertTrustedIpc(event);
+    return createVerifiedSqliteBackup(requireSqliteDb(), dataDir);
+  });
+
+  ipcMain.handle('barakah:hw:list-printers', (event) => {
+    assertTrustedIpc(event);
+    return listPrinters(event.sender);
+  });
+
+  ipcMain.handle('barakah:hw:print-receipt', (event, job) => {
+    assertTrustedIpc(event);
+    const validJob = validatePrintReceiptJob(job || {});
+    return printThermalReceipt(
+      { BrowserWindow, webContents: event.sender, dataDir },
+      validJob
+    );
+  });
+
+  ipcMain.handle('barakah:hw:open-cash-drawer', (event, request) => {
+    assertTrustedIpc(event);
+    const validReq = validateCashDrawerRequest(request);
+    return openCashDrawer({ webContents: event.sender, dataDir }, validReq);
+  });
+
+  ipcMain.handle('barakah:hw:get-simulation', (event) => {
+    assertTrustedIpc(event);
+    return getSimulationConfig();
+  });
+
+  ipcMain.handle('barakah:hw:set-simulation', (event, cfg) => {
+    assertTrustedIpc(event);
+    if (app.isPackaged && process.env.BARAKAH_ALLOW_HW_SIM !== '1' && process.env.BARAKAH_HARDWARE_SIMULATION !== '1') {
+      throw new Error('Hardware simulation override is disabled in production builds.');
+    }
+    return setSimulationConfig(cfg || {});
+  });
 }
 
 function createMainWindow(startUrl, isDevMode) {
@@ -457,7 +525,7 @@ async function bootstrap() {
   const userDataRoot = path.join(app.getPath('userData'), 'barakah-data');
   const initResult = initializeLocalDataDir(userDataRoot, { appVersion: APP_VERSION });
   dataDir = initResult.dataDir;
-  sqliteStore = initializeSqliteStore(dataDir, { syncMetaFn: syncSqliteReadinessMeta });
+  sqliteStore = initializeSqliteWithRecovery(dataDir, { syncMetaFn: syncSqliteReadinessMeta });
   syncOutboxMetaCounts();
 
   // Deny unexpected browser permission requests by default
@@ -498,9 +566,12 @@ async function shutdownCleanly() {
   isShuttingDown = true;
   if (sqliteStore) {
     try {
+      if (dataDir && sqliteStore.db && !sqliteStore.db.isClosed()) {
+        createVerifiedSqliteBackup(sqliteStore.db, dataDir);
+      }
       sqliteStore.close();
     } catch {
-      // Best-effort SQLite close
+      // Best-effort SQLite backup & close
     }
     sqliteStore = null;
   }

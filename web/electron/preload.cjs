@@ -83,7 +83,17 @@ const barakahDb = Object.freeze({
   recordServerReceipt: (scope, receipt) => ipcRenderer.invoke('barakah:db:record-server-receipt', scope, receipt),
   updateSyncCheckpoint: (scope, checkpoint) => ipcRenderer.invoke('barakah:db:update-sync-checkpoint', scope, checkpoint),
   getOutboxCounts: (scope) => ipcRenderer.invoke('barakah:db:get-outbox-counts', scope),
-  applyPullChanges: (scope, pullData) => ipcRenderer.invoke('barakah:db:apply-pull-changes', scope, pullData)
+  applyPullChanges: (scope, pullData) => ipcRenderer.invoke('barakah:db:apply-pull-changes', scope, pullData),
+  getRecoveryStatus: () => ipcRenderer.invoke('barakah:db:get-recovery-status'),
+  createBackup: () => ipcRenderer.invoke('barakah:db:create-backup')
+});
+
+const barakahHardware = Object.freeze({
+  listPrinters: () => ipcRenderer.invoke('barakah:hw:list-printers'),
+  printReceipt: (job) => ipcRenderer.invoke('barakah:hw:print-receipt', job),
+  openCashDrawer: (request) => ipcRenderer.invoke('barakah:hw:open-cash-drawer', request),
+  getSimulation: () => ipcRenderer.invoke('barakah:hw:get-simulation'),
+  setSimulation: (cfg) => ipcRenderer.invoke('barakah:hw:set-simulation', cfg)
 });
 
 contextBridge.exposeInMainWorld('isElectron', true);
@@ -91,3 +101,4 @@ contextBridge.exposeInMainWorld('electronAPI', electronAPI);
 contextBridge.exposeInMainWorld('electronApp', electronApp);
 contextBridge.exposeInMainWorld('barakahFs', barakahFs);
 contextBridge.exposeInMainWorld('barakahDb', barakahDb);
+contextBridge.exposeInMainWorld('barakahHardware', barakahHardware);

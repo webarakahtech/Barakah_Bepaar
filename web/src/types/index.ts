@@ -190,6 +190,51 @@ export interface BarakahBridgeDiagnostic {
   uptimeSeconds: number;
 }
 
+export interface ThermalPrinterInfo {
+  name: string;
+  displayName: string;
+  description: string;
+  status: number;
+  isDefault: boolean;
+  online: boolean;
+  simulated: boolean;
+}
+
+export interface ThermalPrintResult {
+  ok: boolean;
+  jobId: string;
+  printerName?: string;
+  paperWidth?: '58mm' | '80mm';
+  code?: string;
+  message?: string;
+  failureReason?: string;
+  retryable?: boolean;
+  simulated?: boolean;
+  previewText?: string;
+}
+
+export interface CashDrawerResult {
+  ok: boolean;
+  printerName?: string;
+  commandHex?: string;
+  triggerReason?: string;
+  code?: string;
+  message?: string;
+  simulated?: boolean;
+}
+
+export interface SqliteRecoveryStatus {
+  ok: boolean;
+  integrity: { ok: boolean; messages: string[] };
+  pragmas: { journalMode: string | null; synchronous: number | null; foreignKeys: number | null; busyTimeout: number | null };
+  recoveredFromBackup: boolean;
+  restoredBackupFile: string | null;
+  recoveredInterruptedSyncCount: number;
+  recoveredInterruptedSyncIds: string[];
+  backupCount: number;
+  latestBackup: string | null;
+}
+
 declare global {
   interface Window {
     isElectron?: boolean;
@@ -362,6 +407,36 @@ declare global {
         scope: { username: string; role: 'Administrator' | 'User'; shopId?: string; deviceId?: string },
         pullData: Record<string, unknown>
       ) => Promise<{ ok: boolean; storeRevision: number; skippedPendingStockPairs: string[] }>;
+      getRecoveryStatus?: () => Promise<SqliteRecoveryStatus>;
+      createBackup?: () => Promise<{ ok: boolean; backupPath?: string; fileName?: string; reason?: string }>;
+    };
+    barakahHardware?: {
+      listPrinters: () => Promise<ThermalPrinterInfo[]>;
+      printReceipt: (job: {
+        printerName?: string;
+        paperWidth?: '58mm' | '80mm';
+        silent?: boolean;
+        receiptHtml?: string;
+        receiptData?: Record<string, unknown>;
+      }) => Promise<ThermalPrintResult>;
+      openCashDrawer: (request: {
+        printerName?: string;
+        authorized: boolean;
+        reason?: string;
+        paymentMode?: string;
+      }) => Promise<CashDrawerResult>;
+      getSimulation: () => Promise<{
+        enabled: boolean;
+        disconnectedPrinters: string[];
+        failNextPrintReason: string | null;
+        failNextDrawerReason: string | null;
+      }>;
+      setSimulation: (cfg: {
+        enabled?: boolean;
+        disconnectedPrinters?: string[];
+        failNextPrintReason?: string | null;
+        failNextDrawerReason?: string | null;
+      }) => Promise<unknown>;
     };
   }
 }
