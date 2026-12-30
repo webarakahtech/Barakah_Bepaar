@@ -1887,6 +1887,11 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth, bool $bumpRevis
         $ptsRedeemedDelta = $pointsDeltaUsed;
 
         if (!$custExists) {
+            $canAddCust = (($auth['level'] ?? '') === 'Administrator')
+                || !empty(get_user_permissions($pdo, (string) ($auth['username'] ?? ''), (string) ($auth['level'] ?? 'User'))['addCustomer']);
+            if (!$canAddCust) {
+                throw new ForbiddenException('Permission denied: Add Customer permission is required to register a new customer.');
+            }
             $insCust = $pdo->prepare(
                 'INSERT INTO customers (code, name, phone1, balance, previous_purchase, points, customer_type, credit_limit, total_orders, total_spent)
                  VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)

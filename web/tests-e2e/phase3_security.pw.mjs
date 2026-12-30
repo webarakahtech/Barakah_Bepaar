@@ -720,10 +720,10 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
     await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toBeVisible({ timeout: 15000 });
     await initialCatalogPromise;
 
-    const barcodeInput = page.locator('input[data-nav-order="90"]');
+    const codeInput = page.locator('input[data-nav-order="100"]');
     const qtyInput = page.locator('input[data-nav-order="140"]');
-    await barcodeInput.fill('9107');
-    await barcodeInput.press('Enter');
+    await codeInput.fill('9107');
+    await codeInput.press('Enter');
     await expect(qtyInput).toBeFocused();
     await qtyInput.press('Enter');
     await expect(page.locator('table.vanigam-grid tbody input[value*="QA-PRICE-FLOOR"]')).toHaveCount(1);
@@ -832,10 +832,10 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
     await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toBeVisible({ timeout: 15000 });
     await initialCatalogPromise;
 
-    const barcodeInput = page.locator('input[data-nav-order="90"]');
+    const codeInput = page.locator('input[data-nav-order="100"]');
     const qtyInput = page.locator('input[data-nav-order="140"]');
-    await barcodeInput.fill('9107');
-    await barcodeInput.press('Enter');
+    await codeInput.fill('9107');
+    await codeInput.press('Enter');
     await expect(qtyInput).toBeFocused();
     await qtyInput.press('Enter');
     await expect(page.locator('table.vanigam-grid tbody input[value*="QA-PRICE-FLOOR"]')).toHaveCount(1);
@@ -848,11 +848,11 @@ test.describe('Phase 3 Essential Security & Branch Isolation E2E', () => {
       sessionStorage.setItem('barakah_api_identity_v1', JSON.stringify(id));
     });
 
-    // Trigger Ctrl+S immediately (before 5s interval fires) -> handleSaveBill blocks save, preserves cart, opens Re-Auth modal
-    await page.keyboard.press('Control+s');
+    // Trigger Save button immediately (before 5s interval fires) -> handleSaveBill blocks save, preserves cart, opens Re-Auth modal
+    await page.locator('.action-btn[title*="Save Bill"]').click();
     const reAuthDialog = page.getByRole('dialog', { name: 'Session Re-Authentication Required' });
     await expect(reAuthDialog).toBeVisible({ timeout: 10000 });
-    await expect(page.getByText(/Confirm Items & Payment/i)).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: /Credit Confirmation/i })).toHaveCount(0);
     await expect(page.locator('table.vanigam-grid tbody input[value*="QA-PRICE-FLOOR"]')).toHaveCount(1);
     const outboxAfterBlockedSave = await page.evaluate(() => JSON.parse(localStorage.getItem('barakah_sync_outbox_v1') || '{}'));
     expect((outboxAfterBlockedSave.bills || []).length).toBe(0);

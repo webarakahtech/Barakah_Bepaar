@@ -1,0 +1,363 @@
+/**
+ * Playwright End-to-End Verification for CR-02 Client Billing Customizations (CR-02-01..09).
+ * Works cleanly against both Node QA Staging (127.0.0.1:4173) and Real PHP 8.3 + MariaDB 12.3 (QA_PHP_MYSQL_SEED=1).
+ */
+import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const QA_HOST = process.env.QA_BASE_URL || 'http://127.0.0.1:4173';
+const CREDS_PATH = process.env.QA_CREDS_PATH
+  ? path.resolve(process.env.QA_CREDS_PATH)
+  : path.resolve(import.meta.dirname, '../../qa-staging/.qa-runtime.json');
+const IS_REAL_PHP_MYSQL = process.env.QA_PHP_MYSQL_SEED === '1';
+const SHOT_DIR = process.env.CR02_SCREENSHOT_DIR || '';
+
+function getQaCreds() {
+  if (fs.existsSync(CREDS_PATH)) {
+    return JSON.parse(fs.readFileSync(CREDS_PATH, 'utf8'));
+  }
+  return {
+    admin: process.env.QA_ADMIN_PASS || 'qa-admin-pass',
+    shop1: process.env.QA_SHOP1_PASS || 'qa-shop1-pass',
+    shop2: process.env.QA_SHOP2_PASS || 'qa-shop2-pass'
+  };
+}
+
+async function resetQaDb(request) {
+  if (IS_REAL_PHP_MYSQL) {
+    execFileSync('php', [path.resolve(import.meta.dirname, '../../tests/seed_mysql_qa.php'), 'seed'], {
+      stdio: 'pipe'
+    });
+    return;
+  }
+  const res = await request.post(`${QA_HOST}/api/qa_reset.php`);
+  expect(res.ok()).toBeTruthy();
+}
+
+async function snap(page, filename) {
+  if (!SHOT_DIR) return;
+  fs.mkdirSync(SHOT_DIR, { recursive: true });
+  await page.screenshot({ path: path.join(SHOT_DIR, filename), fullPage: false });
+}
+
+async function loginShop(page, username, password) {
+  const catalogPromise = page.waitForResponse(
+    r => r.url().includes('/api/sync.php?action=catalog') && r.status() === 200,
+    { timeout: 15000 }
+  );
+  await page.goto(QA_HOST, { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
+  await page.getByPlaceholder('SHOP1').fill(username);
+  await page.getByPlaceholder('••••••••').fill(password);
+  await page.locator('button[type="submit"]').click();
+  await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toBeVisible({ timeout: 15000 });
+  await catalogPromise;
+}
+
+test.describe('CR-02 Client Billing Customizations (End-to-End)', () => {
+  test.beforeEach(async ({ request }) => {
+    await resetQaDb(request);
+  });
+
+  test('CR-02-01/02/03/04/07/09: Live clock, BCODE default OFF & persistence, scanner burst guard, row merge, Ctrl+S disabled, Enter->Cash->Receipt flow', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const creds = getQaCreds();
+
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+      if (!sessionStorage.getItem('__cr02_init_bcode_cleared')) {
+        sessionStorage.setItem('__cr02_init_bcode_cleared', '1');
+        localStorage.removeItem('barakah_pos_bcode_enabled_v1');
+      }
+    });
+    await loginShop(page, 'QASHOP1', creds.shop1);
+
+    // CR-02-01: Bold live date (DD/MM/YYYY) + live ticking time
+    const liveDateEl = page.getByTestId('pos-live-date');
+    const liveTimeEl = page.getByTestId('pos-live-time');
+    await expect(liveDateEl).toBeVisible();
+    await expect(liveTimeEl).toBeVisible();
+    await expect(liveDateEl).toHaveText(/^\d{2}\/\d{2}\/\d{4}$/);
+    const dateWeight = await liveDateEl.evaluate(el => Number(getComputedStyle(el).fontWeight) || 700);
+    const timeWeight = await liveTimeEl.evaluate(el => Number(getComputedStyle(el).fontWeight) || 700);
+    expect(dateWeight).toBeGreaterThanOrEqual(600);
+    expect(timeWeight).toBeGreaterThanOrEqual(600);
+    const t1 = (await liveTimeEl.innerText()).trim();
+    await page.waitForTimeout(1200);
+    const t2 = (await liveTimeEl.innerText()).trim();
+    expect(t2).not.toBe(t1);
+
+    // CR-02-02: BCODE defaults DISABLED -> Barcode input hidden, focus on Code
+    const bcodeCheckbox = page.locator('label', { hasText: 'BCODE' }).locator('input[type="checkbox"]');
+    await expect(bcodeCheckbox).not.toBeChecked();
+    const barcodeInput = page.locator('input[data-nav-order="90"]');
+    const codeInput = page.locator('input[data-nav-order="100"]');
+    const qtyInput = page.locator('input[data-nav-order="140"]');
+    await expect(barcodeInput).toBeHidden();
+    await expect(codeInput).toBeVisible();
+    await expect(codeInput).toBeFocused();
+    await snap(page, 'cr02-pos-default-bcode-off.png');
+
+    // Barcode-only scan while BCODE is disabled must NOT match product by barcode
+    await codeInput.fill('8909900009107');
+    await codeInput.press('Enter');
+    const notFoundAlert = page.locator('[data-bb-top-modal="pos-dialog"] [role="alertdialog"]');
+    await expect(notFoundAlert).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(notFoundAlert).toBeHidden();
+    await expect(page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])')).toHaveCount(0);
+
+    // Toggle BCODE ON -> Barcode bar appears, gets focused, and persists after reload
+    await codeInput.fill('');
+    await bcodeCheckbox.check();
+    await expect(barcodeInput).toBeVisible();
+    await expect(barcodeInput).toBeFocused();
+    await snap(page, 'cr02-pos-bcode-enabled.png');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    const bcodeAfterReload = page.locator('label', { hasText: 'BCODE' }).locator('input[type="checkbox"]');
+    await expect(bcodeAfterReload).toBeChecked({ timeout: 15000 });
+    await expect(page.locator('input[data-nav-order="90"]')).toBeVisible();
+
+    // Hardware scanner burst test: rapid scan of barcode + Enter selects item into Qty; after Qty Enter, trailing Enter within burst window must NOT open finalize
+    await page.locator('input[data-nav-order="90"]').focus();
+    await page.keyboard.type('8909900009107', { delay: 8 });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('input[data-nav-order="140"]')).toBeFocused();
+    await page.locator('input[data-nav-order="140"]').press('Enter');
+    await expect(page.locator('input[data-nav-order="90"]')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Credit Confirmation' })).toHaveCount(0);
+    await page.waitForTimeout(550);
+
+    // Uncheck BCODE -> reverts to Code input focus
+    await bcodeAfterReload.uncheck();
+    await expect(page.locator('input[data-nav-order="90"]')).toBeHidden();
+    await expect(page.locator('input[data-nav-order="100"]')).toBeFocused();
+
+    // CR-02-09: Add identical SKU 9107 (rate 185) qty 2 -> merges into 1 row with qty = 3
+    await page.locator('input[data-nav-order="100"]').fill('9107');
+    await page.locator('input[data-nav-order="100"]').press('Enter');
+    await expect(qtyInput).toBeFocused();
+    await qtyInput.fill('2');
+    await qtyInput.press('Enter');
+    const cartRows = page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])');
+    await expect(cartRows).toHaveCount(1);
+    await expect(page.locator('table.vanigam-grid input[data-row="0"][data-col="3"]')).toHaveValue('3');
+
+    // Add 9107 again with different rate (rate = 190 > floor 185) -> must stay a separate row
+    await page.locator('input[data-nav-order="100"]').fill('9107');
+    await page.locator('input[data-nav-order="100"]').press('Enter');
+    await page.locator('input[data-nav-order="130"]').fill('190');
+    await page.locator('input[data-nav-order="140"]').fill('1');
+    await page.locator('input[data-nav-order="140"]').press('Enter');
+    await expect(cartRows).toHaveCount(2);
+
+    // CR-02-04: Ctrl+S disabled & no CTRL+S pill
+    await expect(page.locator('kbd', { hasText: 'CTRL+S' })).toHaveCount(0);
+    await page.keyboard.press('Control+s');
+    await expect(page.getByRole('dialog', { name: 'Credit Confirmation' })).toHaveCount(0);
+
+    // CR-02-04/07: Sequential Enter -> Credit? No -> GPay? No -> Auto Thermal Receipt Preview (no auto window.print)
+    await page.evaluate(() => {
+      window.__printCalls = 0;
+      window.print = () => { window.__printCalls = (window.__printCalls || 0) + 1; };
+    });
+
+    await expect(page.locator('input[data-nav-order="100"]')).toBeFocused();
+    await page.locator('input[data-nav-order="100"]').press('Enter');
+    const creditAsk = page.getByRole('dialog', { name: 'Credit Confirmation' });
+    await expect(creditAsk).toBeVisible();
+    await snap(page, 'cr02-credit-ask.png');
+    await expect(creditAsk.getByTestId('wizard-credit-no')).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    const gpayAsk = page.getByRole('dialog', { name: 'GPay Confirmation' });
+    await expect(gpayAsk).toBeVisible();
+    await snap(page, 'cr02-gpay-ask.png');
+    await expect(gpayAsk.getByTestId('wizard-gpay-no')).toBeFocused();
+    const savePromise = page.waitForResponse(
+      r => (r.url().includes('/api/sync.php') || r.url().includes('/api/pos_bill.php')) && r.request().method() === 'POST'
+    );
+    await page.keyboard.press('Enter');
+    const saveRes = await savePromise;
+    expect(saveRes.ok()).toBe(true);
+
+    const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
+    await expect(receiptDialog).toBeVisible();
+    // Auto preview must NEVER auto-trigger window.print()
+    expect(await page.evaluate(() => window.__printCalls)).toBe(0);
+    // CR-02-03: Saved bilingual description printed as-is without duplicate Tamil subline
+    await expect(receiptDialog).toContainText('QA-PRICE-FLOOR');
+    await snap(page, 'cr02-receipt-preview.png');
+
+    // Held-Enter / single print guard
+    await expect(receiptDialog.getByRole('button', { name: /Print/i })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Enter'); // Blocked by print lock within 900ms
+    expect(await page.evaluate(() => window.__printCalls)).toBe(1);
+
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+    expect(errors).toEqual([]);
+  });
+
+  test('CR-02-05 & CR-02-06: Partial Credit customer lookup/creation + zero opening debt + GPay & Cash Split bill', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const creds = getQaCreds();
+
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+      if (!sessionStorage.getItem('__cr02_init_bcode_cleared')) {
+        sessionStorage.setItem('__cr02_init_bcode_cleared', '1');
+        localStorage.removeItem('barakah_pos_bcode_enabled_v1');
+      }
+    });
+    await loginShop(page, 'QASHOP1', creds.shop1);
+
+    const codeInput = page.locator('input[data-nav-order="100"]');
+    const qtyInput = page.locator('input[data-nav-order="140"]');
+
+    // Add 1x 9108 (QA-OFFER ₹55)
+    await codeInput.fill('9108');
+    await codeInput.press('Enter');
+    await expect(qtyInput).toBeFocused();
+    await qtyInput.press('Enter');
+    await codeInput.press('Enter');
+
+    const creditAsk = page.getByRole('dialog', { name: 'Credit Confirmation' });
+    await expect(creditAsk).toBeVisible();
+    await creditAsk.getByTestId('wizard-credit-yes').click();
+
+    const creditDetails = page.getByRole('dialog', { name: 'Credit Customer Details' });
+    await expect(creditDetails).toBeVisible();
+    await creditDetails.getByTestId('wizard-credit-amt').fill('20');
+    await expect(creditDetails.getByTestId('wizard-payable-now')).toContainText('₹35.00');
+    await creditDetails.getByTestId('wizard-cust-phone').fill('+91 98401-55667');
+    await creditDetails.getByTestId('wizard-cust-name').fill('Karthik Traders');
+    await snap(page, 'cr02-credit-details.png');
+
+    const custSync = page.waitForResponse(r => r.url().includes('/api/delta.php?action=upsert_customer') && r.request().method() === 'POST');
+    const billSync = page.waitForResponse(r => (r.url().includes('/api/pos_bill.php') || r.url().includes('/api/sync.php')) && r.request().method() === 'POST');
+    await creditDetails.getByTestId('wizard-credit-save').click();
+    const custRes = await custSync;
+    expect(custRes.ok()).toBe(true);
+    const billRes = await billSync;
+    expect(billRes.ok()).toBe(true);
+
+    const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
+    await expect(receiptDialog).toBeVisible();
+    await expect(receiptDialog).toContainText('Karthik Traders');
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+
+    // Next credit bill with normalized phone 9840155667 reuses Karthik Traders without duplicate customer creation
+    await codeInput.fill('9108');
+    await codeInput.press('Enter');
+    await qtyInput.press('Enter');
+    await codeInput.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Credit Confirmation' })).toBeVisible();
+    await page.getByRole('dialog', { name: 'Credit Confirmation' }).getByTestId('wizard-credit-yes').click();
+    const creditDetails2 = page.getByRole('dialog', { name: 'Credit Customer Details' });
+    await creditDetails2.getByTestId('wizard-cust-phone').fill('9840155667');
+    await expect(creditDetails2.getByTestId('wizard-cust-name')).toHaveValue('Karthik Traders');
+    await creditDetails2.getByTestId('wizard-credit-save').click();
+    await expect(receiptDialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+
+    // CR-02-06: GPay + Cash split flow (₹185 = ₹100 GPay + ₹85 Cash)
+    await codeInput.fill('9107');
+    await codeInput.press('Enter');
+    await qtyInput.press('Enter');
+    await codeInput.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Credit Confirmation' })).toBeVisible();
+    await page.getByRole('dialog', { name: 'Credit Confirmation' }).getByTestId('wizard-credit-no').click();
+    await expect(page.getByRole('dialog', { name: 'GPay Confirmation' })).toBeVisible();
+    await page.getByRole('dialog', { name: 'GPay Confirmation' }).getByTestId('wizard-gpay-yes').click();
+
+    const gpayDetails = page.getByRole('dialog', { name: 'GPay and Cash Split' });
+    await expect(gpayDetails).toBeVisible();
+    await gpayDetails.getByTestId('wizard-gpay-amt').fill('100');
+    await expect(gpayDetails.getByTestId('wizard-cash-amt')).toHaveValue('85.00');
+    await snap(page, 'cr02-gpay-split.png');
+
+    const splitSave = page.waitForResponse(r => (r.url().includes('/api/pos_bill.php') || r.url().includes('/api/sync.php')) && r.request().method() === 'POST');
+    await gpayDetails.getByTestId('wizard-gpay-save').click();
+    expect((await splitSave).ok()).toBe(true);
+    await expect(receiptDialog).toBeVisible();
+    await expect(receiptDialog).toContainText(/SPLIT/i);
+    await page.keyboard.press('Escape');
+    await expect(receiptDialog).toBeHidden();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('CR-02-08: Embedded Stock Transfer to Own Branches tab, Dispatch->Receive lifecycle & separate Transfer Slip preview', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    const creds = getQaCreds();
+
+    await page.addInitScript(() => {
+      localStorage.setItem('barakah_language', 'english');
+    });
+    await loginShop(page, 'QASHOP1', creds.shop1);
+
+    // Open 3rd tab next to Sales Info | Sales List
+    const trTab = page.getByTestId('pos-tab-transfer');
+    await expect(trTab).toBeVisible();
+    await trTab.click();
+    await expect(page.getByTestId('pos-branch-transfer-tab')).toBeVisible();
+
+    // Select 9109 (QA-MANJAL-KOMBU, 18 Kg in shop-1), transfer 2 Kg -> shop-2 marked Paid
+    await page.getByTestId('transfer-product-search').fill('9109');
+    await page.getByTestId('transfer-qty-input').fill('2');
+    await page.getByTestId('transfer-status-paid').click();
+    await page.getByTestId('transfer-reason-input').fill('Branch 2 daily stock');
+    await snap(page, 'cr02-transfer-tab.png');
+
+    const trSync = page.waitForResponse(r => r.url().includes('/api/delta.php?action=shop_transfer') && r.request().method() === 'POST');
+    await page.getByTestId('transfer-save-dispatch-btn').click();
+    const trRes = await trSync;
+    expect(trRes.ok()).toBe(true);
+
+    // Separate internal Transfer Slip modal opens cleanly
+    const slipModal = page.getByTestId('transfer-slip-modal');
+    await expect(slipModal).toBeVisible();
+    await expect(slipModal).toContainText('INTERNAL BRANCH STOCK TRANSFER SLIP');
+    await expect(slipModal).toContainText('NOT A CUSTOMER SALES INVOICE');
+    await expect(slipModal).toContainText('PAID / SETTLED');
+    await snap(page, 'cr02-transfer-slip.png');
+    await page.keyboard.press('Escape');
+    await expect(slipModal).toBeHidden();
+
+    // Return to Sales Info and confirm SH1 stock dropped 18 -> 16 Kg and no fake sales bill created
+    await page.locator('.win-tab', { hasText: 'Sales Info' }).click();
+    await page.locator('input[data-nav-order="100"]').fill('9109');
+    await page.locator('input[data-nav-order="100"]').press('Enter');
+    await expect(page.getByText(/Stock\s*:\s*16(\.00)?\s*Kg/i)).toBeVisible();
+
+    // Log off QASHOP1 and sign in QASHOP2 to confirm destination receipt
+    await page.locator('.win-menubar-item').first().click();
+    await page.locator('.win-dropdown-item', { hasText: /Log Off/i }).click();
+    await page.getByRole('button', { name: /Yes, Exit/i }).click();
+
+    await loginShop(page, 'QASHOP2', creds.shop2);
+    await page.getByTestId('pos-tab-transfer').click();
+    const recvBtn = page.locator('[data-testid^="receive-transfer-"]').first();
+    await expect(recvBtn).toBeVisible();
+    const recvSync = page.waitForResponse(r => r.url().includes('/api/delta.php?action=shop_transfer') && r.request().method() === 'POST');
+    await recvBtn.click();
+    expect((await recvSync).ok()).toBe(true);
+
+    // Double receive button disappears after Received
+    await expect(page.locator('[data-testid^="receive-transfer-"]')).toHaveCount(0);
+    await expect(page.getByTestId('transfer-history-table')).toContainText('Received');
+
+    expect(errors).toEqual([]);
+  });
+});

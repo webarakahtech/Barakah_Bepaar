@@ -418,6 +418,31 @@ function processPosBillInDb(db, b, user) {
     recordMovement(db, 'SALE', p.id, shopId, 'CUSTOMER_BILL', baseQ, b.id, user.username, 'POS Billing');
   }
 
+  const custCode = String(b.customerCode || 'F1').trim().toUpperCase();
+  if (custCode && custCode !== 'F1') {
+    const existsCust = (db.store.customers || []).some(c => String(c.code || '').toUpperCase() === custCode);
+    if (!existsCust) {
+      if (user.level !== 'Administrator') requirePerm(user, 'addCustomer');
+      db.store.customers = db.store.customers || [];
+      db.store.customers.push({
+        code: custCode,
+        name: b.customerName || custCode,
+        phone1: b.customerPhone || '',
+        balance: Number(b.pendingAmount || 0),
+        points: 0,
+        customerType: 'Retail',
+        creditLimit: 0,
+        totalOrders: 1,
+        totalSpent: Number(b.netAmount || 0)
+      });
+    } else if (Number(b.pendingAmount || 0) > 0) {
+      const targetCust = db.store.customers.find(c => String(c.code || '').toUpperCase() === custCode);
+      if (targetCust) {
+        targetCust.balance = Number(((targetCust.balance || 0) + Number(b.pendingAmount || 0)).toFixed(2));
+      }
+    }
+  }
+
   const shop = db.store.shops.find(s => s.id === shopId);
   const savedBill = {
     ...b,
@@ -1057,15 +1082,94 @@ async function handleApi(req, res, urlObj) {
         return { action: 'cancel_return_bill' };
       }
 
+      if (action === 'upsert_customer') {
+        if (user.level !== 'Administrator') requirePerm(user, 'addCustomer');
+        const c = body.customer;
+        if (!c || !c.code || !c.name) throw Object.assign(new Error('Invalid customer payload.'), { status: 400 });
+        const cleanCode = String(c.code).trim().toUpperCase();
+        if (cleanCode === 'F1') throw Object.assign(new Error('Walk-in customer code F1 cannot be overwritten.'), { status: 422 });
+        const normPhone = raw => {
+          const d = String(raw || '').replace(/\D+/g, '');
+          return d.length > 10 ? d.slice(-10) : d;
+        };
+        const inNorm = normPhone(c.phone1);
+        if (inNorm) {
+          const dup = (db.store.customers || []).find(
+            x => String(x.code || '').toUpperCase() !== cleanCode && String(x.code || '').toUpperCase() !== 'F1' && normPhone(x.phone1) === inNorm
+          );
+          if (dup) {
+            throw Object.assign(new Error(`Customer "${dup.name}" (${dup.code}) already exists for phone number ${c.phone1}.`), { status: 409 });
+          }
+        }
+        const isAdm = user.level === 'Administrator';
+        const custObj = {
+          code: cleanCode,
+          name: String(c.name).trim(),
+          tamilName: c.tamilName || '',
+          phone1: String(c.phone1 || '').trim(),
+          phone2: c.phone2 || '',
+          balance: isAdm ? Number(c.balance || 0) : 0,
+          points: isAdm ? Number(c.points || 0) : 0,
+          customerType: c.customerType === 'Wholesale' ? 'Wholesale' : 'Retail',
+          creditLimit: isAdm ? Number(c.creditLimit || 0) : 0,
+          totalOrders: isAdm ? Number(c.totalOrders || 0) : 0,
+          totalSpent: isAdm ? Number(c.totalSpent || 0) : 0
+        };
+        db.store.customers = db.store.customers || [];
+        const cIdx = db.store.customers.findIndex(x => String(x.code || '').toUpperCase() === cleanCode);
+        if (cIdx >= 0) {
+          db.store.customers[cIdx] = {
+            ...db.store.customers[cIdx],
+            name: custObj.name,
+            tamilName: custObj.tamilName,
+            phone1: custObj.phone1,
+            phone2: custObj.phone2,
+            customerType: custObj.customerType,
+            ...(isAdm ? { balance: custObj.balance, points: custObj.points, creditLimit: custObj.creditLimit } : {})
+          };
+        } else {
+          db.store.customers.push(custObj);
+        }
+        return { action: 'upsert_customer', code: cleanCode };
+      }
+
       if (action === 'shop_transfer') {
+        if (user.level !== 'Administrator') requirePerm(user, 'stockUpdate', 'salesInformation');
         const tr = body.transfer;
         if (!tr || !tr.id) throw Object.assign(new Error('Invalid transfer payload.'), { status: 400 });
         const op = body.operation || (tr.status === 'Received' ? 'receive' : 'dispatch');
+        if (!['dispatch', 'receive', 'direct'].includes(op)) {
+          throw Object.assign(new Error('Unsupported shop transfer operation.'), { status: 422 });
+        }
         if (op === 'direct' && user.level !== 'Administrator') {
           throw Object.assign(new Error('Only Administrator can execute direct transfers.'), { status: 403 });
         }
-        if (tr.fromShopId === tr.toShopId) {
+        if (user.level !== 'Administrator') {
+          if (op === 'dispatch' && tr.fromShopId !== user.shopId) {
+            throw Object.assign(new Error('Shop cashier can only dispatch transfers from their own shop.'), { status: 403 });
+          }
+          if (op === 'receive' && tr.toShopId !== user.shopId) {
+            throw Object.assign(new Error('Shop cashier can only receive transfers destined to their own shop.'), { status: 403 });
+          }
+        }
+        if (!tr.fromShopId || !tr.toShopId || tr.fromShopId === tr.toShopId) {
           throw Object.assign(new Error('Source and destination must differ.'), { status: 422 });
+        }
+        const existingIdx = (db.store.shopTransfers || []).findIndex(x => x.id === tr.id);
+        const existingTr = existingIdx >= 0 ? db.store.shopTransfers[existingIdx] : null;
+        if (!existingTr && op === 'receive' && user.level !== 'Administrator') {
+          throw Object.assign(new Error('Forbidden: transfer must be dispatched before receiving.'), { status: 403 });
+        }
+        if (existingTr) {
+          if ((op === 'receive' || op === 'direct') && existingTr.status === 'Received') {
+            return { action: 'shop_transfer', idempotent: true };
+          }
+          if (op === 'dispatch' && (existingTr.status === 'Dispatched' || existingTr.status === 'Received')) {
+            return { action: 'shop_transfer', idempotent: true };
+          }
+          if (existingTr.fromShopId !== tr.fromShopId || existingTr.toShopId !== tr.toShopId) {
+            throw Object.assign(new Error('Transfer source/destination shops do not match dispatched ticket.'), { status: 403 });
+          }
         }
         const items = Array.isArray(tr.items) && tr.items.length > 0 ? tr.items : [{ productId: tr.productId, qty: tr.qty }];
         for (const it of items) {
@@ -1089,8 +1193,7 @@ async function handleApi(req, res, urlObj) {
           recordMovement(db, op === 'direct' ? 'SHOP_TO_SHOP' : op === 'dispatch' ? 'TRANSFER_OUT' : 'TRANSFER_IN', p.id, tr.fromShopId, tr.toShopId, q, tr.id, user.username, tr.reason || tr.transferNo);
         }
         const savedTr = { ...tr, status: (op === 'receive' || op === 'direct') ? 'Received' : 'Dispatched' };
-        const idx = db.store.shopTransfers.findIndex(x => x.id === tr.id);
-        if (idx >= 0) db.store.shopTransfers[idx] = savedTr;
+        if (existingIdx >= 0) db.store.shopTransfers[existingIdx] = savedTr;
         else db.store.shopTransfers.unshift(savedTr);
         return { action: 'shop_transfer' };
       }

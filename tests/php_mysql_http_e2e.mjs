@@ -3311,6 +3311,89 @@ async function main() {
     assert.equal(adminRecCheck.status, 200);
     assert.equal(adminRecCheck.json.found, true, 'HQ Admin can inspect shop-scoped operation receipt without false 403');
     await api('/api/users.php?username=QASHOP1B', { method: 'DELETE', token: closureAdminTok });
+
+    // 23. CR-02: addCustomer RBAC, zero-debt non-Admin enforcement, duplicate phone 409, and CR-02-08 Paid transfer metadata
+    assert.equal((await api('/api/users.php', {
+      method: 'POST', token: closureAdminTok,
+      body: { username: 'CR02BILLONLY', password: userBPass, level: 'User', shopId: 'shop-1' }
+    })).status, 201);
+    assert.equal((await api('/api/users.php?action=save_permissions', {
+      method: 'POST', token: closureAdminTok,
+      body: { username: 'CR02BILLONLY', permissions: { salesInformation: true, addCustomer: false } }
+    })).status, 200);
+    const billOnlyTok = await login('CR02BILLONLY', userBPass);
+
+    // 23a. User without addCustomer rejected 403 on both upsert_customer and pos_bill with unknown customerCode
+    assert.equal((await api('/api/delta.php?action=upsert_customer', {
+      method: 'POST', token: billOnlyTok,
+      body: { operationId: 'op-cr02-no-perm-c1', customer: { code: 'CR02NOP1', name: 'Blocked Cust', phone1: '9840900001', balance: 0 } }
+    })).status, 403, 'CR-02-05: upsert_customer without addCustomer must reject 403');
+    assert.equal((await api('/api/pos_bill.php', {
+      method: 'POST', token: billOnlyTok,
+      body: {
+        operationId: 'op-cr02-no-perm-b1', id: 'bill-cr02-noperm', billNo: 'SH1-CR02-NP1', shopId: 'shop-1',
+        date: '2026-12-30', time: '10:00 AM', customerCode: 'CR02NEWNP', customerName: 'Blocked Bill Cust',
+        cashier: 'CR02BILLONLY', itemsCount: 1, totalQty: 1, grossAmount: 50, netAmount: 50, paidAmount: 50, pendingAmount: 0, paymentMode: 'CASH',
+        items: [{ productId: 'qa-manjal-kombu', code: '9109', name: 'QA-MANJAL-KOMBU', unit: 'Kg', factorToBase: 1, baseQtyDeducted: 1, qty: 1, rate: 50, cost: 30, total: 50 }]
+      }
+    })).status, 403, 'CR-02-05: pos_bill creating unknown customer without addCustomer must reject 403');
+
+    // 23b. Authorized cashier QASHOP1 creates new customer with forced zero opening debt + normalized duplicate phone 409 + idempotent retry
+    const cr02CustOp = 'op-cr02-cust-create-1';
+    const cr02CreateRes = await api('/api/delta.php?action=upsert_customer', {
+      method: 'POST', token: sh1LoginFull.json.token,
+      body: { operationId: cr02CustOp, customer: { code: 'CR02C1', name: 'Velan Stores CR02', phone1: '+91 98409-12345', balance: 5000, creditLimit: 9999, customerType: 'Retail' } }
+    });
+    assert.equal(cr02CreateRes.status, 200, 'CR-02-05: Cashier with addCustomer can register new customer');
+    assert.equal(runSeeder('inspect').customers['CR02C1'].balance, 0, 'CR-02-05: Non-Admin customer creation enforces 0 opening balance');
+
+    const cr02CustReplay = await api('/api/delta.php?action=upsert_customer', {
+      method: 'POST', token: sh1LoginFull.json.token,
+      body: { operationId: cr02CustOp, customer: { code: 'CR02C1', name: 'Velan Stores CR02', phone1: '+91 98409-12345', balance: 5000, creditLimit: 9999, customerType: 'Retail' } }
+    });
+    assert.equal(cr02CustReplay.status, 200);
+    assert.equal(cr02CustReplay.json.idempotent, true, 'CR-02-05: Retrying upsert_customer with same operationId hits idempotent receipt');
+
+    const cr02DupPhone = await api('/api/delta.php?action=upsert_customer', {
+      method: 'POST', token: sh1LoginFull.json.token,
+      body: { operationId: 'op-cr02-cust-dup-1', customer: { code: 'CR02C2', name: 'Duplicate Phone', phone1: '9840912345', balance: 0 } }
+    });
+    assert.equal(cr02DupPhone.status, 409, 'CR-02-05: Duplicate normalized phone under different code must reject 409');
+
+    // 23c. CR-02-08 Paid transfer metadata & isolation from bills
+    const preCr02TrStore = (await api('/api/store.php', { token: closureAdminTok })).json;
+    const billsCountBeforeTr = (preCr02TrStore.bills || []).length;
+    const cr02TrId = 'ist-cr02-paid-1';
+    assert.equal((await api('/api/delta.php?action=shop_transfer', {
+      method: 'POST', token: sh1LoginFull.json.token,
+      body: {
+        operationId: 'op-cr02-tr-disp-1',
+        operation: 'dispatch',
+        transfer: {
+          id: cr02TrId, transferNo: 'IST-CR02-1', date: '2026-12-30',
+          fromShopId: 'shop-1', toShopId: 'shop-2',
+          productId: 'qa-manjal-kombu', productName: 'QA-MANJAL-KOMBU', qty: 1, unitLabel: 'Kg',
+          totalValue: 150, paidAmount: 150, creditStatus: 'Settled', settlementMode: 'UPI',
+          items: [{ productId: 'qa-manjal-kombu', code: '9109', productName: 'QA-MANJAL-KOMBU', qty: 1, unitLabel: 'Kg', unitRate: 150, lineValue: 150, displayUnit: 'Kg', displayQty: 1, displayRate: 150, factorToBase: 1 }]
+        }
+      }
+    })).status, 200);
+    assert.equal((await api('/api/delta.php?action=shop_transfer', {
+      method: 'POST', token: shop2Token,
+      body: {
+        operationId: 'op-cr02-tr-recv-1',
+        operation: 'receive',
+        transfer: { id: cr02TrId, transferNo: 'IST-CR02-1', fromShopId: 'shop-1', toShopId: 'shop-2', productId: 'qa-manjal-kombu', qty: 1 }
+      }
+    })).status, 200);
+    const postCr02TrStore = (await api('/api/store.php', { token: closureAdminTok })).json;
+    const savedCr02Tr = (postCr02TrStore.shopTransfers || []).find(t => t.id === cr02TrId);
+    assert.ok(savedCr02Tr && savedCr02Tr.status === 'Received', 'CR-02-08: Transfer persisted Received');
+    assert.equal(savedCr02Tr.creditStatus, 'Settled', 'CR-02-08: Paid settlement status preserved');
+    assert.equal(savedCr02Tr.paidAmount, 150, 'CR-02-08: Paid amount preserved');
+    assert.equal((postCr02TrStore.bills || []).length, billsCountBeforeTr, 'CR-02-08: Transfer does not create sales bills');
+
+    await api('/api/users.php?username=CR02BILLONLY', { method: 'DELETE', token: closureAdminTok });
   }
 
   console.log(JSON.stringify({

@@ -323,18 +323,19 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await page.getByPlaceholder('••••••••').fill(creds.shop1);
     await page.locator('button[type="submit"]').click();
 
-    const barcodeInput = page.locator('input[data-nav-order="90"]');
+    const codeInput = page.locator('input[data-nav-order="100"]');
     const rateInput = page.locator('input[data-nav-order="130"]');
     const qtyInput = page.locator('input[data-nav-order="140"]');
     const unitSelect = page.locator('select[data-nav-order="145"]');
     const valueInput = page.locator('input[data-nav-order="150"]');
     const netAmtInput = page.locator('input[data-nav-order="300"]');
 
-    await expect(barcodeInput).toBeVisible({ timeout: 15000 });
+    await expect(codeInput).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('input[data-nav-order="90"]')).toBeHidden();
 
     // POS-01 Scenario A: Trigger "Stock Not Allocated to Shop" on zero-allocated QA-COUNT-60 (code 9101-S1)
-    await barcodeInput.fill('9101-S1');
-    await barcodeInput.press('Enter');
+    await codeInput.fill('9101-S1');
+    await codeInput.press('Enter');
     await expect(qtyInput).toBeFocused();
     await qtyInput.press('Enter');
 
@@ -376,8 +377,8 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await expect(qtyInput).toBeFocused();
 
     // POS-02: Select QA-MANJAL-KOMBU (9109, ₹1.00/Kg, 18 Kg in shop-1)
-    await barcodeInput.fill('9109');
-    await barcodeInput.press('Enter');
+    await codeInput.fill('9109');
+    await codeInput.press('Enter');
     await expect(rateInput).toHaveValue('1.00');
 
     // Switch selling unit to grams ("g") -> rate displays 0.001 (NOT 0.00)
@@ -421,15 +422,19 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     expect(gridRateValue).toBe('0.001');
     expect(gridLineValue).toBe('0.25');
 
-    // Finalize & save ₹0.25 bill cleanly (F2 or Ctrl+S -> verify Tot Amt = 0.25, then save & reload verify persistence!)
-    await page.keyboard.press('Control+s');
-    const saveDialog = page.locator('[role="dialog"][aria-label*="Finalize Bill"]');
-    await expect(saveDialog).toBeVisible();
-    await expect(saveDialog.locator('input[readonly]').first()).toHaveValue('0.25');
+    // Finalize & save ₹0.25 bill cleanly using CR-02 Enter Payment Wizard (Credit? No -> GPay? No -> Thermal Receipt preview)
+    await expect(codeInput).toBeFocused();
+    await codeInput.press('Enter');
+    const creditAskDialog = page.locator('[role="dialog"][aria-label="Credit Confirmation"]');
+    await expect(creditAskDialog).toBeVisible();
+    await expect(creditAskDialog).toContainText('0.25');
+    await creditAskDialog.getByTestId('wizard-credit-no').click();
+    const gpayAskDialog = page.locator('[role="dialog"][aria-label="GPay Confirmation"]');
+    await expect(gpayAskDialog).toBeVisible();
     const billSyncPromise = page.waitForResponse(
       r => (r.url().includes('/api/sync.php') || r.url().includes('/api/pos_bill.php')) && r.request().method() === 'POST'
     );
-    await page.getByRole('button', { name: /Finalize & Save Bill/i }).click();
+    await gpayAskDialog.getByTestId('wizard-gpay-no').click();
     const billSyncRes = await billSyncPromise;
     expect(billSyncRes.ok()).toBe(true);
     const receiptDialog = page.locator('[role="dialog"][aria-label*="Thermal Receipt"]');
@@ -441,9 +446,9 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
 
     // Reload page and confirm Saved Bill & reduced stock persist cleanly (0.25 bill & 17.75 Kg remaining)
     await page.reload({ waitUntil: 'networkidle' });
-    await expect(barcodeInput).toBeVisible({ timeout: 15000 });
-    await barcodeInput.fill('9109');
-    await barcodeInput.press('Enter');
+    await expect(codeInput).toBeVisible({ timeout: 15000 });
+    await codeInput.fill('9109');
+    await codeInput.press('Enter');
     await expect(page.getByText(/Stock\s*:\s*17\.75\s*Kg/i)).toBeVisible();
 
     expect(errors).toEqual([]);
@@ -529,15 +534,15 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     await page.getByPlaceholder('SHOP1').fill('QASHOP1');
     await page.getByPlaceholder('••••••••').fill(creds.shop1);
     await page.locator('button[type="submit"]').click();
-    const barcodeInput = page.locator('input[data-nav-order="90"]');
-    await expect(barcodeInput).toBeVisible({ timeout: 15000 });
+    const codeInput = page.locator('input[data-nav-order="100"]');
+    await expect(codeInput).toBeVisible({ timeout: 15000 });
     const qtyInput = page.locator('input[data-nav-order="140"]');
     const unitSelect = page.locator('select[data-nav-order="145"]');
 
     // POS-04: 0 and -1 on SKU 9105 (Nos) must be rejected without adding a line
     const alertDialog = page.locator('[role="alertdialog"]');
-    await barcodeInput.fill('9105');
-    await barcodeInput.press('Enter');
+    await codeInput.fill('9105');
+    await codeInput.press('Enter');
     await expect(qtyInput).toBeFocused();
     await qtyInput.fill('0');
     await qtyInput.press('Enter');
@@ -569,8 +574,8 @@ test.describe('v1.20.2 Inventory HQ Hub — INV-01, INV-02 & Keyboard Regression
     expect(await page.locator('table.vanigam-grid tbody tr:not([data-nav-skip="true"])').count()).toBe(0);
 
     // POS-05: 250g displays "0.25 Kg" instead of "250 Nos"
-    await barcodeInput.fill('9109');
-    await barcodeInput.press('Enter');
+    await codeInput.fill('9109');
+    await codeInput.press('Enter');
     await expect(unitSelect).toBeEnabled();
     await unitSelect.selectOption('g');
     await qtyInput.fill('250');
