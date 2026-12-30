@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { _electron as electron } from '@playwright/test';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(webRoot, '..');
+const ELECTRON_BIN = require('electron');
 
 const EXE_PATH = path.join(webRoot, 'release', 'win-unpacked', 'Barakah Bepaar.exe');
 const QA_SERVER_PATH = path.join(repoRoot, 'qa-staging', 'server.mjs');
@@ -108,14 +111,14 @@ async function startQaStagingServer(port = 4181) {
   };
 }
 
-async function launchPackagedApp(userDataDir, extraEnv = {}) {
+async function launchSimulatedApp(userDataDir, extraEnv = {}) {
   const app = await electron.launch({
-    executablePath: EXE_PATH,
+    executablePath: ELECTRON_BIN,
+    args: [path.join(__dirname, 'main.cjs')],
     env: cleanEnv({
       BARAKAH_USER_DATA_DIR: userDataDir,
       BARAKAH_HEADLESS_TEST: '1',
       BARAKAH_HARDWARE_SIMULATION: '1',
-      BARAKAH_ALLOW_HW_SIM: '1',
       ...extraEnv
     })
   });
@@ -162,9 +165,9 @@ try {
     })
   });
 
-  // 1. Launch packaged app, log in as QASHOP1, test Settings Hardware + SQLite Recovery UI, BCODE scanning, Authorized Cash Drawer & Receipt Preview
+  // 1. Launch non-packaged test runtime for hardware simulation, verify ADMIN vs USER drawer authorization & SQLite recovery UI
   {
-    const { app, page, pageErrors } = await launchPackagedApp(userDataDir, {
+    const { app, page } = await launchSimulatedApp(userDataDir, {
       BARAKAH_API_TARGET: qaServer.origin,
       BARAKAH_ALLOW_LOOPBACK_HTTP: '1'
     });
@@ -176,20 +179,41 @@ try {
     await page.locator('button[type="submit"]').click();
     await page.getByText(/Barakah Bepaar - Sales Terminal/i).waitFor({ timeout: 15000 });
 
-    // 1a. Open Settings Modal -> Verify simulated printers, Test Print, Test Drawer & SQLite WAL Healthy + Backup Now
+    // 1a. Verify spoofed cash drawer calls (fabricated bill & non-admin settings test) are blocked by main process
+    const spoofCheck = await page.evaluate(async () => {
+      const fakeBillRes = await window.barakahHardware.openCashDrawer({
+        authorized: true,
+        billId: 'spoofed-nonexistent-bill',
+        billNo: 'FAKE-999',
+        paymentMode: 'CASH',
+        cashAmount: 500
+      });
+      const nonAdminDiagRes = await window.barakahHardware.openCashDrawer({
+        authorized: true,
+        triggerType: 'ADMIN_SETTINGS_TEST',
+        reason: 'SETTINGS_AUTHORIZED_TEST'
+      });
+      return { fakeBillRes, nonAdminDiagRes };
+    });
+    assert.equal(spoofCheck.fakeBillRes.ok, false);
+    assert.equal(spoofCheck.fakeBillRes.code, 'CASH_DRAWER_INVOICE_NOT_COMMITTED');
+    assert.equal(spoofCheck.nonAdminDiagRes.ok, false);
+    assert.equal(spoofCheck.nonAdminDiagRes.code, 'CASH_DRAWER_UNAUTHORIZED');
+
+    // Open Settings Modal -> Verify simulated printers, Test Print, SQLite WAL Healthy & Backup Now; User Test Drawer shows unauthorized warning
     await page.locator('.win-menubar-item', { hasText: /^Settings$/i }).click();
     const settingsDialog = page.locator('[role="dialog"][aria-label*="Settings"]');
     await settingsDialog.waitFor({ timeout: 5000 });
     await settingsDialog.getByRole('button', { name: /Test Print/i }).click();
     await settingsDialog.getByText(/Test print succeeded/i).waitFor({ timeout: 5000 });
     await settingsDialog.getByRole('button', { name: /Test Drawer/i }).click();
-    await settingsDialog.getByText(/Drawer pulse sent/i).waitFor({ timeout: 5000 });
+    await settingsDialog.getByText(/Administrator session/i).waitFor({ timeout: 5000 });
     await settingsDialog.getByText(/WAL Healthy/i).waitFor({ timeout: 5000 });
     await settingsDialog.getByRole('button', { name: /Backup Now/i }).click();
     await settingsDialog.getByText(/Verified backup saved/i).waitFor({ timeout: 5000 });
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05-phase8-settings-hardware-sqlite.png') });
     await settingsDialog.getByRole('button', { name: /Save & Close/i }).click();
-    console.log('  PASS  1. Settings thermal printer selection, test print, drawer kick, and SQLite backup verified');
+    console.log('  PASS  1. Settings printer test, SQLite backup & anti-spoofing cash drawer enforcement verified');
 
     // 1b. Scan barcode 8909900009107 (QA-PRICE-FLOOR) with BCODE checked -> selects product & adds line on Enter
     const barcodeBox = page.locator('.win-input-barcode-yellow');
@@ -280,9 +304,9 @@ try {
     await new Promise((r) => setTimeout(r, 800));
   }
 
-  // 2. Relaunch packaged app after SIGKILL -> verify SQLite integrity, backup, and pending SQLite outbox intact
+  // 2. Relaunch after SIGKILL -> verify SQLite integrity, backup, and pending SQLite outbox intact
   {
-    const { app, page, pageErrors } = await launchPackagedApp(userDataDir, {
+    const { app, page } = await launchSimulatedApp(userDataDir, {
       BARAKAH_API_TARGET: qaServer.origin,
       BARAKAH_ALLOW_LOOPBACK_HTTP: '1'
     });
@@ -298,6 +322,7 @@ try {
       assert.equal(postCrash.outbox.some((o) => o.payload?.billNo === 'P8-CR-001'), true);
       const hwLog = fs.readFileSync(path.join(userDataDir, 'barakah-data', 'logs', 'hardware-events.jsonl'), 'utf8');
       assert.match(hwLog, /drawer_opened/);
+      assert.match(hwLog, /drawer_blocked/);
       assert.match(hwLog, /BILL_.*_CASH/);
       assert.match(hwLog, /print_failed/);
       assert.match(hwLog, /print_ok/);
@@ -307,13 +332,15 @@ try {
     }
   }
 
-  // 3. Verify production simulation lockout: launching packaged EXE with BARAKAH_HARDWARE_SIMULATION=1 alone stays disabled
+  // 3. Verify production simulation lockout AND real Windows OS printer enumeration on packaged EXE
   {
     const prodSimApp = await electron.launch({
       executablePath: EXE_PATH,
       env: cleanEnv({
         BARAKAH_USER_DATA_DIR: path.join(tempRoot, 'ud-prod-lock'),
-        BARAKAH_HARDWARE_SIMULATION: '1'
+        BARAKAH_HEADLESS_TEST: '1',
+        BARAKAH_HARDWARE_SIMULATION: '1',
+        BARAKAH_ALLOW_HW_SIM: '1'
       })
     });
     try {
@@ -321,18 +348,20 @@ try {
       await prodPage.waitForLoadState('domcontentloaded');
       const simStatus = await prodPage.evaluate(async () => {
         const cfg = await window.barakahHardware.getSimulation();
+        const printers = await window.barakahHardware.listPrinters();
         let setBlocked = false;
         try {
           await window.barakahHardware.setSimulation({ enabled: true });
         } catch {
           setBlocked = true;
         }
-        return { cfg, setBlocked };
+        return { cfg, printers, setBlocked };
       });
       assert.equal(simStatus.cfg.enabled, false);
       assert.equal(simStatus.cfg.lockedOutInProduction, true);
       assert.equal(simStatus.setBlocked, true);
-      console.log('  PASS  5. Production packaged launch locked out hardware simulation even when env flag was set');
+      assert.equal(simStatus.printers.some((p) => p.simulated === true || /Sim/i.test(p.name)), false);
+      console.log(`  PASS  5. Packaged EXE locked out simulation (even with all env flags) & listed ${simStatus.printers.length} real OS printer(s)`);
     } finally {
       await prodSimApp.close();
     }

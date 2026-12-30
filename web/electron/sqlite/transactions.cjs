@@ -589,7 +589,7 @@ function recordLocalBillTransaction(db, authScope, billPayload, hooks = {}) {
     ? validateOperationId(billPayload.operationId)
     : generateOperationId('bill');
 
-  return db.runInTransaction(() => {
+  const result = db.runInTransaction(() => {
     const dupOutbox = db
       .prepare('SELECT operation_id FROM local_outbox WHERE operation_id = ? LIMIT 1')
       .get(operationId);
@@ -1286,6 +1286,10 @@ function recordLocalBillTransaction(db, authScope, billPayload, hooks = {}) {
       createdAt: nowIso
     };
   }, 'IMMEDIATE');
+  if (typeof db._onCommitWatermark === 'function') {
+    db._onCommitWatermark();
+  }
+  return result;
 }
 
 module.exports = {

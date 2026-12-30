@@ -15,22 +15,20 @@ const ESCPOS_DRAWER_KICK_BYTES = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0xfa]);
 
 // Tracks successfully triggered committed invoices to prevent duplicate cash drawer kicks.
 const triggeredDrawerKeys = new Set();
-
-function isIsolatedTestHarnessEnv() {
-  return (
-    process.env.BARAKAH_HARDWARE_SIMULATION === '1' &&
-    process.env.BARAKAH_ALLOW_HW_SIM === '1' &&
-    process.env.BARAKAH_HEADLESS_TEST === '1' &&
-    typeof process.env.BARAKAH_USER_DATA_DIR === 'string' &&
-    process.env.BARAKAH_USER_DATA_DIR.trim() !== ''
-  );
-}
+// Tracks backend-verified CASH/SPLIT invoices committed via main-process bridge-server HTTP proxy.
+const committedCashInvoices = new Map();
+// Tracks main-process verified authentication session from backend /api/auth.php responses.
+const activeDesktopSession = {
+  authenticated: false,
+  username: null,
+  role: null,
+  shopId: null,
+  updatedAt: null
+};
 
 function canEnableSimulation({ isPackaged = false } = {}) {
-  if (!isPackaged) {
-    return true;
-  }
-  return isIsolatedTestHarnessEnv();
+  // Production packaged builds MUST strictly forbid hardware simulation regardless of env flags.
+  return !isPackaged;
 }
 
 // In-memory simulation state (strictly locked out in production packaged releases)
@@ -128,9 +126,84 @@ function getSimulationConfig() {
   };
 }
 
+function computeCashTenderAmount(paymentMode, payload = {}) {
+  const mode = String(paymentMode || '').trim().toUpperCase();
+  if (mode === 'CASH') {
+    const raw = payload.cashAmount ?? payload.paidAmount ?? payload.netAmount ?? 0;
+    const amt = Number(raw);
+    return Number.isFinite(amt) && amt > 0 ? amt : 0;
+  }
+  if (mode === 'SPLIT') {
+    const splitObj = payload.paymentBreakdown && typeof payload.paymentBreakdown === 'object'
+      ? (payload.paymentBreakdown.split || payload.paymentBreakdown)
+      : payload.split;
+    const raw = (splitObj && splitObj.cashAmount) ?? payload.cashAmount ?? 0;
+    const amt = Number(raw);
+    return Number.isFinite(amt) && amt > 0 ? amt : 0;
+  }
+  return 0;
+}
+
+function registerCommittedCashInvoice(invoice, source = 'api_commit') {
+  if (!invoice || typeof invoice !== 'object') return false;
+  if (invoice.isEstimate === true) return false;
+  if (String(invoice.status || '').trim().toLowerCase() === 'cancelled') return false;
+
+  const mode = String(invoice.paymentMode || '').trim().toUpperCase();
+  if (mode !== 'CASH' && mode !== 'SPLIT') return false;
+
+  const cashAmount = computeCashTenderAmount(mode, invoice);
+  if (!Number.isFinite(cashAmount) || cashAmount <= 0) return false;
+
+  const billId = typeof invoice.id === 'string'
+    ? invoice.id.trim()
+    : (typeof invoice.billId === 'string' ? invoice.billId.trim() : '');
+  const billNo = typeof invoice.billNo === 'string' ? invoice.billNo.trim() : '';
+  const operationId = typeof invoice.operationId === 'string' ? invoice.operationId.trim() : '';
+  const keys = [billId, operationId, billNo].filter(Boolean);
+  if (keys.length === 0) return false;
+
+  const entry = {
+    billId,
+    billNo,
+    operationId,
+    paymentMode: mode,
+    cashAmount,
+    source,
+    recordedAt: new Date().toISOString()
+  };
+  for (const key of keys) {
+    committedCashInvoices.set(key, entry);
+  }
+  return true;
+}
+
+function setDesktopAuthSession(session) {
+  if (!session || session.authenticated !== true) {
+    activeDesktopSession.authenticated = false;
+    activeDesktopSession.username = null;
+    activeDesktopSession.role = null;
+    activeDesktopSession.shopId = null;
+    activeDesktopSession.updatedAt = new Date().toISOString();
+    return { ...activeDesktopSession };
+  }
+  activeDesktopSession.authenticated = true;
+  activeDesktopSession.username = typeof session.username === 'string' ? session.username.trim().toUpperCase() : null;
+  activeDesktopSession.role = typeof session.role === 'string' ? session.role.trim() : null;
+  activeDesktopSession.shopId = typeof session.shopId === 'string' ? session.shopId.trim() : null;
+  activeDesktopSession.updatedAt = new Date().toISOString();
+  return { ...activeDesktopSession };
+}
+
+function getDesktopAuthSession() {
+  return { ...activeDesktopSession };
+}
+
 function clearDrawerDedupForTests() {
   if (simulationState.lockedOutInProduction) return;
   triggeredDrawerKeys.clear();
+  committedCashInvoices.clear();
+  setDesktopAuthSession({ authenticated: false });
 }
 
 function escapeHtml(raw) {
@@ -463,17 +536,25 @@ function sendRawBytesToWindowsPrinter(printerName, bytesBuffer) {
   });
 }
 
-function validateCommittedInvoiceDrawerRequest(sqliteDb, request) {
+function validateCommittedInvoiceDrawerRequest(sqliteDb, request, options = {}) {
   if (!request || request.authorized !== true) {
     return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Cash drawer pulse requires explicit authorization.' };
   }
 
+  const authSession = options.authSession || activeDesktopSession;
   const triggerType = request.triggerType === 'ADMIN_SETTINGS_TEST' ? 'ADMIN_SETTINGS_TEST' : 'COMMITTED_INVOICE';
   if (triggerType === 'ADMIN_SETTINGS_TEST') {
     if (request.reason !== 'SETTINGS_AUTHORIZED_TEST') {
       return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Invalid diagnostic drawer test reason.' };
     }
-    return { ok: true, triggerType, dedupKey: null };
+    if (!authSession || authSession.authenticated !== true || authSession.role !== 'Administrator') {
+      return {
+        ok: false,
+        code: 'CASH_DRAWER_UNAUTHORIZED',
+        message: 'Diagnostic cash drawer test requires an authenticated Administrator session.'
+      };
+    }
+    return { ok: true, triggerType, dedupKeys: [] };
   }
 
   if (request.isEstimate === true) {
@@ -483,8 +564,7 @@ function validateCommittedInvoiceDrawerRequest(sqliteDb, request) {
   const billId = typeof request.billId === 'string' ? request.billId.trim() : '';
   const billNo = typeof request.billNo === 'string' ? request.billNo.trim() : '';
   const operationId = typeof request.operationId === 'string' ? request.operationId.trim() : '';
-  const dedupKey = billId || operationId || billNo;
-  if (!dedupKey) {
+  if (!billId && !operationId && !billNo) {
     return {
       ok: false,
       code: 'CASH_DRAWER_INVOICE_REQUIRED',
@@ -502,12 +582,15 @@ function validateCommittedInvoiceDrawerRequest(sqliteDb, request) {
     };
   }
 
+  let verifiedEntry = null;
   if (sqliteDb && !sqliteDb.isClosed()) {
     const row = billId
       ? sqliteDb.prepare('SELECT id, bill_no, payment_mode, paid_amount_paise, status, operation_id FROM local_bills WHERE id = ?').get(billId)
       : operationId
         ? sqliteDb.prepare('SELECT id, bill_no, payment_mode, paid_amount_paise, status, operation_id FROM local_bills WHERE operation_id = ?').get(operationId)
-        : null;
+        : billNo
+          ? sqliteDb.prepare('SELECT id, bill_no, payment_mode, paid_amount_paise, status, operation_id FROM local_bills WHERE bill_no = ?').get(billNo)
+          : null;
 
     if (row) {
       if (String(row.status || '').toLowerCase() === 'cancelled') {
@@ -535,37 +618,53 @@ function validateCommittedInvoiceDrawerRequest(sqliteDb, request) {
           return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Split invoice has zero cash tender in SQLite.' };
         }
       }
-    } else if (request.committedServerOrStore !== true) {
+      verifiedEntry = {
+        billId: row.id || '',
+        billNo: row.bill_no || '',
+        operationId: row.operation_id || ''
+      };
+    }
+  }
+
+  if (!verifiedEntry) {
+    const apiEntry =
+      (billId && committedCashInvoices.get(billId)) ||
+      (operationId && committedCashInvoices.get(operationId)) ||
+      (billNo && committedCashInvoices.get(billNo)) ||
+      null;
+    if (!apiEntry) {
       return {
         ok: false,
         code: 'CASH_DRAWER_INVOICE_NOT_COMMITTED',
-        message: 'Invoice is not committed in local SQLite or server store.'
+        message: 'Invoice commit not verified in local SQLite or main-process backend transaction registry.'
       };
     }
-  } else if (request.committedServerOrStore !== true) {
-    return {
-      ok: false,
-      code: 'CASH_DRAWER_INVOICE_NOT_COMMITTED',
-      message: 'Invoice commit confirmation is required to open cash drawer.'
-    };
+    verifiedEntry = apiEntry;
   }
 
-  if (triggeredDrawerKeys.has(dedupKey)) {
+  const dedupKeys = Array.from(
+    new Set(
+      [billId, operationId, billNo, verifiedEntry.billId, verifiedEntry.operationId, verifiedEntry.billNo]
+        .map((k) => (typeof k === 'string' ? k.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+  if (dedupKeys.some((k) => triggeredDrawerKeys.has(k))) {
     return {
       ok: false,
       code: 'CASH_DRAWER_DUPLICATE_BLOCKED',
-      message: `Cash drawer already triggered for invoice "${billNo || dedupKey}".`
+      message: `Cash drawer already triggered for invoice "${billNo || dedupKeys[0]}".`
     };
   }
 
-  return { ok: true, triggerType, dedupKey };
+  return { ok: true, triggerType, dedupKeys };
 }
 
-async function openCashDrawer({ webContents, dataDir, sqliteDb }, request = {}) {
+async function openCashDrawer({ webContents, dataDir, sqliteDb, authSession }, request = {}) {
   const simActive = !simulationState.lockedOutInProduction && simulationState.enabled;
   const triggerReason = String(request.reason || 'AUTHORIZED_CASH_PAYMENT');
 
-  const authCheck = validateCommittedInvoiceDrawerRequest(sqliteDb, request);
+  const authCheck = validateCommittedInvoiceDrawerRequest(sqliteDb, request, { authSession });
   if (!authCheck.ok) {
     logHardwareEvent(dataDir, {
       type: authCheck.code === 'CASH_DRAWER_DUPLICATE_BLOCKED' ? 'drawer_duplicate_blocked' : 'drawer_blocked',
@@ -610,8 +709,8 @@ async function openCashDrawer({ webContents, dataDir, sqliteDb }, request = {}) 
       return errRes;
     }
 
-    if (authCheck.dedupKey) {
-      triggeredDrawerKeys.add(authCheck.dedupKey);
+    for (const key of authCheck.dedupKeys || []) {
+      triggeredDrawerKeys.add(key);
     }
     const okRes = {
       ok: true,
@@ -634,8 +733,8 @@ async function openCashDrawer({ webContents, dataDir, sqliteDb }, request = {}) 
     };
   }
 
-  if (authCheck.dedupKey) {
-    triggeredDrawerKeys.add(authCheck.dedupKey);
+  for (const key of authCheck.dedupKeys || []) {
+    triggeredDrawerKeys.add(key);
   }
   const okRes = {
     ok: true,
@@ -655,6 +754,9 @@ module.exports = {
   configureHardwareEnvironment,
   setSimulationConfig,
   getSimulationConfig,
+  registerCommittedCashInvoice,
+  setDesktopAuthSession,
+  getDesktopAuthSession,
   clearDrawerDedupForTests,
   listPrinters,
   formatEscPosTextReceipt,
