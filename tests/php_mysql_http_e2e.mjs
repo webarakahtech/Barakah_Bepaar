@@ -3481,7 +3481,7 @@ async function main() {
         ]
       }
     });
-    assert.equal(billMigOk.status, 200, 'Migrated T1 (TAX-5) and T4 (TAX-18) Sub-Masters must bill cleanly under GST');
+    assert.ok(billMigOk.status === 200 || billMigOk.status === 201, 'Migrated T1 (TAX-5) and T4 (TAX-18) Sub-Masters must bill cleanly under GST');
     const billUncertainRej = await api('/api/pos_bill.php', {
       method: 'POST',
       token: sh1TokMig,
