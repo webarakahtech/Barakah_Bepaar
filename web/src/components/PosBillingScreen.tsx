@@ -188,6 +188,10 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     try {
       localStorage.setItem(POS_BCODE_PREF_KEY, String(showBarcodeCol));
     } catch {}
+    if (!showBarcodeCol) {
+      setEntryBarcode('');
+      setIsAutoCompleteOpen(false);
+    }
   }, [showBarcodeCol]);
 
   // Active Tab
@@ -376,7 +380,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         productSearchIndex,
         showBarcodeCol ? (entryName || entryBarcode) : entryName,
         80,
-        { includeBarcode: showBarcodeCol }
+        { allowBarcodeLookup: showBarcodeCol }
       ),
     [productSearchIndex, entryName, entryBarcode, showBarcodeCol]
   );
@@ -431,7 +435,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const handleSelectProduct = (prod: Product) => {
     setSelectedProduct(prod);
     setEntryCode(prod.code);
-    setEntryBarcode(prod.barcode);
+    setEntryBarcode(showBarcodeCol ? prod.barcode : '');
     setEntryName(prod.name);
     setEntryMrp(formatPosUnitRate(prod.mrp));
     const r = getProductRate(prod);
@@ -779,32 +783,35 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryValue(computePosLineTotal(q, r).toFixed(2));
   };
 
-  // Add Item to Table (gates barcode/scale lookup cleanly on showBarcodeCol)
+  // Add Item to Table (barcode-specific scanning/lookup runs only when BCODE is checked; manual code/name always preserved)
   const resolveScanOrEntryProduct = (explicitScan?: string) => {
     const rawScan = (explicitScan !== undefined ? explicitScan : (showBarcodeCol ? entryBarcode : entryCode)).trim();
-    const directFound = findDirectPosProductMatchIndexed(productSearchIndex, rawScan, entryName, {
-      includeBarcode: showBarcodeCol
-    });
+    const directFound = findDirectPosProductMatchIndexed(
+      productSearchIndex,
+      rawScan,
+      entryName,
+      { allowBarcodeLookup: showBarcodeCol }
+    );
     if (directFound) {
       handleSelectProduct(directFound);
       return true;
     }
-    const scaleAdminStore = loadAdminStore();
-    const scaleHit = showBarcodeCol && !disableWeighingMachine
-      ? findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits)
-      : null;
-    if (scaleHit) {
-      const baseRate = getProductRate(scaleHit.prod);
-      const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
-      addProductLineToCart(
-        scaleHit.prod,
-        scaleHit.qty,
-        baseRate,
-        unitSel,
-        scaleHit.prod.mrp,
-        getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
-      );
-      return true;
+    if (showBarcodeCol && !disableWeighingMachine) {
+      const scaleAdminStore = loadAdminStore();
+      const scaleHit = findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits);
+      if (scaleHit) {
+        const baseRate = getProductRate(scaleHit.prod);
+        const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
+        addProductLineToCart(
+          scaleHit.prod,
+          scaleHit.qty,
+          baseRate,
+          unitSel,
+          scaleHit.prod.mrp,
+          getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
+        );
+        return true;
+      }
     }
     return false;
   };
@@ -1696,29 +1703,35 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     window.barakahFs?.appendTransaction({ type: isEdit ? 'INVOICE_EDIT' : 'INVOICE', ...enrichedInv }).catch(() => {});
     window.barakahFs?.saveSnapshot(`invoice_${savedBill.billNo}`, enrichedInv).catch(() => {});
 
-    // Trigger cash drawer kick ONLY on authorized finalized payments per Hardware Settings
+    // Trigger cash drawer kick ONLY after invoice commit is confirmed for valid cash/authorized payments (deduped per bill)
     setHardwareWarningMsg(null);
     const hwSettings = loadHardwareSettings();
-    const drawerCashAmount =
-      finalPayment.mode === 'SPLIT'
-        ? Number(finalPayment.split?.cashAmount || 0)
-        : finalPayment.mode === 'CASH'
-          ? finalPayment.paidAmount
+    const cashPaidForDrawer =
+      finalPayment.mode === 'CASH'
+        ? Number(finalPayment.paidAmount || 0)
+        : finalPayment.mode === 'SPLIT'
+          ? Number(finalPayment.split?.cashAmount || 0)
           : 0;
     if (
       !isEdit &&
       !newInv.isEstimate &&
+      persistedOk &&
       hwSettings.cashDrawerEnabled &&
+      cashPaidForDrawer > 0 &&
       isPaymentAuthorizedForCashDrawer({
         paymentMode: finalPayment.mode,
-        cashAmount: drawerCashAmount,
+        cashAmount: cashPaidForDrawer,
         isEstimate: false,
         openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
       })
     ) {
       void triggerAuthorizedCashDrawer({
         paymentMode: finalPayment.mode,
-        cashAmount: drawerCashAmount,
+        cashAmount: cashPaidForDrawer,
+        billId: savedBill.id,
+        billNo: savedBill.billNo,
+        operationId: savedBill.operationId,
+        committedServerOrStore: persistedOk,
         isEstimate: false,
         authorized: true,
         reason: `BILL_${savedBill.billNo}_${finalPayment.mode}`
@@ -3335,10 +3348,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       if (cartItems.length > 0) handleSaveBill();
                       return;
                     }
-                    if (!resolveScanOrEntryProduct(q)) {
+                    const exactManualCode = findDirectPosProductMatchIndexed(
+                      productSearchIndex,
+                      q,
+                      undefined,
+                      { allowBarcodeLookup: false }
+                    );
+                    if (exactManualCode) {
+                      handleSelectProduct(exactManualCode);
+                    } else {
                       void posAlert(
                         isEnglishOnly
-                          ? 'Product not found! Enter item code or select product name.'
+                          ? 'Product not found for entered code.'
                           : 'பொருள் காணப்படவில்லை!',
                         {
                           title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',

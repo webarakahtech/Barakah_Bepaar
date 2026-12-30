@@ -13,9 +13,30 @@ const PRINT_TIMEOUT_MS = 15_000;
 // Standard ESC/POS cash drawer kick: ESC p m t1 t2 (Pin 2, 50ms on, 500ms off)
 const ESCPOS_DRAWER_KICK_BYTES = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0xfa]);
 
-// In-memory simulation state for deterministic CI / disconnected-hardware tests
+// Tracks successfully triggered committed invoices to prevent duplicate cash drawer kicks.
+const triggeredDrawerKeys = new Set();
+
+function isIsolatedTestHarnessEnv() {
+  return (
+    process.env.BARAKAH_HARDWARE_SIMULATION === '1' &&
+    process.env.BARAKAH_ALLOW_HW_SIM === '1' &&
+    process.env.BARAKAH_HEADLESS_TEST === '1' &&
+    typeof process.env.BARAKAH_USER_DATA_DIR === 'string' &&
+    process.env.BARAKAH_USER_DATA_DIR.trim() !== ''
+  );
+}
+
+function canEnableSimulation({ isPackaged = false } = {}) {
+  if (!isPackaged) {
+    return true;
+  }
+  return isIsolatedTestHarnessEnv();
+}
+
+// In-memory simulation state (strictly locked out in production packaged releases)
 const simulationState = {
-  enabled: process.env.BARAKAH_HARDWARE_SIMULATION === '1',
+  enabled: false,
+  lockedOutInProduction: false,
   disconnectedPrinters: new Set(),
   failNextPrintReason: null,
   failNextDrawerReason: null,
@@ -37,6 +58,30 @@ const simulationState = {
   ]
 };
 
+function configureHardwareEnvironment({ isPackaged = false, dataDir = null } = {}) {
+  const allowed = canEnableSimulation({ isPackaged });
+  if (!allowed) {
+    simulationState.enabled = false;
+    simulationState.lockedOutInProduction = true;
+    simulationState.failNextPrintReason = null;
+    simulationState.failNextDrawerReason = null;
+    simulationState.disconnectedPrinters.clear();
+    if (process.env.BARAKAH_HARDWARE_SIMULATION === '1' || process.env.BARAKAH_ALLOW_HW_SIM === '1') {
+      logHardwareEvent(dataDir, {
+        type: 'simulation_blocked_in_production',
+        message: 'Hardware simulation flags ignored in packaged production build.'
+      });
+    }
+    return { simulationAllowed: false, enabled: false };
+  }
+
+  simulationState.lockedOutInProduction = false;
+  if (process.env.BARAKAH_HARDWARE_SIMULATION === '1') {
+    simulationState.enabled = true;
+  }
+  return { simulationAllowed: true, enabled: simulationState.enabled };
+}
+
 function logHardwareEvent(dataDir, event) {
   if (!dataDir) return;
   try {
@@ -53,6 +98,11 @@ function logHardwareEvent(dataDir, event) {
 }
 
 function setSimulationConfig(cfg = {}) {
+  if (simulationState.lockedOutInProduction) {
+    const err = new Error('Hardware simulation is disabled in packaged production releases.');
+    err.code = 'ERR_HW_SIMULATION_FORBIDDEN_IN_PRODUCTION';
+    throw err;
+  }
   if (typeof cfg.enabled === 'boolean') {
     simulationState.enabled = cfg.enabled;
   }
@@ -70,11 +120,17 @@ function setSimulationConfig(cfg = {}) {
 
 function getSimulationConfig() {
   return {
-    enabled: simulationState.enabled,
+    enabled: simulationState.lockedOutInProduction ? false : simulationState.enabled,
+    lockedOutInProduction: simulationState.lockedOutInProduction,
     disconnectedPrinters: Array.from(simulationState.disconnectedPrinters),
     failNextPrintReason: simulationState.failNextPrintReason,
     failNextDrawerReason: simulationState.failNextDrawerReason
   };
+}
+
+function clearDrawerDedupForTests() {
+  if (simulationState.lockedOutInProduction) return;
+  triggeredDrawerKeys.clear();
 }
 
 function escapeHtml(raw) {
@@ -89,7 +145,8 @@ function escapeHtml(raw) {
 function normalizePrinterInfo(p) {
   const statusNum = Number(p && p.status !== undefined ? p.status : 0);
   const name = String((p && p.name) || '').trim();
-  const disconnected = simulationState.disconnectedPrinters.has(name) || statusNum !== 0;
+  const simActive = !simulationState.lockedOutInProduction && simulationState.enabled;
+  const disconnected = (simActive && simulationState.disconnectedPrinters.has(name)) || statusNum !== 0;
   return {
     name,
     displayName: String((p && (p.displayName || p.name)) || '').trim(),
@@ -97,13 +154,14 @@ function normalizePrinterInfo(p) {
     status: statusNum,
     isDefault: Boolean(p && p.isDefault),
     online: !disconnected,
-    simulated: simulationState.enabled
+    simulated: simActive
   };
 }
 
 async function listPrinters(webContents) {
+  const simActive = !simulationState.lockedOutInProduction && simulationState.enabled;
   let rawList = [];
-  if (simulationState.enabled) {
+  if (simActive) {
     rawList = simulationState.simulatedPrinters;
   } else if (webContents && typeof webContents.getPrintersAsync === 'function') {
     try {
@@ -170,8 +228,6 @@ function buildReceiptPrintHtml(job = {}) {
   const pageWidthMm = paperWidth === '58mm' ? '58mm' : '80mm';
   const fontSizePx = paperWidth === '58mm' ? '10.5px' : '11.5px';
 
-  // Prefer sanitized structured text/DOM html from ThermalReceiptModal when provided,
-  // stripped of any script/iframe/event-handler tags.
   let bodyContent = '';
   if (typeof job.receiptHtml === 'string' && job.receiptHtml.trim()) {
     bodyContent = job.receiptHtml
@@ -210,6 +266,7 @@ function buildReceiptPrintHtml(job = {}) {
 }
 
 async function printThermalReceipt({ BrowserWindow, webContents, dataDir }, job = {}) {
+  const simActive = !simulationState.lockedOutInProduction && simulationState.enabled;
   const jobId = `prt-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
   const paperWidth = VALID_PAPER_WIDTHS.has(job.paperWidth) ? job.paperWidth : '80mm';
   const requestedPrinter = typeof job.printerName === 'string' ? job.printerName.trim() : '';
@@ -229,7 +286,7 @@ async function printThermalReceipt({ BrowserWindow, webContents, dataDir }, job 
         ? `Printer "${requestedPrinter}" is not connected or not found in OS printers.`
         : 'No thermal or system printer is connected.',
       retryable: true,
-      simulated: simulationState.enabled
+      simulated: simActive
     };
     logHardwareEvent(dataDir, { type: 'print_failed', ...errRes });
     return errRes;
@@ -243,7 +300,7 @@ async function printThermalReceipt({ BrowserWindow, webContents, dataDir }, job 
       code: 'PRINTER_DISCONNECTED',
       message: `Printer "${selected.displayName || selected.name}" is offline or disconnected (status=${selected.status}).`,
       retryable: true,
-      simulated: simulationState.enabled
+      simulated: simActive
     };
     logHardwareEvent(dataDir, { type: 'print_failed', ...errRes });
     return errRes;
@@ -252,7 +309,7 @@ async function printThermalReceipt({ BrowserWindow, webContents, dataDir }, job 
   const { html } = buildReceiptPrintHtml({ ...job, paperWidth });
   const escpos = formatEscPosTextReceipt(job.receiptData || {}, paperWidth);
 
-  if (simulationState.enabled) {
+  if (simActive) {
     if (simulationState.failNextPrintReason) {
       const reason = simulationState.failNextPrintReason;
       simulationState.failNextPrintReason = null;
@@ -359,7 +416,6 @@ function sendRawBytesToWindowsPrinter(printerName, bytesBuffer) {
       return;
     }
     const b64 = bytesBuffer.toString('base64');
-    // PowerShell inline C# calling winspool.Drv WritePrinter to send ESC/POS drawer kick safely
     const psScript = [
       `$ErrorActionPreference = 'Stop'`,
       `$printer = ${JSON.stringify(printerName)}`,
@@ -407,17 +463,117 @@ function sendRawBytesToWindowsPrinter(printerName, bytesBuffer) {
   });
 }
 
-async function openCashDrawer({ webContents, dataDir }, request = {}) {
-  const triggerReason = String(request.reason || 'AUTHORIZED_CASH_PAYMENT');
-  const authorized = request.authorized === true;
-  if (!authorized) {
-    const errRes = {
+function validateCommittedInvoiceDrawerRequest(sqliteDb, request) {
+  if (!request || request.authorized !== true) {
+    return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Cash drawer pulse requires explicit authorization.' };
+  }
+
+  const triggerType = request.triggerType === 'ADMIN_SETTINGS_TEST' ? 'ADMIN_SETTINGS_TEST' : 'COMMITTED_INVOICE';
+  if (triggerType === 'ADMIN_SETTINGS_TEST') {
+    if (request.reason !== 'SETTINGS_AUTHORIZED_TEST') {
+      return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Invalid diagnostic drawer test reason.' };
+    }
+    return { ok: true, triggerType, dedupKey: null };
+  }
+
+  if (request.isEstimate === true) {
+    return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Cash drawer cannot open for estimates.' };
+  }
+
+  const billId = typeof request.billId === 'string' ? request.billId.trim() : '';
+  const billNo = typeof request.billNo === 'string' ? request.billNo.trim() : '';
+  const operationId = typeof request.operationId === 'string' ? request.operationId.trim() : '';
+  const dedupKey = billId || operationId || billNo;
+  if (!dedupKey) {
+    return {
+      ok: false,
+      code: 'CASH_DRAWER_INVOICE_REQUIRED',
+      message: 'Cash drawer kick requires a genuinely committed invoice identifier.'
+    };
+  }
+
+  const paymentMode = String(request.paymentMode || '').toUpperCase();
+  const cashAmount = Number(request.cashAmount || 0);
+  if ((paymentMode !== 'CASH' && paymentMode !== 'SPLIT') || !Number.isFinite(cashAmount) || cashAmount <= 0) {
+    return {
       ok: false,
       code: 'CASH_DRAWER_UNAUTHORIZED',
-      message: 'Cash drawer pulse blocked: requires an authorized finalized cash payment or admin test.'
+      message: 'Cash drawer only opens for committed CASH or SPLIT payments with positive cash tender.'
     };
-    logHardwareEvent(dataDir, { type: 'drawer_blocked', reason: triggerReason });
-    return errRes;
+  }
+
+  if (sqliteDb && !sqliteDb.isClosed()) {
+    const row = billId
+      ? sqliteDb.prepare('SELECT id, bill_no, payment_mode, paid_amount_paise, status, operation_id FROM local_bills WHERE id = ?').get(billId)
+      : operationId
+        ? sqliteDb.prepare('SELECT id, bill_no, payment_mode, paid_amount_paise, status, operation_id FROM local_bills WHERE operation_id = ?').get(operationId)
+        : null;
+
+    if (row) {
+      if (String(row.status || '').toLowerCase() === 'cancelled') {
+        return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Cannot open drawer for a cancelled invoice.' };
+      }
+      const dbMode = String(row.payment_mode || '').toUpperCase();
+      if (dbMode !== 'CASH' && dbMode !== 'SPLIT') {
+        return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: `SQLite invoice payment mode "${dbMode}" is not cash.` };
+      }
+      if (Number(row.paid_amount_paise || 0) <= 0) {
+        return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'SQLite invoice has zero paid amount.' };
+      }
+      if (dbMode === 'SPLIT') {
+        const payRow = sqliteDb
+          .prepare('SELECT breakdown_json FROM local_payments WHERE bill_id = ? ORDER BY id DESC LIMIT 1')
+          .get(row.id);
+        let splitCash = 0;
+        try {
+          const parsed = JSON.parse((payRow && payRow.breakdown_json) || '{}');
+          splitCash = Number((parsed.split && parsed.split.cashAmount) ?? parsed.cashAmount ?? 0);
+        } catch {
+          splitCash = 0;
+        }
+        if (!Number.isFinite(splitCash) || splitCash <= 0) {
+          return { ok: false, code: 'CASH_DRAWER_UNAUTHORIZED', message: 'Split invoice has zero cash tender in SQLite.' };
+        }
+      }
+    } else if (request.committedServerOrStore !== true) {
+      return {
+        ok: false,
+        code: 'CASH_DRAWER_INVOICE_NOT_COMMITTED',
+        message: 'Invoice is not committed in local SQLite or server store.'
+      };
+    }
+  } else if (request.committedServerOrStore !== true) {
+    return {
+      ok: false,
+      code: 'CASH_DRAWER_INVOICE_NOT_COMMITTED',
+      message: 'Invoice commit confirmation is required to open cash drawer.'
+    };
+  }
+
+  if (triggeredDrawerKeys.has(dedupKey)) {
+    return {
+      ok: false,
+      code: 'CASH_DRAWER_DUPLICATE_BLOCKED',
+      message: `Cash drawer already triggered for invoice "${billNo || dedupKey}".`
+    };
+  }
+
+  return { ok: true, triggerType, dedupKey };
+}
+
+async function openCashDrawer({ webContents, dataDir, sqliteDb }, request = {}) {
+  const simActive = !simulationState.lockedOutInProduction && simulationState.enabled;
+  const triggerReason = String(request.reason || 'AUTHORIZED_CASH_PAYMENT');
+
+  const authCheck = validateCommittedInvoiceDrawerRequest(sqliteDb, request);
+  if (!authCheck.ok) {
+    logHardwareEvent(dataDir, {
+      type: authCheck.code === 'CASH_DRAWER_DUPLICATE_BLOCKED' ? 'drawer_duplicate_blocked' : 'drawer_blocked',
+      code: authCheck.code,
+      reason: triggerReason,
+      billId: request.billId || null
+    });
+    return authCheck;
   }
 
   const requestedPrinter = typeof request.printerName === 'string' ? request.printerName.trim() : '';
@@ -433,13 +589,13 @@ async function openCashDrawer({ webContents, dataDir }, request = {}) {
       message: selected
         ? `Cash drawer printer "${selected.displayName || selected.name}" is disconnected.`
         : 'No connected receipt printer available to pulse cash drawer.',
-      simulated: simulationState.enabled
+      simulated: simActive
     };
     logHardwareEvent(dataDir, { type: 'drawer_failed', ...errRes, triggerReason });
     return errRes;
   }
 
-  if (simulationState.enabled) {
+  if (simActive) {
     if (simulationState.failNextDrawerReason) {
       const reason = simulationState.failNextDrawerReason;
       simulationState.failNextDrawerReason = null;
@@ -454,6 +610,9 @@ async function openCashDrawer({ webContents, dataDir }, request = {}) {
       return errRes;
     }
 
+    if (authCheck.dedupKey) {
+      triggeredDrawerKeys.add(authCheck.dedupKey);
+    }
     const okRes = {
       ok: true,
       printerName: selected.name,
@@ -461,7 +620,7 @@ async function openCashDrawer({ webContents, dataDir }, request = {}) {
       triggerReason,
       simulated: true
     };
-    logHardwareEvent(dataDir, { type: 'drawer_opened', ...okRes });
+    logHardwareEvent(dataDir, { type: 'drawer_opened', ...okRes, billId: request.billId || null });
     return okRes;
   }
 
@@ -475,6 +634,9 @@ async function openCashDrawer({ webContents, dataDir }, request = {}) {
     };
   }
 
+  if (authCheck.dedupKey) {
+    triggeredDrawerKeys.add(authCheck.dedupKey);
+  }
   const okRes = {
     ok: true,
     printerName: selected.name,
@@ -482,15 +644,18 @@ async function openCashDrawer({ webContents, dataDir }, request = {}) {
     triggerReason,
     simulated: false
   };
-  logHardwareEvent(dataDir, { type: 'drawer_opened', ...okRes });
+  logHardwareEvent(dataDir, { type: 'drawer_opened', ...okRes, billId: request.billId || null });
   return okRes;
 }
 
 module.exports = {
   ESCPOS_DRAWER_KICK_BYTES,
   VALID_PAPER_WIDTHS,
+  canEnableSimulation,
+  configureHardwareEnvironment,
   setSimulationConfig,
   getSimulationConfig,
+  clearDrawerDedupForTests,
   listPrinters,
   formatEscPosTextReceipt,
   buildReceiptPrintHtml,

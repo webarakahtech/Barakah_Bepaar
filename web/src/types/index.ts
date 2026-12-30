@@ -446,6 +446,13 @@ declare global {
         authorized: boolean;
         reason?: string;
         paymentMode?: string;
+        triggerType?: 'COMMITTED_INVOICE' | 'ADMIN_SETTINGS_TEST';
+        billId?: string;
+        billNo?: string;
+        operationId?: string;
+        cashAmount?: number;
+        isEstimate?: boolean;
+        committedServerOrStore?: boolean;
       }) => Promise<CashDrawerResult>;
       getSimulation: () => Promise<{
         enabled: boolean;

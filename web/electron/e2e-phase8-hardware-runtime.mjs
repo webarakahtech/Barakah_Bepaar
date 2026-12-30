@@ -203,6 +203,13 @@ try {
     await row0Name.waitFor({ timeout: 5000 });
     assert.match(await row0Name.inputValue(), /QA-PRICE-FLOOR/i);
 
+    // Barcode string must NOT match via barcode lookup when BCODE is unchecked
+    await codeBox.fill('8909900009107');
+    await codeBox.press('Enter');
+    const notFoundDlg = page.locator('[data-bb-top-modal="pos-dialog"]');
+    await notFoundDlg.waitFor({ timeout: 5000 });
+    await notFoundDlg.getByRole('button', { name: /^OK$/i }).click();
+
     await bcodeCheckbox.check();
     const barcodeBox = page.locator('.win-input-barcode-yellow');
     await barcodeBox.waitFor({ timeout: 5000 });
@@ -212,11 +219,10 @@ try {
     await page.locator('input[data-nav-order="140"]').press('Enter');
     await page.waitForTimeout(300);
     assert.match(await row0Name.inputValue(), /QA-PRICE-FLOOR/i);
-    console.log('  PASS  2. CR-02 BCODE default OFF, manual code lookup & BCODE barcode scanner verified');
+    console.log('  PASS  2. CR-02 BCODE default OFF, barcode isolation, manual code lookup & BCODE scan verified');
 
     // 1c. Finalize CASH payment via CR-02 Enter Payment Wizard -> triggers authorized cash drawer & opens ThermalReceiptModal preview
-    await barcodeBox.click();
-    await barcodeBox.press('Enter');
+    await page.locator('.action-btn[title*="Save Bill"]').click();
     const creditAsk = page.locator('[role="dialog"][aria-label="Credit Confirmation"]');
     await creditAsk.waitFor({ timeout: 5000 });
     await creditAsk.getByTestId('wizard-credit-no').click();
@@ -299,6 +305,37 @@ try {
       await app.close();
     }
   }
+
+  // 3. Verify production simulation lockout: launching packaged EXE with BARAKAH_HARDWARE_SIMULATION=1 alone stays disabled
+  {
+    const prodSimApp = await electron.launch({
+      executablePath: EXE_PATH,
+      env: cleanEnv({
+        BARAKAH_USER_DATA_DIR: path.join(tempRoot, 'ud-prod-lock'),
+        BARAKAH_HARDWARE_SIMULATION: '1'
+      })
+    });
+    try {
+      const prodPage = await prodSimApp.firstWindow();
+      await prodPage.waitForLoadState('domcontentloaded');
+      const simStatus = await prodPage.evaluate(async () => {
+        const cfg = await window.barakahHardware.getSimulation();
+        let setBlocked = false;
+        try {
+          await window.barakahHardware.setSimulation({ enabled: true });
+        } catch {
+          setBlocked = true;
+        }
+        return { cfg, setBlocked };
+      });
+      assert.equal(simStatus.cfg.enabled, false);
+      assert.equal(simStatus.cfg.lockedOutInProduction, true);
+      assert.equal(simStatus.setBlocked, true);
+      console.log('  PASS  5. Production packaged launch locked out hardware simulation even when env flag was set');
+    } finally {
+      await prodSimApp.close();
+    }
+  }
 } finally {
   if (qaServer) await qaServer.stop();
   try {
@@ -306,4 +343,4 @@ try {
   } catch {}
 }
 
-console.log('\nPhase 8 Live Windows Electron Hardware & Recovery E2E PASSED (4/4 scenarios).');
+console.log('\nPhase 8 Live Windows Electron Hardware & Recovery E2E PASSED (5/5 scenarios).');
