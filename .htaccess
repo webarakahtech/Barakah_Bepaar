@@ -1,18 +1,36 @@
+Options -Indexes
+
 <IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "SAMEORIGIN"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+
   <FilesMatch "^(index\.html|sw\.js)$">
     Header set Cache-Control "no-cache, no-store, must-revalidate"
     Header set Pragma "no-cache"
     Header set Expires "0"
   </FilesMatch>
   <FilesMatch "\.(js|css|webp|png|jpg|jpeg|svg|woff2)$">
-    RewriteCond %{REQUEST_URI} ^/assets/
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>
 </IfModule>
 
+<FilesMatch "(^#.*#|\.(bak|conf|dist|env|example|ini|log|md|sh|sql|swp)|^\.git|config\.php)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
+
+  # Block hidden dotfiles/directories such as .git and .env
+  RewriteRule "(^|/)\." - [F,L]
 
   # Preserve Authorization header for PHP Bearer token auth on Apache / LiteSpeed
   RewriteCond %{HTTP:Authorization} .

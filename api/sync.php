@@ -4,11 +4,10 @@ declare(strict_types=1);
 require_once __DIR__ . '/db.php';
 
 $pdo = get_pdo();
-ensure_default_users_seeded($pdo);
 $auth = require_auth($pdo);
 
-$method = $_SERVER['REQUEST_METHOD'];
-$action = $_GET['action'] ?? '';
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$action = api_str($_GET['action'] ?? '', 'Action', 64);
 
 if ($method === 'GET' && $action === 'catalog') {
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
@@ -108,7 +107,7 @@ if ($method === 'GET' && $action === 'catalog') {
     ], $pdo->query('SELECT * FROM vendors')->fetchAll());
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo, false);
+    $staff = fetch_all_staff_with_biometrics($pdo, $auth['level'] === 'Administrator');
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
     $catalogPayload = [
@@ -155,15 +154,17 @@ if ($method === 'GET' && $action === 'catalog') {
     if (isset($erpState['posFinancialConfig']) && is_array($erpState['posFinancialConfig'])) {
         $catalogPayload['posFinancialConfig'] = $erpState['posFinancialConfig'];
     }
-    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
-    $catalogPayload = redact_store_financial_costs($catalogPayload, $canViewFinancialCosts);
     $pdo->exec('COMMIT');
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
             $pdo->exec('ROLLBACK');
         }
-        throw $e;
+        error_log('Barakah sync catalog GET error: ' . $e->getMessage());
+        json_error('Failed to load catalog.', 500);
     }
+
+    $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
+    $catalogPayload = scope_store_payload_for_auth($pdo, $auth, $catalogPayload);
 
     json_ok([
         'serverTime' => gmdate('c'),
@@ -207,63 +208,174 @@ if ($method === 'POST') {
                 $acquiredMutexes[] = $acquired;
             }
         }
-        $pdo->beginTransaction();
+        $preparedReceiptMeta = [];
         foreach ($bills as $b) {
             if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
                 continue;
             }
             $bOpId = extract_operation_id($b);
-            $bGen = isset($b['syncGeneration']) && is_numeric($b['syncGeneration']) ? (int) $b['syncGeneration'] : 0;
-            $bHash = isset($b['payloadHash']) && is_string($b['payloadHash']) ? trim($b['payloadHash']) : '';
-            if ($bOpId !== '') {
-                $fpBody = $b;
-                unset($fpBody['operationId'], $fpBody['opId'], $fpBody['syncGeneration'], $fpBody['payloadHash']);
-                $bFp = compute_request_fingerprint('pos_bill', $fpBody);
-                $existingRec = check_sync_operation_receipt($pdo, $opStoreKey, $bOpId, 'pos_bill', $bFp);
-                if ($existingRec !== null) {
-                    $syncedBillIds[] = (string) $b['id'];
+            if ($bOpId === '') {
+                continue;
+            }
+            $fpBody = $b;
+            unset($fpBody['operationId'], $fpBody['opId'], $fpBody['syncGeneration'], $fpBody['payloadHash'], $fpBody['ownerUsername'], $fpBody['ownerLevel'], $fpBody['ownerShopId']);
+            $preparedReceiptMeta[(string) $b['id']] = [
+                'opId' => $bOpId,
+                'fingerprint' => compute_request_fingerprint('pos_bill', $fpBody),
+            ];
+        }
+
+        $commitPending = false;
+        try {
+            run_with_deadlock_retry($pdo, static function () use (
+                $pdo,
+                $auth,
+                $bills,
+                $opStoreKey,
+                $preparedReceiptMeta,
+                &$syncedBillIds,
+                &$syncedOperations,
+                &$finalStoreRevision,
+                &$commitPending
+            ): void {
+                $syncedBillIds = [];
+                $syncedOperations = [];
+                $pendingReceiptWrites = [];
+                $mutatedBatch = false;
+                $pdo->beginTransaction();
+
+                // Check all receipts upfront in canonical sorted operation_id order before acquiring business table locks
+                $existingRecByBillId = [];
+                $checkQueue = [];
+                foreach ($bills as $b) {
+                    if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
+                        continue;
+                    }
+                    $bid = (string) $b['id'];
+                    if (isset($preparedReceiptMeta[$bid])) {
+                        $checkQueue[$bid] = $preparedReceiptMeta[$bid];
+                    }
+                }
+                uasort($checkQueue, static fn(array $a, array $b): int => strcmp($a['opId'], $b['opId']));
+                foreach ($checkQueue as $bid => $meta) {
+                    $existingRecByBillId[$bid] = check_sync_operation_receipt($pdo, $opStoreKey, $meta['opId'], 'pos_bill', $meta['fingerprint']);
+                }
+
+                foreach ($bills as $b) {
+                    if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
+                        continue;
+                    }
+                    $bid = (string) $b['id'];
+                    $bCopy = $b;
+                    $bOpId = extract_operation_id($bCopy);
+                    $bGen = isset($bCopy['syncGeneration']) && is_numeric($bCopy['syncGeneration']) ? (int) $bCopy['syncGeneration'] : 0;
+                    $bHash = isset($bCopy['payloadHash']) && is_string($bCopy['payloadHash']) ? trim($bCopy['payloadHash']) : '';
+                    $reqShopId = isset($bCopy['shopId']) ? trim((string) $bCopy['shopId']) : '';
+                    $resolvedBillShopId = (($auth['level'] ?? '') === 'Administrator' && $reqShopId !== '')
+                        ? $reqShopId
+                        : (string) ($auth['shopId'] ?? '');
+
+                    if ($bOpId !== '' && isset($existingRecByBillId[$bid]) && $existingRecByBillId[$bid] !== null) {
+                        $syncedBillIds[] = $bid;
+                        $syncedOperations[] = [
+                            'id' => $bid,
+                            'operationId' => $bOpId,
+                            'generation' => $bGen,
+                            'payloadHash' => $bHash,
+                        ];
+                        continue;
+                    }
+
+                    $res = upsert_pos_bill_record($pdo, $bCopy, $auth, false);
+                    $mutatedBatch = $mutatedBatch || empty($res['unchangedRetry']);
+                    if ($bOpId !== '') {
+                        $pendingReceiptWrites[] = [
+                            'opId' => $bOpId,
+                            'fingerprint' => $preparedReceiptMeta[$bid]['fingerprint'],
+                            'entityId' => $bid,
+                            'payload' => [
+                                'billNo' => (string) $bCopy['billNo'],
+                                'shopId' => $resolvedBillShopId,
+                                'unchangedRetry' => !empty($res['unchangedRetry']),
+                                'editCount' => (int) ($res['editCount'] ?? 0),
+                            ],
+                        ];
+                    }
+                    $syncedBillIds[] = $bid;
                     $syncedOperations[] = [
-                        'id' => (string) $b['id'],
+                        'id' => $bid,
                         'operationId' => $bOpId,
                         'generation' => $bGen,
                         'payloadHash' => $bHash,
                     ];
-                    continue;
                 }
-                $res = upsert_pos_bill_record($pdo, $b, $auth);
-                $finalStoreRevision = (int) ($res['storeRevision'] ?? $finalStoreRevision);
-                $respPayload = [
-                    'billNo' => (string) $b['billNo'],
-                    'shopId' => (string) ($b['shopId'] ?? ($auth['shopId'] ?? '')),
-                    'storeRevision' => $finalStoreRevision,
-                    'unchangedRetry' => !empty($res['unchangedRetry']),
-                    'editCount' => (int) ($res['editCount'] ?? 0),
-                ];
-                record_sync_operation_receipt($pdo, $opStoreKey, $bOpId, 'pos_bill', $bFp, (string) $b['id'], $respPayload);
-                $syncedBillIds[] = (string) $b['id'];
-                $syncedOperations[] = [
-                    'id' => (string) $b['id'],
-                    'operationId' => $bOpId,
-                    'generation' => $bGen,
-                    'payloadHash' => $bHash,
-                ];
-                continue;
-            }
-            $res = upsert_pos_bill_record($pdo, $b, $auth);
-            $finalStoreRevision = (int) ($res['storeRevision'] ?? $finalStoreRevision);
-            $syncedBillIds[] = (string) $b['id'];
-            $syncedOperations[] = [
-                'id' => (string) $b['id'],
-                'operationId' => '',
-                'generation' => $bGen,
-                'payloadHash' => $bHash,
-            ];
-        }
-        if (empty($syncedBillIds)) {
-            $finalStoreRevision = get_store_revision($pdo);
-        }
 
-        $pdo->commit();
+                $finalStoreRevision = $mutatedBatch ? bump_store_revision($pdo) : get_store_revision($pdo);
+                usort($pendingReceiptWrites, static fn(array $a, array $b): int => strcmp($a['opId'], $b['opId']));
+                foreach ($pendingReceiptWrites as $rw) {
+                    $rwPayload = $rw['payload'];
+                    $rwPayload['storeRevision'] = $finalStoreRevision;
+                    record_sync_operation_receipt($pdo, $opStoreKey, $rw['opId'], 'pos_bill', $rw['fingerprint'], $rw['entityId'], $rwPayload);
+                }
+
+                $commitPending = true;
+                $pdo->commit();
+                $commitPending = false;
+            }, 4, $commitPending);
+        } catch (PDOException $e) {
+            if (($commitPending || is_unknown_commit_outcome_pdo_exception($e) || (int) ($e->errorInfo[1] ?? 0) === 1062) && !empty($preparedReceiptMeta)) {
+                $lookupPdo = $pdo;
+                if (is_unknown_commit_outcome_pdo_exception($e)) {
+                    try {
+                        $lookupPdo = get_pdo();
+                    } catch (Throwable) {
+                        $lookupPdo = $pdo;
+                    }
+                }
+                $recoveredBillIds = [];
+                $recoveredOps = [];
+                $recoveredRev = get_store_revision($lookupPdo);
+                $allFound = true;
+                foreach ($bills as $b) {
+                    if (!is_array($b) || empty($b['id']) || empty($b['billNo'])) {
+                        continue;
+                    }
+                    $bid = (string) $b['id'];
+                    if (!isset($preparedReceiptMeta[$bid])) {
+                        $allFound = false;
+                        break;
+                    }
+                    $meta = $preparedReceiptMeta[$bid];
+                    $existing = read_sync_operation_receipt_readonly($lookupPdo, $opStoreKey, $meta['opId'], 'pos_bill', $meta['fingerprint']);
+                    if ($existing === null) {
+                        $allFound = false;
+                        break;
+                    }
+                    $bGen = isset($b['syncGeneration']) && is_numeric($b['syncGeneration']) ? (int) $b['syncGeneration'] : 0;
+                    $bHash = isset($b['payloadHash']) && is_string($b['payloadHash']) ? trim($b['payloadHash']) : '';
+                    $recoveredBillIds[] = $bid;
+                    $recoveredOps[] = [
+                        'id' => $bid,
+                        'operationId' => $meta['opId'],
+                        'generation' => $bGen,
+                        'payloadHash' => $bHash,
+                    ];
+                    $recoveredRev = max($recoveredRev, (int) ($existing['result']['storeRevision'] ?? $recoveredRev));
+                }
+                if ($allFound && !empty($recoveredBillIds)) {
+                    $syncedBillIds = $recoveredBillIds;
+                    $syncedOperations = $recoveredOps;
+                    $finalStoreRevision = $recoveredRev;
+                } else {
+                    throw $e;
+                }
+            } else {
+                throw $e;
+            }
+        }
+    } catch (ForbiddenException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        json_error($e->getMessage(), 403);
     } catch (DomainException $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         json_error($e->getMessage(), 409);

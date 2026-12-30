@@ -15,4 +15,6 @@ return [
     'db_pass' => 'CHANGE_THIS_STRONG_PASSWORD',
     'db_charset' => 'utf8mb4',
     'session_ttl_hours' => 24,
+    // Keep false in production; set true only for initial disposable/dev bootstrapping
+    'allow_default_user_seed' => false,
 ];
