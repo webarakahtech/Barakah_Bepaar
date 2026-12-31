@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 
-const SQLITE_SCHEMA_VERSION = 2;
+const SQLITE_SCHEMA_VERSION = 3;
 const CONTRACT_VERSION = '1.0';
 
 const MIGRATION_001_SQL = `
@@ -303,6 +303,182 @@ CREATE TABLE IF NOT EXISTS local_sync_checkpoints (
 );
 `;
 
+const MIGRATION_003_SQL = `
+ALTER TABLE local_products ADD COLUMN pack_content_qty REAL;
+ALTER TABLE local_products ADD COLUMN pack_content_unit TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_products ADD COLUMN pack_content_unit_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE local_products ADD COLUMN uom_config_status TEXT NOT NULL DEFAULT 'resolved';
+ALTER TABLE local_products ADD COLUMN uom_config_note TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE local_base_units ADD COLUMN default_content_qty REAL;
+ALTER TABLE local_base_units ADD COLUMN default_content_unit TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS local_expenses (
+  id TEXT PRIMARY KEY,
+  date TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  shop_id TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL,
+  amount_paise INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'Recognized',
+  source_module TEXT NOT NULL DEFAULT 'MANUAL',
+  source_ref_id TEXT NOT NULL DEFAULT '',
+  operation_id TEXT NOT NULL DEFAULT '',
+  payment_mode TEXT NOT NULL DEFAULT 'CASH',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  reversal_reason TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_shifts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  shop_id TEXT NOT NULL DEFAULT '',
+  start_time TEXT NOT NULL,
+  end_time TEXT NOT NULL,
+  grace_minutes INTEGER NOT NULL DEFAULT 15,
+  half_day_minutes INTEGER NOT NULL DEFAULT 240,
+  overtime_multiplier REAL NOT NULL DEFAULT 1.5,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_staff_advances (
+  id TEXT PRIMARY KEY,
+  staff_id TEXT NOT NULL,
+  staff_name TEXT NOT NULL DEFAULT '',
+  shop_id TEXT NOT NULL DEFAULT '',
+  date TEXT NOT NULL,
+  amount_paise INTEGER NOT NULL DEFAULT 0,
+  method TEXT NOT NULL DEFAULT 'CASH',
+  note TEXT NOT NULL DEFAULT '',
+  expense_id TEXT NOT NULL DEFAULT '',
+  expense_posted INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_shop_rent_configs (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL UNIQUE,
+  landlord_name TEXT NOT NULL DEFAULT '',
+  landlord_phone TEXT NOT NULL DEFAULT '',
+  monthly_rent_paise INTEGER NOT NULL DEFAULT 0,
+  due_day INTEGER NOT NULL DEFAULT 5,
+  security_deposit_paise INTEGER NOT NULL DEFAULT 0,
+  agreement_start_date TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Active',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_shop_rent_payments (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  rent_config_id TEXT NOT NULL DEFAULT '',
+  billing_month TEXT NOT NULL,
+  due_date TEXT NOT NULL DEFAULT '',
+  due_amount_paise INTEGER NOT NULL DEFAULT 0,
+  paid_amount_paise INTEGER NOT NULL DEFAULT 0,
+  paid_date TEXT NOT NULL DEFAULT '',
+  payment_method TEXT NOT NULL DEFAULT 'BANK',
+  reference_no TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Paid',
+  approved_by TEXT NOT NULL DEFAULT '',
+  expense_id TEXT NOT NULL DEFAULT '',
+  operation_id TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_local_rent_shop_month ON local_shop_rent_payments(shop_id, billing_month);
+
+CREATE TABLE IF NOT EXISTS local_shop_eb_configs (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL UNIQUE,
+  tariff_name TEXT NOT NULL DEFAULT '',
+  meter_number TEXT NOT NULL DEFAULT '',
+  tariff_type TEXT NOT NULL DEFAULT 'Slab',
+  flat_rate_per_unit REAL NOT NULL DEFAULT 0,
+  slabs_json TEXT NOT NULL DEFAULT '[]',
+  fixed_monthly_charge_paise INTEGER NOT NULL DEFAULT 0,
+  duty_percent REAL NOT NULL DEFAULT 0,
+  additional_surcharge_paise INTEGER NOT NULL DEFAULT 0,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_shop_eb_bills (
+  id TEXT PRIMARY KEY,
+  shop_id TEXT NOT NULL,
+  config_id TEXT NOT NULL DEFAULT '',
+  billing_month TEXT NOT NULL,
+  bill_number TEXT NOT NULL DEFAULT '',
+  reading_date TEXT NOT NULL,
+  due_date TEXT NOT NULL DEFAULT '',
+  previous_reading REAL NOT NULL DEFAULT 0,
+  current_reading REAL NOT NULL DEFAULT 0,
+  units_consumed REAL NOT NULL DEFAULT 0,
+  energy_charges_paise INTEGER NOT NULL DEFAULT 0,
+  fixed_charges_paise INTEGER NOT NULL DEFAULT 0,
+  duty_amount_paise INTEGER NOT NULL DEFAULT 0,
+  additional_surcharge_paise INTEGER NOT NULL DEFAULT 0,
+  total_bill_amount_paise INTEGER NOT NULL DEFAULT 0,
+  slab_breakdown_json TEXT NOT NULL DEFAULT '[]',
+  payment_status TEXT NOT NULL DEFAULT 'Pending',
+  paid_date TEXT NOT NULL DEFAULT '',
+  payment_method TEXT NOT NULL DEFAULT 'CASH',
+  paid_amount_paise INTEGER NOT NULL DEFAULT 0,
+  expense_id TEXT NOT NULL DEFAULT '',
+  approved_by TEXT NOT NULL DEFAULT '',
+  operation_id TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS local_staff_allocations (
+  id TEXT PRIMARY KEY,
+  staff_id TEXT NOT NULL,
+  staff_name TEXT NOT NULL DEFAULT '',
+  shop_id TEXT NOT NULL,
+  shift_id TEXT NOT NULL,
+  shift_name TEXT NOT NULL DEFAULT '',
+  allocation_type TEXT NOT NULL DEFAULT 'Permanent',
+  effective_from TEXT NOT NULL DEFAULT '',
+  effective_to TEXT NOT NULL DEFAULT '',
+  weekdays_json TEXT NOT NULL DEFAULT '[]',
+  role_at_shop TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Active',
+  notes TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  operation_id TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS local_staff_salary_settlements (
+  id TEXT PRIMARY KEY,
+  staff_id TEXT NOT NULL,
+  staff_name TEXT NOT NULL DEFAULT '',
+  shop_id TEXT NOT NULL DEFAULT '',
+  billing_month TEXT NOT NULL,
+  days_present REAL NOT NULL DEFAULT 0,
+  overtime_minutes INTEGER NOT NULL DEFAULT 0,
+  gross_earned_paise INTEGER NOT NULL DEFAULT 0,
+  advances_deducted_paise INTEGER NOT NULL DEFAULT 0,
+  advances_already_expensed_paise INTEGER NOT NULL DEFAULT 0,
+  net_payable_paid_paise INTEGER NOT NULL DEFAULT 0,
+  expense_posted_amount_paise INTEGER NOT NULL DEFAULT 0,
+  payment_method TEXT NOT NULL DEFAULT 'BANK',
+  paid_date TEXT NOT NULL,
+  approved_by TEXT NOT NULL DEFAULT '',
+  expense_id TEXT NOT NULL DEFAULT '',
+  operation_id TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Settled',
+  created_at TEXT NOT NULL
+);
+`;
+
 function sha256Hex(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
@@ -321,6 +497,13 @@ const SQLITE_MIGRATIONS = Object.freeze([
     description: 'Create normalized Phase 5 POS catalog, billing, stock, outbox, receipts, and checkpoint tables.',
     sql: MIGRATION_002_SQL,
     checksum: sha256Hex(MIGRATION_002_SQL)
+  },
+  {
+    version: 3,
+    id: '003_cr03_client_customizations',
+    description: 'Add CR-03 Universal UOM pack content columns and Rent, EB, Expense Reversal, Staff Allocation & Salary tables.',
+    sql: MIGRATION_003_SQL,
+    checksum: sha256Hex(MIGRATION_003_SQL)
   }
 ]);
 
@@ -339,7 +522,16 @@ const EXPECTED_CORE_TABLES = Object.freeze([
   'local_stock_movements',
   'local_outbox',
   'local_sync_receipts',
-  'local_sync_checkpoints'
+  'local_sync_checkpoints',
+  'local_expenses',
+  'local_shifts',
+  'local_staff_advances',
+  'local_shop_rent_configs',
+  'local_shop_rent_payments',
+  'local_shop_eb_configs',
+  'local_shop_eb_bills',
+  'local_staff_allocations',
+  'local_staff_salary_settlements'
 ]);
 
 module.exports = {

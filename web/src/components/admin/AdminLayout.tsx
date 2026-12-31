@@ -19,7 +19,8 @@ import {
   WifiOff,
   RefreshCw,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  Receipt
 } from 'lucide-react';
 import barakahIcon from '../../assets/barakah-icon.png';
 import { RejectedSyncDialog } from '../RejectedSyncDialog';
@@ -66,6 +67,7 @@ const AdminSettingsView = lazy(() => import('./AdminViews').then(m => ({ default
 const AdminCustomersView = lazy(() => import('./AdminCustomersView').then(m => ({ default: m.AdminCustomersView })));
 const AdminMastersView = lazy(() => import('./AdminMastersView').then(m => ({ default: m.AdminMastersView })));
 const AdminStaffView = lazy(() => import('./AdminStaffView').then(m => ({ default: m.AdminStaffView })));
+const AdminExpensesView = lazy(() => import('./AdminExpensesView').then(m => ({ default: m.AdminExpensesView })));
 import { StockAlertDrawer } from './StockAlertDrawer';
 import {
   AdminToastItem,
@@ -86,7 +88,7 @@ interface AdminLayoutProps {
   onToggleLanguage?: (isEnglish: boolean) => void;
 }
 
-type AdminTab = 'dashboard' | 'inventory' | 'masters' | 'orders' | 'purchase' | 'customers' | 'reporting' | 'shops' | 'staff' | 'settings';
+type AdminTab = 'dashboard' | 'inventory' | 'masters' | 'orders' | 'purchase' | 'customers' | 'expenses' | 'reporting' | 'shops' | 'staff' | 'settings';
 
 export const AdminLayout: React.FC<AdminLayoutProps> = ({
   currentUser,
@@ -99,7 +101,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const [activeTab, setActiveTabState] = useState<AdminTab>(() => {
     try {
       const saved = localStorage.getItem('bb_admin_active_tab') as AdminTab | null;
-      const valid: AdminTab[] = ['dashboard', 'inventory', 'masters', 'orders', 'purchase', 'customers', 'reporting', 'shops', 'staff', 'settings'];
+      const valid: AdminTab[] = ['dashboard', 'inventory', 'masters', 'orders', 'purchase', 'customers', 'expenses', 'reporting', 'shops', 'staff', 'settings'];
       if (saved && valid.includes(saved)) return saved;
     } catch {}
     return 'dashboard';
@@ -691,6 +693,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               ...(res.live.staff ? { staff: res.live.staff } : {}),
               ...(res.live.attendanceLogs ? { attendanceLogs: res.live.attendanceLogs } : {}),
               ...(res.live.staffAdvances ? { staffAdvances: res.live.staffAdvances } : {}),
+              ...(res.live.shopRentConfigs ? { shopRentConfigs: res.live.shopRentConfigs } : {}),
+              ...(res.live.shopRentPayments ? { shopRentPayments: res.live.shopRentPayments } : {}),
+              ...(res.live.ebConfigs ? { ebConfigs: res.live.ebConfigs } : {}),
+              ...(res.live.ebBills ? { ebBills: res.live.ebBills } : {}),
+              ...(res.live.staffAllocations ? { staffAllocations: res.live.staffAllocations } : {}),
+              ...(res.live.staffSalarySettlements ? { staffSalarySettlements: res.live.staffSalarySettlements } : {}),
               ...(res.live.stockMovements ? { stockMovements: res.live.stockMovements } : {}),
               ...(res.live.company ? { company: res.live.company } : {}),
               ...(res.live.purchaseOrders ? { purchaseOrders: res.live.purchaseOrders } : {}),
@@ -760,7 +768,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     { id: 'purchase', label: isEnglish ? 'Purchase' : 'கொள்முதல்', icon: <ShoppingCart size={17} /> },
     { id: 'shops', label: isEnglish ? 'Shops' : 'கடைகள்', icon: <Store size={17} /> },
     { id: 'orders', label: isEnglish ? (editedBillsCount > 0 ? `Orders (${editedBillsCount} Edited)` : 'Orders') : 'பில்கள் & ஆர்டர்கள்', icon: <Layers size={17} /> },
-    { id: 'customers', label: isEnglish ? 'Customers & Udhar' : 'வாடிக்கையாளர்கள் & கடன்', icon: <UsersRound size={17} /> },
+    { id: 'customers', label: isEnglish ? 'Customers & Credit (Udhar)' : 'வாடிக்கையாளர்கள் & கடன்', icon: <UsersRound size={17} /> },
+    { id: 'expenses', label: isEnglish ? 'Expenses, Rent & EB' : 'செலவு, வாடகை & EB', icon: <Receipt size={17} /> },
     { id: 'reporting', label: isEnglish ? 'Reporting' : 'அறிக்கைகள்', icon: <BarChart2 size={17} /> },
     { id: 'settings', label: isEnglish ? 'Settings' : 'அமைப்புகள்', icon: <Settings size={17} /> }
   ];
@@ -1110,6 +1119,23 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               onNotify={handleNotify}
               onConfirm={handleConfirm}
               isEnglish={isEnglish}
+            />
+          )}
+
+          {activeTab === 'expenses' && (
+            <AdminExpensesView
+              store={store}
+              searchQuery={searchQuery}
+              onUpdateStore={handleUpdateStore}
+              onDeltaUpdate={handleDeltaUpdate}
+              onNotify={handleNotify}
+              onConfirm={handleConfirm}
+              isEnglish={isEnglish}
+              currentUsername={currentUser.username}
+              isHqAdmin={
+                currentUser.role === 'Administrator' ||
+                currentUser.username.toUpperCase() === 'ADMIN'
+              }
             />
           )}
 

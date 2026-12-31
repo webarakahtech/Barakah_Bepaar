@@ -3534,6 +3534,332 @@ async function main() {
     'v1.21.3: Legacy T4 migration must record LEGACY_GST_SLAB_MAPPED audit log'
   );
 
+  // =========================================================================
+  // CR-03: Universal UOM (Bag=10Kg / Can=5L), AUD-01 Bill Movement Ref,
+  //        Rent/EB/Salary Accounting, Staff Allocations & Shop Manager RBAC
+  // =========================================================================
+  {
+    const adminToken = await login('QAADMIN', creds.admin);
+    const shop1Token = await login('QASHOP1', creds.shop1);
+    const canCreate = await api('/api/delta.php?action=upsert_product', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      operationId: 'op-cr03-can-create',
+      product: {
+        id: 'prod-cr03-can',
+        code: '9701',
+        name: 'CR03 GROUNDNUT OIL CAN',
+        category: 'Groceries',
+        unit: 'Can',
+        baseUnitId: 'U-10',
+        boxSize: 5,
+        packContentQty: 5,
+        packContentUnit: 'L',
+        packContentUnitId: 'U-03',
+        uomConfigStatus: 'resolved',
+        purchasePrice: 700,
+        mrp: 950,
+        rate: 900,
+        wholesaleRate: 880,
+        branchRate: 860,
+        centralStock: 10,
+        shopStocks: { 'shop-1': 5 },
+        barcode: '890970100001',
+        taxSlabId: 'TAX-5',
+        variants: [
+          {
+            id: 'var-cr03-can-500ml',
+            code: '9701-S1',
+            label: '500 ml Oil',
+            unit: 'ml',
+            factorToBase: 0.1,
+            mrp: 100,
+            rate: 95,
+            wholesaleRate: 92,
+            branchRate: 90,
+            taxSlabId: 'TAX-5'
+          }
+        ]
+      }
+    }
+  });
+  assert.equal(canCreate.status, 200, `CR-03 Can product creation failed: ${JSON.stringify(canCreate.json)}`);
+
+  // Sell 500 ml from 1 Can = 5 L -> deducts 0.100 Can (5.000 -> 4.900) with cost preserved (700 * 0.1 = 70)
+  const canBill = await api('/api/pos_bill.php', {
+    method: 'POST',
+    token: shop1Token,
+    body: {
+      id: 'bill-cr03-can-e2e',
+      billNo: 'SH1-CR03-E2E',
+      operationId: 'op-cr03-bill-can',
+      shopId: 'shop-1',
+      shopName: 'QA Store 1',
+      date: '2026-12-30',
+      time: '12:00 PM',
+      customerCode: 'F1',
+      customerName: 'Cash',
+      cashier: 'QASHOP1',
+      paymentMode: 'CASH',
+      isGstEnabled: true,
+      grossAmount: 95,
+      discountAmount: 0,
+      netAmount: 95,
+      paidAmount: 95,
+      pendingAmount: 0,
+      items: [
+        {
+          productId: 'prod-cr03-can__var-cr03-can-500ml',
+          baseProductId: 'prod-cr03-can',
+          variantId: 'var-cr03-can-500ml',
+          code: '9701-S1',
+          name: '500 ml Oil',
+          qty: 1,
+          unit: 'ml',
+          factorToBase: 0.1,
+          baseQtyDeducted: 0.1,
+          rate: 95,
+          total: 95
+        }
+      ]
+    }
+  });
+  assert.equal(canBill.status, 201, `CR-03 Can 500ml POS billing failed: ${JSON.stringify(canBill.json)}`);
+
+  dbSnap = runSeeder('inspect');
+  assert.equal(Number(dbSnap.shop_stock_balances['shop-1:prod-cr03-can']), 4.9, 'CR-03: 5 Can - 500 ml = 4.900 Can');
+  const audMove = dbSnap.stock_movements.find(m => m.product_id === 'prod-cr03-can' && m.movement_type === 'SALE');
+  assert.ok(audMove && audMove.reference_id === 'SH1-CR03-E2E' && audMove.note === 'Bill SH1-CR03-E2E', 'AUD-01: Stock movement must record Bill SH1-CR03-E2E');
+
+  // Create Shop Manager user on shop-1 and verify branch + cost + rent RBAC
+  const mgrPass = 'Cr03Mgr!2026';
+  const createMgr = await api('/api/users.php', {
+    method: 'POST',
+    token: adminToken,
+    body: { username: 'QAMGR1', password: mgrPass, level: 'User', shopId: 'shop-1' }
+  });
+  assert.ok(createMgr.status === 200 || createMgr.status === 201, `CR-03: Create QAMGR1 user (got ${createMgr.status})`);
+  const mgrPermsRes = await api('/api/users.php?action=save_permissions', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      username: 'QAMGR1',
+      permissions: {
+        salesInformation: true,
+        addCustomer: true,
+        receiptInformation: true,
+        viewShopStaff: true,
+        manageShopShifts: true,
+        viewShopSalary: true,
+        manageShopExpenses: true,
+        viewShopRent: true,
+        viewShopProfit: true
+      }
+    }
+  });
+  assert.equal(mgrPermsRes.status, 200, 'CR-03: Grant 6 Shop Manager permissions to QAMGR1');
+  const mgrToken = await login('QAMGR1', mgrPass);
+
+  // Cashier vs Shop Manager cannot approve Shop Rent
+  const mgrRentDenied = await api('/api/delta.php?action=pay_shop_rent', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-mgr-rent-deny',
+      payment: { id: 'rent-deny', shopId: 'shop-1', billingMonth: '2026-12', paidAmount: 18000 }
+    }
+  });
+  assert.equal(mgrRentDenied.status, 403, 'CR-03: Shop Manager must be blocked (403) from HQ Admin pay_shop_rent');
+
+  // HQ Admin configures and approves monthly Shop Rent (with duplicate-month guard)
+  const rentCfg = await api('/api/delta.php?action=upsert_shop_rent_config', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      operationId: 'op-cr03-rent-cfg',
+      config: { id: 'rent-cfg-shop-1', shopId: 'shop-1', landlordName: 'Haji A. Rahman', monthlyRent: 18000, dueDay: 5, status: 'Active' }
+    }
+  });
+  assert.equal(rentCfg.status, 200, 'CR-03: HQ Admin saves shop rent config');
+
+  const rentPay = await api('/api/delta.php?action=pay_shop_rent', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      operationId: 'op-cr03-rent-pay-1',
+      payment: {
+        id: 'rent-sh1-202612',
+        shopId: 'shop-1',
+        rentConfigId: 'rent-cfg-shop-1',
+        billingMonth: '2026-12',
+        dueDate: '2026-12-05',
+        dueAmount: 18000,
+        paidAmount: 18000,
+        paidDate: '2026-12-05',
+        paymentMethod: 'BANK'
+      },
+      expense: { id: 'exp-cr03-rent-1', title: 'Shop Rent — SH1 (2026-12)' }
+    }
+  });
+  assert.equal(rentPay.status, 200, 'CR-03: HQ Admin posts single Shop Rent payment + expense');
+
+  const rentDup = await api('/api/delta.php?action=pay_shop_rent', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      operationId: 'op-cr03-rent-pay-dup',
+      payment: { id: 'rent-sh1-dup', shopId: 'shop-1', billingMonth: '2026-12', paidAmount: 18000 }
+    }
+  });
+  assert.equal(rentDup.status, 422, 'CR-03: Duplicate monthly rent for same shop+month must reject with 422');
+
+  // Shop Manager configures custom EB Slab Tariff & calculates + pays EB bill for shop-1 (blocked on shop-2)
+  const ebCfgOther = await api('/api/delta.php?action=upsert_eb_config', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-eb-sh2-deny',
+      config: { shopId: 'shop-2', tariffName: 'Tamper SH2', tariffType: 'Flat', flatRatePerUnit: 5 }
+    }
+  });
+  assert.equal(ebCfgOther.status, 403, 'CR-03: Manager of shop-1 must be blocked from configuring EB for shop-2');
+
+  const ebCfgOk = await api('/api/delta.php?action=upsert_eb_config', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-eb-sh1-cfg',
+      config: {
+        id: 'eb-cfg-shop-1',
+        shopId: 'shop-1',
+        tariffName: 'Custom Commercial Slab',
+        meterNumber: 'SC-1001',
+        tariffType: 'Slab',
+        flatRatePerUnit: 0,
+        slabs: [
+          { fromUnit: 0, toUnit: 100, ratePerUnit: 5 },
+          { fromUnit: 100, toUnit: null, ratePerUnit: 8 }
+        ],
+        fixedMonthlyCharge: 100,
+        dutyPercent: 0,
+        additionalSurcharge: 0
+      }
+    }
+  });
+  assert.equal(ebCfgOk.status, 200, 'CR-03: Shop-1 Manager saves custom Slab EB tariff');
+
+  const ebBillSave = await api('/api/delta.php?action=record_eb_bill', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-eb-bill-1',
+      ebBill: {
+        id: 'eb-sh1-202612',
+        shopId: 'shop-1',
+        billingMonth: '2026-12',
+        readingDate: '2026-12-30',
+        previousReading: 1000,
+        currentReading: 1250,
+        paymentStatus: 'Pending'
+      }
+    }
+  });
+  assert.equal(ebBillSave.status, 200, 'CR-03: Shop-1 Manager records Pending EB bill (250 kWh)');
+
+  const ebPayOk = await api('/api/delta.php?action=pay_eb_bill', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-eb-pay-1',
+      ebBill: { id: 'eb-sh1-202612', paidDate: '2026-12-30', paymentMethod: 'CASH' },
+      expense: { id: 'exp-cr03-eb-1', title: 'EB Bill SH1 2026-12' }
+    }
+  });
+  assert.equal(ebPayOk.status, 200, 'CR-03: Shop-1 Manager marks EB bill Paid -> 100*5 + 150*8 + 100 = Rs 1800');
+
+  // Verify Manager vs Cashier store payload cost & CR-03 isolation
+  const mgrStore = await api('/api/store.php', { token: mgrToken });
+  assert.equal(mgrStore.status, 200);
+  const sh1CanBill = (mgrStore.json.store.bills || []).find(b => b.id === 'bill-cr03-can-e2e');
+  assert.ok(sh1CanBill && Number(sh1CanBill.costTotal) === 70, 'CR-03: Shop Manager with viewShopProfit sees own-shop COGS (70.00)');
+  assert.ok((mgrStore.json.store.products || []).every(p => p.purchasePrice === undefined), 'CR-03: Shop Manager still never receives product purchasePrice');
+  assert.ok((mgrStore.json.store.shopRentPayments || []).every(r => r.shopId === 'shop-1'), 'CR-03: Shop Manager sees only own-shop rent payments');
+
+  const cashierStore = await api('/api/store.php', { token: shop1Token });
+  const cashierCanBill = (cashierStore.json.store.bills || []).find(b => b.id === 'bill-cr03-can-e2e');
+  assert.ok(cashierCanBill && cashierCanBill.costTotal === undefined, 'CR-03: Standard Cashier never sees costTotal even on own-shop bills');
+
+  // Reverse the EB expense as HQ Admin -> reverts EB bill to Pending & marks expense Reversed
+  const revEb = await api('/api/delta.php?action=reverse_expense', {
+    method: 'POST',
+    token: adminToken,
+    body: { operationId: 'op-cr03-rev-eb', expenseId: 'exp-cr03-eb-1', reason: 'Wrong meter reading' }
+  });
+  assert.equal(revEb.status, 200, 'CR-03: HQ Admin reverses EB expense');
+
+  // Staff allocation overlap check + Salary settlement deducting already-expensed advance
+  const staffCreateRes = await api('/api/delta.php?action=upsert_staff', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      staff: { id: 'stf-cr03-1', empCode: 'EMP-901', deviceUserId: '901', name: 'CR03 Staff SH1', phone: '9000010101', shopId: 'shop-1', role: 'Cashier', shiftId: 'shf-1', payType: 'Monthly', basePay: 15000, status: 'Active', joinedDate: '2026-12-01' }
+    }
+  });
+  assert.equal(staffCreateRes.status, 200, 'CR-03: Seed staff stf-cr03-1 via upsert_staff');
+
+  const advCreateRes = await api('/api/delta.php?action=staff_advance', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      advance: { id: 'adv-cr03-1', date: '2026-12-15', staffId: 'stf-cr03-1', staffName: 'CR03 Staff SH1', shopId: 'shop-1', amount: 3000, method: 'CASH', note: 'Advance', expenseId: 'exp-adv-cr03-1', expensePosted: true },
+      expense: { id: 'exp-adv-cr03-1', date: '2026-12-15', title: 'Staff Advance — CR03 Staff SH1', category: 'Staff Salary Advance', shopId: 'shop-1', amount: 3000 }
+    }
+  });
+  assert.equal(advCreateRes.status, 200, 'CR-03: Record staff advance + expense via staff_advance');
+
+  const allocOk = await api('/api/delta.php?action=upsert_staff_allocation', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-alloc-1',
+      allocation: { id: 'salloc-1', staffId: 'stf-cr03-1', staffName: 'CR03 Staff SH1', shopId: 'shop-1', shiftId: 'shf-1', shiftName: '1st Shift', allocationType: 'Permanent', effectiveFrom: '2026-12-01', status: 'Active' }
+    }
+  });
+  assert.equal(allocOk.status, 200, 'CR-03: Shop-1 Manager schedules active allocation for own shop staff');
+
+  const allocOverlap = await api('/api/delta.php?action=upsert_staff_allocation', {
+    method: 'POST',
+    token: mgrToken,
+    body: {
+      operationId: 'op-cr03-alloc-overlap',
+      allocation: { id: 'salloc-2', staffId: 'stf-cr03-1', shopId: 'shop-1', shiftId: 'shf-2', allocationType: 'Temporary', effectiveFrom: '2026-12-10', effectiveTo: '2026-12-20', status: 'Active' }
+    }
+  });
+  assert.equal(allocOverlap.status, 422, 'CR-03: Overlapping active staff allocation must be rejected with 422');
+
+  const salSettle = await api('/api/delta.php?action=settle_staff_salary', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      operationId: 'op-cr03-sal-1',
+      settlement: {
+        id: 'sal-cr03-1',
+        staffId: 'stf-cr03-1',
+        staffName: 'CR03 Staff SH1',
+        shopId: 'shop-1',
+        billingMonth: '2026-12',
+        grossEarned: 15000,
+        paymentMethod: 'BANK',
+        paidDate: '2026-12-31'
+      },
+      expense: { id: 'exp-cr03-sal-1', title: 'Salary Settlement — CR03 Staff SH1 (2026-12)' }
+    }
+  });
+  assert.equal(salSettle.status, 200, 'CR-03: HQ Admin settles monthly salary');
+  assert.equal(Number(salSettle.json.expensePostedAmount), 12000, 'CR-03: Salary settlement must deduct already-expensed 3000 advance (post 12000 incremental)');
+  }
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

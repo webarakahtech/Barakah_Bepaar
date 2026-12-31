@@ -92,6 +92,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq mariadb-client
           mariadb -h 127.0.0.1 -uroot -pqa_root_password_local -e "SET GLOBAL sql_mode='NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION'; SELECT VERSION(), @@GLOBAL.sql_mode;"
           php tests/verify_cr01_migration.php
+          php tests/verify_cr03_migration.php
           php tests/seed_mysql_qa.php schema
           BARAKAH_QA_ALLOW_FAULT_INJECTION=1 PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8085 -t . tests/qa_php_router.php &
           PHP_PID=$!
@@ -104,6 +105,14 @@ jobs:
           )
           kill $PHP_PID || true
           rm -f api/config.php tests/.qa-php-creds.json
+
+      - name: MariaDB 12.3 Production Artifact Compat, Hosting Preflight & Release Manifest Check
+        run: |
+          node scripts/verify-desktop-backend-compat.mjs --backend-only --existing-db-port=3306 --existing-db-pass=qa_root_password_local
+          node scripts/prepare-release-manifest.mjs --out /tmp/rel_manifest_qa
+          MANIFEST_FILE=$(ls /tmp/rel_manifest_qa/release-manifest-*.json | head -n 1)
+          node scripts/verify-release-manifest.mjs --manifest "$MANIFEST_FILE"
+          rm -rf /tmp/rel_manifest_qa
 
       - name: Isolated Node QA Staging Suite & Playwright
         run: |

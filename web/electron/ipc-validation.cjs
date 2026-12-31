@@ -162,7 +162,7 @@ function assertNoForbiddenKeysShallow(obj, label) {
 
 function validateAuthScope(scope) {
   assertPlainObject(scope, 'authScope');
-  assertAllowlistedKeys(scope, new Set(['username', 'role', 'level', 'shopId', 'deviceId']), 'authScope');
+  assertAllowlistedKeys(scope, new Set(['username', 'role', 'level', 'shopId', 'deviceId', 'viewShopProfit']), 'authScope');
   const username = typeof scope.username === 'string' ? scope.username.trim().toUpperCase() : '';
   if (!SCOPE_USERNAME_RE.test(username)) {
     throw new Error('authScope.username is invalid.');
@@ -185,11 +185,15 @@ function validateAuthScope(scope) {
     }
     deviceId = scope.deviceId.trim();
   }
+  if (scope.viewShopProfit !== undefined && typeof scope.viewShopProfit !== 'boolean') {
+    throw new Error('authScope.viewShopProfit must be a boolean.');
+  }
   return {
     username,
     role,
     shopId: rawShopId || 'Central',
-    ...(deviceId ? { deviceId } : {})
+    ...(deviceId ? { deviceId } : {}),
+    ...(scope.viewShopProfit !== undefined ? { viewShopProfit: Boolean(scope.viewShopProfit) } : {})
   };
 }
 
@@ -275,7 +279,16 @@ function validateCatalogSnapshotPayload(snapshot) {
       'posFinancialConfig',
       'company',
       'storeRevision',
-      'shopId'
+      'shopId',
+      'expenses',
+      'shifts',
+      'staffAdvances',
+      'shopRentConfigs',
+      'shopRentPayments',
+      'ebConfigs',
+      'ebBills',
+      'staffAllocations',
+      'staffSalarySettlements'
     ]),
     'catalogSnapshot'
   );

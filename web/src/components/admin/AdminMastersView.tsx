@@ -59,26 +59,33 @@ import {
 } from '../../lib/offlineSync';
 import {
   ALL_BASE_UNITS,
+  detectAmbiguousUomProduct,
   generateCode39Bars,
   generateSubMasterBarcode,
   generateUniqueSubMasterCode,
   getCompatibleUnits,
   getPresetVariantsForBaseUnit,
   getUnitFactorToBase,
+  getUomContentUnitOptions,
+  getUomFamily,
   inferUomMetadata,
+  isPackContainerUnit,
+  resolveDefaultPackContentUnit,
   roundStock3,
   sumShopStocks
 } from '../../lib/uom';
 import {
-  buildBoxAndPiecePairFactors,
-  convertMasterPackUnitToNos,
+  buildPackAndLoosePairSpec,
+  convertPackContainerToCanonicalUnit,
   deriveMasterCompatibilityRates,
   formatPackAndPiecesBreakdown,
+  resolveAutoNormalizeTargetUnit,
   roundFactorPrecision,
   sanitizeShopRatesOnSave,
   shouldAutoNormalizePackToNos,
   validateCatalogCodeAndBarcodeCollisions
 } from '../../lib/masterHelpers';
+import { buildOpeningStockBatchAndMovement } from '../../lib/cr03ExpensesAndProfit';
 import { AdminNotifyFn, AdminConfirmFn, AdminDeltaResult } from './AdminNotifications';
 import { AdminDeltaAction } from '../../lib/apiClient';
 import { TamilKeyboardPopover } from '../TamilKeyboardPopover';
@@ -122,6 +129,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [pCategory, setPCategory] = useState(store.categories?.[0]?.name || 'Spices & Masala');
   const [pUnit, setPUnit] = useState('Nos');
   const [pBoxSize, setPBoxSize] = useState('1');
+  const [pPackContentUnit, setPPackContentUnit] = useState('');
   const [pPurchasePrice, setPPurchasePrice] = useState('');
   const [pCentralStock, setPCentralStock] = useState('');
   const [pLowThresh, setPLowThresh] = useState('10');
@@ -264,6 +272,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
   const [unitName, setUnitName] = useState('');
   const [unitDesc, setUnitDesc] = useState('');
+  const [unitSemanticType, setUnitSemanticType] = useState<'auto' | 'count' | 'weight' | 'volume' | 'pack'>('auto');
+  const [unitDefaultContentQty, setUnitDefaultContentQty] = useState('');
+  const [unitDefaultContentUnit, setUnitDefaultContentUnit] = useState('');
 
   // Supplier CRUD state
   const [editingSupId, setEditingSupId] = useState<string | null>(null);
@@ -318,6 +329,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPCategory(categories[0]?.name || '');
     setPUnit(defUnit);
     setPBoxSize('1');
+    setPPackContentUnit('');
     setPPurchasePrice('');
     setPCentralStock('');
     setPLowThresh('10');
@@ -348,6 +360,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         if (typeof npd.pCategory === 'string') setPCategory(npd.pCategory);
         if (typeof npd.pUnit === 'string') setPUnit(npd.pUnit);
         if (typeof npd.pBoxSize === 'string') setPBoxSize(npd.pBoxSize);
+        if (typeof npd.pPackContentUnit === 'string') setPPackContentUnit(npd.pPackContentUnit);
         if (typeof npd.pPurchasePrice === 'string') setPPurchasePrice(npd.pPurchasePrice);
         if (typeof npd.pLowThresh === 'string') setPLowThresh(npd.pLowThresh);
         if (typeof npd.pBarcode === 'string') setPBarcode(npd.pBarcode);
@@ -590,6 +603,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setPCategory(p.category);
     setPUnit(p.unit);
     setPBoxSize(String(p.boxSize || 1));
+    setPPackContentUnit(p.packContentUnit || '');
     setPPurchasePrice(String(p.purchasePrice ?? 0));
     setPCentralStock(String(p.centralStock ?? 0));
     setPLowThresh(String(p.lowStockThreshold ?? 10));
@@ -940,6 +954,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       return;
     }
 
+    const matchedEditingUnitObj = baseUnits.find(
+      u => u.name.trim().toLowerCase() === pUnit.trim().toLowerCase()
+    );
+    const resolvedPackContentUnit = isPackContainerUnit(pUnit, baseUnits, matchedEditingUnitObj?.id)
+      ? resolveDefaultPackContentUnit(pUnit, pPackContentUnit, baseUnits, matchedEditingUnitObj?.id)
+      : undefined;
+
     let saveUnit = pUnit;
     let saveHqQty = hqQty;
     let savePurchaseVal = purchaseVal;
@@ -948,16 +969,20 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const autoNormalizedPack = shouldAutoNormalizePackToNos({
       unit: pUnit,
       boxSize: boxSizeVal,
-      variants: cleanVariants
+      variants: cleanVariants,
+      packContentUnit: resolvedPackContentUnit,
+      baseUnits
     });
     if (autoNormalizedPack) {
-      const conv = convertMasterPackUnitToNos({
+      const conv = convertPackContainerToCanonicalUnit({
         unit: pUnit,
         boxSize: boxSizeVal,
         centralStock: hqQty,
         purchasePrice: purchaseVal,
         lowStockThreshold: lowThresholdVal,
-        variants: cleanVariants
+        variants: cleanVariants,
+        packContentUnit: resolvedPackContentUnit,
+        baseUnits
       });
       saveUnit = conv.unit;
       saveHqQty = conv.centralStock;
@@ -978,7 +1003,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       const nextProducts = store.products.map(p => {
         if (p.id !== editingProdId) return p;
         const keptShopStocks = { ...(p.shopStocks || {}) };
-        if (autoNormalizedPack && p.unit.trim().toLowerCase() !== 'nos') {
+        if (autoNormalizedPack && p.unit.trim().toLowerCase() !== saveUnit.trim().toLowerCase()) {
           const priorBoxScale = Math.max(1, Number(p.boxSize) > 1 ? Number(p.boxSize) : boxSizeVal);
           for (const [sid, qtyVal] of Object.entries(keptShopStocks)) {
             keptShopStocks[sid] = roundStock3((qtyVal || 0) * priorBoxScale);
@@ -994,6 +1019,16 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           u => u.name.trim().toLowerCase() === saveUnit.trim().toLowerCase()
         );
         const prefVendor = store.vendors.find(v => v.id === pDefaultVendorId);
+        const candidateForUomCheck: AdminProduct = {
+          ...p,
+          unit: saveUnit,
+          baseUnitId: matchedBaseUnit?.id || p.baseUnitId,
+          boxSize: boxSizeVal,
+          packContentQty: boxSizeVal > 1 ? boxSizeVal : undefined,
+          packContentUnit: !autoNormalizedPack ? resolvedPackContentUnit : undefined,
+          variants: saveVariants
+        };
+        const ambigCheck = detectAmbiguousUomProduct(candidateForUomCheck, baseUnits);
         updatedProd = {
           ...p,
           code: trimmedCode,
@@ -1003,6 +1038,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           unit: saveUnit,
           baseUnitId: matchedBaseUnit?.id || p.baseUnitId,
           boxSize: boxSizeVal,
+          packContentQty: boxSizeVal > 1 ? boxSizeVal : undefined,
+          packContentUnit: !autoNormalizedPack ? resolvedPackContentUnit : undefined,
+          uomConfigStatus: ambigCheck.isAmbiguous ? 'ambiguous_review' : 'resolved',
+          uomConfigNote: ambigCheck.reasons.join('; ') || undefined,
           purchasePrice: savePurchaseVal,
           mrp: compatRates.mrp,
           rate: rateVal,
@@ -1060,6 +1099,32 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         }
       }
 
+      const draftUomObj: AdminProduct = {
+        id: 'draft-new',
+        code: pCode.trim(),
+        name: cleanName,
+        tamilName: derivedTamil,
+        category: pCategory,
+        unit: saveUnit,
+        baseUnitId: matchedNewBaseUnit?.id,
+        boxSize: boxSizeVal,
+        packContentQty: boxSizeVal > 1 ? boxSizeVal : undefined,
+        packContentUnit: !autoNormalizedPack ? resolvedPackContentUnit : undefined,
+        purchasePrice: savePurchaseVal,
+        mrp: compatRates.mrp,
+        rate: rateVal,
+        wholesaleRate: wsVal,
+        branchRate: brVal,
+        extraRates: [],
+        currentStock: openingShopTotal,
+        lowStockThreshold: saveLowThresh,
+        centralStock: saveHqQty,
+        shopStocks: openingShopStocks,
+        barcode: pBarcode.trim() || `89010000${pCode.trim()}`,
+        variants: saveVariants,
+        lastSoldDaysAgo: 0
+      };
+      const newAmbigCheck = detectAmbiguousUomProduct(draftUomObj, baseUnits);
       const newProd: AdminProduct = {
         id: `prod-${Date.now()}`,
         code: pCode.trim(),
@@ -1069,6 +1134,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         unit: saveUnit,
         baseUnitId: matchedNewBaseUnit?.id,
         boxSize: boxSizeVal,
+        packContentQty: boxSizeVal > 1 ? boxSizeVal : undefined,
+        packContentUnit: !autoNormalizedPack ? resolvedPackContentUnit : undefined,
+        uomConfigStatus: newAmbigCheck.isAmbiguous ? 'ambiguous_review' : 'resolved',
+        uomConfigNote: newAmbigCheck.reasons.join('; ') || undefined,
         purchasePrice: savePurchaseVal,
         mrp: compatRates.mrp,
         rate: rateVal,
@@ -1154,6 +1223,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               pCategory: stableNewProd.category,
               pUnit: stableNewProd.unit,
               pBoxSize: String(stableNewProd.boxSize),
+              pPackContentUnit: stableNewProd.packContentUnit || '',
               pPurchasePrice: String(stableNewProd.purchasePrice || ''),
               pLowThresh: String(stableNewProd.lowStockThreshold),
               pBarcode: stableNewProd.barcode || '',
@@ -1263,13 +1333,37 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           setPurSubmitting(false);
         }
       } else {
-        const nextStore = { ...store, products: [newProd, ...store.products] };
+        const openingAttribution =
+          newStockMode === 'opening'
+            ? buildOpeningStockBatchAndMovement({
+                product: newProd,
+                locationId: openingTargetLoc,
+                qty: openingTargetLoc === 'Central' ? saveHqQty : openingShopTotal,
+                actor: 'ADMIN',
+                dateIso: openingDateInput || localTodayStr(0)
+              })
+            : null;
+        const nextStore: AdminStoreData = {
+          ...store,
+          products: [newProd, ...store.products],
+          ...(openingAttribution
+            ? {
+                stockBatches: [openingAttribution.batch, ...(store.stockBatches || [])],
+                stockMovements: [openingAttribution.movement, ...(store.stockMovements || [])]
+              }
+            : {})
+        };
         let resStatus: string = 'committed';
         if (onDeltaUpdate) {
           const res = await onDeltaUpdate(nextStore, 'upsert_product', {
             product: newProd,
             operationId: `prod-${newProd.id}`,
-            ...(newStockMode === 'opening' ? { openingDate: openingDateInput || localTodayStr(0) } : {})
+            ...(newStockMode === 'opening'
+              ? {
+                  openingDate: openingDateInput || localTodayStr(0),
+                  ...(openingAttribution ? { openingBatch: openingAttribution.batch, openingMovement: openingAttribution.movement } : {})
+                }
+              : {})
           });
           if (res && !res.ok) return;
           resStatus = res?.status || (res?.queued ? 'queued' : 'committed');
@@ -1364,12 +1458,24 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       onNotify({ type: 'error', title: 'Duplicate Base Unit', message: `"${clean}" already exists.` });
       return;
     }
+    const parsedDefQty = Number(unitDefaultContentQty);
+    const cleanDefQty = Number.isFinite(parsedDefQty) && parsedDefQty > 0 ? parsedDefQty : undefined;
+    const cleanDefUnit = unitDefaultContentUnit.trim() || undefined;
     if (editingUnitId) {
       const targetUnit = baseUnits.find(u => u.id === editingUnitId);
       const oldName = targetUnit?.name;
+      const inferred = inferUomMetadata(clean, targetUnit?.code);
+      const resolvedSemantic = unitSemanticType === 'auto' ? (targetUnit?.semanticType || inferred.semanticType) : unitSemanticType;
       const nextUnits = baseUnits.map(u =>
         u.id === editingUnitId
-          ? { ...u, name: clean, description: unitDesc.trim() || u.description }
+          ? {
+              ...u,
+              name: clean,
+              description: unitDesc.trim() || u.description,
+              semanticType: resolvedSemantic,
+              defaultContentQty: cleanDefQty,
+              defaultContentUnit: cleanDefUnit
+            }
           : u
       );
       const renamed = Boolean(oldName && oldName !== clean);
@@ -1395,12 +1501,16 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     } else {
       const nextCode = `U-${String(baseUnits.length + 1).padStart(2, '0')}`;
       const inferred = inferUomMetadata(clean, nextCode);
+      const resolvedSemantic = unitSemanticType === 'auto' ? inferred.semanticType : unitSemanticType;
       const created: AdminBaseUnit = {
         id: `unit-${Date.now()}`,
         code: nextCode,
         name: clean,
         description: unitDesc.trim() || 'Custom product unit',
-        ...inferred
+        ...inferred,
+        semanticType: resolvedSemantic,
+        ...(cleanDefQty ? { defaultContentQty: cleanDefQty } : {}),
+        ...(cleanDefUnit ? { defaultContentUnit: cleanDefUnit } : {})
       };
       const nextUnits = [...baseUnits, created];
       const nextStore = { ...store, baseUnits: nextUnits };
@@ -1413,6 +1523,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     }
     setUnitName('');
     setUnitDesc('');
+    setUnitSemanticType('auto');
+    setUnitDefaultContentQty('');
+    setUnitDefaultContentUnit('');
   };
 
   const handleAddSupplier = async (e: React.FormEvent) => {
@@ -1642,8 +1755,29 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       </div>
 
       {/* TAB 1: PRODUCTS MASTER & BARCODE STICKERS */}
-      {subTab === 'products' && (
+      {subTab === 'products' && (() => {
+        const ambiguousProducts = store.products
+          .map(p => ({ prod: p, check: detectAmbiguousUomProduct(p, baseUnits) }))
+          .filter(x => x.check.isAmbiguous);
+        return (
         <div className="bb-card">
+          {ambiguousProducts.length > 0 && (
+            <div className="bb-banner-amber" style={{ padding: '10px 12px', borderRadius: 8, fontSize: 12, marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong>{isEnglish ? 'UOM Configuration Review Recommended:' : 'அலகு (UOM) சரிபார்ப்பு:'}</strong>{' '}
+                {ambiguousProducts.length} product(s) have ambiguous packaging/content conversions (existing stock &amp; historical invoices remain untouched). Review:{' '}
+                {ambiguousProducts.slice(0, 3).map(x => `#${x.prod.code} ${x.prod.name}`).join(', ')}
+              </div>
+              <button
+                type="button"
+                className="bb-btn-outline"
+                style={{ padding: '4px 10px', fontSize: 11.5 }}
+                onClick={() => openEditProductModal(ambiguousProducts[0].prod)}
+              >
+                {isEnglish ? 'Review First Item' : 'முதல் பொருளைச் சரிபார்'}
+              </button>
+            </div>
+          )}
           <table className="bb-table">
             <thead>
               <tr>
@@ -1705,7 +1839,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     </td>
                     <td style={{ fontWeight: 700, color: p.centralStock <= p.lowStockThreshold ? 'var(--bb-status-amber)' : 'var(--bb-text-primary)' }}>
                       {(() => {
-                        const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize);
+                        const fam = getUomFamily(p.unit, baseUnits, p.baseUnitId, p.unit);
+                        const packLabel = isPackContainerUnit(p.unit, baseUnits, p.baseUnitId) ? p.unit : fam === 'weight' ? 'Bag' : fam === 'volume' ? 'Can' : 'Box';
+                        const contentLbl = resolveDefaultPackContentUnit(p.unit, p.packContentUnit, baseUnits, p.baseUnitId);
+                        const fmt = formatPackAndPiecesBreakdown(p.centralStock, p.unit, p.boxSize, packLabel, contentLbl);
                         return (
                           <>
                             <div>{fmt.primary}</div>
@@ -1716,7 +1853,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     </td>
                     <td style={{ fontWeight: 700, color: 'var(--bb-status-teal)' }}>
                       {(() => {
-                        const fmt = formatPackAndPiecesBreakdown(allShopQty, p.unit, p.boxSize);
+                        const fam = getUomFamily(p.unit, baseUnits, p.baseUnitId, p.unit);
+                        const packLabel = isPackContainerUnit(p.unit, baseUnits, p.baseUnitId) ? p.unit : fam === 'weight' ? 'Bag' : fam === 'volume' ? 'Can' : 'Box';
+                        const contentLbl = resolveDefaultPackContentUnit(p.unit, p.packContentUnit, baseUnits, p.baseUnitId);
+                        const fmt = formatPackAndPiecesBreakdown(allShopQty, p.unit, p.boxSize, packLabel, contentLbl);
                         return (
                           <>
                             <div>{fmt.primary}</div>
@@ -1782,7 +1922,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
             </tbody>
           </table>
         </div>
-      )}
+        );
+      })()}
 
       {/* TAB 1B: SHOP-WISE PER-SUB-MASTER PRICING */}
       {subTab === 'shop_pricing' && (
@@ -2039,14 +2180,47 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               value={unitName}
               onChange={e => setUnitName(e.target.value)}
               placeholder={isEnglish ? 'Unit Name / Symbol (e.g. Tin, Tray, Carton, Kg)' : 'அலகு பெயர் (எ.கா. Tin, Tray, Kg)'}
-              style={{ flex: 1.5, minWidth: 200, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+              style={{ flex: 1.3, minWidth: 180, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
             />
+            <select
+              value={unitSemanticType}
+              onChange={e => setUnitSemanticType(e.target.value as typeof unitSemanticType)}
+              style={{ minWidth: 135, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+              title="Mathematical UOM behavior"
+            >
+              <option value="auto">{isEnglish ? 'Auto Semantic' : 'தானியங்கி வகை'}</option>
+              <option value="count">{isEnglish ? 'Count (Discrete)' : 'எண்ணிக்கை'}</option>
+              <option value="weight">{isEnglish ? 'Weight (Kg / g)' : 'எடை (Kg / g)'}</option>
+              <option value="volume">{isEnglish ? 'Volume (L / ml)' : 'அளவு (L / ml)'}</option>
+              <option value="pack">{isEnglish ? 'Packaging Container' : 'பேக் / பெட்டி'}</option>
+            </select>
             <input
               value={unitDesc}
               onChange={e => setUnitDesc(e.target.value)}
               placeholder={isEnglish ? 'Description (e.g. 15 Kg Oil Tin)' : 'விளக்கம்'}
-              style={{ flex: 2, minWidth: 200, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+              style={{ flex: 1.5, minWidth: 170, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
             />
+            <input
+              type="number"
+              min="0"
+              step="0.001"
+              value={unitDefaultContentQty}
+              onChange={e => setUnitDefaultContentQty(e.target.value)}
+              placeholder={isEnglish ? 'Default Pack Qty' : 'அளவு'}
+              style={{ width: 120, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+              title="Optional default contents per pack (e.g. 15)"
+            />
+            <select
+              value={unitDefaultContentUnit}
+              onChange={e => setUnitDefaultContentUnit(e.target.value)}
+              style={{ minWidth: 115, padding: '8px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 13 }}
+              title="Optional default content unit (e.g. Kg, L, Pcs)"
+            >
+              <option value="">{isEnglish ? 'Content Unit' : 'உள்ளடக்க அலகு'}</option>
+              {getUomContentUnitOptions(baseUnits).map(cu => (
+                <option key={cu} value={cu}>{cu}</option>
+              ))}
+            </select>
             <button type="submit" className="bb-btn-primary">
               <Plus size={14} /> {editingUnitId ? (isEnglish ? 'Update Base Unit' : 'அலகைப் புதுப்பி') : (isEnglish ? 'Add Base Unit' : 'அலகு சேர்')}
             </button>
@@ -2058,6 +2232,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                   setEditingUnitId(null);
                   setUnitName('');
                   setUnitDesc('');
+                  setUnitSemanticType('auto');
+                  setUnitDefaultContentQty('');
+                  setUnitDefaultContentUnit('');
                 }}
               >
                 {isEnglish ? 'Cancel' : 'ரத்து'}
@@ -2070,15 +2247,26 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <tr>
                 <th>{isEnglish ? 'Code' : 'எண்'}</th>
                 <th>{isEnglish ? 'Base Unit Name' : 'அலகு பெயர்'}</th>
+                <th>{isEnglish ? 'Type / Default Content' : 'வகை / இயல்பு உள்ளடக்கம்'}</th>
                 <th>{isEnglish ? 'Description' : 'விளக்கம்'}</th>
                 <th>{isEnglish ? 'Action' : 'நடவடிக்கை'}</th>
               </tr>
             </thead>
             <tbody>
-              {baseUnits.map(u => (
+              {baseUnits.map(u => {
+                const effSem = u.semanticType || inferUomMetadata(u.name, u.code).semanticType;
+                return (
                 <tr key={u.id}>
                   <td style={{ fontWeight: 700 }}>{u.code}</td>
                   <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>{u.name}</td>
+                  <td style={{ fontSize: 12 }}>
+                    <span className="bb-badge bb-badge-neutral">{effSem}</span>
+                    {u.defaultContentQty && u.defaultContentUnit && (
+                      <span style={{ marginLeft: 6, color: 'var(--bb-text-muted)' }}>
+                        (1 = {u.defaultContentQty} {u.defaultContentUnit})
+                      </span>
+                    )}
+                  </td>
                   <td style={{ color: 'var(--bb-text-muted)' }}>{u.description}</td>
                   <td>
                     <div style={{ display: 'flex', gap: 6 }}>
@@ -2089,6 +2277,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           setEditingUnitId(u.id);
                           setUnitName(u.name);
                           setUnitDesc(u.description);
+                          setUnitSemanticType(u.semanticType || 'auto');
+                          setUnitDefaultContentQty(u.defaultContentQty ? String(u.defaultContentQty) : '');
+                          setUnitDefaultContentUnit(u.defaultContentUnit || '');
                         }}
                       >
                         <Edit3 size={12} /> Edit
@@ -2129,7 +2320,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -2528,17 +2720,35 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           );
         });
         const newBoxVal = Math.max(1, Number(pBoxSize) || 1);
+        const modalUnitObj = baseUnits.find(u => u.name.trim().toLowerCase() === pUnit.trim().toLowerCase());
+        const resolvedModalContentUnit = isPackContainerUnit(pUnit, baseUnits, modalUnitObj?.id)
+          ? resolveDefaultPackContentUnit(pUnit, pPackContentUnit, baseUnits, modalUnitObj?.id)
+          : undefined;
         const willNormalizeNewPack = !editingProdId && shouldAutoNormalizePackToNos({
           unit: pUnit,
           boxSize: newBoxVal,
-          variants: pVariants
+          variants: pVariants,
+          packContentUnit: resolvedModalContentUnit,
+          baseUnits
         });
-        const receivingProductPreviewObj: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'centralStock' | 'shopStocks' | 'variants'> =
+        const normTargetUnit = willNormalizeNewPack
+          ? resolveAutoNormalizeTargetUnit({
+              unit: pUnit,
+              boxSize: newBoxVal,
+              variants: pVariants,
+              packContentUnit: resolvedModalContentUnit,
+              baseUnits
+            })
+          : pUnit;
+        const receivingProductPreviewObj: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'packContentUnit' | 'packContentQty' | 'centralStock' | 'shopStocks' | 'variants'> =
           selectedExistingProd
             ? selectedExistingProd
             : {
-                unit: willNormalizeNewPack ? getDefaultCountUnitName(store) : pUnit,
+                unit: normTargetUnit || pUnit || 'Nos',
+                baseUnitId: willNormalizeNewPack ? undefined : modalUnitObj?.id,
                 boxSize: newBoxVal,
+                packContentUnit: willNormalizeNewPack ? undefined : resolvedModalContentUnit,
+                packContentQty: newBoxVal > 1 ? newBoxVal : undefined,
                 centralStock: 0,
                 shopStocks: {},
                 variants: pVariants
@@ -3001,29 +3211,48 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                   {isEnglish ? 'Base Unit of Measurement *' : 'அடிப்படை அலகு *'}
                 </label>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                  <select value={pUnit} onChange={e => setPUnit(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}>
+                  <select
+                    value={pUnit}
+                    onChange={e => {
+                      const nextU = e.target.value;
+                      setPUnit(nextU);
+                      const def = baseUnits.find(u => u.name.trim().toLowerCase() === nextU.trim().toLowerCase());
+                      if (def?.defaultContentUnit) {
+                        setPPackContentUnit(def.defaultContentUnit);
+                        if (def.defaultContentQty && Number(pBoxSize) <= 1) {
+                          setPBoxSize(String(def.defaultContentQty));
+                        }
+                      } else if (!isPackContainerUnit(nextU, baseUnits, def?.id)) {
+                        setPPackContentUnit('');
+                      }
+                    }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
+                  >
                     {Array.from(new Set([...availableBaseUnits, ...(pUnit ? [pUnit] : [])])).map(u => (
                       <option key={u} value={u}>{u}</option>
                     ))}
                   </select>
                 </div>
-                {['box', 'bag', 'pack', 'dozen'].includes(pUnit.trim().toLowerCase()) && Number(pBoxSize) > 1 && (
+                {isPackContainerUnit(pUnit, baseUnits, modalUnitObj?.id) && Number(pBoxSize) > 1 && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 5, fontSize: 11, color: 'var(--bb-accent-link)' }}>
-                    <span>1 {pUnit} = {Number(pBoxSize)} Nos</span>
+                    <span>1 {pUnit} = {Number(pBoxSize)} {resolvedModalContentUnit}</span>
                     <button
                       type="button"
                       className="bb-btn-outline"
                       style={{ padding: '2px 7px', fontSize: 10.5 }}
                       onClick={() => {
-                        const conv = convertMasterPackUnitToNos({
+                        const conv = convertPackContainerToCanonicalUnit({
                           unit: pUnit,
                           boxSize: Number(pBoxSize) || 1,
                           centralStock: Number(pCentralStock) || 0,
                           purchasePrice: Number(pPurchasePrice) || 0,
                           lowStockThreshold: Number(pLowThresh) || 0,
-                          variants: pVariants
+                          variants: pVariants,
+                          packContentUnit: resolvedModalContentUnit,
+                          baseUnits
                         });
                         setPUnit(conv.unit);
+                        setPPackContentUnit('');
                         setPCentralStock(String(conv.centralStock));
                         setPPurchasePrice(String(conv.purchasePrice));
                         setPLowThresh(String(conv.lowStockThreshold));
@@ -3031,7 +3260,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         setSizeDrafts({});
                       }}
                     >
-                      Store as Nos
+                      Store as {resolveAutoNormalizeTargetUnit({ unit: pUnit, boxSize: Number(pBoxSize) || 1, variants: pVariants, packContentUnit: resolvedModalContentUnit, baseUnits })}
                     </button>
                   </div>
                 )}
@@ -3074,17 +3303,37 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 </select>
               </div>
               <div style={{ minWidth: 0 }}>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Pieces / Units per Box (Optional)' : 'ஒரு பெட்டியில் உள்ள அளவு (விருப்பம்)'}</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={pBoxSize}
-                  onChange={e => setPBoxSize(e.target.value)}
-                  title="Optional pack conversion (e.g. 24 pieces in 1 Soap Box)"
-                  placeholder="e.g. 24"
-                  style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}
-                />
+                <label style={{ fontSize: 12, fontWeight: 600 }}>
+                  {isPackContainerUnit(pUnit, baseUnits, modalUnitObj?.id)
+                    ? (isEnglish ? `Contents Inside 1 ${pUnit} (Optional)` : `1 ${pUnit}-இல் உள்ள அளவு (விருப்பம்)`)
+                    : (isEnglish
+                        ? `Pack / ${getUomFamily(pUnit, baseUnits, modalUnitObj?.id) === 'weight' ? 'Bag' : getUomFamily(pUnit, baseUnits, modalUnitObj?.id) === 'volume' ? 'Can' : 'Box'} Size (in ${pUnit})`
+                        : `ஒரு பேக்கில் உள்ள அளவு (${pUnit})`)}
+                </label>
+                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                  <input
+                    type="number"
+                    min="0.001"
+                    step="0.001"
+                    value={pBoxSize}
+                    onChange={e => setPBoxSize(e.target.value)}
+                    title={isPackContainerUnit(pUnit, baseUnits, modalUnitObj?.id) ? `Specify how many ${resolvedModalContentUnit} are inside 1 ${pUnit}` : `Optional pack conversion in ${pUnit}`}
+                    placeholder="e.g. 10"
+                    style={{ flex: 1, minWidth: 70, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)' }}
+                  />
+                  {isPackContainerUnit(pUnit, baseUnits, modalUnitObj?.id) && (
+                    <select
+                      value={resolvedModalContentUnit || getDefaultCountUnitName(store)}
+                      onChange={e => setPPackContentUnit(e.target.value)}
+                      title="Content unit inside pack"
+                      style={{ width: 92, boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5, fontWeight: 600 }}
+                    >
+                      {getUomContentUnitOptions(baseUnits).map(cu => (
+                        <option key={cu} value={cu}>{cu}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               </div>
 
               {editingProdId ? (
@@ -3213,22 +3462,27 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         }
                         const shortName = pName.trim() || 'ITEM';
                         const pack = Math.max(1, Number(pBoxSize) || 12);
-                        const { boxFactor, pieceFactor } = buildBoxAndPiecePairFactors(pUnit, pack);
-                        const boxSub = createEmptySubMaster(usedCodes, usedBarcodes, {
-                          label: `${shortName} Box`,
-                          unit: 'Box',
-                          factorToBase: boxFactor
+                        const spec = buildPackAndLoosePairSpec(
+                          pUnit,
+                          pack,
+                          baseUnits,
+                          modalUnitObj?.id,
+                          resolvedModalContentUnit
+                        );
+                        const packSub = createEmptySubMaster(usedCodes, usedBarcodes, {
+                          label: `${shortName} ${spec.packUnit}`,
+                          unit: spec.packUnit,
+                          factorToBase: spec.packFactor
                         });
-                        const defaultPieceUnit = getDefaultCountUnitName(store);
-                        const pieceSub = createEmptySubMaster(usedCodes, usedBarcodes, {
-                          label: `${shortName} Piece`,
-                          unit: defaultPieceUnit,
-                          factorToBase: pieceFactor
+                        const looseSub = createEmptySubMaster(usedCodes, usedBarcodes, {
+                          label: `${shortName} ${spec.looseLabel}`,
+                          unit: spec.looseUnit,
+                          factorToBase: spec.looseFactor
                         });
-                        setPVariants(prev => [...prev, boxSub, pieceSub]);
+                        setPVariants(prev => [...prev, packSub, looseSub]);
                       }}
                     >
-                      + {isEnglish ? 'Box & Piece Pair' : 'பெட்டி & துண்டு'}
+                      + {isEnglish ? 'Pack & Loose Pair' : 'பேக் & தனி அலகு'}
                     </button>
                     <button
                       type="button"
@@ -3250,7 +3504,13 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           if (existing.barcode) usedBarcodes.add(existing.barcode);
                         }
                         const shortName = pName.trim() || 'ITEM';
-                        const presets: ProductVariant[] = getPresetVariantsForBaseUnit(pUnit, box).map((pr, idx) => {
+                        const presets: ProductVariant[] = getPresetVariantsForBaseUnit(
+                          pUnit,
+                          box,
+                          baseUnits,
+                          modalUnitObj?.id,
+                          resolvedModalContentUnit
+                        ).map((pr, idx) => {
                           const sCode = generateUniqueSubMasterCode(usedCodes, pCode.trim());
                           return {
                             id: `var-new-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
@@ -3355,7 +3615,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                       </div>
                       {pVariants.map((v, idx) => {
                         if (v.archived && !showArchivedSubs) return null;
-                        const unitFactor = Math.max(0.0001, getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                        const unitFactor = Math.max(
+                          0.0001,
+                          getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1, baseUnits, modalUnitObj?.id, resolvedModalContentUnit)
+                        );
                         const displaySize = roundStock3((v.factorToBase || 1) / unitFactor);
                         const isExpanded = Boolean(expandedSubRates[v.id]);
                         const masterCost = Number(pPurchasePrice) || 0;
@@ -3407,7 +3670,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                     setSizeDrafts(prev => ({ ...prev, [v.id]: raw }));
                                     const parsed = parseFloat(raw);
                                     if (Number.isFinite(parsed) && parsed > 0) {
-                                      const f = roundFactorPrecision(parsed * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                      const f = roundFactorPrecision(parsed * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1, baseUnits, modalUnitObj?.id, resolvedModalContentUnit));
                                       setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
                                     }
                                   }}
@@ -3416,7 +3679,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                     if (raw !== undefined) {
                                       const parsed = parseFloat(raw);
                                       if (!Number.isFinite(parsed) || parsed <= 0) {
-                                        const f = roundFactorPrecision(1 * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1));
+                                        const f = roundFactorPrecision(1 * getUnitFactorToBase(v.unit, pUnit, Number(pBoxSize) || 1, baseUnits, modalUnitObj?.id, resolvedModalContentUnit));
                                         setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, factorToBase: f } : x));
                                       }
                                       setSizeDrafts(prev => {
@@ -3438,12 +3701,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                       delete next[v.id];
                                       return next;
                                     });
-                                    const f = roundFactorPrecision(displaySize * getUnitFactorToBase(nextUnit, pUnit, Number(pBoxSize) || 1));
+                                    const f = roundFactorPrecision(displaySize * getUnitFactorToBase(nextUnit, pUnit, Number(pBoxSize) || 1, baseUnits, modalUnitObj?.id, resolvedModalContentUnit));
                                     setPVariants(prev => prev.map((x, i) => i === idx ? { ...x, unit: nextUnit, factorToBase: f } : x));
                                   }}
                                   style={{ flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '5px 4px', borderRadius: 5, border: '1px solid var(--bb-border)', fontSize: 11.5 }}
                                 >
-                                  {Array.from(new Set([...getCompatibleUnits(pUnit), ...availableBaseUnits, ...ALL_BASE_UNITS, ...(v.unit ? [v.unit] : [])])).map(u => (
+                                  {Array.from(new Set([...getCompatibleUnits(pUnit, baseUnits, modalUnitObj?.id, resolvedModalContentUnit), ...availableBaseUnits, ...ALL_BASE_UNITS, ...(v.unit ? [v.unit] : [])])).map(u => (
                                     <option key={u} value={u}>{u}</option>
                                   ))}
                                 </select>

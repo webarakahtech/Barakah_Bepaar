@@ -21,6 +21,7 @@ import {
   AdminStoreData,
   StaffMember,
   StaffShift,
+  StaffAllocationRecord,
   AttendancePunchRecord,
   StaffAdvanceRecord,
   AdminExpense,
@@ -29,15 +30,21 @@ import {
   recordStaffAttendancePunch,
   localTodayStr
 } from '../../lib/shopStore';
-import { STORE_SYNCED_EVENT } from '../../lib/offlineSync';
-import { AdminNotifyFn, AdminConfirmFn } from './AdminNotifications';
-import { AdminDeltaAction } from '../../lib/apiClient';
+import {
+  buildSalarySettlementTransaction,
+  computeStaffMonthlyPayroll,
+  resolveEffectiveStaffAssignment,
+  validateStaffAllocationCandidate
+} from '../../lib/cr03ExpensesAndProfit';
+import { STORE_SYNCED_EVENT, generateOperationId } from '../../lib/offlineSync';
+import { AdminNotifyFn, AdminConfirmFn, AdminDeltaResult } from './AdminNotifications';
+import { AdminDeltaAction, getApiSessionIdentity } from '../../lib/apiClient';
 
 interface AdminStaffViewProps {
   store: AdminStoreData;
   searchQuery: string;
   onUpdateStore: (next: AdminStoreData) => void;
-  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => void;
+  onDeltaUpdate?: (next: AdminStoreData, action: AdminDeltaAction, data: Record<string, unknown>) => Promise<AdminDeltaResult> | void;
   onNotify?: AdminNotifyFn;
   onConfirm?: AdminConfirmFn;
   isEnglish?: boolean;
@@ -64,7 +71,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   onConfirm,
   isEnglish = true
 }) => {
-  const [subTab, setSubTab] = useState<'attendance' | 'directory' | 'shifts' | 'payroll'>('attendance');
+  const [subTab, setSubTab] = useState<'attendance' | 'directory' | 'shifts' | 'allocations' | 'payroll'>('attendance');
   const [selectedDate, setSelectedDate] = useState(() => localTodayStr(0));
   const [shopFilter, setShopFilter] = useState<string>('ALL');
 
@@ -72,6 +79,20 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   const shifts = store.shifts || [];
   const logs = store.attendanceLogs || [];
   const advances = store.staffAdvances || [];
+  const allocations = store.staffAllocations || [];
+  const salarySettlements = store.staffSalarySettlements || [];
+
+  // Staff Shop & Shift Allocation state
+  const [allocStaffId, setAllocStaffId] = useState<string>(staffList[0]?.id || '');
+  const [allocShopId, setAllocShopId] = useState<string>(store.shops[0]?.id || 'shop-1');
+  const [allocShiftId, setAllocShiftId] = useState<string>(shifts[0]?.id || 'shf-1');
+  const [allocType, setAllocType] = useState<StaffAllocationRecord['allocationType']>('Permanent');
+  const [allocFrom, setAllocFrom] = useState<string>(() => localTodayStr(0));
+  const [allocTo, setAllocTo] = useState<string>('');
+  const [allocWeekdays, setAllocWeekdays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
+  const [allocNotes, setAllocNotes] = useState<string>('');
+  const [endOverlapOnSave, setEndOverlapOnSave] = useState<boolean>(false);
+  const [rosterDate, setRosterDate] = useState<string>(() => localTodayStr(0));
 
   // Biometric Punch Simulator State
   const [simStaffId, setSimStaffId] = useState<string>(staffList[0]?.id || '');
@@ -96,6 +117,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
   const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
   const [shfName, setShfName] = useState('');
+  const [shfShopId, setShfShopId] = useState<string>('');
   const [shfStart, setShfStart] = useState('09:00');
   const [shfEnd, setShfEnd] = useState('18:00');
   const [shfGrace, setShfGrace] = useState('15');
@@ -133,57 +155,36 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
     });
   }, [logs, selectedDate, shopFilter, q]);
 
-  // Payroll summary for selected month (YYYY-MM)
+  // Payroll summary for selected month (YYYY-MM) using CR-03 unified non-double-counting engine
   const monthPrefix = selectedDate.slice(0, 7);
   const payrollRows = useMemo(() => {
     return filteredStaff.map(member => {
       const mLogs = logs.filter(l => l.staffId === member.id && l.date.startsWith(monthPrefix));
-      const presentDays = mLogs.filter(l => l.status === 'Present' || l.status === 'Late').length;
-      const halfDays = mLogs.filter(l => l.status === 'Half Day').length;
-      const leaveDays = mLogs.filter(l => l.status === 'Leave').length;
-      const absentDays = mLogs.filter(l => l.status === 'Absent').length;
-      const lateMins = mLogs.reduce((s, l) => s + (l.lateMinutes || 0), 0);
-      const otMins = mLogs.reduce((s, l) => s + (l.overtimeMinutes || 0), 0);
-      const shift = shifts.find(sh => sh.id === member.shiftId);
-      const otMult = shift?.overtimeMultiplier || 1.5;
-
-      const dailyEquivalent =
-        member.payType === 'Monthly'
-          ? member.basePay / 30
-          : member.payType === 'Daily'
-          ? member.basePay
-          : member.basePay * 8;
-
-      const hourlyRate = dailyEquivalent / 8;
-      const unpaidDays = absentDays + leaveDays + halfDays * 0.5;
-      const earnedBase =
-        member.payType === 'Monthly'
-          ? Math.max(0, Number((member.basePay - unpaidDays * dailyEquivalent).toFixed(0)))
-          : Number(((presentDays + halfDays * 0.5) * dailyEquivalent).toFixed(0));
-
-      const otPay = Number(((otMins / 60) * hourlyRate * otMult).toFixed(0));
-      const lateDeduction = Number(((lateMins / 60) * hourlyRate).toFixed(0));
-      const staffAdv = advances
-        .filter(a => a.staffId === member.id && a.date.startsWith(monthPrefix))
-        .reduce((s, a) => s + a.amount, 0);
-
-      const netPayable = Math.max(0, earnedBase + otPay - lateDeduction - staffAdv);
+      const summary = computeStaffMonthlyPayroll(store, member, monthPrefix);
+      const settled = salarySettlements.find(
+        s => s.staffId === member.id && s.billingMonth === monthPrefix && s.status === 'Settled'
+      );
       return {
         member,
-        presentDays,
-        halfDays,
-        leaveDays,
-        absentDays,
-        lateMins,
-        otMins,
-        earnedBase,
-        otPay,
-        lateDeduction,
-        staffAdv,
-        netPayable
+        presentDays: summary.presentDays,
+        halfDays: summary.halfDays,
+        leaveDays: summary.leaveDays,
+        absentDays: summary.absentDays,
+        lateMins: summary.lateMinutes,
+        otMins: summary.overtimeMinutes,
+        earnedBase: summary.earnedBase,
+        otPay: summary.otPay,
+        lateDeduction: summary.lateDeduction,
+        grossEarned: summary.grossEarned,
+        staffAdv: summary.advancesDeducted,
+        advAlreadyExpensed: summary.advancesAlreadyExpensed,
+        netPayable: summary.netPayable,
+        incrementalExpense: summary.incrementalExpenseToRecognize,
+        settled,
+        logCount: mLogs.length
       };
     });
-  }, [filteredStaff, logs, advances, shifts, monthPrefix]);
+  }, [filteredStaff, logs, store, monthPrefix, salarySettlements]);
 
   // KPI Metrics for today
   const todayStr = localTodayStr(0);
@@ -344,12 +345,13 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
     if (!shfName.trim()) return;
     const grace = Math.max(0, Number(shfGrace) || 15);
     const otMult = Math.max(1, Number(shfOtMult) || 1.5);
+    const cleanShopId = shfShopId.trim() || undefined;
 
     if (editingShiftId) {
       let updatedShift: StaffShift | undefined;
       const next = shifts.map(s => {
         if (s.id !== editingShiftId) return s;
-        updatedShift = { ...s, name: shfName.trim(), startTime: shfStart, endTime: shfEnd, graceMinutes: grace, overtimeMultiplier: otMult };
+        updatedShift = { ...s, name: shfName.trim(), shopId: cleanShopId, startTime: shfStart, endTime: shfEnd, graceMinutes: grace, overtimeMultiplier: otMult };
         return updatedShift;
       });
       const nextStore = { ...store, shifts: next };
@@ -363,6 +365,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
       const created: StaffShift = {
         id: `shf-${Date.now()}`,
         name: shfName.trim(),
+        shopId: cleanShopId,
         startTime: shfStart,
         endTime: shfEnd,
         graceMinutes: grace,
@@ -380,32 +383,159 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
     setShiftModalOpen(false);
   };
 
+  const handleSaveAllocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const member = staffList.find(s => s.id === allocStaffId);
+    const shiftObj = shifts.find(s => s.id === allocShiftId);
+    if (!member || !shiftObj) {
+      onNotify?.({ type: 'error', title: 'Invalid Allocation', message: 'Choose an active staff member and shift.' });
+      return;
+    }
+    const opId = generateOperationId('staff_alloc');
+    const cand: StaffAllocationRecord = {
+      id: `salloc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      staffId: member.id,
+      staffName: member.name,
+      shopId: allocShopId,
+      shiftId: shiftObj.id,
+      shiftName: shiftObj.name,
+      allocationType: allocType,
+      effectiveFrom: allocFrom,
+      effectiveTo: allocTo || undefined,
+      ...(allocType === 'Weekly' ? { weekdays: allocWeekdays } : {}),
+      status: 'Active',
+      notes: allocNotes.trim() || undefined,
+      createdBy: getApiSessionIdentity()?.username || 'ADMIN',
+      updatedAt: new Date().toISOString(),
+      operationId: opId
+    };
+    let nextAllocations = [...allocations];
+    const endedIds: string[] = [];
+    const check = validateStaffAllocationCandidate(nextAllocations, cand);
+    if (!check.ok) {
+      if (!endOverlapOnSave) {
+        onNotify?.({ type: 'error', title: 'Overlapping Shift Allocation', message: check.error });
+        return;
+      }
+      nextAllocations = nextAllocations.map(a => {
+        if (a.id === check.conflictingAllocation.id) {
+          endedIds.push(a.id);
+          return { ...a, status: 'Ended' as const, effectiveTo: allocFrom };
+        }
+        return a;
+      });
+      const recheck = validateStaffAllocationCandidate(nextAllocations, cand);
+      if (!recheck.ok) {
+        onNotify?.({ type: 'error', title: 'Overlapping Shift Allocation', message: recheck.error });
+        return;
+      }
+    }
+    const nextStaff = allocType === 'Permanent'
+      ? staffList.map(s => (s.id === member.id ? { ...s, shopId: allocShopId, shiftId: shiftObj.id } : s))
+      : staffList;
+    const nextStore: AdminStoreData = {
+      ...store,
+      staff: nextStaff,
+      staffAllocations: [cand, ...nextAllocations]
+    };
+    if (onDeltaUpdate) {
+      const res = await onDeltaUpdate(nextStore, 'upsert_staff_allocation', {
+        allocation: cand,
+        endOverlapIds: endedIds,
+        operationId: opId
+      });
+      if (res && !res.ok) return;
+    } else {
+      onUpdateStore(nextStore);
+    }
+    setAllocNotes('');
+    onNotify?.({
+      type: 'success',
+      title: 'Staff Allocation Saved',
+      message: `${member.name} assigned to ${store.shops.find(s => s.id === allocShopId)?.code || allocShopId} · ${shiftObj.name} (${allocType}).`
+    });
+  };
+
+  const handleSettleStaffSalary = async (member: StaffMember) => {
+    const idRole = getApiSessionIdentity()?.role;
+    if (idRole && idRole !== 'Administrator') {
+      onNotify?.({ type: 'error', title: 'HQ Admin Only', message: 'Payroll settlement approval is restricted to HQ Admin.' });
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine && onDeltaUpdate) {
+      onNotify?.({ type: 'error', title: 'Online Connection Required', message: 'HQ Admin salary settlement requires an active server connection.' });
+      return;
+    }
+    const opId = generateOperationId('settle_sal');
+    const built = buildSalarySettlementTransaction({
+      store,
+      member,
+      billingMonth: monthPrefix,
+      paidDate: localTodayStr(0),
+      paymentMethod: 'BANK',
+      approvedBy: getApiSessionIdentity()?.username || 'ADMIN',
+      isHqAdmin: true,
+      operationId: opId
+    });
+    if (!built.ok) {
+      onNotify?.({ type: 'error', title: 'Settlement Blocked', message: built.error });
+      return;
+    }
+    const nextStore: AdminStoreData = {
+      ...store,
+      staffSalarySettlements: [built.settlement, ...salarySettlements.filter(s => s.id !== built.settlement.id)],
+      ...(built.expense ? { expenses: [built.expense, ...(store.expenses || []).filter(e => e.id !== built.expense!.id)] } : {})
+    };
+    if (onDeltaUpdate) {
+      const res = await onDeltaUpdate(nextStore, 'settle_staff_salary', {
+        settlement: built.settlement,
+        expense: built.expense,
+        operationId: opId
+      });
+      if (res && !res.ok) return;
+    } else {
+      onUpdateStore(nextStore);
+    }
+    onNotify?.({
+      type: 'success',
+      title: 'Salary Settled & Expensed',
+      message: `${member.name} (${monthPrefix}): Paid ${formatINR(built.settlement.netPayablePaid)}, posted ${formatINR(built.settlement.expensePostedAmount)} to Staff Salary expenses (advances deducted without double-counting).`
+    });
+  };
+
   const handleSaveAdvance = (e: React.FormEvent) => {
     e.preventDefault();
     const member = staffList.find(s => s.id === advStaffId);
     const amt = Number(advAmount) || 0;
     if (!member || amt <= 0) return;
 
+    const expId = advPostExpense ? `exp-adv-${Date.now()}` : undefined;
+    const effShopId = resolveEffectiveStaffAssignment(store, member.id, localTodayStr(0)).shopId || member.shopId;
     const newAdv: StaffAdvanceRecord = {
       id: `adv-${Date.now()}`,
       date: localTodayStr(0),
       staffId: member.id,
       staffName: member.name,
+      shopId: effShopId,
       amount: amt,
       method: advMethod,
-      note: advNote.trim() || 'Salary advance'
+      note: advNote.trim() || 'Salary advance',
+      ...(expId ? { expenseId: expId, expensePosted: true } : { expensePosted: false })
     };
 
     let expRec: AdminExpense | undefined;
     let nextExpenses = store.expenses;
-    if (advPostExpense) {
+    if (advPostExpense && expId) {
       expRec = {
-        id: `exp-adv-${Date.now()}`,
+        id: expId,
         date: newAdv.date,
         title: `Staff Advance: ${member.name} (${newAdv.note})`,
-        category: 'Staff Salary / Advance',
-        shopId: member.shopId,
-        amount: amt
+        category: 'Staff Salary Advance',
+        shopId: effShopId,
+        amount: amt,
+        status: 'Recognized',
+        sourceModule: 'STAFF_ADVANCE',
+        sourceRefId: newAdv.id
       };
       nextExpenses = [expRec, ...store.expenses];
     }
@@ -550,6 +680,9 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
           </button>
           <button className={`bb-filter-chip ${subTab === 'shifts' ? 'active' : ''}`} onClick={() => setSubTab('shifts')}>
             <Clock size={14} style={{ marginRight: 5 }} /> {isEnglish ? `Shifts & Rules (${shifts.length})` : `ஷிப்ட் விதிகள் (${shifts.length})`}
+          </button>
+          <button className={`bb-filter-chip ${subTab === 'allocations' ? 'active' : ''}`} onClick={() => setSubTab('allocations')}>
+            <Users size={14} style={{ marginRight: 5 }} /> {isEnglish ? `Shop & Shift Roster (${allocations.filter(a => a.status === 'Active').length})` : `கடை ஷிப்ட் ஒதுக்கீடு`}
           </button>
           <button className={`bb-filter-chip ${subTab === 'payroll' ? 'active' : ''}`} onClick={() => setSubTab('payroll')}>
             <Wallet size={14} style={{ marginRight: 5 }} /> {isEnglish ? 'Payroll & Advances' : 'சம்பளம் & முன்பணம்'}
@@ -899,6 +1032,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
               onClick={() => {
                 setEditingShiftId(null);
                 setShfName('');
+                setShfShopId('');
                 setShfStart('09:00');
                 setShfEnd('18:00');
                 setShfGrace('15');
@@ -915,6 +1049,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
               <thead>
                 <tr>
                   <th>{isEnglish ? 'Shift Name' : 'ஷிப்ட் பெயர்'}</th>
+                  <th>{isEnglish ? 'Scope' : 'கடை'}</th>
                   <th>{isEnglish ? 'Start Time' : 'தொடக்க நேரம்'}</th>
                   <th>{isEnglish ? 'End Time' : 'முடிவு நேரம்'}</th>
                   <th>{isEnglish ? 'Grace Period' : 'சலுகை நேரம்'}</th>
@@ -926,6 +1061,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                 {shifts.map(sh => (
                   <tr key={sh.id}>
                     <td style={{ fontWeight: 700 }}>{sh.name}</td>
+                    <td>{sh.shopId ? (store.shops.find(s => s.id === sh.shopId)?.code || sh.shopId) : 'All Shops (Global)'}</td>
                     <td style={{ fontFamily: 'monospace' }}>{sh.startTime}</td>
                     <td style={{ fontFamily: 'monospace' }}>{sh.endTime}</td>
                     <td>{sh.graceMinutes} {isEnglish ? 'mins' : 'நிமிடங்கள்'}</td>
@@ -937,6 +1073,7 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                         onClick={() => {
                           setEditingShiftId(sh.id);
                           setShfName(sh.name);
+                          setShfShopId(sh.shopId || '');
                           setShfStart(sh.startTime);
                           setShfEnd(sh.endTime);
                           setShfGrace(String(sh.graceMinutes));
@@ -949,6 +1086,117 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          SUBTAB 3B: SHOP-WISE STAFF & SHIFT ALLOCATIONS / WEEKLY ROSTER
+          ==================================================================== */}
+      {subTab === 'allocations' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="bb-card">
+            <h3 style={{ margin: '0 0 10px 0', fontSize: 15, fontWeight: 700 }}>
+              {isEnglish ? 'Assign / Reassign Staff to Shop & Shift' : 'ஊழியர் கடை & ஷிப்ட் ஒதுக்கீடு'}
+            </h3>
+            <form onSubmit={handleSaveAllocation} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 10, alignItems: 'end' }}>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Employee *' : 'ஊழியர் *'}</label>
+                <select className="bb-input" value={allocStaffId} onChange={e => setAllocStaffId(e.target.value)}>
+                  {staffList.map(s => <option key={s.id} value={s.id}>{s.empCode} · {s.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Shop *' : 'கடை *'}</label>
+                <select className="bb-input" value={allocShopId} onChange={e => setAllocShopId(e.target.value)}>
+                  {store.shops.map(sh => <option key={sh.id} value={sh.id}>{sh.code} · {sh.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Shift *' : 'ஷிப்ட் *'}</label>
+                <select className="bb-input" value={allocShiftId} onChange={e => setAllocShiftId(e.target.value)}>
+                  {shifts.filter(sh => !sh.shopId || sh.shopId === allocShopId).map(sh => (
+                    <option key={sh.id} value={sh.id}>{sh.name} ({sh.startTime}–{sh.endTime})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Allocation Type' : 'வகை'}</label>
+                <select className="bb-input" value={allocType} onChange={e => setAllocType(e.target.value as StaffAllocationRecord['allocationType'])}>
+                  <option value="Permanent">Permanent (Updates Default)</option>
+                  <option value="Effective">Effective Date Range</option>
+                  <option value="Temporary">Temporary Branch Cover</option>
+                  <option value="Weekly">Weekly Recurring Roster</option>
+                </select>
+              </div>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Effective From *' : 'தொடக்க தேதி *'}</label>
+                <input type="date" className="bb-input" required value={allocFrom} onChange={e => setAllocFrom(e.target.value)} />
+              </div>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Effective To (Optional)' : 'முடிவு தேதி'}</label>
+                <input type="date" className="bb-input" value={allocTo} onChange={e => setAllocTo(e.target.value)} />
+              </div>
+              {allocType === 'Weekly' && (
+                <div style={{ gridColumn: '1 / -1', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, fontWeight: 700 }}>Weekdays:</span>
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((lbl, dIdx) => (
+                    <label key={lbl} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 12, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={allocWeekdays.includes(dIdx)}
+                        onChange={e => {
+                          setAllocWeekdays(prev =>
+                            e.target.checked ? Array.from(new Set([...prev, dIdx])) : prev.filter(x => x !== dIdx)
+                          );
+                        }}
+                      />
+                      {lbl}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={endOverlapOnSave} onChange={e => setEndOverlapOnSave(e.target.checked)} />
+                  {isEnglish ? 'End conflicting active allocation (explicit reassignment)' : 'முந்தைய ஒதுக்கீட்டை முடிவுக்குக் கொண்டு வா'}
+                </label>
+                <button type="submit" className="bb-btn bb-btn-primary">
+                  <Plus size={14} /> {isEnglish ? 'Save Allocation' : 'ஒதுக்கீட்டைச் சேமி'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="bb-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+              <strong style={{ fontSize: 14.5 }}>{isEnglish ? 'Effective Shop & Shift Roster' : 'கடை வாரியான ஷிப்ட் பட்டியல்'}</strong>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <span>Roster Date:</span>
+                <input type="date" className="bb-input" value={rosterDate} onChange={e => setRosterDate(e.target.value)} style={{ width: 'auto' }} />
+              </label>
+            </div>
+            <table className="bb-table">
+              <thead>
+                <tr><th>Emp Code</th><th>Name</th><th>Assigned Shop ({rosterDate})</th><th>Effective Shift</th><th>Basis</th></tr>
+              </thead>
+              <tbody>
+                {filteredStaff.map(m => {
+                  const eff = resolveEffectiveStaffAssignment(store, m.id, rosterDate);
+                  const shObj = store.shops.find(s => s.id === eff.shopId);
+                  const shfObj = shifts.find(s => s.id === eff.shiftId);
+                  return (
+                    <tr key={m.id}>
+                      <td style={{ fontWeight: 700 }}>{m.empCode}</td>
+                      <td style={{ fontWeight: 600 }}>{m.name}</td>
+                      <td>{shObj ? `${shObj.code} · ${shObj.name}` : eff.shopId}</td>
+                      <td>{shfObj ? `${shfObj.name} (${shfObj.startTime}–${shfObj.endTime})` : eff.shiftId}</td>
+                      <td><span className="bb-badge">{eff.allocationType}</span></td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1039,12 +1287,32 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
                       <td>{formatINR(r.earnedBase)}</td>
                       <td style={{ color: 'var(--bb-status-green)', fontWeight: 600 }}>+{formatINR(r.otPay)}</td>
                       <td style={{ color: 'var(--bb-status-amber)' }}>-{formatINR(r.lateDeduction)}</td>
-                      <td style={{ color: 'var(--bb-status-red)' }}>-{formatINR(r.staffAdv)}</td>
+                      <td style={{ color: 'var(--bb-status-red)' }}>
+                        -{formatINR(r.staffAdv)}
+                        {r.advAlreadyExpensed > 0 && (
+                          <div style={{ fontSize: 10, color: 'var(--bb-text-muted)' }}>({formatINR(r.advAlreadyExpensed)} already expensed)</div>
+                        )}
+                      </td>
                       <td style={{ fontWeight: 800, color: 'var(--bb-text-primary)' }}>{formatINR(r.netPayable)}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button className="bb-btn bb-btn-outline" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => handlePrintPayslip(r)}>
-                          <Printer size={12} /> {isEnglish ? 'Print Slip' : 'சீட்டு அச்சிடு'}
-                        </button>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                          {r.settled ? (
+                            <span className="bb-badge bb-badge-green">Settled</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="bb-btn bb-btn-primary"
+                              style={{ padding: '4px 9px', fontSize: 11.5 }}
+                              onClick={() => void handleSettleStaffSalary(r.member)}
+                              title={`Post incremental salary expense ₹${r.incrementalExpense} without double-counting advances`}
+                            >
+                              {isEnglish ? 'Approve & Post Salary' : 'சம்பளத்தைச் சேர்'}
+                            </button>
+                          )}
+                          <button className="bb-btn bb-btn-outline" style={{ padding: '4px 9px', fontSize: 11.5 }} onClick={() => handlePrintPayslip(r)}>
+                            <Printer size={12} /> {isEnglish ? 'Slip' : 'சீட்டு'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1206,7 +1474,14 @@ export const AdminStaffView: React.FC<AdminStaffViewProps> = ({
             <form onSubmit={handleSaveShift} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div>
                 <label className="bb-label">{isEnglish ? 'Shift Name' : 'ஷிப்ட் பெயர்'}</label>
-                <input className="bb-input" required value={shfName} onChange={e => setShfName(e.target.value)} placeholder={isEnglish ? 'e.g. Morning Shift' : 'எ.கா. காலை ஷிப்ட்'} />
+                <input className="bb-input" required value={shfName} onChange={e => setShfName(e.target.value)} placeholder={isEnglish ? 'e.g. 1st Shift / 2nd Shift' : 'எ.கா. காலை ஷிப்ட்'} />
+              </div>
+              <div>
+                <label className="bb-label">{isEnglish ? 'Shop Scope (Optional)' : 'கடை (விருப்பம்)'}</label>
+                <select className="bb-input" value={shfShopId} onChange={e => setShfShopId(e.target.value)}>
+                  <option value="">All Shops (Global Template)</option>
+                  {store.shops.map(s => <option key={s.id} value={s.id}>{s.code} · {s.name}</option>)}
+                </select>
               </div>
               <div className="bb-grid-2">
                 <div>

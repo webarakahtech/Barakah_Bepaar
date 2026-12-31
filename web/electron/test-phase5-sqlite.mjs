@@ -165,11 +165,12 @@ try {
     });
     try {
       const status = storeMod.getSqliteSchemaStatus(store1.db);
-      assert.equal(status.schemaVersion, 2);
+      assert.equal(status.schemaVersion, 3);
       assert.deepEqual(status.missingTables, []);
       assert.deepEqual(status.pendingMigrations, []);
-      assert.equal(status.appliedMigrations.length, 2);
+      assert.equal(status.appliedMigrations.length, 3);
       assert.equal(status.appliedMigrations[1].id, '002_phase5_sqlite_core_tables');
+      assert.equal(status.appliedMigrations[2].id, '003_cr03_client_customizations');
 
       // Second migration run is a clean no-op
       const rerun = migrationsMod.runSqliteMigrations(store1.db, {
@@ -179,11 +180,12 @@ try {
       assert.deepEqual(rerun.newlyApplied, []);
 
       const after = localStorageMod.getDatabaseReadiness(dataDir);
-      assert.equal(after.schemaVersion, 2);
+      assert.equal(after.schemaVersion, 3);
       assert.equal(after.sqliteReady, true);
       assert.equal(after.offlineBillingImplemented, true);
       assert.deepEqual(after.pendingMigrations, []);
       assert.ok(after.appliedMigrations.includes('002_phase5_sqlite_core_tables'));
+      assert.ok(after.appliedMigrations.includes('003_cr03_client_customizations'));
 
       // Tampering with schema_migrations checksum must fail closed
       store1.db.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = 2').run('bad-checksum');
@@ -257,7 +259,7 @@ try {
       assert.equal(ob.operationId, createdOpId);
       assert.equal(ob.localSeq, 1);
       assert.equal(ob.contractVersion, '1.0');
-      assert.equal(ob.schemaVersion, 2);
+      assert.equal(ob.schemaVersion, 3);
       assert.equal(ob.ownerUsername, 'QASHOP1');
       assert.equal(ob.ownerLevel, 'User');
       assert.equal(ob.ownerShopId, 'shop-1');
@@ -924,9 +926,9 @@ try {
     assert.doesNotMatch(preloadSrc, /executeSql|runSql|rawQuery/i);
   });
 
-  // 10. Fingerprint parity across all 13 opTypes, nested objects, {} vs [], Tamil Unicode, 6-decimal precision & historical cost
-  await test('computes deterministic fingerprints across all 13 opTypes and preserves 6-decimal precision & Tamil Unicode', () => {
-    const ALL_13_OP_TYPES = [
+  // 10. Fingerprint parity across all 17 opTypes, nested objects, {} vs [], Tamil Unicode, 6-decimal precision & historical cost
+  await test('computes deterministic fingerprints across all 17 opTypes and preserves 6-decimal precision & Tamil Unicode', () => {
+    const ALL_17_OP_TYPES = [
       'pos_bill',
       'purchase_inward',
       'allocate_stock',
@@ -939,10 +941,14 @@ try {
       'upsert_customer',
       'upsert_product',
       'upsert_shop_rates',
-      'stock_adjust'
+      'stock_adjust',
+      'upsert_staff_allocation',
+      'upsert_eb_config',
+      'record_eb_bill',
+      'pay_eb_bill'
     ];
-    assert.equal(txMod.VALID_OP_TYPES.size, 13);
-    for (const opType of ALL_13_OP_TYPES) {
+    assert.equal(txMod.VALID_OP_TYPES.size, 17);
+    for (const opType of ALL_17_OP_TYPES) {
       assert.equal(txMod.VALID_OP_TYPES.has(opType), true, `Missing opType in VALID_OP_TYPES: ${opType}`);
     }
 
@@ -959,7 +965,7 @@ try {
       return out;
     };
 
-    for (const opType of ALL_13_OP_TYPES) {
+    for (const opType of ALL_17_OP_TYPES) {
       const payloadA = {
         operationId: 'op-a-volatile',
         baseRevision: 10,
@@ -1093,8 +1099,134 @@ try {
       assert.equal(pullRes.ok, true);
       assert.ok(pullRes.skippedPendingStockPairs.includes('shop-1:prod-rice'));
       assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-rice').qty, 19.625);
+
+      // 12. CR-03 Universal UOM packContentUnit + Manager viewShopProfit cost scoping in SQLite v3
+      storeMod.upsertCatalogSnapshot(store.db, {
+        products: [
+          {
+            id: 'prod-can-oil',
+            code: 'CAN01',
+            name: 'Groundnut Oil Can',
+            unit: 'Can',
+            boxSize: 5,
+            packContentQty: 5,
+            packContentUnit: 'L',
+            purchasePrice: 500,
+            mrp: 800,
+            rate: 750,
+            wholesaleRate: 720,
+            branchRate: 700,
+            taxSlabId: 'GST-5',
+            shopStocks: { 'shop-1': 10 }
+          }
+        ],
+        expenses: [
+          { id: 'exp-1', date: '2026-12-29', title: 'Shop 1 EB', shopId: 'shop-1', category: 'Electricity (EB)', amount: 1200, status: 'Recognized', sourceModule: 'EB_BILL' },
+          { id: 'exp-2', date: '2026-12-29', title: 'Shop 2 Rent', shopId: 'shop-2', category: 'Shop Rent', amount: 5000, status: 'Recognized', sourceModule: 'SHOP_RENT' }
+        ],
+        ebBills: [
+          { id: 'eb-1', shopId: 'shop-1', billingMonth: '2026-12', readingDate: '2026-12-29', previousReading: 100, currentReading: 300, unitsConsumed: 200, energyCharges: 1100, fixedCharges: 100, dutyAmount: 0, additionalSurcharge: 0, totalBillAmount: 1200, paymentStatus: 'Paid', createdAt: '2026-12-29T10:00:00Z' },
+          { id: 'eb-2', shopId: 'shop-2', billingMonth: '2026-12', readingDate: '2026-12-29', previousReading: 50, currentReading: 150, unitsConsumed: 100, energyCharges: 500, fixedCharges: 50, dutyAmount: 0, additionalSurcharge: 0, totalBillAmount: 550, paymentStatus: 'Pending', createdAt: '2026-12-29T10:00:00Z' }
+        ]
+      });
+      const canBill = txMod.recordLocalBillTransaction(store.db, { username: 'QASHOP1', role: 'User', shopId: 'shop-1', viewShopProfit: true }, {
+        id: 'bill-cr03-can-1',
+        billNo: 'SH1-CR03-1',
+        shopId: 'shop-1',
+        date: '2026-12-29',
+        customerCode: 'F1',
+        customerName: 'Cash',
+        paymentMode: 'CASH',
+        paidAmount: 75,
+        isGstBill: true,
+        items: [{ productId: 'prod-can-oil', code: 'CAN01', name: 'Groundnut Oil Can', unit: 'ml', qty: 500, rate: 0.15, cost: 0.1, total: 75 }]
+      });
+      assert.equal(canBill.ok, true);
+      assert.equal(storeMod.getShopStockBalance(store.db, 'shop-1', 'prod-can-oil').qty, 9.9);
+
+      const managerSnap = storeMod.getLocalCatalogSnapshot(store.db, { username: 'QASHOP1', role: 'User', shopId: 'shop-1', viewShopProfit: true });
+      assert.equal(managerSnap.expenses.length, 1);
+      assert.equal(managerSnap.expenses[0].shopId, 'shop-1');
+      assert.equal(managerSnap.ebBills.length, 1);
+      const canBillRow = managerSnap.bills.find((b) => b.id === 'bill-cr03-can-1');
+      assert.equal(canBillRow.costTotal, 50);
+
+      const cashierSnap = storeMod.getLocalCatalogSnapshot(store.db, { username: 'QACASH1', role: 'User', shopId: 'shop-1', viewShopProfit: false });
+      const redactedCanBill = cashierSnap.bills.find((b) => b.id === 'bill-cr03-can-1');
+      assert.equal(redactedCanBill.costTotal, 0);
     } finally {
       store.close();
+    }
+  });
+
+  // 11. Populated SQLite v2-to-v3 upgrade preserves existing stock, historical bills & pending outbox ops
+  await test('populated SQLite v2 database upgrades cleanly to v3 preserving products, bills, balances, and pending outbox ops', () => {
+    const dataDir = path.join(tempRoot, 'ud-v2-to-v3', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.3' });
+    const dbPath = driverMod.getSqliteDatabasePath(dataDir);
+    const v2Db = driverMod.openSqliteDatabase(dbPath);
+    try {
+      v2Db.runInTransaction(() => {
+        v2Db.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          );
+        `);
+        const m1 = schemaMod.SQLITE_MIGRATIONS.find((m) => m.version === 1);
+        const m2 = schemaMod.SQLITE_MIGRATIONS.find((m) => m.version === 2);
+        v2Db.exec(m1.sql);
+        v2Db.prepare('INSERT INTO schema_migrations (version, id, checksum, applied_at) VALUES (?, ?, ?, ?)').run(m1.version, m1.id, m1.checksum, '2026-12-30T10:00:00Z');
+        v2Db.exec(m2.sql);
+        v2Db.prepare('INSERT INTO schema_migrations (version, id, checksum, applied_at) VALUES (?, ?, ?, ?)').run(m2.version, m2.id, m2.checksum, '2026-12-30T10:00:01Z');
+
+        v2Db.prepare(
+          'INSERT INTO local_products (id, code, name, unit, box_size, mrp_paise, rate_paise, wholesale_rate_paise, branch_rate_paise, purchase_price_paise, central_stock_milli, low_stock_threshold_milli, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run('prod-v2-rice', 'V201', 'Legacy V2 Rice Bag', 'Bag', 25, 160000, 150000, 145000, 148000, 130000, 12000, 2000, '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_shop_stock_balances (shop_id, product_id, qty, qty_milli, central_stock_milli, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('shop-1', 'prod-v2-rice', 8, 8000, 12000, '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_customers (code, name, phone1, balance_paise, points_centi, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('V2C1', 'Legacy V2 Customer', '9876500001', 25000, 1500, '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_bills (id, bill_no, shop_id, bill_date, customer_code, customer_name, cashier, payment_mode, net_amount_paise, paid_amount_paise, pending_amount_paise, cost_total_paise, sync_status, operation_id, owner_username, owner_role, owner_shop_id, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run('bill-v2-pending', 'SH1-V2-01', 'shop-1', '2026-12-30', 'V2C1', 'Legacy V2 Customer', 'QASHOP1', 'CASH', 150000, 150000, 0, 130000, 'local_pending', 'op-v2-pending-001', 'QASHOP1', 'User', 'shop-1', '{"id":"bill-v2-pending","billNo":"SH1-V2-01"}', '2026-12-30T10:00:00Z', '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_outbox (local_seq, operation_id, op_type, actor_username, actor_role, shop_id, device_id, payload_json, fingerprint_sha256, contract_version, schema_version, status, base_revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run(1, 'op-v2-pending-001', 'pos_bill', 'QASHOP1', 'User', 'shop-1', 'TERM-V2', '{"id":"bill-v2-pending","billNo":"SH1-V2-01"}', 'a'.repeat(64), '1.0', 2, 'pending', 10, '2026-12-30T10:00:00Z', '2026-12-30T10:00:00Z');
+      }, 'IMMEDIATE');
+    } finally {
+      v2Db.close();
+    }
+
+    const upgradedStore = storeMod.initializeSqliteStore(dataDir, {
+      syncMetaFn: localStorageMod.syncSqliteReadinessMeta
+    });
+    try {
+      const status = storeMod.getSqliteSchemaStatus(upgradedStore.db);
+      assert.equal(status.schemaVersion, 3);
+      assert.deepEqual(status.missingTables, []);
+      assert.ok(status.appliedMigrations.some((m) => m.id === '003_cr03_client_customizations'));
+
+      const prodRow = upgradedStore.db.prepare('SELECT id, code, unit, box_size, pack_content_unit, uom_config_status FROM local_products WHERE id = ?').get('prod-v2-rice');
+      assert.equal(prodRow.code, 'V201');
+      assert.equal(prodRow.uom_config_status, 'resolved');
+      assert.equal(storeMod.getShopStockBalance(upgradedStore.db, 'shop-1', 'prod-v2-rice').qty, 8);
+
+      const outboxRows = storeMod.listOutboxForActor(upgradedStore.db, { username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+      assert.equal(outboxRows.length, 1);
+      assert.equal(outboxRows[0].operationId, 'op-v2-pending-001');
+      assert.equal(outboxRows[0].status, 'pending');
+
+      const billRow = upgradedStore.db.prepare('SELECT id, bill_no, net_amount_paise, cost_total_paise FROM local_bills WHERE id = ?').get('bill-v2-pending');
+      assert.equal(billRow.bill_no, 'SH1-V2-01');
+      assert.equal(billRow.net_amount_paise, 150000);
+      assert.equal(billRow.cost_total_paise, 130000);
+    } finally {
+      upgradedStore.close();
     }
   });
 } finally {

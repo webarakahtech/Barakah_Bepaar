@@ -1330,7 +1330,8 @@ export function computePosUnitChangeQuote(params: {
   const baseMasterUnit = selectedProduct.masterUnit || adminParent?.unit || selectedProduct.unit;
   const baseMasterUnitId = adminParent?.baseUnitId || selectedProduct.baseUnitId;
   const baseMasterBox = selectedProduct.boxSize || adminParent?.boxSize || 1;
-  const ratio = getUnitFactorRatio(newUnit, baseMasterUnit, baseMasterBox, baseUnits, baseMasterUnitId);
+  const basePackContentUnit = adminParent?.packContentUnit || selectedProduct.packContentUnit;
+  const ratio = getUnitFactorRatio(newUnit, baseMasterUnit, baseMasterBox, baseUnits, baseMasterUnitId, basePackContentUnit);
   const factor = ratio.factor;
   const newUnitCanon = getCanonicalUnitToken(newUnit, baseUnits, baseMasterUnitId, baseMasterUnit);
 

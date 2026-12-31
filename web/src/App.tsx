@@ -38,7 +38,7 @@ import {
   wasOnlineAutoSyncTriggeredWithin
 } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, loadAdminStore, saveAdminStore } from './lib/shopStore';
-import { getPermissionsForUser, savePermissionsForUser, UserLevel } from './lib/userStore';
+import { getPermissionsForUser, hasAnyShopManagerPermission, savePermissionsForUser, UserLevel } from './lib/userStore';
 import './styles/classicTheme.css';
 
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then(m => ({ default: m.AdminLayout })));
@@ -63,6 +63,7 @@ const ReceiptPaymentScreen = lazy(() => import('./components/TransactionScreens'
 const StockUtilityScreen = lazy(() => import('./components/TransactionScreens').then(m => ({ default: m.StockUtilityScreen })));
 const ShopTransferScreen = lazy(() => import('./components/ShopTransferScreen').then(m => ({ default: m.ShopTransferScreen })));
 const PosAttendanceScreen = lazy(() => import('./components/PosAttendanceScreen').then(m => ({ default: m.PosAttendanceScreen })));
+const PosShopManagerScreen = lazy(() => import('./components/PosShopManagerScreen').then(m => ({ default: m.PosShopManagerScreen })));
 const ReportsScreen = lazy(() => import('./components/ClassicReportsSuite').then(m => ({ default: m.ClassicReportsSuite })));
 const CompanyInfoScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CompanyInfoScreen })));
 const CalculatorScreen = lazy(() => import('./components/FileUtilityScreens').then(m => ({ default: m.CalculatorScreen })));
@@ -452,6 +453,19 @@ export const App: React.FC = () => {
               cashierUsername={currentUser?.username}
               shopId={currentUser?.shopId}
               isAdmin={isAdmin}
+            />
+          )
+          : null;
+
+      case 'shop_manager':
+        return (isAdmin || hasAnyShopManagerPermission(perms))
+          ? (
+            <PosShopManagerScreen
+              onClose={() => setActiveModule('sales_billing')}
+              isEnglish={isEnglish}
+              username={currentUser?.username || 'USER'}
+              userLevel={(currentUser?.role as UserLevel) || 'User'}
+              shopId={currentUser?.shopId}
             />
           )
           : null;

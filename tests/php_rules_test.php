@@ -720,7 +720,7 @@ assert_true($apiStrThrew, 'api_str must reject non-scalar array payloads');
 
 $leastPerms = default_permission_map(false);
 $adminPerms = default_permission_map(true);
-assert_true(count($leastPerms) === 26 && count($adminPerms) === 26, 'default_permission_map must define all 26 permission keys');
+assert_true(count($leastPerms) === 32 && count($adminPerms) === 32, 'default_permission_map must define all 32 permission keys (including 6 Shop Manager permissions)');
 assert_true(!in_array(true, array_values($leastPerms), true), 'default_permission_map(false) must deny all permissions by default');
 assert_true(!in_array(false, array_values($adminPerms), true), 'default_permission_map(true) must grant all permissions for Admin');
 
@@ -907,4 +907,75 @@ assert_true(
     'Variant legacy GST mapping must rewrite confirmed legacy slabs without guessing uncertain slabs'
 );
 
-echo "All PHP stock_rules & security unit tests passed (159 assertions).\n";
+// CR-03 Universal UOM: Bag = 10 Kg, Can = 5 L, Tin = 15 Kg, meta payload round-trip & EB tariff math
+assert_true(is_pack_container_token_php('tin'), 'Custom packaging container "Tin" must be recognized');
+assert_true(is_pack_container_token_php('can'), 'Packaging container "Can" must be recognized');
+
+$ratioBagKg = get_unit_factor_ratio_php('Kg', 'Bag', 10.0, [], null, 'Kg');
+assert_true(abs(($ratioBagKg['num'] / $ratioBagKg['den']) - 0.1) < 1e-8, '1 Kg inside 10 Kg Bag = 0.1 Bag');
+$ratioBagG = get_unit_factor_ratio_php('g', 'Bag', 10.0, [], null, 'Kg');
+assert_true(abs(($ratioBagG['num'] / $ratioBagG['den']) - 0.0001) < 1e-9, '1 g inside 10 Kg Bag = 0.0001 Bag (500g = 0.05 Bag)');
+$ratioCanMl = get_unit_factor_ratio_php('ml', 'Can', 5.0, [], null, 'L');
+assert_true(abs(($ratioCanMl['num'] / $ratioCanMl['den']) - 0.0002) < 1e-9, '1 ml inside 5 L Can = 0.0002 Can (500ml = 0.1 Can)');
+$ratioBoxPcs = get_unit_factor_ratio_php('Pcs', 'Box', 60.0, [], null, 'Pcs');
+assert_true(abs(($ratioBoxPcs['num'] / $ratioBoxPcs['den']) - (1.0 / 60.0)) < 1e-8, '1 Pcs inside 60 Pcs Box = 1/60 Box');
+
+$metaJson = encode_product_meta_payload([
+    'packContentQty' => 10,
+    'packContentUnit' => 'Kg',
+    'packContentUnitId' => 'U-01',
+    'uomConfigStatus' => 'resolved',
+    'extraRates' => [],
+    'variants' => [],
+]);
+$metaDecoded = decode_product_meta_payload($metaJson);
+assert_true((float) ($metaDecoded['packContentQty'] ?? 0) === 10.0 && ($metaDecoded['packContentUnit'] ?? '') === 'Kg' && ($metaDecoded['packContentUnitId'] ?? '') === 'U-01', 'CR-03 packContent metadata must survive encode/decode round-trip');
+
+require_once __DIR__ . '/../api/db.php';
+
+$ebFlat = cr03_compute_eb_totals_php([
+    'tariffType' => 'Flat',
+    'flatRatePerUnit' => 7.50,
+    'fixedMonthlyCharge' => 100.0,
+    'dutyPercent' => 10.0,
+    'additionalSurcharge' => 25.0,
+], 1200.0, 1400.0);
+assert_true((float) $ebFlat['unitsConsumed'] === 200.0 && (float) $ebFlat['energyCharges'] === 1500.0 && (float) $ebFlat['dutyAmount'] === 160.0 && (float) $ebFlat['totalBillAmount'] === 1785.0, 'CR-03 Flat EB calculator must compute exact charges dynamically');
+
+$ebSlab = cr03_compute_eb_totals_php([
+    'tariffType' => 'Slab',
+    'slabs' => [
+        ['fromUnit' => 0, 'toUnit' => 100, 'ratePerUnit' => 4.5],
+        ['fromUnit' => 100, 'toUnit' => 300, 'ratePerUnit' => 6.0],
+        ['fromUnit' => 300, 'toUnit' => null, 'ratePerUnit' => 8.0],
+    ],
+    'fixedMonthlyCharge' => 50.0,
+    'dutyPercent' => 0.0,
+    'additionalSurcharge' => 0.0,
+], 1000.0, 1350.0);
+// 100*4.5=450 + 200*6=1200 + 50*8=400 = 2050 energy + 50 fixed = 2100
+assert_true((float) $ebSlab['unitsConsumed'] === 350.0 && (float) $ebSlab['energyCharges'] === 2050.0 && (float) $ebSlab['totalBillAmount'] === 2100.0, 'CR-03 Multi-Slab EB calculator must bracket units cleanly');
+
+$ebOverlapThrew = false;
+try {
+    cr03_compute_eb_totals_php([
+        'tariffType' => 'Slab',
+        'slabs' => [
+            ['fromUnit' => 0, 'toUnit' => 150, 'ratePerUnit' => 5.0],
+            ['fromUnit' => 100, 'toUnit' => null, 'ratePerUnit' => 7.0],
+        ],
+    ], 100.0, 200.0);
+} catch (InvalidArgumentException $e) {
+    $ebOverlapThrew = true;
+}
+assert_true($ebOverlapThrew, 'CR-03 Overlapping EB slabs must be rejected');
+
+$ebNegThrew = false;
+try {
+    cr03_compute_eb_totals_php(['tariffType' => 'Flat', 'flatRatePerUnit' => 5.0], 500.0, 400.0);
+} catch (InvalidArgumentException $e) {
+    $ebNegThrew = true;
+}
+assert_true($ebNegThrew, 'CR-03 Current meter reading < previous reading must be rejected');
+
+echo "All PHP stock_rules & security unit tests passed (CR-03 + regression suite).\n";

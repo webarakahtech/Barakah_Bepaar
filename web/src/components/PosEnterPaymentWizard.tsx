@@ -512,7 +512,7 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                 இந்த கஸ்டமர் கடனா?
               </div>
               <div style={{ textAlign: 'center', fontSize: 11.5, color: '#64748B', marginBottom: 16 }}>
-                Is this a Credit (Udhaar) customer?
+                Is this a Credit (Udhar) customer?
               </div>
               <div style={{ display: 'flex', justifyContent: 'center', gap: 14 }}>
                 <button

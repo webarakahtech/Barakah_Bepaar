@@ -3,7 +3,7 @@ import { APP_VERSION_TAG } from '../lib/version';
 import { handleGlobalSpatialKeyboardNav } from '../lib/keyboardNav';
 import { useNetworkStatus } from '../lib/offlineSync';
 import { posAlert, posConfirm } from '../lib/posDialog';
-import { getPermissionsForUser, UserLevel } from '../lib/userStore';
+import { getPermissionsForUser, hasAnyShopManagerPermission, UserLevel } from '../lib/userStore';
 import { ErrorBoundary } from './ErrorBoundary';
 import { RejectedSyncDialog } from './RejectedSyncDialog';
 import barakahIcon from '../assets/barakah-icon.png';
@@ -40,6 +40,7 @@ const MODULE_LABELS: Record<string, string> = {
   stock_update: 'Stock Update',
   shop_transfer: 'Shop-to-Shop Transfer',
   staff_attendance: 'Staff Attendance & Biometrics',
+  shop_manager: 'Shop Staff, Shifts, Salary & Expenses',
   denomination: 'Denomination',
   paid_in_out: 'Paid In / Out',
   day_end_report: 'Day End Report',
@@ -269,6 +270,11 @@ export const MdiShell: React.FC<MdiShellProps> = ({
               <div className="win-dropdown-item" style={{ fontWeight: 'bold', color: '#0F766E' }} onClick={() => handleSelect('staff_attendance')}>
                 {isEnglish ? 'Staff Attendance & Fingerprint' : 'ஊழியர் வருகை & பயோமெட்ரிக்'}
               </div>
+              {(isAdmin || hasAnyShopManagerPermission(perms)) && (
+                <div className="win-dropdown-item" style={{ fontWeight: 'bold', color: '#1F4E63', borderTop: '1px dashed #CBD5E1' }} onClick={() => handleSelect('shop_manager')}>
+                  {isEnglish ? 'Shop Staff, Shifts, Salary & Expenses' : 'கடை ஊழியர், ஷிப்ட் & செலவுகள்'}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -466,6 +472,18 @@ export const MdiShell: React.FC<MdiShellProps> = ({
             </div>
           )}
         </div>
+
+        {/* SHOP MANAGER QUICK NAVBAR ENTRY (Hidden cleanly from plain Cashiers) */}
+        {(isAdmin || hasAnyShopManagerPermission(perms)) && (
+          <div
+            className={`win-menubar-item ${activeModule === 'shop_manager' ? 'open' : ''}`}
+            style={{ fontWeight: 'bold', color: '#1F4E63' }}
+            onClick={() => handleSelect('shop_manager')}
+            title={isEnglish ? 'Open Shop Manager Console (Staff, Shifts, Salary, Rent, Expenses & Profit)' : 'கடை மேலாளர் கட்டுப்பாட்டகம்'}
+          >
+            {isEnglish ? 'Shop Staff, Shifts, Salary & Expenses' : 'கடை ஊழியர், ஷிப்ட் & செலவுகள்'}
+          </div>
+        )}
 
         {/* SETTINGS MENU (Before Exit in navbar) */}
         <div className="win-menubar-item" onClick={() => { setOpenMenu(null); onOpenSettings(); }} title={isEnglish ? 'Settings & Hardware Configuration' : 'அமைப்புகள்'}>

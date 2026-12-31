@@ -35,7 +35,11 @@ const VALID_OP_TYPES = new Set([
   'upsert_customer',
   'upsert_product',
   'upsert_shop_rates',
-  'stock_adjust'
+  'stock_adjust',
+  'upsert_staff_allocation',
+  'upsert_eb_config',
+  'record_eb_bill',
+  'pay_eb_bill'
 ]);
 
 const DEVICE_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -204,11 +208,18 @@ function normalizeAuthScope(authScope) {
     username,
     role,
     shopId: resolvedShopId,
+    viewShopProfit: role === 'Administrator' || Boolean(authScope.viewShopProfit),
     ...(deviceId ? { deviceId } : {})
   };
 }
 
 // --- UOM & Quantity Helpers (aligned with web/src/lib/uom.ts & api/stock_rules.php) ---
+
+const PACK_CONTAINER_TOKENS = new Set([
+  'box', 'boxes', 'bag', 'bags', 'pack', 'packs', 'pkt', 'dozen', 'doz',
+  'tin', 'tins', 'can', 'cans', 'carton', 'cartons', 'ctn', 'crate', 'crates',
+  'jar', 'jars', 'bottle', 'bottles', 'tray', 'trays', 'sack', 'sacks', 'bundle', 'bundles'
+]);
 
 function inferUomMetadata(unitName, code) {
   const u = String(unitName || '').trim().toLowerCase();
@@ -231,7 +242,7 @@ function inferUomMetadata(unitName, code) {
   if (c === 'U-06' || ['box', 'boxes'].includes(u)) {
     return { semanticType: 'pack', canonicalCode: 'BOX' };
   }
-  if (c === 'U-07' || ['bag', 'bags'].includes(u)) {
+  if (c === 'U-07' || ['bag', 'bags', 'sack', 'sacks'].includes(u)) {
     return { semanticType: 'pack', canonicalCode: 'BAG' };
   }
   if (c === 'U-08' || ['pack', 'packs', 'pkt'].includes(u)) {
@@ -239,6 +250,9 @@ function inferUomMetadata(unitName, code) {
   }
   if (c === 'U-09' || ['dozen', 'doz'].includes(u)) {
     return { semanticType: 'pack', canonicalCode: 'DOZEN' };
+  }
+  if (PACK_CONTAINER_TOKENS.has(u)) {
+    return { semanticType: 'pack', canonicalCode: u.replace(/s$/, '').toUpperCase() };
   }
   return { semanticType: 'count' };
 }
@@ -285,36 +299,47 @@ function isDiscreteSellingUnit(unit, baseUnits, baseUnitId, productBaseUnit) {
   return getUomFamily(unit, baseUnits, baseUnitId, productBaseUnit) === 'count';
 }
 
-function getUnitFactorRatio(selectedUnit, baseUnit, boxSize = 1, baseUnits = [], baseUnitId = undefined) {
+function getUnitFactorRatio(selectedUnit, baseUnit, boxSize = 1, baseUnits = [], baseUnitId = undefined, packContentUnit = undefined) {
   const selDef = resolveUomDefinition(selectedUnit, baseUnits, baseUnitId, baseUnit);
   const baseDef = resolveUomDefinition(baseUnit, baseUnits, baseUnitId, baseUnit);
   const sel = getCanonicalUnitToken(selectedUnit, baseUnits, baseUnitId, baseUnit);
   const base = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId, baseUnit);
   const pack = Math.max(1, Number(boxSize) || 1);
+  const baseIsPack = baseDef.semanticType
+    ? baseDef.semanticType === 'pack'
+    : PACK_CONTAINER_TOKENS.has(base);
+  const selIsPack = selDef.semanticType
+    ? selDef.semanticType === 'pack'
+    : PACK_CONTAINER_TOKENS.has(sel);
+  const contentCanon = packContentUnit && String(packContentUnit).trim()
+    ? getCanonicalUnitToken(packContentUnit, baseUnits)
+    : '';
 
   if (sel === base || sel === '') return { num: 1, den: 1, factor: 1 };
 
   const isSingleCountSel = sel === 'nos' || sel === 'pack' || selDef.semanticType === 'count';
 
-  if (sel === 'bag' || sel === 'box') {
-    const num = base === 'bag' || base === 'box' ? 1 : pack;
-    return { num, den: 1, factor: num };
-  }
-  if (sel === 'pack') {
-    if (base === 'box' || base === 'bag') {
-      return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
+  if (selIsPack) {
+    if (sel === 'pack') {
+      if (baseIsPack) {
+        return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
+      }
+      return { num: 1, den: 1, factor: 1 };
     }
-    return { num: 1, den: 1, factor: 1 };
-  }
-  if (sel === 'dozen') {
-    if (base === 'bag' || base === 'box') {
-      return { num: 12, den: pack, factor: Number((12 / pack).toFixed(8)) };
+    if (sel === 'dozen') {
+      if (baseIsPack) {
+        return { num: 12, den: pack, factor: Number((12 / pack).toFixed(8)) };
+      }
+      return { num: 12, den: 1, factor: 12 };
     }
-    return { num: 12, den: 1, factor: 12 };
+    if (baseIsPack) {
+      return { num: 1, den: 1, factor: 1 };
+    }
+    return { num: pack, den: 1, factor: pack };
   }
 
   if (
-    (base === 'kg' || (baseDef.semanticType === 'weight' && !['g', 'gram', 'grams', 'bag'].includes(base))) &&
+    (base === 'kg' || (baseDef.semanticType === 'weight' && !['g', 'gram', 'grams'].includes(base) && !baseIsPack)) &&
     ['g', 'gram', 'grams'].includes(sel)
   ) {
     return { num: 1, den: 1000, factor: 0.001 };
@@ -324,7 +349,7 @@ function getUnitFactorRatio(selectedUnit, baseUnit, boxSize = 1, baseUnits = [],
   }
 
   if (
-    (base === 'l' || ['ltr', 'litre', 'liter'].includes(base) || (baseDef.semanticType === 'volume' && base !== 'ml')) &&
+    (base === 'l' || ['ltr', 'litre', 'liter'].includes(base) || (baseDef.semanticType === 'volume' && base !== 'ml' && !baseIsPack)) &&
     sel === 'ml'
   ) {
     return { num: 1, den: 1000, factor: 0.001 };
@@ -336,12 +361,23 @@ function getUnitFactorRatio(selectedUnit, baseUnit, boxSize = 1, baseUnits = [],
   if (base === 'dozen' && isSingleCountSel) {
     return { num: 1, den: 12, factor: Number((1 / 12).toFixed(8)) };
   }
-  if ((base === 'bag' || base === 'box') && (sel === 'kg' || sel === 'l' || isSingleCountSel)) {
-    return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
-  }
-  if ((base === 'bag' || base === 'box') && (sel === 'g' || sel === 'ml')) {
-    const den = pack * 1000;
-    return { num: 1, den, factor: Number((1 / den).toFixed(8)) };
+  if (baseIsPack) {
+    if (contentCanon === 'g' && sel === 'kg') {
+      return { num: 1000, den: pack, factor: Number((1000 / pack).toFixed(8)) };
+    }
+    if (contentCanon === 'ml' && sel === 'l') {
+      return { num: 1000, den: pack, factor: Number((1000 / pack).toFixed(8)) };
+    }
+    if (sel === 'kg' || sel === 'l' || isSingleCountSel || (contentCanon && sel === contentCanon)) {
+      return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
+    }
+    if (sel === 'g' || sel === 'ml') {
+      if (contentCanon === 'g' || contentCanon === 'ml') {
+        return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };
+      }
+      const den = pack * 1000;
+      return { num: 1, den, factor: Number((1 / den).toFixed(8)) };
+    }
   }
 
   return { num: 1, den: 1, factor: 1 };
@@ -722,7 +758,14 @@ function recordLocalBillTransaction(db, authScope, billPayload, hooks = {}) {
         );
       }
 
-      const ratio = getUnitFactorRatio(sellingUnit, baseUnit, boxSize, baseUnits, productRow.base_unit_id || undefined);
+      const ratio = getUnitFactorRatio(
+        sellingUnit,
+        baseUnit,
+        boxSize,
+        baseUnits,
+        productRow.base_unit_id || undefined,
+        productRow.pack_content_unit || undefined
+      );
       const useVariantFactor = Boolean(variantRow && Number(variantRow.factor_to_base) > 0);
       const effectiveFactor = useVariantFactor ? Number(variantRow.factor_to_base) : ratio.factor;
       const rawBaseQty = useVariantFactor
@@ -1210,10 +1253,10 @@ function recordLocalBillTransaction(db, authScope, billPayload, hooks = {}) {
         d.productId,
         resolvedShopId,
         -d.deductedMilli,
-        billId,
+        billNo || billId,
         operationId,
         scope.username,
-        `Local POS Bill ${billNo}`,
+        `Bill ${billNo}`,
         nowIso
       );
     }

@@ -125,11 +125,20 @@ function requireSqliteDb() {
 function syncOutboxMetaCounts() {
   if (!dataDir || !sqliteStore || !sqliteStore.db || sqliteStore.db.isClosed()) return;
   const counts = getOutboxCounts(sqliteStore.db);
-  updatePendingOperationsState(dataDir, {
-    pendingCount: counts.pendingCount + counts.syncingCount,
-    rejectedCount: counts.rejectedCount,
-    outcomeUnknownCount: counts.outcomeUnknownCount
-  });
+  const unresolvedSqlite =
+    Number(counts.pendingCount || 0) +
+    Number(counts.syncingCount || 0) +
+    Number(counts.rejectedCount || 0) +
+    Number(counts.outcomeUnknownCount || 0);
+  const cutover = getBrowserMigrationCutoverStatus(sqliteStore.db);
+  const lockStatus = getOriginLockStatus(dataDir);
+  if (unresolvedSqlite > 0 || cutover.cutoverActive || !lockStatus.hasUnresolvedOperations) {
+    updatePendingOperationsState(dataDir, {
+      pendingCount: counts.pendingCount + counts.syncingCount,
+      rejectedCount: counts.rejectedCount,
+      outcomeUnknownCount: counts.outcomeUnknownCount
+    });
+  }
   captureSqliteWatermark(sqliteStore.db, dataDir);
 }
 

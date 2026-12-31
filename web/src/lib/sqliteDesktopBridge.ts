@@ -32,6 +32,7 @@ export interface DesktopSqliteScope {
   role: 'Administrator' | 'User';
   shopId?: string;
   deviceId?: string;
+  viewShopProfit?: boolean;
 }
 
 export interface DesktopSqliteOutboxRow {
@@ -74,7 +75,11 @@ const SUPPORTED_PHASE6_DELTA_OPS = new Set<string>([
   'upsert_customer',
   'upsert_product',
   'upsert_shop_rates',
-  'stock_adjust'
+  'stock_adjust',
+  'upsert_staff_allocation',
+  'upsert_eb_config',
+  'record_eb_bill',
+  'pay_eb_bill'
 ]);
 
 interface DesktopOutboxCacheSnapshot {
@@ -153,7 +158,8 @@ export function resolveDesktopAuthScope(
     username: username.trim().toUpperCase(),
     role,
     shopId: shopId || 'Central',
-    deviceId: getOrCreateDesktopDeviceId()
+    deviceId: getOrCreateDesktopDeviceId(),
+    viewShopProfit: role === 'Administrator' || Boolean(identity?.permissions?.viewShopProfit)
   };
 }
 
@@ -371,7 +377,21 @@ export async function refreshDesktopOutboxCache(
 export async function mirrorCatalogSnapshotToDesktopSqlite(
   store: Pick<
     AdminStoreData,
-    'products' | 'customers' | 'taxSlabs' | 'baseUnits' | 'posFinancialConfig' | 'company'
+    | 'products'
+    | 'customers'
+    | 'taxSlabs'
+    | 'baseUnits'
+    | 'posFinancialConfig'
+    | 'company'
+    | 'shifts'
+    | 'expenses'
+    | 'staffAdvances'
+    | 'shopRentConfigs'
+    | 'shopRentPayments'
+    | 'ebConfigs'
+    | 'ebBills'
+    | 'staffAllocations'
+    | 'staffSalarySettlements'
   >,
   storeRevision?: number | null
 ): Promise<void> {
@@ -391,6 +411,15 @@ export async function mirrorCatalogSnapshotToDesktopSqlite(
     customers: Array.isArray(store.customers) ? store.customers : [],
     taxSlabs: Array.isArray(store.taxSlabs) ? store.taxSlabs : [],
     baseUnits: Array.isArray(store.baseUnits) ? store.baseUnits : [],
+    ...(Array.isArray(store.shifts) ? { shifts: store.shifts } : {}),
+    ...(Array.isArray(store.expenses) ? { expenses: store.expenses } : {}),
+    ...(Array.isArray(store.staffAdvances) ? { staffAdvances: store.staffAdvances } : {}),
+    ...(Array.isArray(store.shopRentConfigs) ? { shopRentConfigs: store.shopRentConfigs } : {}),
+    ...(Array.isArray(store.shopRentPayments) ? { shopRentPayments: store.shopRentPayments } : {}),
+    ...(Array.isArray(store.ebConfigs) ? { ebConfigs: store.ebConfigs } : {}),
+    ...(Array.isArray(store.ebBills) ? { ebBills: store.ebBills } : {}),
+    ...(Array.isArray(store.staffAllocations) ? { staffAllocations: store.staffAllocations } : {}),
+    ...(Array.isArray(store.staffSalarySettlements) ? { staffSalarySettlements: store.staffSalarySettlements } : {}),
     ...(store.posFinancialConfig ? { posFinancialConfig: store.posFinancialConfig } : {}),
     ...(store.company ? { company: store.company } : {}),
     ...(typeof storeRevision === 'number' && Number.isFinite(storeRevision)
@@ -524,6 +553,33 @@ export async function bootstrapDesktopSqliteForSession(
           Array.isArray(sqlSnap.baseUnits) && sqlSnap.baseUnits.length > 0
             ? (sqlSnap.baseUnits as AdminStoreData['baseUnits'])
             : current.baseUnits,
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).shifts) && ((sqlSnap as Record<string, unknown>).shifts as unknown[]).length > 0
+          ? { shifts: (sqlSnap as Record<string, unknown>).shifts as AdminStoreData['shifts'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).expenses) && ((sqlSnap as Record<string, unknown>).expenses as unknown[]).length > 0
+          ? { expenses: (sqlSnap as Record<string, unknown>).expenses as AdminStoreData['expenses'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).staffAdvances) && ((sqlSnap as Record<string, unknown>).staffAdvances as unknown[]).length > 0
+          ? { staffAdvances: (sqlSnap as Record<string, unknown>).staffAdvances as AdminStoreData['staffAdvances'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).shopRentConfigs) && ((sqlSnap as Record<string, unknown>).shopRentConfigs as unknown[]).length > 0
+          ? { shopRentConfigs: (sqlSnap as Record<string, unknown>).shopRentConfigs as AdminStoreData['shopRentConfigs'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).shopRentPayments) && ((sqlSnap as Record<string, unknown>).shopRentPayments as unknown[]).length > 0
+          ? { shopRentPayments: (sqlSnap as Record<string, unknown>).shopRentPayments as AdminStoreData['shopRentPayments'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).ebConfigs) && ((sqlSnap as Record<string, unknown>).ebConfigs as unknown[]).length > 0
+          ? { ebConfigs: (sqlSnap as Record<string, unknown>).ebConfigs as AdminStoreData['ebConfigs'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).ebBills) && ((sqlSnap as Record<string, unknown>).ebBills as unknown[]).length > 0
+          ? { ebBills: (sqlSnap as Record<string, unknown>).ebBills as AdminStoreData['ebBills'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).staffAllocations) && ((sqlSnap as Record<string, unknown>).staffAllocations as unknown[]).length > 0
+          ? { staffAllocations: (sqlSnap as Record<string, unknown>).staffAllocations as AdminStoreData['staffAllocations'] }
+          : {}),
+        ...(Array.isArray((sqlSnap as Record<string, unknown>).staffSalarySettlements) && ((sqlSnap as Record<string, unknown>).staffSalarySettlements as unknown[]).length > 0
+          ? { staffSalarySettlements: (sqlSnap as Record<string, unknown>).staffSalarySettlements as AdminStoreData['staffSalarySettlements'] }
+          : {}),
         bills: mergedBills,
         ...(sqlSnap.posFinancialConfig
           ? { posFinancialConfig: sqlSnap.posFinancialConfig as unknown as AdminStoreData['posFinancialConfig'] }
@@ -1008,6 +1064,31 @@ export async function runDesktopHybridSync(
                   customers: catRes.catalog.customers || [],
                   taxSlabs: catRes.catalog.taxSlabs || [],
                   baseUnits: catRes.catalog.baseUnits || [],
+                  ...(Array.isArray(catRes.catalog.shifts) ? { shifts: catRes.catalog.shifts } : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).expenses)
+                    ? { expenses: (catRes.catalog as Record<string, unknown>).expenses }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).staffAdvances)
+                    ? { staffAdvances: (catRes.catalog as Record<string, unknown>).staffAdvances }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).shopRentConfigs)
+                    ? { shopRentConfigs: (catRes.catalog as Record<string, unknown>).shopRentConfigs }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).shopRentPayments)
+                    ? { shopRentPayments: (catRes.catalog as Record<string, unknown>).shopRentPayments }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).ebConfigs)
+                    ? { ebConfigs: (catRes.catalog as Record<string, unknown>).ebConfigs }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).ebBills)
+                    ? { ebBills: (catRes.catalog as Record<string, unknown>).ebBills }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).staffAllocations)
+                    ? { staffAllocations: (catRes.catalog as Record<string, unknown>).staffAllocations }
+                    : {}),
+                  ...(Array.isArray((catRes.catalog as Record<string, unknown>).staffSalarySettlements)
+                    ? { staffSalarySettlements: (catRes.catalog as Record<string, unknown>).staffSalarySettlements }
+                    : {}),
                   ...(catRes.catalog.posFinancialConfig
                     ? { posFinancialConfig: catRes.catalog.posFinancialConfig }
                     : {}),
@@ -1073,6 +1154,33 @@ export async function runDesktopHybridSync(
                   sqlSnap.baseUnits.length > 0
                     ? (sqlSnap.baseUnits as AdminStoreData['baseUnits'])
                     : cur.baseUnits,
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).shifts) && ((sqlSnap as Record<string, unknown>).shifts as unknown[]).length > 0
+                  ? { shifts: (sqlSnap as Record<string, unknown>).shifts as AdminStoreData['shifts'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).expenses) && ((sqlSnap as Record<string, unknown>).expenses as unknown[]).length > 0
+                  ? { expenses: (sqlSnap as Record<string, unknown>).expenses as AdminStoreData['expenses'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).staffAdvances) && ((sqlSnap as Record<string, unknown>).staffAdvances as unknown[]).length > 0
+                  ? { staffAdvances: (sqlSnap as Record<string, unknown>).staffAdvances as AdminStoreData['staffAdvances'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).shopRentConfigs) && ((sqlSnap as Record<string, unknown>).shopRentConfigs as unknown[]).length > 0
+                  ? { shopRentConfigs: (sqlSnap as Record<string, unknown>).shopRentConfigs as AdminStoreData['shopRentConfigs'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).shopRentPayments) && ((sqlSnap as Record<string, unknown>).shopRentPayments as unknown[]).length > 0
+                  ? { shopRentPayments: (sqlSnap as Record<string, unknown>).shopRentPayments as AdminStoreData['shopRentPayments'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).ebConfigs) && ((sqlSnap as Record<string, unknown>).ebConfigs as unknown[]).length > 0
+                  ? { ebConfigs: (sqlSnap as Record<string, unknown>).ebConfigs as AdminStoreData['ebConfigs'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).ebBills) && ((sqlSnap as Record<string, unknown>).ebBills as unknown[]).length > 0
+                  ? { ebBills: (sqlSnap as Record<string, unknown>).ebBills as AdminStoreData['ebBills'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).staffAllocations) && ((sqlSnap as Record<string, unknown>).staffAllocations as unknown[]).length > 0
+                  ? { staffAllocations: (sqlSnap as Record<string, unknown>).staffAllocations as AdminStoreData['staffAllocations'] }
+                  : {}),
+                ...(Array.isArray((sqlSnap as Record<string, unknown>).staffSalarySettlements) && ((sqlSnap as Record<string, unknown>).staffSalarySettlements as unknown[]).length > 0
+                  ? { staffSalarySettlements: (sqlSnap as Record<string, unknown>).staffSalarySettlements as AdminStoreData['staffSalarySettlements'] }
+                  : {}),
                 bills: [...sqlBills, ...(cur.bills || []).filter((b) => !seenIds.has(b.id))],
                 ...(sqlSnap.posFinancialConfig
                   ? { posFinancialConfig: sqlSnap.posFinancialConfig as unknown as AdminStoreData['posFinancialConfig'] }

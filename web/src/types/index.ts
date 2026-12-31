@@ -30,6 +30,10 @@ export interface Product {
   unit: string;
   baseUnitId?: string;
   boxSize?: number;
+  packContentQty?: number;
+  packContentUnit?: string;
+  packContentUnitId?: string;
+  uomConfigStatus?: 'resolved' | 'ambiguous_review';
   isDecimal: boolean;
   isRateAlter?: boolean;
   isWeighingMachine: boolean;

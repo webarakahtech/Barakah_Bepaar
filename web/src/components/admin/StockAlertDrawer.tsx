@@ -64,7 +64,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
           <div>
             <div style={{ fontSize: 16, fontWeight: 700 }}>Alerts & Action Center</div>
             <div style={{ fontSize: 12, opacity: 0.85 }}>
-              {outItems.length} Out of Stock · {lowItems.length} Low Stock · {pendingBills.length} Pending Udhaar
+              {outItems.length} Out of Stock · {lowItems.length} Low Stock · {pendingBills.length} Pending Credit (Udhar)
             </div>
           </div>
           <button
@@ -100,7 +100,7 @@ export const StockAlertDrawer: React.FC<StockAlertDrawerProps> = ({
             onClick={() => setMode('udhaar')}
             className={`bb-drawer-tab ${mode === 'udhaar' ? 'active-udhaar' : ''}`}
           >
-            Udhaar ({pendingBills.length})
+            Credit (Udhar) ({pendingBills.length})
           </button>
         </div>
 

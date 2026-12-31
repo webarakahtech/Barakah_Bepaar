@@ -132,14 +132,16 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
 
     if (Array.isArray(snapshot.baseUnits)) {
       const stmt = db.prepare(
-        `INSERT INTO local_base_units (id, code, name, semantic_type, canonical_code, is_default_count, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO local_base_units (id, code, name, semantic_type, canonical_code, is_default_count, default_content_qty, default_content_unit, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            code = excluded.code,
            name = excluded.name,
            semantic_type = excluded.semantic_type,
            canonical_code = excluded.canonical_code,
            is_default_count = excluded.is_default_count,
+           default_content_qty = excluded.default_content_qty,
+           default_content_unit = excluded.default_content_unit,
            updated_at = excluded.updated_at`
       );
       for (const u of snapshot.baseUnits) {
@@ -151,6 +153,8 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
           String(u.semanticType || 'count').trim(),
           String(u.canonicalCode || '').trim(),
           u.isDefaultCount ? 1 : 0,
+          u.defaultContentQty !== undefined && u.defaultContentQty !== null ? Number(u.defaultContentQty) : null,
+          String(u.defaultContentUnit || '').trim(),
           nowIso
         );
         counts.baseUnits += 1;
@@ -161,6 +165,7 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
       const prodStmt = db.prepare(
         `INSERT INTO local_products (
           id, code, name, tamil_name, category, unit, base_unit_id, box_size,
+          pack_content_qty, pack_content_unit, pack_content_unit_id, uom_config_status, uom_config_note,
           purchase_price_paise, purchase_price_precision,
           mrp_paise, rate_paise, rate_precision,
           wholesale_rate_paise, wholesale_rate_precision,
@@ -170,7 +175,7 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
           is_decimal, is_rate_alter, is_weighing_machine,
           shop_rates_json, extra_rates_json, extra_barcodes_json,
           server_revision, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           code = excluded.code,
           name = excluded.name,
@@ -179,6 +184,11 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
           unit = excluded.unit,
           base_unit_id = excluded.base_unit_id,
           box_size = excluded.box_size,
+          pack_content_qty = excluded.pack_content_qty,
+          pack_content_unit = excluded.pack_content_unit,
+          pack_content_unit_id = excluded.pack_content_unit_id,
+          uom_config_status = excluded.uom_config_status,
+          uom_config_note = excluded.uom_config_note,
           purchase_price_paise = excluded.purchase_price_paise,
           purchase_price_precision = excluded.purchase_price_precision,
           mrp_paise = excluded.mrp_paise,
@@ -261,6 +271,11 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
           String(p.unit || 'Nos').trim(),
           String(p.baseUnitId || '').trim(),
           Math.max(1, Number(p.boxSize || 1)),
+          p.packContentQty !== undefined && p.packContentQty !== null ? Number(p.packContentQty) : null,
+          String(p.packContentUnit || '').trim(),
+          String(p.packContentUnitId || '').trim(),
+          String(p.uomConfigStatus || 'resolved').trim(),
+          String(p.uomConfigNote || '').trim(),
           toPaise(purchasePrice),
           purchasePrice,
           toPaise(p.mrp || 0),
@@ -410,6 +425,382 @@ function upsertCatalogSnapshot(db, snapshot = {}) {
           nowIso
         );
         counts.customers += 1;
+      }
+    }
+
+    if (Array.isArray(snapshot.shifts)) {
+      const shStmt = db.prepare(
+        `INSERT INTO local_shifts (id, name, shop_id, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           shop_id = excluded.shop_id,
+           start_time = excluded.start_time,
+           end_time = excluded.end_time,
+           grace_minutes = excluded.grace_minutes,
+           half_day_minutes = excluded.half_day_minutes,
+           overtime_multiplier = excluded.overtime_multiplier,
+           updated_at = excluded.updated_at`
+      );
+      for (const sh of snapshot.shifts) {
+        if (!sh || !sh.id || !sh.name) continue;
+        shStmt.run(
+          String(sh.id).trim(),
+          String(sh.name).trim(),
+          String(sh.shopId || '').trim(),
+          String(sh.startTime || '09:00').trim(),
+          String(sh.endTime || '21:00').trim(),
+          Math.max(0, Math.floor(Number(sh.graceMinutes ?? 15))),
+          Math.max(0, Math.floor(Number(sh.halfDayMinutes ?? 240))),
+          Number(sh.overtimeMultiplier ?? 1.5),
+          nowIso
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.expenses)) {
+      const exStmt = db.prepare(
+        `INSERT INTO local_expenses (
+           id, date, title, shop_id, category, amount_paise, status,
+           source_module, source_ref_id, operation_id, payment_mode, notes,
+           created_by, updated_by, reversal_reason, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           date = excluded.date,
+           title = excluded.title,
+           shop_id = excluded.shop_id,
+           category = excluded.category,
+           amount_paise = excluded.amount_paise,
+           status = excluded.status,
+           source_module = excluded.source_module,
+           source_ref_id = excluded.source_ref_id,
+           operation_id = excluded.operation_id,
+           payment_mode = excluded.payment_mode,
+           notes = excluded.notes,
+           updated_by = excluded.updated_by,
+           reversal_reason = excluded.reversal_reason,
+           updated_at = excluded.updated_at`
+      );
+      for (const ex of snapshot.expenses) {
+        if (!ex || !ex.id) continue;
+        exStmt.run(
+          String(ex.id).trim(),
+          String(ex.date || '').trim(),
+          String(ex.title || '').trim(),
+          String(ex.shopId || '').trim(),
+          String(ex.category || 'Misc').trim(),
+          toPaise(ex.amount || 0),
+          String(ex.status || 'Recognized').trim(),
+          String(ex.sourceModule || 'MANUAL').trim(),
+          String(ex.sourceRefId || '').trim(),
+          String(ex.operationId || '').trim(),
+          String(ex.paymentMode || 'CASH').trim(),
+          String(ex.notes || '').trim(),
+          String(ex.createdBy || '').trim(),
+          String(ex.updatedBy || '').trim(),
+          String(ex.reversalReason || '').trim(),
+          String(ex.updatedAt || nowIso).trim()
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.staffAdvances)) {
+      const advStmt = db.prepare(
+        `INSERT INTO local_staff_advances (
+           id, staff_id, staff_name, shop_id, date, amount_paise, method, note, expense_id, expense_posted, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           staff_id = excluded.staff_id,
+           staff_name = excluded.staff_name,
+           shop_id = excluded.shop_id,
+           date = excluded.date,
+           amount_paise = excluded.amount_paise,
+           method = excluded.method,
+           note = excluded.note,
+           expense_id = excluded.expense_id,
+           expense_posted = excluded.expense_posted,
+           updated_at = excluded.updated_at`
+      );
+      for (const a of snapshot.staffAdvances) {
+        if (!a || !a.id) continue;
+        advStmt.run(
+          String(a.id).trim(),
+          String(a.staffId || '').trim(),
+          String(a.staffName || '').trim(),
+          String(a.shopId || '').trim(),
+          String(a.date || '').trim(),
+          toPaise(a.amount || 0),
+          String(a.method || 'CASH').trim(),
+          String(a.note || '').trim(),
+          String(a.expenseId || '').trim(),
+          a.expensePosted ? 1 : 0,
+          nowIso
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.shopRentConfigs)) {
+      const rcStmt = db.prepare(
+        `INSERT INTO local_shop_rent_configs (
+           id, shop_id, landlord_name, landlord_phone, monthly_rent_paise, due_day,
+           security_deposit_paise, agreement_start_date, notes, status, updated_by, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(shop_id) DO UPDATE SET
+           id = excluded.id,
+           landlord_name = excluded.landlord_name,
+           landlord_phone = excluded.landlord_phone,
+           monthly_rent_paise = excluded.monthly_rent_paise,
+           due_day = excluded.due_day,
+           security_deposit_paise = excluded.security_deposit_paise,
+           agreement_start_date = excluded.agreement_start_date,
+           notes = excluded.notes,
+           status = excluded.status,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`
+      );
+      for (const rc of snapshot.shopRentConfigs) {
+        if (!rc || !rc.shopId) continue;
+        rcStmt.run(
+          String(rc.id || `rent-cfg-${rc.shopId}`).trim(),
+          String(rc.shopId).trim(),
+          String(rc.landlordName || '').trim(),
+          String(rc.landlordPhone || '').trim(),
+          toPaise(rc.monthlyRent || 0),
+          Math.max(1, Math.min(28, Math.floor(Number(rc.dueDay || 5)))),
+          toPaise(rc.securityDeposit || 0),
+          String(rc.agreementStartDate || '').trim(),
+          String(rc.notes || '').trim(),
+          String(rc.status || 'Active').trim(),
+          String(rc.updatedBy || '').trim(),
+          String(rc.updatedAt || nowIso).trim()
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.shopRentPayments)) {
+      const rpStmt = db.prepare(
+        `INSERT INTO local_shop_rent_payments (
+           id, shop_id, rent_config_id, billing_month, due_date, due_amount_paise,
+           paid_amount_paise, paid_date, payment_method, reference_no, status,
+           approved_by, expense_id, operation_id, notes, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           due_amount_paise = excluded.due_amount_paise,
+           paid_amount_paise = excluded.paid_amount_paise,
+           paid_date = excluded.paid_date,
+           payment_method = excluded.payment_method,
+           reference_no = excluded.reference_no,
+           status = excluded.status,
+           approved_by = excluded.approved_by,
+           expense_id = excluded.expense_id,
+           notes = excluded.notes`
+      );
+      for (const rp of snapshot.shopRentPayments) {
+        if (!rp || !rp.id || !rp.shopId || !rp.billingMonth) continue;
+        rpStmt.run(
+          String(rp.id).trim(),
+          String(rp.shopId).trim(),
+          String(rp.rentConfigId || '').trim(),
+          String(rp.billingMonth).trim(),
+          String(rp.dueDate || '').trim(),
+          toPaise(rp.dueAmount || 0),
+          toPaise(rp.paidAmount || 0),
+          String(rp.paidDate || '').trim(),
+          String(rp.paymentMethod || 'BANK').trim(),
+          String(rp.referenceNo || '').trim(),
+          String(rp.status || 'Paid').trim(),
+          String(rp.approvedBy || '').trim(),
+          String(rp.expenseId || '').trim(),
+          String(rp.operationId || '').trim(),
+          String(rp.notes || '').trim(),
+          String(rp.createdAt || nowIso).trim()
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.ebConfigs)) {
+      const ebStmt = db.prepare(
+        `INSERT INTO local_shop_eb_configs (
+           id, shop_id, tariff_name, meter_number, tariff_type, flat_rate_per_unit,
+           slabs_json, fixed_monthly_charge_paise, duty_percent, additional_surcharge_paise, updated_by, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(shop_id) DO UPDATE SET
+           id = excluded.id,
+           tariff_name = excluded.tariff_name,
+           meter_number = excluded.meter_number,
+           tariff_type = excluded.tariff_type,
+           flat_rate_per_unit = excluded.flat_rate_per_unit,
+           slabs_json = excluded.slabs_json,
+           fixed_monthly_charge_paise = excluded.fixed_monthly_charge_paise,
+           duty_percent = excluded.duty_percent,
+           additional_surcharge_paise = excluded.additional_surcharge_paise,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`
+      );
+      for (const ec of snapshot.ebConfigs) {
+        if (!ec || !ec.id || !ec.shopId) continue;
+        ebStmt.run(
+          String(ec.id).trim(),
+          String(ec.shopId).trim(),
+          String(ec.tariffName || '').trim(),
+          String(ec.meterNumber || '').trim(),
+          String(ec.tariffType || 'Slab').trim(),
+          Number(ec.flatRatePerUnit || 0),
+          JSON.stringify(Array.isArray(ec.slabs) ? ec.slabs : []),
+          toPaise(ec.fixedMonthlyCharge || 0),
+          Number(ec.dutyPercent || 0),
+          toPaise(ec.additionalSurcharge || 0),
+          String(ec.updatedBy || '').trim(),
+          String(ec.updatedAt || nowIso).trim()
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.ebBills)) {
+      const ebbStmt = db.prepare(
+        `INSERT INTO local_shop_eb_bills (
+           id, shop_id, config_id, billing_month, bill_number, reading_date, due_date,
+           previous_reading, current_reading, units_consumed, energy_charges_paise,
+           fixed_charges_paise, duty_amount_paise, additional_surcharge_paise, total_bill_amount_paise,
+           slab_breakdown_json, payment_status, paid_date, payment_method, paid_amount_paise,
+           expense_id, approved_by, operation_id, notes, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           units_consumed = excluded.units_consumed,
+           energy_charges_paise = excluded.energy_charges_paise,
+           fixed_charges_paise = excluded.fixed_charges_paise,
+           duty_amount_paise = excluded.duty_amount_paise,
+           additional_surcharge_paise = excluded.additional_surcharge_paise,
+           total_bill_amount_paise = excluded.total_bill_amount_paise,
+           slab_breakdown_json = excluded.slab_breakdown_json,
+           payment_status = excluded.payment_status,
+           paid_date = excluded.paid_date,
+           payment_method = excluded.payment_method,
+           paid_amount_paise = excluded.paid_amount_paise,
+           expense_id = excluded.expense_id,
+           approved_by = excluded.approved_by,
+           notes = excluded.notes`
+      );
+      for (const eb of snapshot.ebBills) {
+        if (!eb || !eb.id || !eb.shopId) continue;
+        ebbStmt.run(
+          String(eb.id).trim(),
+          String(eb.shopId).trim(),
+          String(eb.configId || '').trim(),
+          String(eb.billingMonth || '').trim(),
+          String(eb.billNumber || '').trim(),
+          String(eb.readingDate || eb.billDate || '').trim(),
+          String(eb.dueDate || '').trim(),
+          Number(eb.previousReading || 0),
+          Number(eb.currentReading || 0),
+          Number(eb.unitsConsumed || 0),
+          toPaise(eb.energyCharges || 0),
+          toPaise(eb.fixedCharges || 0),
+          toPaise(eb.dutyAmount || 0),
+          toPaise(eb.additionalSurcharge || 0),
+          toPaise(eb.totalBillAmount ?? eb.totalAmount ?? 0),
+          JSON.stringify(Array.isArray(eb.slabBreakdown) ? eb.slabBreakdown : []),
+          String(eb.paymentStatus || eb.status || 'Pending').trim(),
+          String(eb.paidDate || '').trim(),
+          String(eb.paymentMethod || 'CASH').trim(),
+          toPaise(eb.paidAmount || 0),
+          String(eb.expenseId || '').trim(),
+          String(eb.approvedBy || '').trim(),
+          String(eb.operationId || '').trim(),
+          String(eb.notes || '').trim(),
+          String(eb.createdAt || nowIso).trim()
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.staffAllocations)) {
+      const alStmt = db.prepare(
+        `INSERT INTO local_staff_allocations (
+           id, staff_id, staff_name, shop_id, shift_id, shift_name, allocation_type,
+           effective_from, effective_to, weekdays_json, role_at_shop, status,
+           notes, created_by, updated_at, operation_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           shop_id = excluded.shop_id,
+           shift_id = excluded.shift_id,
+           shift_name = excluded.shift_name,
+           allocation_type = excluded.allocation_type,
+           effective_from = excluded.effective_from,
+           effective_to = excluded.effective_to,
+           weekdays_json = excluded.weekdays_json,
+           role_at_shop = excluded.role_at_shop,
+           status = excluded.status,
+           notes = excluded.notes,
+           updated_at = excluded.updated_at`
+      );
+      for (const sa of snapshot.staffAllocations) {
+        if (!sa || !sa.id || !sa.staffId) continue;
+        alStmt.run(
+          String(sa.id).trim(),
+          String(sa.staffId).trim(),
+          String(sa.staffName || '').trim(),
+          String(sa.shopId || '').trim(),
+          String(sa.shiftId || '').trim(),
+          String(sa.shiftName || '').trim(),
+          String(sa.allocationType || 'Permanent').trim(),
+          String(sa.effectiveFrom || '').trim(),
+          String(sa.effectiveTo || '').trim(),
+          JSON.stringify(Array.isArray(sa.weekdays) ? sa.weekdays : []),
+          String(sa.roleAtShop || '').trim(),
+          String(sa.status || 'Active').trim(),
+          String(sa.notes || '').trim(),
+          String(sa.createdBy || '').trim(),
+          String(sa.updatedAt || nowIso).trim(),
+          String(sa.operationId || '').trim()
+        );
+      }
+    }
+
+    if (Array.isArray(snapshot.staffSalarySettlements)) {
+      const ssStmt = db.prepare(
+        `INSERT INTO local_staff_salary_settlements (
+           id, staff_id, staff_name, shop_id, billing_month, days_present, overtime_minutes,
+           gross_earned_paise, advances_deducted_paise, advances_already_expensed_paise,
+           net_payable_paid_paise, expense_posted_amount_paise, payment_method, paid_date,
+           approved_by, expense_id, operation_id, notes, status, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           gross_earned_paise = excluded.gross_earned_paise,
+           advances_deducted_paise = excluded.advances_deducted_paise,
+           advances_already_expensed_paise = excluded.advances_already_expensed_paise,
+           net_payable_paid_paise = excluded.net_payable_paid_paise,
+           expense_posted_amount_paise = excluded.expense_posted_amount_paise,
+           paid_date = excluded.paid_date,
+           payment_method = excluded.payment_method,
+           expense_id = excluded.expense_id,
+           approved_by = excluded.approved_by,
+           status = excluded.status,
+           notes = excluded.notes`
+      );
+      for (const ss of snapshot.staffSalarySettlements) {
+        if (!ss || !ss.id || !ss.staffId) continue;
+        ssStmt.run(
+          String(ss.id).trim(),
+          String(ss.staffId).trim(),
+          String(ss.staffName || '').trim(),
+          String(ss.shopId || '').trim(),
+          String(ss.billingMonth || '').trim(),
+          Number(ss.daysPresent || 0),
+          Math.max(0, Math.floor(Number(ss.overtimeMinutes || 0))),
+          toPaise(ss.grossEarned || 0),
+          toPaise(ss.advancesDeducted || 0),
+          toPaise(ss.advancesAlreadyExpensed || 0),
+          toPaise(ss.netPayablePaid || 0),
+          toPaise(ss.expensePostedAmount || 0),
+          String(ss.paymentMethod || 'BANK').trim(),
+          String(ss.paidDate || '').trim(),
+          String(ss.approvedBy || '').trim(),
+          String(ss.expenseId || '').trim(),
+          String(ss.operationId || '').trim(),
+          String(ss.notes || '').trim(),
+          String(ss.status || 'Settled').trim(),
+          String(ss.createdAt || nowIso).trim()
+        );
       }
     }
 
@@ -989,7 +1380,7 @@ function getLocalCatalogSnapshot(db, authScope) {
     }));
 
   const baseUnits = db
-    .prepare('SELECT id, code, name, semantic_type, canonical_code, is_default_count FROM local_base_units ORDER BY id ASC')
+    .prepare('SELECT id, code, name, semantic_type, canonical_code, is_default_count, default_content_qty, default_content_unit FROM local_base_units ORDER BY id ASC')
     .all()
     .map((r) => ({
       id: r.id,
@@ -997,7 +1388,11 @@ function getLocalCatalogSnapshot(db, authScope) {
       name: r.name,
       semanticType: r.semantic_type || 'count',
       canonicalCode: r.canonical_code || '',
-      isDefaultCount: Boolean(r.is_default_count)
+      isDefaultCount: Boolean(r.is_default_count),
+      ...(r.default_content_qty !== null && r.default_content_qty !== undefined
+        ? { defaultContentQty: Number(r.default_content_qty) }
+        : {}),
+      ...(r.default_content_unit ? { defaultContentUnit: r.default_content_unit } : {})
     }));
 
   const balRows = isAdmin
@@ -1060,6 +1455,13 @@ function getLocalCatalogSnapshot(db, authScope) {
         unit: p.unit || 'Nos',
         ...(p.base_unit_id ? { baseUnitId: p.base_unit_id } : {}),
         boxSize: Number(p.box_size || 1),
+        ...(p.pack_content_qty !== null && p.pack_content_qty !== undefined
+          ? { packContentQty: Number(p.pack_content_qty) }
+          : {}),
+        ...(p.pack_content_unit ? { packContentUnit: p.pack_content_unit } : {}),
+        ...(p.pack_content_unit_id ? { packContentUnitId: p.pack_content_unit_id } : {}),
+        ...(p.uom_config_status ? { uomConfigStatus: p.uom_config_status } : {}),
+        ...(p.uom_config_note ? { uomConfigNote: p.uom_config_note } : {}),
         purchasePrice,
         mrp: fromPaise(p.mrp_paise),
         rate: Number(p.rate_precision || fromPaise(p.rate_paise)),
@@ -1122,7 +1524,9 @@ function getLocalCatalogSnapshot(db, authScope) {
         baseQtyDeducted: fromMilliUnits(it.base_qty_deducted_milli),
         hqBaseRate: Number(it.hq_base_rate_precision || 0),
         rate: Number(it.rate_precision || fromPaise(it.rate_paise)),
-        cost: isAdmin ? Number(it.cost_precision || fromPaise(it.cost_paise)) : 0,
+        cost: (isAdmin || (scope.viewShopProfit && b.shop_id === scope.shopId))
+          ? Number(it.cost_precision || fromPaise(it.cost_paise))
+          : 0,
         total: fromPaise(it.line_total_paise),
         ...(it.tax_slab_id ? { taxSlabId: it.tax_slab_id } : {}),
         taxPercent: Number(it.tax_percent || 0),
@@ -1174,7 +1578,9 @@ function getLocalCatalogSnapshot(db, authScope) {
       pointsRedeemed: fromPaise(b.points_redeemed_paise),
       isGstBill: Boolean(b.is_gst_bill),
       ...(b.tax_classification ? { taxClassification: b.tax_classification } : {}),
-      costTotal: isAdmin ? fromPaise(b.cost_total_paise) : 0,
+      costTotal: (isAdmin || (scope.viewShopProfit && b.shop_id === scope.shopId))
+        ? fromPaise(b.cost_total_paise)
+        : 0,
       roundOff: fromPaise(b.round_off_paise),
       netAmount: fromPaise(b.net_amount_paise),
       paidAmount: fromPaise(b.paid_amount_paise),
@@ -1199,6 +1605,195 @@ function getLocalCatalogSnapshot(db, authScope) {
   const cfgRow = db.prepare("SELECT setting_value_json FROM local_app_settings WHERE setting_key = 'pos_financial_config' LIMIT 1").get();
   const compRow = db.prepare("SELECT setting_value_json FROM local_app_settings WHERE setting_key = 'company' LIMIT 1").get();
 
+  const shifts = (isAdmin
+    ? db.prepare('SELECT * FROM local_shifts ORDER BY id ASC').all()
+    : db.prepare("SELECT * FROM local_shifts WHERE shop_id = '' OR shop_id = ? ORDER BY id ASC").all(scope.shopId)
+  ).map((s) => ({
+    id: s.id,
+    name: s.name,
+    ...(s.shop_id ? { shopId: s.shop_id } : {}),
+    startTime: s.start_time,
+    endTime: s.end_time,
+    graceMinutes: Number(s.grace_minutes ?? 15),
+    halfDayMinutes: Number(s.half_day_minutes ?? 240),
+    overtimeMultiplier: Number(s.overtime_multiplier ?? 1.5)
+  }));
+
+  const expenses = (isAdmin
+    ? db.prepare('SELECT * FROM local_expenses ORDER BY date DESC, id DESC').all()
+    : db.prepare('SELECT * FROM local_expenses WHERE shop_id = ? ORDER BY date DESC, id DESC').all(scope.shopId)
+  ).map((e) => ({
+    id: e.id,
+    date: e.date,
+    title: e.title || '',
+    shopId: e.shop_id,
+    category: e.category,
+    amount: fromPaise(e.amount_paise),
+    status: e.status || 'Recognized',
+    sourceModule: e.source_module || 'MANUAL',
+    ...(e.source_ref_id ? { sourceRefId: e.source_ref_id } : {}),
+    ...(e.operation_id ? { operationId: e.operation_id } : {}),
+    ...(e.created_by ? { createdBy: e.created_by } : {}),
+    ...(e.updated_by ? { updatedBy: e.updated_by } : {}),
+    ...(e.updated_at ? { updatedAt: e.updated_at } : {}),
+    ...(e.reversal_reason ? { reversalReason: e.reversal_reason } : {}),
+    ...(e.payment_mode ? { paymentMode: e.payment_mode } : {}),
+    ...(e.notes ? { notes: e.notes } : {})
+  }));
+
+  const staffAdvances = (isAdmin
+    ? db.prepare('SELECT * FROM local_staff_advances ORDER BY date DESC, id DESC').all()
+    : db.prepare('SELECT * FROM local_staff_advances WHERE shop_id = ? ORDER BY date DESC, id DESC').all(scope.shopId)
+  ).map((a) => ({
+    id: a.id,
+    date: a.date,
+    staffId: a.staff_id,
+    staffName: a.staff_name || '',
+    ...(a.shop_id ? { shopId: a.shop_id } : {}),
+    amount: fromPaise(a.amount_paise),
+    method: a.method || 'CASH',
+    note: a.note || '',
+    ...(a.expense_id ? { expenseId: a.expense_id } : {}),
+    ...(a.expense_posted ? { expensePosted: true } : {})
+  }));
+
+  const shopRentConfigs = (isAdmin
+    ? db.prepare('SELECT * FROM local_shop_rent_configs ORDER BY shop_id ASC').all()
+    : db.prepare('SELECT * FROM local_shop_rent_configs WHERE shop_id = ?').all(scope.shopId)
+  ).map((rc) => ({
+    id: rc.id,
+    shopId: rc.shop_id,
+    landlordName: rc.landlord_name || '',
+    ...(rc.landlord_phone ? { landlordPhone: rc.landlord_phone } : {}),
+    monthlyRent: fromPaise(rc.monthly_rent_paise),
+    dueDay: Number(rc.due_day || 5),
+    ...(rc.security_deposit_paise ? { securityDeposit: fromPaise(rc.security_deposit_paise) } : {}),
+    ...(rc.agreement_start_date ? { agreementStartDate: rc.agreement_start_date } : {}),
+    ...(rc.notes ? { notes: rc.notes } : {}),
+    status: rc.status || 'Active',
+    ...(rc.updated_by ? { updatedBy: rc.updated_by } : {}),
+    ...(rc.updated_at ? { updatedAt: rc.updated_at } : {})
+  }));
+
+  const shopRentPayments = (isAdmin
+    ? db.prepare('SELECT * FROM local_shop_rent_payments ORDER BY billing_month DESC, id DESC').all()
+    : db.prepare('SELECT * FROM local_shop_rent_payments WHERE shop_id = ? ORDER BY billing_month DESC, id DESC').all(scope.shopId)
+  ).map((rp) => ({
+    id: rp.id,
+    shopId: rp.shop_id,
+    ...(rp.rent_config_id ? { rentConfigId: rp.rent_config_id } : {}),
+    billingMonth: rp.billing_month,
+    dueDate: rp.due_date || '',
+    dueAmount: fromPaise(rp.due_amount_paise),
+    paidAmount: fromPaise(rp.paid_amount_paise),
+    ...(rp.paid_date ? { paidDate: rp.paid_date } : {}),
+    ...(rp.payment_method ? { paymentMethod: rp.payment_method } : {}),
+    ...(rp.reference_no ? { referenceNo: rp.reference_no } : {}),
+    status: rp.status || 'Paid',
+    ...(rp.approved_by ? { approvedBy: rp.approved_by } : {}),
+    ...(rp.expense_id ? { expenseId: rp.expense_id } : {}),
+    ...(rp.operation_id ? { operationId: rp.operation_id } : {}),
+    ...(rp.notes ? { notes: rp.notes } : {}),
+    createdAt: rp.created_at
+  }));
+
+  const ebConfigs = (isAdmin
+    ? db.prepare('SELECT * FROM local_shop_eb_configs ORDER BY shop_id ASC').all()
+    : db.prepare('SELECT * FROM local_shop_eb_configs WHERE shop_id = ?').all(scope.shopId)
+  ).map((ec) => ({
+    id: ec.id,
+    shopId: ec.shop_id,
+    tariffName: ec.tariff_name || '',
+    ...(ec.meter_number ? { meterNumber: ec.meter_number } : {}),
+    tariffType: ec.tariff_type || 'Slab',
+    flatRatePerUnit: Number(ec.flat_rate_per_unit || 0),
+    slabs: parseJsonSafe(ec.slabs_json, []),
+    fixedMonthlyCharge: fromPaise(ec.fixed_monthly_charge_paise),
+    dutyPercent: Number(ec.duty_percent || 0),
+    additionalSurcharge: fromPaise(ec.additional_surcharge_paise),
+    ...(ec.updated_by ? { updatedBy: ec.updated_by } : {}),
+    ...(ec.updated_at ? { updatedAt: ec.updated_at } : {})
+  }));
+
+  const ebBills = (isAdmin
+    ? db.prepare('SELECT * FROM local_shop_eb_bills ORDER BY reading_date DESC, id DESC').all()
+    : db.prepare('SELECT * FROM local_shop_eb_bills WHERE shop_id = ? ORDER BY reading_date DESC, id DESC').all(scope.shopId)
+  ).map((eb) => ({
+    id: eb.id,
+    shopId: eb.shop_id,
+    ...(eb.config_id ? { configId: eb.config_id } : {}),
+    billingMonth: eb.billing_month,
+    ...(eb.bill_number ? { billNumber: eb.bill_number } : {}),
+    readingDate: eb.reading_date,
+    ...(eb.due_date ? { dueDate: eb.due_date } : {}),
+    previousReading: Number(eb.previous_reading || 0),
+    currentReading: Number(eb.current_reading || 0),
+    unitsConsumed: Number(eb.units_consumed || 0),
+    energyCharges: fromPaise(eb.energy_charges_paise),
+    fixedCharges: fromPaise(eb.fixed_charges_paise),
+    dutyAmount: fromPaise(eb.duty_amount_paise),
+    additionalSurcharge: fromPaise(eb.additional_surcharge_paise),
+    totalBillAmount: fromPaise(eb.total_bill_amount_paise),
+    slabBreakdown: parseJsonSafe(eb.slab_breakdown_json, []),
+    paymentStatus: eb.payment_status || 'Pending',
+    ...(eb.paid_date ? { paidDate: eb.paid_date } : {}),
+    ...(eb.payment_method ? { paymentMethod: eb.payment_method } : {}),
+    ...(eb.paid_amount_paise ? { paidAmount: fromPaise(eb.paid_amount_paise) } : {}),
+    ...(eb.expense_id ? { expenseId: eb.expense_id } : {}),
+    ...(eb.approved_by ? { approvedBy: eb.approved_by } : {}),
+    ...(eb.operation_id ? { operationId: eb.operation_id } : {}),
+    ...(eb.notes ? { notes: eb.notes } : {}),
+    createdAt: eb.created_at
+  }));
+
+  const staffAllocations = (isAdmin
+    ? db.prepare('SELECT * FROM local_staff_allocations ORDER BY updated_at DESC').all()
+    : db.prepare('SELECT * FROM local_staff_allocations WHERE shop_id = ? ORDER BY updated_at DESC').all(scope.shopId)
+  ).map((sa) => ({
+    id: sa.id,
+    staffId: sa.staff_id,
+    ...(sa.staff_name ? { staffName: sa.staff_name } : {}),
+    shopId: sa.shop_id,
+    shiftId: sa.shift_id,
+    ...(sa.shift_name ? { shiftName: sa.shift_name } : {}),
+    allocationType: sa.allocation_type || 'Permanent',
+    effectiveFrom: sa.effective_from || '',
+    ...(sa.effective_to ? { effectiveTo: sa.effective_to } : {}),
+    ...(sa.weekdays_json ? { weekdays: parseJsonSafe(sa.weekdays_json, []) } : {}),
+    ...(sa.role_at_shop ? { roleAtShop: sa.role_at_shop } : {}),
+    status: sa.status || 'Active',
+    ...(sa.notes ? { notes: sa.notes } : {}),
+    ...(sa.created_by ? { createdBy: sa.created_by } : {}),
+    ...(sa.updated_at ? { updatedAt: sa.updated_at } : {}),
+    ...(sa.operation_id ? { operationId: sa.operation_id } : {})
+  }));
+
+  const staffSalarySettlements = (isAdmin
+    ? db.prepare('SELECT * FROM local_staff_salary_settlements ORDER BY billing_month DESC, id DESC').all()
+    : db.prepare('SELECT * FROM local_staff_salary_settlements WHERE shop_id = ? ORDER BY billing_month DESC, id DESC').all(scope.shopId)
+  ).map((ss) => ({
+    id: ss.id,
+    staffId: ss.staff_id,
+    staffName: ss.staff_name || '',
+    shopId: ss.shop_id,
+    billingMonth: ss.billing_month,
+    daysPresent: Number(ss.days_present || 0),
+    overtimeMinutes: Number(ss.overtime_minutes || 0),
+    grossEarned: fromPaise(ss.gross_earned_paise),
+    advancesDeducted: fromPaise(ss.advances_deducted_paise),
+    advancesAlreadyExpensed: fromPaise(ss.advances_already_expensed_paise),
+    netPayablePaid: fromPaise(ss.net_payable_paid_paise),
+    expensePostedAmount: fromPaise(ss.expense_posted_amount_paise),
+    paymentMethod: ss.payment_method || 'BANK',
+    paidDate: ss.paid_date,
+    approvedBy: ss.approved_by || '',
+    ...(ss.expense_id ? { expenseId: ss.expense_id } : {}),
+    ...(ss.operation_id ? { operationId: ss.operation_id } : {}),
+    ...(ss.notes ? { notes: ss.notes } : {}),
+    status: ss.status || 'Settled',
+    createdAt: ss.created_at
+  }));
+
   return {
     storeRevision: revRow ? Math.max(0, Math.floor(Number(parseJsonSafe(revRow.setting_value_json, 0)) || 0)) : 0,
     products,
@@ -1206,6 +1801,15 @@ function getLocalCatalogSnapshot(db, authScope) {
     taxSlabs,
     baseUnits,
     bills,
+    shifts,
+    expenses,
+    staffAdvances,
+    shopRentConfigs,
+    shopRentPayments,
+    ebConfigs,
+    ebBills,
+    staffAllocations,
+    staffSalarySettlements,
     posFinancialConfig: cfgRow ? parseJsonSafe(cfgRow.setting_value_json, undefined) : undefined,
     company: compRow ? parseJsonSafe(compRow.setting_value_json, undefined) : undefined,
     checkpoints: getSyncCheckpointsForActor(db, scope)

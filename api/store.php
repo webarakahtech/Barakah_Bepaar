@@ -125,14 +125,7 @@ if ($method === 'GET') {
 
     $purchases = fetch_all_purchases_hydrated($pdo);
 
-    $expenses = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'title' => $r['title'],
-        'category' => $r['category'],
-        'shopId' => $r['shop_id'],
-        'amount' => (float) $r['amount'],
-    ], $pdo->query('SELECT * FROM expenses ORDER BY date DESC')->fetchAll());
+    $expenses = fetch_all_expenses_hydrated($pdo);
 
     $allocations = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -245,15 +238,8 @@ if ($method === 'GET') {
     $staff = fetch_all_staff_with_biometrics($pdo, true);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
 
-    $staffAdvances = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'staffId' => $r['staff_id'],
-        'staffName' => $r['staff_name'],
-        'amount' => (float) $r['amount'],
-        'method' => $r['method'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM staff_advances ORDER BY date DESC')->fetchAll());
+    $staffAdvances = fetch_all_staff_advances_hydrated($pdo);
+    $cr03Cols = fetch_cr03_collections($pdo);
 
     $company = decode_json_col($settingsMap['company'] ?? null, [
         'name' => 'Barakah Bepaar Retail & Wholesale',
@@ -287,6 +273,12 @@ if ($method === 'GET') {
         'staff' => $staff,
         'attendanceLogs' => $attendanceLogs,
         'staffAdvances' => $staffAdvances,
+        'shopRentConfigs' => $cr03Cols['shopRentConfigs'],
+        'shopRentPayments' => $cr03Cols['shopRentPayments'],
+        'ebConfigs' => $cr03Cols['ebConfigs'],
+        'ebBills' => $cr03Cols['ebBills'],
+        'staffAllocations' => $cr03Cols['staffAllocations'],
+        'staffSalarySettlements' => $cr03Cols['staffSalarySettlements'],
         'stockMovements' => $stockMovements,
         'ownerWhatsapp' => $settingsMap['ownerWhatsapp'] ?? '',
     ];
@@ -368,6 +360,8 @@ if ($method === 'POST') {
         $existingBillMetaMap = load_all_bill_metadata($pdo);
         $tablesToReset = [
             'shop_stock_balances',
+            'shop_rent_payments', 'shop_rent_configs', 'shop_eb_bills', 'shop_eb_configs',
+            'staff_allocations', 'staff_salary_settlements',
             'bill_metadata', 'bill_items', 'bills', 'purchases', 'purchase_returns', 'vendor_payments',
             'sales_returns', 'customer_payments', 'expenses', 'stock_allocations',
             'shop_transfer_meta', 'shop_transfers', 'denomination_logs', 'attendance_logs', 'staff_advances',
@@ -566,9 +560,17 @@ if ($method === 'POST') {
         }
 
         // Expenses
-        $stmtExp = $pdo->prepare('INSERT INTO expenses (id, date, title, category, shop_id, amount) VALUES (?, ?, ?, ?, ?, ?)');
+        $stmtExp = $pdo->prepare(
+            'INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, notes, created_by, updated_by, updated_at, reversal_reason, operation_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
         foreach ($store['expenses'] ?? [] as $e) {
-            $stmtExp->execute([$e['id'], $e['date'], $e['title'], $e['category'] ?? '', $e['shopId'] ?? 'shop-1', $e['amount'] ?? 0]);
+            $stmtExp->execute([
+                $e['id'], $e['date'], $e['title'], $e['category'] ?? '', $e['shopId'] ?? 'shop-1', $e['amount'] ?? 0,
+                $e['status'] ?? 'Recognized', $e['sourceModule'] ?? null, $e['sourceRefId'] ?? null,
+                $e['paymentMode'] ?? null, $e['notes'] ?? null, $e['createdBy'] ?? null,
+                $e['updatedBy'] ?? null, $e['updatedAt'] ?? null, $e['reversalReason'] ?? null, $e['operationId'] ?? null,
+            ]);
         }
 
         // Allocations
@@ -668,12 +670,12 @@ if ($method === 'POST') {
 
         // Shifts
         $stmtShift = $pdo->prepare(
-            'INSERT INTO shifts (id, name, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier)
-             VALUES (?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO shifts (id, name, shop_id, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['shifts'] ?? [] as $sh) {
             $stmtShift->execute([
-                $sh['id'], $sh['name'], $sh['startTime'], $sh['endTime'],
+                $sh['id'], $sh['name'], $sh['shopId'] ?? null, $sh['startTime'], $sh['endTime'],
                 $sh['graceMinutes'] ?? 15, $sh['halfDayMinutes'] ?? 240, $sh['overtimeMultiplier'] ?? 1.5,
             ]);
         }
@@ -729,14 +731,41 @@ if ($method === 'POST') {
 
         // Staff Advances
         $stmtAdv = $pdo->prepare(
-            'INSERT INTO staff_advances (id, date, staff_id, staff_name, amount, method, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO staff_advances (id, date, staff_id, staff_name, shop_id, amount, method, note, expense_id, expense_posted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         foreach ($store['staffAdvances'] ?? [] as $adv) {
             $stmtAdv->execute([
-                $adv['id'], $adv['date'], $adv['staffId'], $adv['staffName'],
+                $adv['id'], $adv['date'], $adv['staffId'], $adv['staffName'], $adv['shopId'] ?? null,
                 $adv['amount'] ?? 0, $adv['method'] ?? 'CASH', $adv['note'] ?? '',
+                $adv['expenseId'] ?? null, !empty($adv['expensePosted']) ? 1 : 0,
             ]);
+        }
+
+        // CR-03 Collections
+        $stmtRCfg = $pdo->prepare('INSERT INTO shop_rent_configs (id, shop_id, landlord_name, landlord_phone, monthly_rent, due_day, security_deposit, agreement_start_date, notes, status, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($store['shopRentConfigs'] ?? [] as $rc) {
+            $stmtRCfg->execute([$rc['id'], $rc['shopId'], $rc['landlordName'], $rc['landlordPhone'] ?? null, $rc['monthlyRent'] ?? 0, $rc['dueDay'] ?? 5, $rc['securityDeposit'] ?? 0, $rc['agreementStartDate'] ?? null, $rc['notes'] ?? null, $rc['status'] ?? 'Active', $rc['updatedBy'] ?? null, $rc['updatedAt'] ?? null]);
+        }
+        $stmtRPay = $pdo->prepare('INSERT INTO shop_rent_payments (id, shop_id, rent_config_id, billing_month, due_date, due_amount, paid_amount, paid_date, payment_method, reference_no, status, approved_by, expense_id, operation_id, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($store['shopRentPayments'] ?? [] as $rp) {
+            $stmtRPay->execute([$rp['id'], $rp['shopId'], $rp['rentConfigId'] ?? null, $rp['billingMonth'], $rp['dueDate'], $rp['dueAmount'] ?? 0, $rp['paidAmount'] ?? 0, $rp['paidDate'] ?? null, $rp['paymentMethod'] ?? null, $rp['referenceNo'] ?? null, $rp['status'] ?? 'Pending', $rp['approvedBy'] ?? null, $rp['expenseId'] ?? null, $rp['operationId'] ?? null, $rp['notes'] ?? null, $rp['createdAt'] ?? gmdate('c')]);
+        }
+        $stmtEbCfg = $pdo->prepare('INSERT INTO shop_eb_configs (id, shop_id, tariff_name, meter_number, tariff_type, flat_rate_per_unit, slabs_json, fixed_monthly_charge, duty_percent, additional_surcharge, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($store['ebConfigs'] ?? [] as $ec) {
+            $stmtEbCfg->execute([$ec['id'], $ec['shopId'], $ec['tariffName'], $ec['meterNumber'] ?? null, $ec['tariffType'] ?? 'Flat', $ec['flatRatePerUnit'] ?? 0, json_encode($ec['slabs'] ?? []), $ec['fixedMonthlyCharge'] ?? 0, $ec['dutyPercent'] ?? 0, $ec['additionalSurcharge'] ?? 0, $ec['updatedBy'] ?? null, $ec['updatedAt'] ?? null]);
+        }
+        $stmtEbBill = $pdo->prepare('INSERT INTO shop_eb_bills (id, shop_id, config_id, billing_month, bill_number, reading_date, due_date, previous_reading, current_reading, units_consumed, energy_charges, fixed_charges, duty_amount, additional_surcharge, total_bill_amount, slab_breakdown_json, payment_status, paid_date, payment_method, paid_amount, expense_id, approved_by, operation_id, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($store['ebBills'] ?? [] as $eb) {
+            $stmtEbBill->execute([$eb['id'], $eb['shopId'], $eb['configId'] ?? null, $eb['billingMonth'], $eb['billNumber'] ?? null, $eb['readingDate'], $eb['dueDate'] ?? null, $eb['previousReading'] ?? 0, $eb['currentReading'] ?? 0, $eb['unitsConsumed'] ?? 0, $eb['energyCharges'] ?? 0, $eb['fixedCharges'] ?? 0, $eb['dutyAmount'] ?? 0, $eb['additionalSurcharge'] ?? 0, $eb['totalBillAmount'] ?? 0, json_encode($eb['slabBreakdown'] ?? []), $eb['paymentStatus'] ?? 'Pending', $eb['paidDate'] ?? null, $eb['paymentMethod'] ?? null, $eb['paidAmount'] ?? 0, $eb['expenseId'] ?? null, $eb['approvedBy'] ?? null, $eb['operationId'] ?? null, $eb['notes'] ?? null, $eb['createdAt'] ?? gmdate('c')]);
+        }
+        $stmtSAlloc = $pdo->prepare('INSERT INTO staff_allocations (id, staff_id, staff_name, shop_id, shift_id, shift_name, allocation_type, effective_from, effective_to, weekdays_json, role_at_shop, status, notes, created_by, updated_at, operation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($store['staffAllocations'] ?? [] as $sa) {
+            $stmtSAlloc->execute([$sa['id'], $sa['staffId'], $sa['staffName'] ?? null, $sa['shopId'], $sa['shiftId'], $sa['shiftName'] ?? null, $sa['allocationType'] ?? 'Permanent', $sa['effectiveFrom'], $sa['effectiveTo'] ?? null, isset($sa['weekdays']) ? json_encode($sa['weekdays']) : null, $sa['roleAtShop'] ?? null, $sa['status'] ?? 'Active', $sa['notes'] ?? null, $sa['createdBy'] ?? null, $sa['updatedAt'] ?? null, $sa['operationId'] ?? null]);
+        }
+        $stmtSal = $pdo->prepare('INSERT INTO staff_salary_settlements (id, staff_id, staff_name, shop_id, billing_month, days_present, overtime_minutes, gross_earned, advances_deducted, advances_already_expensed, net_payable_paid, expense_posted_amount, payment_method, paid_date, approved_by, expense_id, operation_id, notes, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($store['staffSalarySettlements'] ?? [] as $ss) {
+            $stmtSal->execute([$ss['id'], $ss['staffId'], $ss['staffName'], $ss['shopId'], $ss['billingMonth'], $ss['daysPresent'] ?? 0, $ss['overtimeMinutes'] ?? 0, $ss['grossEarned'] ?? 0, $ss['advancesDeducted'] ?? 0, $ss['advancesAlreadyExpensed'] ?? 0, $ss['netPayablePaid'] ?? 0, $ss['expensePostedAmount'] ?? 0, $ss['paymentMethod'] ?? 'BANK', $ss['paidDate'], $ss['approvedBy'], $ss['expenseId'] ?? null, $ss['operationId'] ?? null, $ss['notes'] ?? null, $ss['status'] ?? 'Settled', $ss['createdAt'] ?? gmdate('c')]);
         }
 
         $nextRevision = bump_store_revision($pdo, [

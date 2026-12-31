@@ -83,18 +83,29 @@ import {
   resolveCustomerPaymentShopId,
   validateExactSettlementAmount
 } from '../../lib/shopStore';
-import { addStock3, roundStock3, sumShopStocks } from '../../lib/uom';
+import {
+  addStock3,
+  isPackContainerUnit,
+  resolveDefaultPackContentUnit,
+  roundStock3,
+  sumShopStocks,
+  toMilliUnits
+} from '../../lib/uom';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
 import { buildGstr1ExportData, buildGstr1ReconciliationRows } from '../../lib/posBillingHelpers';
 import { isDecimalUnit, parseAllocationQtyToSafeMilli } from '../../lib/hqAllocation';
-import { toMilliUnits } from '../../lib/uom';
+import { computeShopProfitabilityMatrix } from '../../lib/cr03ExpensesAndProfit';
 import {
-  loadUsers,
-  saveUsers,
-  UserAccount,
-  getPermissionsForUser,
-  savePermissionsForUser,
+  CASHIER_PRESET_PERMISSIONS,
   createAllPermissions,
+  getPermissionsForUser,
+  hasAnyShopManagerPermission,
+  inferPosRolePreset,
+  loadUsers,
+  savePermissionsForUser,
+  saveUsers,
+  SHOP_MANAGER_PRESET_PERMISSIONS,
+  UserAccount,
   UserPermissions
 } from '../../lib/userStore';
 import {
@@ -1310,7 +1321,7 @@ export const AdminOrdersView: React.FC<{
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <div>
             <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--bb-accent-link)' }}>
-              {isEnglish ? 'Accounts Ledger — Enter Bill Number to Check Pending Udhaar' : 'கணக்கு பேரேடு — நிலுவை உதார் பார்க்க பில் எண்ணை உள்ளிடவும்'}
+              {isEnglish ? 'Accounts Ledger — Enter Bill Number to Check Pending Credit (Udhar)' : 'கணக்கு பேரேடு — நிலுவை கடன் (உதார்) பார்க்க பில் எண்ணை உள்ளிடவும்'}
             </div>
             <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
               {isEnglish ? 'Try e.g.' : 'உதாரணம்:'} <code>SH1-0117</code> {isEnglish ? 'or' : 'அல்லது'} <code>SH1-0114</code> {isEnglish ? 'to view paid & pending amounts or record part-payment' : 'செலுத்திய & நிலுவை தொகையை பார்க்க அல்லது பகுதி கட்டணம் பதிவு செய்ய'}
@@ -1483,7 +1494,7 @@ export const AdminOrdersView: React.FC<{
                 },
                 { key: 'summary', label: isEnglish ? 'Summary' : 'சுருக்கம்' },
                 { key: 'completed', label: isEnglish ? 'Completed' : 'முடிந்தது' },
-                { key: 'credit', label: isEnglish ? 'Credit (Udhaar)' : 'கடன் (உதார்)' },
+                { key: 'credit', label: isEnglish ? 'Credit (Udhar)' : 'கடன் (உதார்)' },
                 { key: 'cancelled', label: isEnglish ? 'Cancelled' : 'ரத்து செய்யப்பட்டது' }
               ].map(t => (
                 <button
@@ -1582,7 +1593,7 @@ export const AdminOrdersView: React.FC<{
             </div>
             <div className="bb-kpi-tile">
               <div>
-                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Pending Udhaar' : 'மொத்த நிலுவை உதார்'}</div>
+                <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{isEnglish ? 'Total Pending Credit (Udhar)' : 'மொத்த நிலுவை கடன் (உதார்)'}</div>
                 <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--bb-status-amber)' }}>
                   {formatINR(store.bills.filter(b => b.status !== 'Cancelled').reduce((s, b) => s + b.pendingAmount, 0))}
                 </div>
@@ -1852,7 +1863,7 @@ export const AdminOrdersView: React.FC<{
                 </div>
                 {printBill.pendingAmount > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', color: '#B91C1C', fontWeight: 700 }}>
-                    <span>{isEnglish ? 'Pending Udhaar Balance:' : 'நிலுவை கடன்:'}</span><span>{formatINR(printBill.pendingAmount)}</span>
+                    <span>{isEnglish ? 'Pending Credit (Udhar) Balance:' : 'நிலுவை கடன் (உதார்):'}</span><span>{formatINR(printBill.pendingAmount)}</span>
                   </div>
                 )}
               </div>
@@ -1880,7 +1891,7 @@ export const AdminPurchaseView: React.FC<{
 }> = ({ store, initialProductId, onUpdateStore, onDeltaUpdate, onNotify, isEnglish = true }) => {
   const [vendorId, setVendorId] = useState(store.vendors[0]?.id || '');
   const [productId, setProductId] = useState(initialProductId || store.products[0]?.id || '');
-  const [packType, setPackType] = useState<'Box' | 'Bag' | 'Loose'>('Box');
+  const [packType, setPackType] = useState<string>('Box');
   const initialPurProd = store.products.find(p => p.id === (initialProductId || store.products[0]?.id));
   const [selectedUnit, setSelectedUnit] = useState<string>(initialPurProd?.unit || 'Nos');
   const [variantId, setVariantId] = useState<string>('');
@@ -2055,6 +2066,12 @@ export const AdminPurchaseView: React.FC<{
     const rateNum = Math.max(0, Number(qcRate) || 0);
     const wholesaleNum = Math.max(0, Number(qcWholesaleRate) || 0);
     const boxSizeNum = Math.max(1, Number(qcBoxSize) || 1);
+    const matchedBaseUnit = (store.baseUnits || []).find(
+      u => u.name.trim().toLowerCase() === qcUnit.trim().toLowerCase()
+    );
+    const resolvedContentUnit = isPackContainerUnit(qcUnit, store.baseUnits, matchedBaseUnit?.id)
+      ? resolveDefaultPackContentUnit(qcUnit, matchedBaseUnit?.defaultContentUnit, store.baseUnits, matchedBaseUnit?.id)
+      : undefined;
 
     const newProduct: AdminProduct = {
       id: newProdId,
@@ -2063,7 +2080,10 @@ export const AdminPurchaseView: React.FC<{
       tamilName: qcTamilName.trim(),
       category: resolvedCategory,
       unit: qcUnit,
+      baseUnitId: matchedBaseUnit?.id,
       boxSize: boxSizeNum,
+      ...(boxSizeNum > 1 ? { packContentQty: boxSizeNum } : {}),
+      ...(resolvedContentUnit ? { packContentUnit: resolvedContentUnit } : {}),
       purchasePrice: purchasePriceNum,
       mrp: mrpNum,
       rate: rateNum,
@@ -3233,6 +3253,7 @@ export const AdminReportingView: React.FC<{
   const [stockVelocityFilter, setStockVelocityFilter] = useState<StockVelocityFilter>('all');
   const [fastThresholdQty, setFastThresholdQty] = useState(String(DEFAULT_STOCK_REPORT_THRESHOLDS.fastMinSoldQty));
   const [stockSubView, setStockSubView] = useState<'product' | 'movements' | 'lots'>('product');
+  const [zReportDate, setZReportDate] = useState<string>('');
 
   // Compute date bounds for the selected period
   const todayIso = localTodayStr(0);
@@ -3459,8 +3480,19 @@ export const AdminReportingView: React.FC<{
   });
   const maxHourlyBills = Math.max(...hourlyBuckets.map(h => h.bills), 1);
 
-  // ── Z-Report numbers (REP-02) ───────────────────────────────────────────────
-  const dayEndRec = computeDayEndCashReconciliation(store, todayIso, selectedShopId);
+  // ── Z-Report numbers (REP-01 / REP-02) ─────────────────────────────────────
+  const effectiveZReportDate = zReportDate || periodBounds.to || todayIso;
+  const dayEndRec = computeDayEndCashReconciliation(store, effectiveZReportDate, selectedShopId);
+  const profitMatrix = useMemo(
+    () =>
+      computeShopProfitabilityMatrix(
+        store,
+        periodBounds.from,
+        periodBounds.to,
+        selectedShopId === 'all' ? undefined : selectedShopId
+      ),
+    [store, periodBounds, selectedShopId]
+  );
   const todayBillsCount = dayEndRec.todayBillCount;
   const todayTotalSales = dayEndRec.todayTotalSales;
   const todayCashIn = dayEndRec.todayCashSales;
@@ -3678,9 +3710,86 @@ export const AdminReportingView: React.FC<{
         {/* ── OVERVIEW TAB ── */}
         {reportTab === 'overview' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {/* Shop-Wise Margin - Expenses = Net Profit Matrix (CR-03 Stage 4) */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                <strong style={{ fontSize: 14.5 }}>
+                  {isEnglish ? 'Shop-Wise Margin − Expenses = Profit Matrix' : 'கடை வாரியான லாப-செலவு அட்டவணை'}
+                </strong>
+                <span style={{ fontSize: 11, color: 'var(--bb-text-muted)' }}>
+                  {profitMatrix.expenseRecognitionBasis}
+                </span>
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table className="bb-table">
+                  <thead>
+                    <tr>
+                      <th>{isEnglish ? 'Shop' : 'கடை'}</th>
+                      <th>{isEnglish ? 'Net Sales' : 'நிகர விற்பனை'}</th>
+                      <th>{isEnglish ? 'COGS' : 'அடக்க விலை'}</th>
+                      <th>{isEnglish ? 'Gross Margin' : 'மொத்த லாபம்'}</th>
+                      <th>{isEnglish ? 'Rent' : 'வாடகை'}</th>
+                      <th>{isEnglish ? 'EB / Power' : 'மின்சாரம்'}</th>
+                      <th>{isEnglish ? 'Salary & Adv.' : 'சம்பளம்'}</th>
+                      <th>{isEnglish ? 'Other Exp.' : 'மற்ற செலவு'}</th>
+                      <th>{isEnglish ? 'Total Exp.' : 'மொத்த செலவு'}</th>
+                      <th>{isEnglish ? 'Net Operating Profit' : 'நிகர செயல்பாட்டு லாபம்'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {profitMatrix.rows.map(r => (
+                      <tr key={r.shopId}>
+                        <td style={{ fontWeight: 700 }}>{r.shopCode} — {r.shopName}</td>
+                        <td>{formatINR(r.netSales)}</td>
+                        <td style={{ color: 'var(--bb-text-muted)' }}>{formatINR(r.cogs)}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
+                          {formatINR(r.grossMargin)}
+                          <div style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>{r.grossMarginPercent.toFixed(1)}%</div>
+                        </td>
+                        <td>{formatINR(r.rentExpense)}</td>
+                        <td>{formatINR(r.electricityExpense)}</td>
+                        <td>{formatINR(r.salaryAndAdvancesExpense)}</td>
+                        <td>{formatINR(r.otherExpenses)}</td>
+                        <td style={{ fontWeight: 700, color: 'var(--bb-status-red)' }}>{formatINR(r.totalRecognizedExpenses)}</td>
+                        <td style={{ fontWeight: 800, color: r.netOperatingProfit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)' }}>
+                          {formatINR(r.netOperatingProfit)}
+                          <div style={{ fontSize: 10.5, color: 'var(--bb-text-muted)' }}>{r.operatingMarginPercent.toFixed(1)}%</div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr style={{ fontWeight: 800, background: 'var(--bb-surface-soft)' }}>
+                      <td>{profitMatrix.totals.shopName}</td>
+                      <td>{formatINR(profitMatrix.totals.netSales)}</td>
+                      <td>{formatINR(profitMatrix.totals.cogs)}</td>
+                      <td style={{ color: 'var(--bb-accent-link)' }}>
+                        {formatINR(profitMatrix.totals.grossMargin)} ({profitMatrix.totals.grossMarginPercent.toFixed(1)}%)
+                      </td>
+                      <td>{formatINR(profitMatrix.totals.rentExpense)}</td>
+                      <td>{formatINR(profitMatrix.totals.electricityExpense)}</td>
+                      <td>{formatINR(profitMatrix.totals.salaryAndAdvancesExpense)}</td>
+                      <td>{formatINR(profitMatrix.totals.otherExpenses)}</td>
+                      <td style={{ color: 'var(--bb-status-red)' }}>{formatINR(profitMatrix.totals.totalRecognizedExpenses)}</td>
+                      <td style={{ color: profitMatrix.totals.netOperatingProfit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)' }}>
+                        {formatINR(profitMatrix.totals.netOperatingProfit)} ({profitMatrix.totals.operatingMarginPercent.toFixed(1)}%)
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              {(profitMatrix.totals.pendingRentLiability > 0 || profitMatrix.totals.pendingEbLiability > 0) && (
+                <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--bb-status-amber)' }}>
+                  {isEnglish ? 'Unpaid Pending Liabilities (excluded from Recognized Expenses above):' : 'நிலுவை கட்டணங்கள்:'}{' '}
+                  Rent: <strong>{formatINR(profitMatrix.totals.pendingRentLiability)}</strong> · EB:{' '}
+                  <strong>{formatINR(profitMatrix.totals.pendingEbLiability)}</strong>
+                </div>
+              )}
+            </div>
+
             {/* Shop matrix */}
             <div>
-              <strong style={{ fontSize: 14.5, display: 'block', marginBottom: 8 }}>{isEnglish ? 'Shop-Wise Sales / Profit Breakdown' : 'கடை வாரியான விற்பனை / லாப விவரம்'}</strong>
+              <strong style={{ fontSize: 14.5, display: 'block', marginBottom: 8 }}>{isEnglish ? 'Shop-Wise Sales & Payment Mix' : 'கடை வாரியான விற்பனை / கட்டண விவரம்'}</strong>
               <div style={{ overflowX: 'auto' }}>
                 <table className="bb-table">
                   <thead>
@@ -4248,7 +4357,13 @@ export const AdminReportingView: React.FC<{
                           <td>{m.fromLocation} → <strong>{m.toLocation}</strong></td>
                           <td style={{ fontWeight: 700 }}>{m.qty} {m.unit}</td>
                           <td style={{ fontSize: 12, color: m.lotNo === 'Unattributed Legacy Stock' ? 'var(--bb-text-muted)' : 'var(--bb-accent-link)' }}>{m.lotNo}</td>
-                          <td style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{m.note || m.referenceId} ({m.actor})</td>
+                          <td style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
+                            {m.referenceId && m.referenceId !== '—' && (
+                              <strong style={{ color: 'var(--bb-accent-link)', marginRight: 6 }}>{m.referenceId}</strong>
+                            )}
+                            <span>{m.note || (m.referenceId && m.referenceId !== '—' ? m.movementType : '—')}</span>{' '}
+                            <span>({m.actor})</span>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -4330,7 +4445,7 @@ export const AdminReportingView: React.FC<{
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginTop: 16 }}>
               {[
                 { label: isEnglish ? 'Unique Customers' : 'மொத்த வாடிக்கையாளர்கள்', value: totalCustomers, color: 'var(--bb-status-purple)' },
-                { label: isEnglish ? 'Total Udhaar Pending' : 'மொத்த நிலுவை உதார்', value: formatINR(creditPending), color: 'var(--bb-status-amber)' },
+                { label: isEnglish ? 'Total Credit (Udhar) Pending' : 'மொத்த நிலுவை கடன் (உதார்)', value: formatINR(creditPending), color: 'var(--bb-status-amber)' },
                 { label: isEnglish ? 'Avg Spend / Customer' : 'சராசரி செலவு', value: totalCustomers > 0 ? formatINR(Math.round(netSales / totalCustomers)) : '₹0', color: 'var(--bb-status-green)' }
               ].map((s, i) => (
                 <div key={i} className="bb-kpi-tile" style={{ borderLeft: `4px solid ${s.color}` }}>
@@ -4372,11 +4487,11 @@ export const AdminReportingView: React.FC<{
               </div>
             </div>
 
-            {/* Subsequent Udhaar Collections & Outstanding Receivables (kept separate from Sales Revenue) */}
+            {/* Subsequent Credit (Udhar) Collections & Outstanding Receivables (kept separate from Sales Revenue) */}
             <div style={{ padding: '12px 14px', borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
               <div>
                 <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--bb-text-primary)' }}>
-                  {isEnglish ? 'Subsequent Udhaar Collections (Not Double-Counted as Revenue)' : 'பின்னர் வசூலிக்கப்பட்ட கடன் தொகை'}
+                  {isEnglish ? 'Subsequent Credit (Udhar) Collections (Not Double-Counted as Revenue)' : 'பின்னர் வசூலிக்கப்பட்ட கடன் (உதார்) தொகை'}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--bb-text-muted)', marginTop: 2 }}>
                   Cash: <strong>{formatINR(udharCollections.cash)}</strong> · UPI: <strong>{formatINR(udharCollections.upi)}</strong> · Card: <strong>{formatINR(udharCollections.card)}</strong> · {isEnglish ? 'Total Collected' : 'மொத்த வசூல்'}: <strong>{formatINR(udharCollections.total)}</strong> ({udharCollections.count})
@@ -4400,14 +4515,33 @@ export const AdminReportingView: React.FC<{
               </div>
             </div>
 
-            {/* Z-Report Day-End (REP-02) */}
+            {/* Z-Report Day-End (REP-01 / REP-02) */}
             <div style={{ padding: '14px 16px', borderRadius: 10, border: '1px solid var(--bb-border-soft)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                 <div>
-                  <div style={{ fontSize: 15, fontWeight: 700 }}>{isEnglish ? 'Day-End Z-Report' : 'நாள் இறுதி Z-அறிக்கை'} · {todayIso}</div>
-                  <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>{store.company?.name || 'Barakah Bepaar'} · {isEnglish ? 'Cash Drawer Reconciliation' : 'பணப் பெட்டி கணக்கு'}</div>
+                  <div style={{ fontSize: 15, fontWeight: 700 }}>
+                    {isEnglish ? 'Single-Day Z-Report' : 'ஒற்றை நாள் Z-அறிக்கை'} · {effectiveZReportDate}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--bb-text-muted)' }}>
+                    {store.company?.name || 'Barakah Bepaar'} · {isEnglish ? 'Cash Drawer Reconciliation' : 'பணப் பெட்டி கணக்கு'}
+                    {periodBounds.from !== periodBounds.to && (
+                      <span style={{ marginLeft: 8, color: 'var(--bb-accent-link)' }}>
+                        (Period Totals Above: {periodBounds.from} → {periodBounds.to})
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
+                    <span>{isEnglish ? 'Z-Report Date:' : 'Z-அறிக்கை தேதி:'}</span>
+                    <input
+                      type="date"
+                      value={effectiveZReportDate}
+                      max={todayIso}
+                      onChange={e => setZReportDate(e.target.value)}
+                      style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid var(--bb-border)', fontSize: 12 }}
+                    />
+                  </label>
                   <button className="bb-btn-outline" style={{ fontSize: 12 }}
                     onClick={() => { const text = encodeURIComponent(buildDailyClosingWhatsAppMessage(store)); const ph = (store.ownerWhatsapp || '').replace(/\D/g, ''); window.open(ph ? `https://wa.me/91${ph}?text=${text}` : `https://wa.me/?text=${text}`, '_blank'); }}>
                     <MessageCircle size={13} color="#16A34A" /> {isEnglish ? 'WhatsApp' : 'வாட்ஸ்அப்'}
@@ -4426,9 +4560,9 @@ export const AdminReportingView: React.FC<{
                     value: formatINR(dayEndRec.openingBalance),
                     color: dayEndRec.openingBalanceStatus === 'confirmed' ? 'var(--bb-accent-link)' : 'var(--bb-text-muted)'
                   },
-                  { label: isEnglish ? `Today Sales (${todayBillsCount} bills)` : `இன்றைய விற்பனை (${todayBillsCount})`, value: formatINR(todayTotalSales), color: 'var(--bb-accent-link)' },
+                  { label: isEnglish ? `Z-Report Day Sales (${todayBillsCount} bills)` : `தின விற்பனை (${todayBillsCount})`, value: formatINR(todayTotalSales), color: 'var(--bb-accent-link)' },
                   { label: isEnglish ? 'Cash Sales In' : 'உள்வந்த ரொக்க விற்பனை', value: formatINR(todayCashIn), color: 'var(--bb-status-green)' },
-                  { label: isEnglish ? 'Cash Udhaar Collected' : 'ரொக்க கடன் வசூல்', value: formatINR(dayEndRec.todayCashUdhaarCollections), color: 'var(--bb-status-green)' },
+                  { label: isEnglish ? 'Cash Credit (Udhar) Collected' : 'ரொக்க கடன் (உதார்) வசூல்', value: formatINR(dayEndRec.todayCashUdhaarCollections), color: 'var(--bb-status-green)' },
                   { label: isEnglish ? 'UPI + Card' : 'UPI + கார்டு', value: formatINR(todayUpiIn + todayCardIn), color: 'var(--bb-status-teal)' },
                   { label: isEnglish ? 'Credit Originated' : 'புதிய கடன்', value: formatINR(todayCreditOriginated), color: 'var(--bb-status-amber)' },
                   { label: isEnglish ? 'Cash Refunds' : 'திரும்பல் பணம்', value: formatINR(dayEndRec.todayCashRefunds), color: 'var(--bb-status-red)' },
@@ -4444,12 +4578,12 @@ export const AdminReportingView: React.FC<{
               <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 8, background: 'var(--bb-surface-soft)', fontSize: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <span>
                   <strong>{isEnglish ? 'Formula:' : 'சூத்திரம்:'}</strong>{' '}
-                  Opening ({formatINR(dayEndRec.openingBalance)}) + Cash Sales ({formatINR(todayCashIn)}) + Cash Udhaar ({formatINR(dayEndRec.todayCashUdhaarCollections)}) - Refunds ({formatINR(dayEndRec.todayCashRefunds)}) - Expenses ({formatINR(todayExpensesTotal)}) + Today Paid-In ({formatINR(dayEndRec.todayPaidIn)}) - Today Paid-Out ({formatINR(dayEndRec.todayPaidOut)}) = <strong>{formatINR(expectedNetCash)}</strong>
+                  Opening ({formatINR(dayEndRec.openingBalance)}) + Cash Sales ({formatINR(todayCashIn)}) + Cash Credit (Udhar) ({formatINR(dayEndRec.todayCashUdhaarCollections)}) - Refunds ({formatINR(dayEndRec.todayCashRefunds)}) - Expenses ({formatINR(todayExpensesTotal)}) + Paid-In ({formatINR(dayEndRec.todayPaidIn)}) - Paid-Out ({formatINR(dayEndRec.todayPaidOut)}) = <strong>{formatINR(expectedNetCash)}</strong>
                   {dayEndRec.unscopedLegacyCount > 0 ? ` · ${dayEndRec.unscopedLegacyCount} unscoped legacy tally excluded for branch view` : ''}
                 </span>
                 {latestTally && (
                   <span style={{ fontWeight: 800, color: 'var(--bb-accent-link)' }}>
-                    {isEnglish ? `Today Counted (${latestTally.date}):` : 'இன்றைய எண்ணிக்கை:'} {formatINR(latestTally.closingNet)}
+                    {isEnglish ? `Counted (${latestTally.date}):` : 'எண்ணிக்கை:'} {formatINR(latestTally.closingNet)}
                   </span>
                 )}
               </div>
@@ -4479,6 +4613,7 @@ export const AdminSettingsView: React.FC<{
   const [newUser, setNewUser] = useState('');
   const [newPass, setNewPass] = useState('');
   const [newLevel, setNewLevel] = useState<'User' | 'Administrator'>('User');
+  const [newRolePreset, setNewRolePreset] = useState<'cashier' | 'manager'>('cashier');
   const [newShopId, setNewShopId] = useState(store.shops[0]?.id || 'shop-1');
   const [whatsappNo, setWhatsappNo] = useState(store.ownerWhatsapp || '');
   const [companyName, setCompanyName] = useState(store.company?.name || 'Barakah Bepaar Retail & Wholesale');
@@ -4684,6 +4819,13 @@ export const AdminSettingsView: React.FC<{
       return;
     }
 
+    const presetPerms: UserPermissions =
+      newLevel === 'Administrator'
+        ? createAllPermissions(true)
+        : newRolePreset === 'manager'
+          ? { ...SHOP_MANAGER_PRESET_PERMISSIONS }
+          : { ...CASHIER_PRESET_PERMISSIONS };
+
     if (getApiToken()) {
       try {
         const res = await createUserInApi({
@@ -4692,14 +4834,19 @@ export const AdminSettingsView: React.FC<{
           level: newLevel,
           shopId: newLevel === 'User' ? newShopId : undefined
         });
-        savePermissionsForUser(uname, res.permissions);
+        let effectivePerms = res.permissions;
+        if (newLevel === 'User' && newRolePreset === 'manager') {
+          effectivePerms = presetPerms;
+          await saveUserPermissionsInApi(uname, presetPerms);
+        }
+        savePermissionsForUser(uname, effectivePerms);
         setUsers(prev => [...prev, { username: uname, password: '••••••', level: newLevel }]);
         setNewUser('');
         setNewPass('');
         onNotify?.({
           type: 'success',
           title: 'User Account Created',
-          message: `${uname} created as ${newLevel === 'Administrator' ? 'Admin (Modern HQ)' : 'Shop Cashier (Classic POS)'}.`
+          message: `${uname} created as ${newLevel === 'Administrator' ? 'Admin (Modern HQ)' : newRolePreset === 'manager' ? 'Shop Manager (Classic POS)' : 'Shop Cashier (Classic POS)'}.`
         });
       } catch (err) {
         onNotify?.({
@@ -4713,13 +4860,14 @@ export const AdminSettingsView: React.FC<{
 
     const next = [...users, { username: uname, password: pass, level: newLevel }];
     saveUsers(next);
+    savePermissionsForUser(uname, presetPerms);
     setUsers(next);
     setNewUser('');
     setNewPass('');
     onNotify?.({
       type: 'success',
       title: 'User Account Created',
-      message: `${uname} created as ${newLevel === 'Administrator' ? 'Admin (Modern HQ)' : 'Shop Cashier (Classic POS)'}.`
+      message: `${uname} created as ${newLevel === 'Administrator' ? 'Admin (Modern HQ)' : newRolePreset === 'manager' ? 'Shop Manager (Classic POS)' : 'Shop Cashier (Classic POS)'}.`
     });
   };
 
@@ -5119,11 +5267,17 @@ export const AdminSettingsView: React.FC<{
               <option value="Administrator">{isEnglish ? 'HQ Admin' : 'HQ நிர்வாகம்'}</option>
             </select>
             {newLevel === 'User' && (
-              <select value={newShopId} onChange={e => setNewShopId(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
-                {store.shops.map(s => (
-                  <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
-                ))}
-              </select>
+              <>
+                <select value={newRolePreset} onChange={e => setNewRolePreset(e.target.value as 'cashier' | 'manager')} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }} title="POS Role Preset">
+                  <option value="cashier">{isEnglish ? 'Preset: Shop Cashier' : 'பாத்திரம்: காசாளர்'}</option>
+                  <option value="manager">{isEnglish ? 'Preset: Shop Manager' : 'பாத்திரம்: கடை மேலாளர்'}</option>
+                </select>
+                <select value={newShopId} onChange={e => setNewShopId(e.target.value)} style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--bb-border)', fontSize: 12.5 }}>
+                  {store.shops.map(s => (
+                    <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
+                  ))}
+                </select>
+              </>
             )}
             <button type="submit" className="bb-btn-primary">
               <Plus size={14} /> {isEnglish ? 'Add User' : 'பயனர் சேர்'}
@@ -5240,7 +5394,9 @@ export const AdminSettingsView: React.FC<{
                     >
                       {u.level === 'Administrator'
                         ? (isEnglish ? 'Admin (Modern HQ)' : 'நிர்வாகம் (நவீன HQ)')
-                        : (isEnglish ? 'Shop (Classic POS)' : 'கடை (கிளாசிக் POS)')}
+                        : hasAnyShopManagerPermission(getPermissionsForUser(u.username, u.level))
+                          ? (isEnglish ? 'Shop Manager (Classic POS)' : 'கடை மேலாளர் (கிளாசிக் POS)')
+                          : (isEnglish ? 'Shop Cashier (Classic POS)' : 'கடை காசாளர் (கிளாசிக் POS)')}
                     </span>
                   </td>
                   <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -5308,16 +5464,57 @@ export const AdminSettingsView: React.FC<{
       {/* RBAC Permissions Matrix Modal */}
       {rbacUser && rbacPerms && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90, padding: 16 }} onClick={() => setRbacUser(null)}>
-          <div className="bb-card" style={{ width: 'min(540px, 95vw)', maxHeight: '86vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
-                {isEnglish ? 'Role Permissions:' : 'பங்கு அனுமதிகள்:'} {rbacUser.username}
-              </h3>
+          <div className="bb-card" style={{ width: 'min(600px, 95vw)', maxHeight: '88vh', overflowY: 'auto' }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                  {isEnglish ? 'Role Permissions:' : 'பங்கு அனுமதிகள்:'} {rbacUser.username}
+                </h3>
+                <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
+                  Active preset: <strong>{inferPosRolePreset(rbacPerms)}</strong> · Existing legacy accounts retain configured flags until explicitly updated.
+                </div>
+              </div>
               <button onClick={() => setRbacUser(null)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--bb-text-muted)' }}><X size={18} /></button>
             </div>
+            {rbacUser.level !== 'Administrator' && (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12, padding: 8, borderRadius: 8, background: 'var(--bb-surface-soft)', alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 700 }}>{isEnglish ? 'Quick Presets:' : 'விரைவு பாத்திரம்:'}</span>
+                <button
+                  type="button"
+                  className="bb-btn-outline"
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() => setRbacPerms({ ...CASHIER_PRESET_PERMISSIONS })}
+                >
+                  {isEnglish ? 'Apply Cashier Preset' : 'காசாளர் அமைப்பு'}
+                </button>
+                <button
+                  type="button"
+                  className="bb-btn-outline"
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() => setRbacPerms({ ...SHOP_MANAGER_PRESET_PERMISSIONS })}
+                >
+                  {isEnglish ? 'Apply Shop Manager Preset' : 'மேலாளர் அமைப்பு'}
+                </button>
+              </div>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 14 }}>
-              {(Object.keys(rbacPerms) as (keyof UserPermissions)[]).map(key => (
-                <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, padding: '5px 8px', borderRadius: 6, background: 'var(--bb-surface-soft)', cursor: 'pointer' }}>
+              {(Object.keys(rbacPerms) as (keyof UserPermissions)[]).map(key => {
+                const isMgrFlag = ['viewShopStaff', 'manageShopShifts', 'viewShopSalary', 'manageShopExpenses', 'viewShopRent', 'viewShopProfit'].includes(String(key));
+                return (
+                <label
+                  key={key}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12.5,
+                    padding: '5px 8px',
+                    borderRadius: 6,
+                    background: isMgrFlag ? 'rgba(13, 148, 136, 0.08)' : 'var(--bb-surface-soft)',
+                    border: isMgrFlag ? '1px solid rgba(13, 148, 136, 0.25)' : '1px solid transparent',
+                    cursor: 'pointer'
+                  }}
+                >
                   <input
                     type="checkbox"
                     checked={rbacPerms[key]}
@@ -5325,7 +5522,8 @@ export const AdminSettingsView: React.FC<{
                   />
                   <span>{key.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())}</span>
                 </label>
-              ))}
+                );
+              })}
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="bb-btn-outline" onClick={() => setRbacUser(null)}>

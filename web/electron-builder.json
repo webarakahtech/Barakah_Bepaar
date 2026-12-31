@@ -20,6 +20,8 @@
     "!electron/e2e-phase8-hardware-runtime.mjs",
     "!electron/e2e-hybrid-desktop.mjs",
     "!electron/e2e-phase7-installer.mjs",
+    "!electron/e2e-phase9a-pilot-readiness.mjs",
+    "!electron/benchmark-10k-skus.mjs",
     "!**/*.map",
     "!**/tests-e2e/**"
   ],
@@ -36,7 +38,9 @@
   "win": {
     "icon": "build/icon.ico",
     "signtoolOptions": {
-      "publisherName": ["Barakah Tech"]
+      "publisherName": ["Barakah Tech"],
+      "signingHashAlgorithms": ["sha256"],
+      "rfc3161TimeStampServer": "http://timestamp.digicert.com"
     },
     "signAndEditExecutable": false,
     "target": [

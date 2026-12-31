@@ -1662,6 +1662,12 @@ export async function pollLiveAdminUpdatesFromApi(): Promise<{
     staff?: AdminStoreData['staff'];
     attendanceLogs?: AdminStoreData['attendanceLogs'];
     staffAdvances?: AdminStoreData['staffAdvances'];
+    shopRentConfigs?: AdminStoreData['shopRentConfigs'];
+    shopRentPayments?: AdminStoreData['shopRentPayments'];
+    ebConfigs?: AdminStoreData['ebConfigs'];
+    ebBills?: AdminStoreData['ebBills'];
+    staffAllocations?: AdminStoreData['staffAllocations'];
+    staffSalarySettlements?: AdminStoreData['staffSalarySettlements'];
     stockMovements?: AdminStoreData['stockMovements'];
     company?: AdminStoreData['company'];
     purchaseOrders?: AdminStoreData['purchaseOrders'];
@@ -1723,7 +1729,15 @@ export type AdminDeltaAction =
   | 'purchase_return'
   | 'convert_stock'
   | 'create_purchase_order'
-  | 'confirm_grn';
+  | 'confirm_grn'
+  | 'upsert_shop_rent_config'
+  | 'pay_shop_rent'
+  | 'upsert_eb_config'
+  | 'record_eb_bill'
+  | 'pay_eb_bill'
+  | 'reverse_expense'
+  | 'upsert_staff_allocation'
+  | 'settle_staff_salary';
 
 export interface AdminDeltaApiResponse {
   ok?: boolean;
