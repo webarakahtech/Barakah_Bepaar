@@ -3538,7 +3538,8 @@ async function main() {
   // CR-03: Universal UOM (Bag=10Kg / Can=5L), AUD-01 Bill Movement Ref,
   //        Rent/EB/Salary Accounting, Staff Allocations & Shop Manager RBAC
   // =========================================================================
-  const canCreate = await api('/api/delta.php?action=upsert_product', {
+  {
+    const canCreate = await api('/api/delta.php?action=upsert_product', {
     method: 'POST',
     token: adminToken,
     body: {
@@ -3854,6 +3855,7 @@ async function main() {
   });
   assert.equal(salSettle.status, 200, 'CR-03: HQ Admin settles monthly salary');
   assert.equal(Number(salSettle.json.expensePostedAmount), 12000, 'CR-03: Salary settlement must deduct already-expensed 3000 advance (post 12000 incremental)');
+  }
 
   console.log(JSON.stringify({
     ok: true,
