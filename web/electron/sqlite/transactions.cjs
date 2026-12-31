@@ -305,8 +305,12 @@ function getUnitFactorRatio(selectedUnit, baseUnit, boxSize = 1, baseUnits = [],
   const sel = getCanonicalUnitToken(selectedUnit, baseUnits, baseUnitId, baseUnit);
   const base = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId, baseUnit);
   const pack = Math.max(1, Number(boxSize) || 1);
-  const baseIsPack = baseDef.semanticType === 'pack' || PACK_CONTAINER_TOKENS.has(base);
-  const selIsPack = selDef.semanticType === 'pack' || PACK_CONTAINER_TOKENS.has(sel);
+  const baseIsPack = baseDef.semanticType
+    ? baseDef.semanticType === 'pack'
+    : PACK_CONTAINER_TOKENS.has(base);
+  const selIsPack = selDef.semanticType
+    ? selDef.semanticType === 'pack'
+    : PACK_CONTAINER_TOKENS.has(sel);
   const contentCanon = packContentUnit && String(packContentUnit).trim()
     ? getCanonicalUnitToken(packContentUnit, baseUnits)
     : '';
@@ -315,7 +319,7 @@ function getUnitFactorRatio(selectedUnit, baseUnit, boxSize = 1, baseUnits = [],
 
   const isSingleCountSel = sel === 'nos' || sel === 'pack' || selDef.semanticType === 'count';
 
-  if (sel === 'bag' || sel === 'box' || selIsPack) {
+  if (selIsPack) {
     if (sel === 'pack') {
       if (baseIsPack) {
         return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };

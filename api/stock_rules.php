@@ -66,8 +66,9 @@ function infer_uom_from_token_or_code_php(string $norm, string $code = ''): arra
 
 function is_pack_container_token_php(string $canonToken, string $semanticType = ''): bool
 {
-    if ($semanticType === 'pack') {
-        return true;
+    $sem = strtolower(trim($semanticType));
+    if ($sem !== '') {
+        return $sem === 'pack';
     }
     return in_array(strtolower(trim($canonToken)), ['box', 'bag', 'pack', 'dozen', 'tin', 'can', 'carton', 'tray', 'bottle', 'jar', 'crate', 'bundle', 'sack'], true);
 }

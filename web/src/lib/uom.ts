@@ -300,7 +300,7 @@ export function isPackContainerUnit(
   productBaseUnit?: string
 ): boolean {
   const def = resolveUomDefinition(unit, baseUnits, baseUnitId, productBaseUnit);
-  if (def.semanticType === 'pack') return true;
+  if (def.semanticType) return def.semanticType === 'pack';
   const canon = getCanonicalUnitToken(unit, baseUnits, baseUnitId, productBaseUnit);
   return PACK_CONTAINER_TOKENS.has(canon) || PACK_CONTAINER_TOKENS.has((unit || '').trim().toLowerCase());
 }
@@ -569,8 +569,12 @@ export function getUnitFactorRatio(
   const sel = getCanonicalUnitToken(selectedUnit, baseUnits, baseUnitId, baseUnit);
   const base = getCanonicalUnitToken(baseUnit, baseUnits, baseUnitId, baseUnit);
   const pack = Math.max(1, Number(boxSize) || 1);
-  const baseIsPack = baseDef.semanticType === 'pack' || PACK_CONTAINER_TOKENS.has(base);
-  const selIsPack = selDef.semanticType === 'pack' || PACK_CONTAINER_TOKENS.has(sel);
+  const baseIsPack = baseDef.semanticType
+    ? baseDef.semanticType === 'pack'
+    : PACK_CONTAINER_TOKENS.has(base);
+  const selIsPack = selDef.semanticType
+    ? selDef.semanticType === 'pack'
+    : PACK_CONTAINER_TOKENS.has(sel);
   const contentCanon = packContentUnit?.trim()
     ? getCanonicalUnitToken(packContentUnit, baseUnits)
     : '';
@@ -580,7 +584,7 @@ export function getUnitFactorRatio(
   const isSingleCountSel = sel === 'nos' || sel === 'pack' || selDef.semanticType === 'count';
 
   // Bulk pack / container units relative to weight, volume, or count base unit
-  if (sel === 'bag' || sel === 'box' || selIsPack) {
+  if (selIsPack) {
     if (sel === 'pack') {
       if (baseIsPack) {
         return { num: 1, den: pack, factor: Number((1 / pack).toFixed(8)) };

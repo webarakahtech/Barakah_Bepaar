@@ -452,10 +452,14 @@ describe('CR-03 Stage 1: Universal UOM & Measurement System', () => {
     const updatedBag = purCommit.nextStore.products.find(p => p.id === 'prod-bag')!;
     expect(updatedBag.shopStocks['shop-1']).toBe(7); // 5 + 2 Bag
 
-    // Ratio accuracy check for Bag + format breakdown
+    // Ratio accuracy check for Bag + format breakdown + custom count unit Bottle splitting from Box
     const ratio = getUnitFactorRatio('Kg', 'Bag', 10, units, 'U-07', 'Kg');
     expect(ratio.num).toBe(1);
     expect(ratio.den).toBe(10);
+    const customBottleUnits = [...units, { id: 'U-98', code: 'U-98', name: 'Bottle', semanticType: 'count' as const, description: 'Bottle' }];
+    const bottleRatio = getUnitFactorRatio('Bottle', 'Box', 12, customBottleUnits);
+    expect(bottleRatio.num).toBe(1);
+    expect(bottleRatio.den).toBe(12);
     const fmt = formatPackAndPiecesBreakdown(5, 'Bag', 10, 'Bag', 'Kg');
     expect(fmt.breakdown).toContain('Kg');
   });
