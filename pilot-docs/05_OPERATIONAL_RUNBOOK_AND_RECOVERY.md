@@ -47,9 +47,10 @@ Standard Operating Procedures (SOPs) for daily store operations, financial recon
 
 ---
 
-## 3. Technical Support Escalation Packet
-When reporting a desktop incident, collect (without exposing customer PII publicly):
-1. App version (`Title bar` / `Settings → Desktop Runtime`), OS build, and `Settings → SQLite Integrity` line.
-2. Recent lines from `%APPDATA%\Barakah Bepaar\barakah-data\logs\hardware-events.jsonl` and `database/schema-meta.json`.
+## 3. Hosting Update & Technical Support Escalation Packet
+- **Configuration Preservation on Server Updates:** Deployment archives exclude `api/config.php` (`build-prod-artifact.mjs`). Verify `api/config.php` remains untouched before/after uploads and run `php tests/check_hosting_prereqs.php` + `node scripts/check-hosting-readiness.mjs --base-url <url> --require-https` non-destructively after maintenance.
+- **Incident Escalation Packet (collect without exposing client PII publicly):**
+1. App version (`Title bar` / `Settings → Desktop Runtime`), OS build, release manifest SHA (`release-manifest-*.json`), and `Settings → SQLite Integrity` line.
+2. Recent lines from `%APPDATA%\Barakah Bepaar\barakah-data\logs\hardware-events.jsonl`, `logs/drawer-triggered.json`, and `database/schema-meta.json`.
 3. Screenshot of status pill / `Rejected Sync Operations` modal showing exact `operationId` and HTTP error code.
 

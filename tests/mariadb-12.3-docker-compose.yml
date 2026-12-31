@@ -1,0 +1,18 @@
+services:
+  mariadb:
+    image: mariadb:12.3
+    container_name: barakah-release-mariadb123
+    environment:
+      MARIADB_ROOT_PASSWORD: qa_root_password_local
+      MARIADB_DATABASE: barakah_bepaar_qa
+    ports:
+      - "127.0.0.1:3306:3306"
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+

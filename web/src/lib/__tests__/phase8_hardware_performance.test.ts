@@ -94,6 +94,19 @@ describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
     // Verify clean fresh preference state leaves BCODE disabled by default
     expect(localStorage.getItem('barakah_pos_bcode_enabled_v1')).toBeNull();
     expect(localStorage.getItem('barakah_pos_bcode_enabled_v1') === 'true').toBe(false);
+
+    // Measure 200 mixed POS lookups (SKU code, name prefix, variant/barcode) against 10,000 SKUs
+    const qSamples: number[] = [];
+    for (let q = 0; q < 200; q += 1) {
+      const idx = (q * 49) % 10_000;
+      const tq0 = performance.now();
+      findDirectPosProductMatchIndexed(index, String(10000 + idx), undefined, { allowBarcodeLookup: false });
+      filterAndRankPosProductsIndexed(index, `Item ${idx % 100}`, 60, { allowBarcodeLookup: false });
+      qSamples.push(performance.now() - tq0);
+    }
+    const sorted = [...qSamples].sort((a, b) => a - b);
+    const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+    expect(p95).toBeLessThan(15);
   });
 
   it('authorizes cash drawer strictly for finalized CASH or SPLIT (with cash > 0) payments', () => {

@@ -41,3 +41,8 @@ Left navigation sidebar tabs:
   - **`outcome_unknown`:** Network dropped after request dispatch. Click **Verify / Retry Exact Operation** (`reconcile_operations`) — if already committed on server, Barakah Bepaar attaches the authoritative receipt without duplicating the bill or stock deduction.
   - **`rejected` (`409` / `422`):** For example, server stock was sold out or adjusted down while offline. Review exact reason, reconcile physical shelf stock/adjustment in HQ Inventory if needed, or export/record manually before dismissing with Administrator approval. Never wipe `barakah-data`.
 
+### E. Release & Hosting Pre-Flight Diagnostics
+- Use **Admin Dashboard → Settings** (or `GET /api/health.php` with an Administrator bearer token) to confirm DB health and entity counts.
+- Verify offline grant readiness (`offlineGrantAvailable: true`) after any PHP/OpenSSL hosting maintenance before disconnecting branch counters.
+- Record a manual **Settings → Backup Now** snapshot prior to Windows/app upgrades.
+
