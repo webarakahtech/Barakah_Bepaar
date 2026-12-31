@@ -544,7 +544,9 @@ try {
   }
 } finally {
   if (qaServer) await qaServer.stop();
-  fs.rmSync(tempRoot, { recursive: true, force: true });
+  try {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {}
 }
 
 console.log('\nLive Windows Electron Runtime Verification PASSED (7/7 scenarios).');
