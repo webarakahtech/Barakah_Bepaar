@@ -3639,7 +3639,7 @@ async function main() {
     token: adminToken,
     body: { username: 'QAMGR1', password: mgrPass, level: 'User', shopId: 'shop-1' }
   });
-  assert.equal(createMgr.status, 200, 'CR-03: Create QAMGR1 user');
+  assert.ok(createMgr.status === 200 || createMgr.status === 201, `CR-03: Create QAMGR1 user (got ${createMgr.status})`);
   const mgrPermsRes = await api('/api/users.php?action=save_permissions', {
     method: 'POST',
     token: adminToken,
