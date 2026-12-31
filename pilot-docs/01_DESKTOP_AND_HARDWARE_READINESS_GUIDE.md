@@ -1,11 +1,11 @@
-# Barakah Bepaar v1.21.3 — Desktop & Hardware Readiness Guide
+# Barakah Bepaar v1.22.0 — Desktop & Hardware Readiness Guide
 
 ## 1. Windows Distribution Formats
 
 | Format | Artifact Name | Behavior & Use Case |
 | :--- | :--- | :--- |
-| **NSIS Installer (Recommended for Counters)** | `Barakah-Bepaar-Setup-1.21.3-x64.exe` | Installs per-user binaries cleanly without mandatory external Node.js or npm; creates **Desktop** and **Start Menu (`Barakah Tech\Barakah Bepaar`)** shortcuts; preserves `barakah-data` across upgrades and uninstalls (`deleteAppDataOnUninstall: false`). |
-| **Portable Executable** | `Barakah-Bepaar-1.21.3-Portable-x64.exe` | Single self-contained executable (`app.asar` + Chromium + `node:sqlite`) for rapid standby terminal launch or IT staging. Stores runtime data in `%APPDATA%\Barakah Bepaar\barakah-data` (or `BARAKAH_USER_DATA_DIR`). |
+| **NSIS Installer (Recommended for Counters)** | `Barakah-Bepaar-Setup-1.22.0-x64.exe` | Installs per-user binaries cleanly without mandatory external Node.js or npm; creates **Desktop** and **Start Menu (`Barakah Tech\Barakah Bepaar`)** shortcuts; preserves `barakah-data` across upgrades and uninstalls (`deleteAppDataOnUninstall: false`). |
+| **Portable Executable** | `Barakah-Bepaar-1.22.0-Portable-x64.exe` | Single self-contained executable (`app.asar` + Chromium + `node:sqlite`) for rapid standby terminal launch or IT staging. Stores runtime data in `%APPDATA%\Barakah Bepaar\barakah-data` (or `BARAKAH_USER_DATA_DIR`). |
 
 ### Data Directory Layout (Isolated from Application Install Folder)
 All store data lives strictly outside `%LOCALAPPDATA%\Programs\Barakah Bepaar`:
@@ -19,10 +19,10 @@ All store data lives strictly outside `%LOCALAPPDATA%\Programs\Barakah Bepaar`:
 
 ## 2. Clean Installation & Secure Backend Configuration
 
-1. **Interactive Install:** Run `Barakah-Bepaar-Setup-1.21.3-x64.exe`, choose destination directory if needed, and finish installation. Launch from the Desktop shortcut (**Barakah Bepaar**).
+1. **Interactive Install:** Run `Barakah-Bepaar-Setup-1.22.0-x64.exe`, choose destination directory if needed, and finish installation. Launch from the Desktop shortcut (**Barakah Bepaar**).
 2. **Unattended / Managed Provisioning:**
    ```cmd
-   Barakah-Bepaar-Setup-1.21.3-x64.exe /S /BACKEND_URL=https://pos.yourstore.com /D=C:\BarakahBepaar
+   Barakah-Bepaar-Setup-1.22.0-x64.exe /S /BACKEND_URL=https://pos.yourstore.com /D=C:\BarakahBepaar
    ```
    - `/BACKEND_URL=` enforces `https://` and rejects embedded credentials (`@`), quotes, backslashes, or spaces.
    - Upgrades do **not** overwrite an existing `backend.json` unless `/OVERWRITE_BACKEND=1` is passed explicitly.
@@ -31,7 +31,7 @@ All store data lives strictly outside `%LOCALAPPDATA%\Programs\Barakah Bepaar`:
    - Enter the production `https://` API origin (`http://` is blocked for all non-loopback targets).
    - Once saved, the status pill turns green (**Server Configured**). Switching to a different backend origin is blocked whenever unresolved offline operations exist in the outbox.
 4. **Upgrade & Uninstall Behavior:**
-   - Upgrades from `v1.21.1` to `v1.21.3` preserve `barakah.sqlite`, `local_outbox`, `backend.json`, and signed offline credentials, while clearing legacy PWA Service Worker/CacheStorage entries cleanly so new desktop chunks load immediately.
+   - Upgrades from `v1.21.1` or `v1.21.3` to `v1.22.0` preserve `barakah.sqlite` (automatically running SQLite migration v2 → v3 `003_cr03_client_customizations`), `local_outbox`, `backend.json`, and signed offline credentials, while clearing legacy PWA Service Worker/CacheStorage entries cleanly so new desktop chunks load immediately.
    - Uninstalling removes binaries and shortcuts cleanly while leaving `barakah-data` intact.
 
 ---
@@ -46,8 +46,8 @@ Before distributing installers to external client counters without SmartScreen w
 2. Enable `"signAndEditExecutable": true` in [web/electron-builder.json](../web/electron-builder.json) during authorized release signing.
 3. Verify signatures post-build on Windows:
    ```powershell
-   Get-AuthenticodeSignature "web\release\Barakah-Bepaar-Setup-1.21.3-x64.exe"
-   Get-AuthenticodeSignature "web\release\Barakah-Bepaar-1.21.3-Portable-x64.exe"
+   Get-AuthenticodeSignature "web\release\Barakah-Bepaar-Setup-1.22.0-x64.exe"
+   Get-AuthenticodeSignature "web\release\Barakah-Bepaar-1.22.0-Portable-x64.exe"
    ```
    Both must report `Status : Valid` with a timestamped Barakah Tech certificate chain before client distribution.
 
@@ -56,18 +56,19 @@ Before distributing installers to external client counters without SmartScreen w
 - Local repeatable release candidate manifest & checksum verification:
   ```bash
   node scripts/prepare-release-manifest.mjs --out ./release-candidate
-  node scripts/verify-release-manifest.mjs --manifest ./release-candidate/release-manifest-1.21.3-<sha>.json --require-desktop
+  node scripts/verify-release-manifest.mjs --manifest ./release-candidate/release-manifest-1.22.0-<sha>.json --require-desktop
   ```
-- Verifies exact Git commit SHA traceability, version match (`1.21.3`), clean backend archive (`10 PHP files, 0 QA hooks`, zero `api/config.php`), `SHA256SUMS.txt` parity, and explicit Authenticode status.
+- Verifies exact Git commit SHA traceability, version match (`1.22.0`), clean backend archive (`10 PHP files, 0 QA hooks`, zero `api/config.php`), `SHA256SUMS.txt` parity, and explicit Authenticode status.
 
 ---
 
 ## 4. MariaDB 12.3 & OpenSSL Compatibility
 
-- **Backend Database:** Verified continuously against **MariaDB 12.3** + **PHP 8.3** in GitHub Actions CI (`qa-verify.yml`), reproducibly via `tests/mariadb-12.3-docker-compose.yml` + `scripts/run-mariadb-12.3-compat.sh` on Linux/Docker hosts, and locally on Windows against **MySQL 8.0.43** + **PHP 8.3.37** over HTTPS TLS via `scripts/verify-desktop-backend-compat.mjs`.
+- **Backend Database:** Verified continuously against **MariaDB 12.3** + **PHP 8.3** in GitHub Actions CI (`qa-verify.yml` including CR-03 migration `v1_22_0_cr03_client_customizations.sql` and 18-table read-only hosting preflight), reproducibly via `tests/mariadb-12.3-docker-compose.yml` + `scripts/run-mariadb-12.3-compat.sh` on Linux/Docker hosts.
 - **OpenSSL ECDSA Prerequisite:** Production PHP 8.2/8.3 servers must enable `extension=openssl` (`prime256v1` P-256 curve) so `/api/auth.php` issues signed `offlineGrant` tokens (`PRODUCTION_OPENSSL_PREREQUISITES.md`).
+- **Offline Sync Contract:** Supports all `17` canonical outbox `opType` mutations across desktop SQLite v3 and server `sync_operation_receipts` (`PHASE5_6_SYNC_CONTRACT.md`).
 
-### Observed 10,000-SKU Performance Baselines (`web/electron/benchmark-10k-skus.mjs`)
+### Reference 10,000-SKU Performance Baselines (`web/electron/benchmark-10k-skus.mjs`, v1.21.3 reference)
 - SQLite 10,000-SKU ingestion (`upsertCatalogSnapshot`): `217.74 ms`
 - SQLite 10,000-SKU cashier-scoped read (`getLocalCatalogSnapshot`): `320.94 ms` p50 / `402.11 ms` p95
 - Packaged `Barakah Bepaar.exe` window bootstrap + IPC snapshot read (`10,000` SKUs): `1791.52 ms` / `995.2 ms`

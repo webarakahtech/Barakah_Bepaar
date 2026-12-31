@@ -12,10 +12,10 @@ Standard Operating Procedures (SOPs) for daily store operations, financial recon
 2. **During Shift (Billing, Purchases, Allocations, Transfers, Credit & Returns):**
    - **Billing:** Retail & weighted sales deduct shop inventory immediately (server-confirmed online, local SQLite WAL offline). Settlement rounds to nearest rupee `>= ₹1` and two decimals `< ₹1`.
    - **Credit Sales & Udhar Collections:** Always attach the registered customer (`F6`) before finalizing a Credit/partial sale. Record subsequent collections in **Admin → Customers & Udhar** (or **Transactions → Receipt Details**), applying FIFO settlement cleanly with exact `shopId` attribution.
-   - **Sales / Purchase Returns:** Issue returns through **Transactions → Sales Return** / **Purchase Return** against valid source bills so restock and GST reversal reconcile identically.
+   - **Sales / Purchase Returns & Expense Reversals:** Issue returns through **Transactions → Sales Return** / **Purchase Return** against valid source bills so restock and GST reversal reconcile identically. Wrongly posted EB/Rent/Salary/manual expenses must be reversed by an HQ Administrator (`reverse_expense`), marking the row `Reversed` without erasing historical audit trails.
 3. **Shift Close (End of Day Reconciliation):**
-   - Ensure internet connectivity is restored and **`Online · Synced`** shows `0` pending/rejected items.
-   - Run **Day End Report** + **Counterwise Sales** + **Cash Book / Bank Book / Trial Balance** (`Admin → Reporting`) and verify cash + UPI + card + credit equals net sales minus returns/paid-outs.
+   - Ensure internet connectivity is restored and **`Online · Synced`** shows `0` pending/rejected items (`17` hybrid opTypes including bills, stock adjustments, transfers, allocations, and CR-03 EB/shift operations).
+   - Run **Day End Report** (single-day Z-Report `REP-01`) + **Shop Profitability Matrix** (`Gross Margin - Recognized Expenses = Net Profit`) + **Counterwise Sales** + **Cash Book / Bank Book / Trial Balance** (`Admin → Reporting`) and verify cash + UPI + card + credit equals net sales minus returns/paid-outs.
    - Optionally trigger **Settings → Backup Now** (`createVerifiedSqliteBackup`) and close the app cleanly via **Exit** / window close (clean shutdown writes a verified backup automatically).
 
 ---
@@ -41,14 +41,15 @@ Standard Operating Procedures (SOPs) for daily store operations, financial recon
 - **Cause:** Server stock fell below offline sale quantity (`409` / `422`) or price/UOM policy conflicted while offline.
 - **Action:** Open **Rejected Sync Operations** dialog from the red pill. Review error message and `operationId`, coordinate with **Administrator** to audit physical inventory/bill entry, and resolve before dismissing.
 
-### Playbook D: Corrupt Local Database Recovery & Watermark Guard
+### Playbook D: Corrupt Local Database, Upgrades (v2 → v3 / MariaDB 12.3) & Watermark Guard
+- **Version Upgrades (`v1.21.3 -> v1.22.0`):** On first boot, desktop SQLite automatically runs atomic schema migration `003_cr03_client_customizations` (v2 → v3) preserving all existing catalog, stock balances, invoices, and pending `local_outbox` operations. Backend hosts apply `database/migrations/v1_22_0_cr03_client_customizations.sql` idempotently while preserving historical rows.
 - If power/disk corruption triggers `PRAGMA quick_check` failure on `barakah.sqlite`, startup automatically quarantines the corrupt file (`.corrupt-<timestamp>`) and inspects up to `5` rotated verified backups in `backups/` against `database/recovery-watermark.json` (`maxOutboxSeq`, `billCount`, `committedCount`, `receiptCount`, `unresolvedOperationIds`).
 - If restoring an older backup would lose committed transactions (`ERR_INCOMPLETE_RECOVERY_UNSAFE`), Barakah **halts intentionally** to protect financial records. Do not force-overwrite backups; escalate immediately to Technical Support with `barakah-data\database\` and `barakah-data\backups\`.
 
 ---
 
 ## 3. Hosting Update & Technical Support Escalation Packet
-- **Configuration Preservation on Server Updates:** Deployment archives exclude `api/config.php` (`build-prod-artifact.mjs`). Verify `api/config.php` remains untouched before/after uploads and run `php tests/check_hosting_prereqs.php` + `node scripts/check-hosting-readiness.mjs --base-url <url> --require-https` non-destructively after maintenance.
+- **Configuration Preservation on Server Updates:** Deployment archives exclude `api/config.php` (`build-prod-artifact.mjs`). Verify `api/config.php` remains untouched before/after uploads and run `php tests/check_hosting_prereqs.php` (`18/18` required tables including CR-03 tables) + `node scripts/check-hosting-readiness.mjs --base-url <url> --require-https` non-destructively after maintenance.
 - **Incident Escalation Packet (collect without exposing client PII publicly):**
 1. App version (`Title bar` / `Settings → Desktop Runtime`), OS build, release manifest SHA (`release-manifest-*.json`), and `Settings → SQLite Integrity` line.
 2. Recent lines from `%APPDATA%\Barakah Bepaar\barakah-data\logs\hardware-events.jsonl`, `logs/drawer-triggered.json`, and `database/schema-meta.json`.

@@ -117,6 +117,12 @@ if (is_array($cfg)) {
             'sync_change_log',
             'sync_device_checkpoints',
             'app_settings',
+            'shop_rent_configs',
+            'shop_rent_payments',
+            'shop_eb_configs',
+            'shop_eb_bills',
+            'staff_allocations',
+            'staff_salary_settlements',
         ];
         $stmt = $pdo->prepare(
             'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ?'

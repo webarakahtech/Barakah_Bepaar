@@ -19,7 +19,7 @@ Role scope: `User` (signed in via the **Shop / Staff** tab with assigned branch 
 ### Adding Items
 - **Standard / Manual Counter (`BCODE` unchecked — verified default on clean terminals):**
   1. Type product **Code** in **`Item Code...`** (`data-nav-order="100"`) or product name prefix in **Name** popup (indexed search responds in `< 1 ms` across 10,000+ SKUs), then press **`Enter`**.
-  2. Focus jumps to **`Qty`** (`data-nav-order="140"`). Enter quantity (whole integers for `Nos`/`PCS`/`Box`; decimals allowed for `Kg`/`L` weighted items) and press **`Enter`**.
+  2. Focus jumps to **`Qty`** (`data-nav-order="140"`). Enter quantity: whole integers are enforced for discrete items (`Nos`, `PCS`, `Box`, `Dozen`), while weighted/volume units (`Kg`, `g`, `L`, `ml`) and fractional sub-unit conversions (e.g. `500 ml` sold from `1 Can = 5 L` = `0.100 Can`) accept three-decimal precision and press **`Enter`**.
   3. Repeat for all cart items.
 - **Barcode Scanner Counter (`BCODE` checked manually per scanner counter):**
   1. Check **`BCODE`** once to reveal the yellow **Barcode** field (`Scan Barcode / Code...`, `data-nav-order="90"`).
@@ -51,5 +51,7 @@ Role scope: `User` (signed in via the **Shop / Staff** tab with assigned branch 
 
 ## 3. Branch Stock Transfers, Hold/Retrieve & End-of-Shift Tasks
 - **Stock Transfer to Own Branches:** Switch to the **`Stock Transfer to Own Branches`** tab (CR-02) inside the Sales Terminal to initiate/track authorized inter-branch stock moves when enabled.
-- **Paid In / Paid Out & Denomination (`Transactions` / `Day End Report`):** Count drawer cash notes/coins at shift close in **Denomination**, match total cash collected + Paid In/Out vs **Day End Report**, and confirm **Online · Synced** (`0 queued`, `0 rejected`) before logging off (**Exit**).
+- **Shop Manager Console (`Transactions → Shop Staff, Shifts, Salary & Expenses` or top navbar):** Visible **only** to `Administrator` or branch managers explicitly granted CR-03 manager permissions (`viewShopStaff`, `manageShopShifts`, `viewShopSalary`, `manageShopExpenses`, `viewShopRent`, `viewShopProfit`), and completely hidden from standard Cashiers. Provides branch-scoped (`shopId`-locked) management of shift allocations (`1st Shift` / `2nd Shift`), EB tariff/bill entry, permitted branch expenses, and read-only Rent/Profit view (monthly Shop Rent approval remains HQ Admin-only).
+- **Branch Customer Sync:** Adding a customer from POS (`F6` / **Customer Info**) synchronizes cleanly into the HQ Admin **Customers & Udhar** ledger, while `Bill <billNo>` maintains direct receipt-to-stock-movement audit links.
+- **Paid In / Paid Out & Denomination (`Transactions` / `Day End Report`):** Count drawer cash notes/coins at shift close in **Denomination**, match total cash collected + Paid In/Out vs **Day End Report** (single-day Z-Report scope `REP-01`), and confirm **Online · Synced** (`0 queued`, `0 rejected`) before logging off (**Exit**).
 

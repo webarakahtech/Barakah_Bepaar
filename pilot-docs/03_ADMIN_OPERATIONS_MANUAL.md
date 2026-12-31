@@ -6,15 +6,16 @@ Role scope: `Administrator` (signed in via the **Admin** tab). Administrators ma
 
 ## 1. Navigation Overview (`AdminLayout`)
 Left navigation sidebar tabs:
-- **Dashboard:** Storewide sales KPIs, pending offline/sync notifications, branch activity overview.
-- **Staff & Attendance:** User account creation, role/shop assignment (`Administrator` vs branch `User`), permission toggles, PIN/password resets, and attendance logs.
-- **Masters:** Product Categories, Master Products, Sub-Master Variants, Unit/Tax Slabs, Suppliers, Ledgers, and Bulk Excel/CSV Product Importer.
-- **Inventory:** Central HQ stock balances, per-shop stock levels, low-stock reorder alerts, and authorized stock adjustments (`stock_adjust`).
+- **Dashboard:** Storewide & **Shop Profitability Matrix** (`Gross Margin - Recognized Expenses = Net Profit`), pending offline/sync notifications, branch activity overview.
+- **Staff & Attendance:** User account creation, role/shop assignment (`Administrator` vs Shop Manager / Cashier `User`), granular permission toggles (including the 6 Shop Manager CR-03 permissions), **Shift Definitions (`1st Shift` / `2nd Shift`)**, **Shop-Wise Staff Allocation** rosters (overlap-protected), PIN/password resets, salary advances, monthly salary settlements, and attendance logs.
+- **Masters (`Add Product / Receive Stock`):** Product Categories, Master Products, **Universal UOM & Packaging Content** (`Bag = 10 Kg`, `Box = 60 Pcs`, `Can = 5 L`, `Tin = 15 Kg`, **Pack & Loose Pair**, unit-appropriate Sub-Master presets), Tax Slabs, Suppliers, Ledgers, and Bulk Excel/CSV Product Importer.
+- **Inventory:** Central HQ stock balances, per-shop stock levels, low-stock reorder alerts, `OPEN-...` opening stock lots (`INV-01`), and authorized stock adjustments (`stock_adjust`).
+- **Expenses, Rent & EB:** Unified **Recognized / Reversed** Expense Ledger with immutable reversal (`reverse_expense`), HQ Admin **Shop Rent Window** (duplicate-month guarded), customizable Flat/Slab **Electricity (EB) Tariff & Bill Calculator**, and branch-filtered expense tracking.
 - **Purchase:** Supplier purchase inward invoices (with exact invoice-line historical cost tracking), purchase returns, and vendor payments.
 - **Shops:** Branch management, **HQ Stock Allocation** (`allocate_stock`), branch-to-HQ returns (`return_to_hq`), and **Inter-Shop Transfers** (`shop_transfer`).
-- **Orders:** Cross-branch invoice ledger, **Edited Bills** badge counter, bill cancellation/return audits, and sync status verification.
-- **Customers & Udhar:** Customer directory, credit limits, FIFO multi-bill Udhar payment collections (`collect_udhar`), and loyalty points history.
-- **Reporting:** Financial P&L (cost margins restricted exclusively to `Administrator`), GSTR-1 / GSTR-2 tax summaries, stock statements, counterwise & userwise sales, and deleted/altered-rate audits.
+- **Orders:** Cross-branch invoice ledger, **`Credit (Udhar)`** tab (`UX-01`), **Edited Bills** badge counter, bill cancellation/return audits, `Bill <billNo>` stock movement audit references (`AUD-01`), and sync status verification.
+- **Customers & Udhar:** Shared customer directory (including customers added directly from Shop POS counters), credit limits, FIFO multi-bill Udhar payment collections (`collect_udhar`), and loyalty points history.
+- **Reporting:** Financial P&L & **Shop Profitability Matrix** (`Gross Margin - Recognized Expenses = Net Profit`, restricted to `Administrator` and authorized `viewShopProfit` Managers for own branch), explicit single-day **Z-Report Date Scope (`REP-01`)**, GSTR-1 / GSTR-2 tax summaries, stock statements, counterwise & userwise sales, and deleted/altered-rate audits.
 - **Settings:** Company profile, UPI accounts, thermal printer/drawer **Test Drawer** diagnostics, SQLite backup (**Backup Now**), and HTTPS desktop backend configuration.
 
 ---
@@ -32,9 +33,14 @@ Left navigation sidebar tabs:
 2. Choose target branch (`shop-1`, `shop-2`, etc.), select products and quantities (cannot allocate more than available Central HQ stock).
 3. Post allocation (`allocate_stock`): HQ pool decrements and destination branch stock increments atomically in MariaDB.
 
-### C. Auditing Edits, Cancellations & Restricted Financial Data
-- Open **Orders** to inspect `Edited` bills and compare original vs modified quantities/rates.
-- Cashiers (`User`) never receive purchase cost (`purchasePrice`, `costTotal`) or supplier payable data from `/api/store.php`, `/api/sync.php`, or local SQLite snapshots; all margin/profit reports (`Daily Profit Report`, `Supplier Balance`) are Administrator-only.
+### C. Auditing Edits, Stock Movements, Financial Permissions & Shop Expenses (CR-03)
+- Open **Orders** to inspect `Edited` bills and filter unpaid credit invoices via **`Credit (Udhar)`** (`UX-01`); every POS deduction in **Stock Movements** links cleanly to `Bill <billNo>` (`AUD-01`).
+- Standard Cashiers (`User` without `viewShopProfit`) never receive purchase cost (`purchasePrice`, `costTotal`) or supplier payable data from `/api/store.php`, `/api/sync.php`, or local SQLite snapshots; HQ `purchasePrice` and Supplier Balances remain exclusively `Administrator`-only even when a branch Manager holds `viewShopProfit` (which reveals own-shop COGS and net profitability only).
+- **Shop Rent, EB Calculator, Salary Settlement & Expense Reversal:**
+  - Approve monthly **Shop Rent** from HQ Admin (**Expenses, Rent & EB → Shop Rent**); `pay_shop_rent` enforces Admin-only approval and rejects duplicate payments for the same shop and billing month.
+  - Configure customizable Flat/Slab **Electricity (EB)** tariffs per shop and post **Paid** EB bills into the expense ledger cleanly.
+  - Settle monthly staff salaries (**Staff & Attendance → Salary Settlement**); settled runs automatically deduct already-expensed salary advances (`staff_advances`) so incremental expense postings never double-count advances.
+  - To correct a mistaken rent, EB, salary, or manual expense without losing ledger history, click **Reverse** (`reverse_expense`, HQ Admin): the expense status becomes **`Reversed`** (excluded from P&L/Profitability Matrix) and linked EB bills/rent status revert cleanly.
 
 ### D. Resolving Rejected or Unknown-Outcome Sync Items
 - If a counter PC displays **`Rejected (N)`** or **`Verify Sync (N)`**, click the pill to open **Rejected Sync Operations (Preserved Audit Queue)**:

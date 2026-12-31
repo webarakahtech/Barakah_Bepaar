@@ -550,7 +550,11 @@ try {
   // 1. Clean Windows NSIS Installation + Shortcuts & Branding
   // =========================================================================
   const initialSetupExe = PREV_SETUP_EXE || SETUP_EXE;
-  const expectedInitialVer = PREV_SETUP_EXE ? '1.21.1' : PKG_DESKTOP.version;
+  const parsedPrevVer = PREV_SETUP_EXE
+    ? (process.env.BARAKAH_PREV_VERSION || path.basename(PREV_SETUP_EXE).match(/Setup-(\d+\.\d+\.\d+)/i)?.[1] || '1.21.1')
+    : PKG_DESKTOP.version;
+  const expectedInitialVer = parsedPrevVer;
+  const isLegacyV1211Ui = expectedInitialVer === '1.21.1';
   runSilentInstaller(initialSetupExe, installDir1);
   const installedExe1 = path.join(installDir1, 'Barakah Bepaar.exe');
   const installedIcon1 = path.join(installDir1, 'resources', 'icon.ico');
@@ -626,7 +630,7 @@ try {
       }, undefined, { timeout: 20000 });
 
       await page.context().setOffline(true);
-      await addCartLineAndSaveBill(page, '9108', 2, { legacyV1211Ui: Boolean(PREV_SETUP_EXE) });
+      await addCartLineAndSaveBill(page, '9108', 2, { legacyV1211Ui: isLegacyV1211Ui });
       await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 8000 });
       firstPendingOpId = await page.evaluate(async () => {
         const rows = await window.barakahDb.listOutbox({ username: 'QASHOP1', role: 'User', shopId: 'shop-1' });

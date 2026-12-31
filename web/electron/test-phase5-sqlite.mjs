@@ -1158,6 +1158,77 @@ try {
       store.close();
     }
   });
+
+  // 11. Populated SQLite v2-to-v3 upgrade preserves existing stock, historical bills & pending outbox ops
+  await test('populated SQLite v2 database upgrades cleanly to v3 preserving products, bills, balances, and pending outbox ops', () => {
+    const dataDir = path.join(tempRoot, 'ud-v2-to-v3', 'barakah-data');
+    localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.3' });
+    const dbPath = driverMod.getSqliteDatabasePath(dataDir);
+    const v2Db = driverMod.openSqliteDatabase(dbPath);
+    try {
+      v2Db.runInTransaction(() => {
+        v2Db.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          );
+        `);
+        const m1 = schemaMod.SQLITE_MIGRATIONS.find((m) => m.version === 1);
+        const m2 = schemaMod.SQLITE_MIGRATIONS.find((m) => m.version === 2);
+        v2Db.exec(m1.sql);
+        v2Db.prepare('INSERT INTO schema_migrations (version, id, checksum, applied_at) VALUES (?, ?, ?, ?)').run(m1.version, m1.id, m1.checksum, '2026-12-30T10:00:00Z');
+        v2Db.exec(m2.sql);
+        v2Db.prepare('INSERT INTO schema_migrations (version, id, checksum, applied_at) VALUES (?, ?, ?, ?)').run(m2.version, m2.id, m2.checksum, '2026-12-30T10:00:01Z');
+
+        v2Db.prepare(
+          'INSERT INTO local_products (id, code, name, unit, box_size, mrp_paise, rate_paise, wholesale_rate_paise, branch_rate_paise, purchase_price_paise, central_stock_milli, low_stock_threshold_milli, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run('prod-v2-rice', 'V201', 'Legacy V2 Rice Bag', 'Bag', 25, 160000, 150000, 145000, 148000, 130000, 12000, 2000, '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_shop_stock_balances (shop_id, product_id, qty, qty_milli, central_stock_milli, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('shop-1', 'prod-v2-rice', 8, 8000, 12000, '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_customers (code, name, phone1, balance_paise, points_centi, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('V2C1', 'Legacy V2 Customer', '9876500001', 25000, 1500, '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_bills (id, bill_no, shop_id, bill_date, customer_code, customer_name, cashier, payment_mode, net_amount_paise, paid_amount_paise, pending_amount_paise, cost_total_paise, sync_status, operation_id, owner_username, owner_role, owner_shop_id, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run('bill-v2-pending', 'SH1-V2-01', 'shop-1', '2026-12-30', 'V2C1', 'Legacy V2 Customer', 'QASHOP1', 'CASH', 150000, 150000, 0, 130000, 'local_pending', 'op-v2-pending-001', 'QASHOP1', 'User', 'shop-1', '{"id":"bill-v2-pending","billNo":"SH1-V2-01"}', '2026-12-30T10:00:00Z', '2026-12-30T10:00:00Z');
+        v2Db.prepare(
+          'INSERT INTO local_outbox (local_seq, operation_id, op_type, actor_username, actor_role, shop_id, device_id, payload_json, fingerprint_sha256, contract_version, schema_version, status, base_revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).run(1, 'op-v2-pending-001', 'pos_bill', 'QASHOP1', 'User', 'shop-1', 'TERM-V2', '{"id":"bill-v2-pending","billNo":"SH1-V2-01"}', 'a'.repeat(64), '1.0', 2, 'pending', 10, '2026-12-30T10:00:00Z', '2026-12-30T10:00:00Z');
+      }, 'IMMEDIATE');
+    } finally {
+      v2Db.close();
+    }
+
+    const upgradedStore = storeMod.initializeSqliteStore(dataDir, {
+      syncMetaFn: localStorageMod.syncSqliteReadinessMeta
+    });
+    try {
+      const status = storeMod.getSqliteSchemaStatus(upgradedStore.db);
+      assert.equal(status.schemaVersion, 3);
+      assert.deepEqual(status.missingTables, []);
+      assert.ok(status.appliedMigrations.some((m) => m.id === '003_cr03_client_customizations'));
+
+      const prodRow = upgradedStore.db.prepare('SELECT id, code, unit, box_size, pack_content_unit, uom_config_status FROM local_products WHERE id = ?').get('prod-v2-rice');
+      assert.equal(prodRow.code, 'V201');
+      assert.equal(prodRow.uom_config_status, 'resolved');
+      assert.equal(storeMod.getShopStockBalance(upgradedStore.db, 'shop-1', 'prod-v2-rice').qty, 8);
+
+      const outboxRows = storeMod.listOutboxForActor(upgradedStore.db, { username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
+      assert.equal(outboxRows.length, 1);
+      assert.equal(outboxRows[0].operationId, 'op-v2-pending-001');
+      assert.equal(outboxRows[0].status, 'pending');
+
+      const billRow = upgradedStore.db.prepare('SELECT id, bill_no, net_amount_paise, cost_total_paise FROM local_bills WHERE id = ?').get('bill-v2-pending');
+      assert.equal(billRow.bill_no, 'SH1-V2-01');
+      assert.equal(billRow.net_amount_paise, 150000);
+      assert.equal(billRow.cost_total_paise, 130000);
+    } finally {
+      upgradedStore.close();
+    }
+  });
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }

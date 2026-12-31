@@ -43,7 +43,7 @@ try {
   // =========================================================================
   const udRoot = path.join(tempRoot, 'ud-10k');
   const dataDir = path.join(udRoot, 'barakah-data');
-  localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.21.3' });
+  localStorageMod.initializeLocalDataDir(dataDir, { appVersion: '1.22.0' });
   const store = recoveryMod.initializeSqliteWithRecovery(dataDir, {
     syncMetaFn: localStorageMod.syncSqliteReadinessMeta
   });

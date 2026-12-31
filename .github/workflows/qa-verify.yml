@@ -106,6 +106,14 @@ jobs:
           kill $PHP_PID || true
           rm -f api/config.php tests/.qa-php-creds.json
 
+      - name: MariaDB 12.3 Production Artifact Compat, Hosting Preflight & Release Manifest Check
+        run: |
+          node scripts/verify-desktop-backend-compat.mjs --backend-only --existing-db-port=3306 --existing-db-pass=qa_root_password_local
+          node scripts/prepare-release-manifest.mjs --out /tmp/rel_manifest_qa
+          MANIFEST_FILE=$(ls /tmp/rel_manifest_qa/release-manifest-*.json | head -n 1)
+          node scripts/verify-release-manifest.mjs --manifest "$MANIFEST_FILE"
+          rm -rf /tmp/rel_manifest_qa
+
       - name: Isolated Node QA Staging Suite & Playwright
         run: |
           node qa-staging/server.mjs &
