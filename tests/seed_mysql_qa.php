@@ -180,7 +180,7 @@ if ($mode === 'inspect') {
     foreach ($pdo->query('SELECT shop_id, product_id, qty FROM shop_stock_balances ORDER BY shop_id, product_id')->fetchAll() as $r) {
         $balances["{$r['shop_id']}:{$r['product_id']}"] = (float) $r['qty'];
     }
-    $movements = $pdo->query('SELECT movement_type, product_id, from_location, to_location, qty, reference_id, actor FROM stock_movements ORDER BY created_at ASC, id ASC')->fetchAll();
+    $movements = $pdo->query('SELECT movement_type, product_id, from_location, to_location, qty, reference_id, actor, note FROM stock_movements ORDER BY created_at ASC, id ASC')->fetchAll();
     $auditLogs = $pdo->query('SELECT entity_type, entity_id, action_type, actor, summary FROM admin_audit_logs ORDER BY created_at ASC, id ASC')->fetchAll();
     $billItemsCount = (int) $pdo->query('SELECT COUNT(*) FROM bill_items')->fetchColumn();
     $billItems = $pdo->query('SELECT bill_id, product_id, code, name, qty, rate, cost, total FROM bill_items ORDER BY id ASC')->fetchAll();

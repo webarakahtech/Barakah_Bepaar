@@ -3539,6 +3539,8 @@ async function main() {
   //        Rent/EB/Salary Accounting, Staff Allocations & Shop Manager RBAC
   // =========================================================================
   {
+    const adminToken = await login('QAADMIN', creds.admin);
+    const shop1Token = await login('QASHOP1', creds.shop1);
     const canCreate = await api('/api/delta.php?action=upsert_product', {
     method: 'POST',
     token: adminToken,
@@ -3797,23 +3799,24 @@ async function main() {
   assert.equal(revEb.status, 200, 'CR-03: HQ Admin reverses EB expense');
 
   // Staff allocation overlap check + Salary settlement deducting already-expensed advance
-  const staffSync = await api('/api/store.php', {
+  const staffCreateRes = await api('/api/delta.php?action=upsert_staff', {
     method: 'POST',
     token: adminToken,
     body: {
-      expectedRevision: (await api('/api/delta.php?action=poll_live', { token: adminToken })).json.storeRevision,
-      store: {
-        ...(await api('/api/store.php', { token: adminToken })).json.store,
-        staff: [
-          { id: 'stf-cr03-1', empCode: 'EMP-901', deviceUserId: '901', name: 'CR03 Staff SH1', phone: '9000010101', shopId: 'shop-1', role: 'Cashier', shiftId: 'shf-1', payType: 'Monthly', basePay: 15000, status: 'Active', joinedDate: '2026-12-01' }
-        ],
-        staffAdvances: [
-          { id: 'adv-cr03-1', date: '2026-12-15', staffId: 'stf-cr03-1', staffName: 'CR03 Staff SH1', shopId: 'shop-1', amount: 3000, method: 'CASH', note: 'Advance', expensePosted: true }
-        ]
-      }
+      staff: { id: 'stf-cr03-1', empCode: 'EMP-901', deviceUserId: '901', name: 'CR03 Staff SH1', phone: '9000010101', shopId: 'shop-1', role: 'Cashier', shiftId: 'shf-1', payType: 'Monthly', basePay: 15000, status: 'Active', joinedDate: '2026-12-01' }
     }
   });
-  assert.equal(staffSync.status, 200, 'CR-03: Seed staff + advance for allocation & payroll settlement');
+  assert.equal(staffCreateRes.status, 200, 'CR-03: Seed staff stf-cr03-1 via upsert_staff');
+
+  const advCreateRes = await api('/api/delta.php?action=staff_advance', {
+    method: 'POST',
+    token: adminToken,
+    body: {
+      advance: { id: 'adv-cr03-1', date: '2026-12-15', staffId: 'stf-cr03-1', staffName: 'CR03 Staff SH1', shopId: 'shop-1', amount: 3000, method: 'CASH', note: 'Advance', expenseId: 'exp-adv-cr03-1', expensePosted: true },
+      expense: { id: 'exp-adv-cr03-1', date: '2026-12-15', title: 'Staff Advance — CR03 Staff SH1', category: 'Staff Salary Advance', shopId: 'shop-1', amount: 3000 }
+    }
+  });
+  assert.equal(advCreateRes.status, 200, 'CR-03: Record staff advance + expense via staff_advance');
 
   const allocOk = await api('/api/delta.php?action=upsert_staff_allocation', {
     method: 'POST',
