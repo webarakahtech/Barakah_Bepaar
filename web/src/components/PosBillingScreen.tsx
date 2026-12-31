@@ -2426,15 +2426,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                 checked={showBarcodeCol}
                 onChange={e => {
                   const nextChecked = e.target.checked;
+                  showBarcodeRef.current = nextChecked;
                   setShowBarcodeCol(nextChecked);
                   if (!nextChecked) {
                     setEntryBarcode('');
                     setIsAutoCompleteOpen(entryName.trim().length > 0);
                   }
-                  requestAnimationFrame(() => {
-                    if (nextChecked) focusProductEntry();
-                    else codeRef.current?.focus();
-                  });
                 }}
               />
               BCODE
