@@ -467,6 +467,20 @@ async function pollEval(page, fn, timeoutMs = 15000, label = 'condition') {
   throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}${lastErr ? `: ${lastErr.message}` : ''}`);
 }
 
+async function simulateOsNetworkOffline(page, isOffline) {
+  await page.unroute('**/api/**').catch(() => {});
+  if (isOffline) {
+    await page.route('**/api/**', route => route.abort('internetdisconnected'));
+  }
+  await page.evaluate((offline) => {
+    Object.defineProperty(Navigator.prototype, 'onLine', {
+      configurable: true,
+      get: () => !offline
+    });
+    window.dispatchEvent(new Event(offline ? 'offline' : 'online'));
+  }, isOffline);
+}
+
 async function loginShop1(page, password) {
   await page.getByRole('button', { name: /Shop \/ Staff/i }).click();
   await page.getByPlaceholder('SHOP1').fill('QASHOP1');
@@ -589,7 +603,7 @@ try {
   {
     const { app, page, pageErrors } = await launchPackagedApp(udMain, { NODE_EXTRA_CA_CERTS: caCertPath });
     try {
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await loginShop1(page, creds.shop1);
 
       // Add counted item 9108 (1 Nos @ 50) + weighted item 9107 (0.5 Kg @ 185 = 92.50, TAX-5)
@@ -626,7 +640,7 @@ try {
   {
     const { app, page, pageErrors } = await launchPackagedApp(udMain, { NODE_EXTRA_CA_CERTS: caCertPath });
     try {
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await loginShop1(page, creds.shop1);
       await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 10000 });
 
@@ -663,7 +677,7 @@ try {
   {
     const { app, page, pageErrors } = await launchPackagedApp(udMain, { NODE_EXTRA_CA_CERTS: caCertPath });
     try {
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await loginShop1(page, creds.shop1);
       await page.getByText(/Offline \(2 queued\)/).waitFor({ timeout: 10000 });
 
@@ -711,13 +725,13 @@ try {
       // =====================================================================
       // Scenario 6: Interrupted synchronization -> Verify Sync (1) -> Reconcile
       // =====================================================================
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await addCartLineAndSaveBill(page, [{ code: '9108', qty: 1 }]); // 18 -> 17 locally
       await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 8000 });
 
       // Enable post-commit ACK drop fault on TLS proxy and go online
       hookState.dropNextPushAck = true;
-      await page.context().setOffline(false);
+      await simulateOsNetworkOffline(page, false);
       await page.waitForFunction(() => navigator.onLine === true, undefined, { timeout: 10000 });
       await pollEval(page, async () => {
         const c = await window.barakahDb.getOutboxCounts({ username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
@@ -747,7 +761,7 @@ try {
       // =====================================================================
       // Scenario 7: Authorization expiry while open -> block new save -> reauth
       // =====================================================================
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await addCartLineAndSaveBill(page, [{ code: '9108', qty: 1 }]); // 17 -> 16
       await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 8000 });
 
@@ -774,7 +788,7 @@ try {
       await page.evaluate(() => {
         if (window.__origDateNow) Date.now = window.__origDateNow;
       });
-      await page.context().setOffline(false);
+      await simulateOsNetworkOffline(page, false);
       await page.waitForFunction(() => navigator.onLine === true, undefined, { timeout: 10000 });
       await reAuthModal.getByPlaceholder('Enter password to verify & resume sync').fill(creds.shop1);
       await reAuthModal.getByRole('button', { name: /Verify & Resume Sync/i }).click();
@@ -798,7 +812,7 @@ try {
       // =====================================================================
       // Scenario 8: Controlled server inventory conflict -> Rejected (1) dialog
       // =====================================================================
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       // Admin on server reduces qa-offer in shop-1 from 16 -> 1 while POS is offline
       const adminLogin = await httpsJsonRequest(`${tlsProxy.origin}/api/auth.php?action=login`, {
         ca: cert,
@@ -821,7 +835,7 @@ try {
       await page.getByText(/Offline \(1 queued\)/).waitFor({ timeout: 8000 });
 
       // Reconnect -> push_operations rejects with 409 CONFLICT, preserves in SQLite & opens Rejected dialog cleanly
-      await page.context().setOffline(false);
+      await simulateOsNetworkOffline(page, false);
       await page.waitForFunction(() => navigator.onLine === true, undefined, { timeout: 10000 });
       await pollEval(page, async () => {
         const c = await window.barakahDb.getOutboxCounts({ username: 'QASHOP1', role: 'User', shopId: 'shop-1' });
@@ -861,7 +875,7 @@ try {
         return Boolean(raw && JSON.parse(raw).QASHOP1?.serverGrantSig);
       }, undefined, { timeout: 20000 });
 
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await addCartLineAndSaveBill(page, [{ code: '9109', qty: 1 }]);
       await addCartLineAndSaveBill(page, [{ code: '9107', qty: 0.25 }]);
       await addCartLineAndSaveBill(page, [{ code: '9109', qty: 2 }]);
@@ -878,7 +892,7 @@ try {
   {
     const { app, page, pageErrors } = await launchPackagedApp(udSc9, { NODE_EXTRA_CA_CERTS: caCertPath });
     try {
-      await page.context().setOffline(true);
+      await simulateOsNetworkOffline(page, true);
       await loginShop1(page, creds.shop1);
       await page.getByText(/Offline \(3 queued\)/).waitFor({ timeout: 10000 });
 
@@ -890,7 +904,7 @@ try {
 
       phpServer = await startPhpServer(phpPort);
       tlsProxy = await startHttpsReverseProxy(phpPort, { cert, key }, savedTlsPort, hookState);
-      await page.context().setOffline(false);
+      await simulateOsNetworkOffline(page, false);
       await page.waitForFunction(() => navigator.onLine === true, undefined, { timeout: 10000 });
 
       // Offline restart holds offline_grant without server Bearer token -> reauthenticate on reconnect to resume sync

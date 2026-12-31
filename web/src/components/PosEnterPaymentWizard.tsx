@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+const useSafeLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import { Customer, PaymentDetails, PosPaymentMode, UpiSlotId } from '../types';
 import { UpiAccountConfig } from '../lib/shopStore';
 import {
@@ -83,8 +84,8 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const [cashInput, setCashInput] = useState('0.00');
   const [gpaySplitTouched, setGpaySplitTouched] = useState(false);
 
-  // Initialize fresh state strictly on closed -> open transition so background syncs never wipe open inputs
-  useEffect(() => {
+  // Initialize fresh state strictly on closed -> open transition BEFORE paint so stale steps never flash
+  useSafeLayoutEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
       return;
@@ -132,20 +133,33 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
     setGpaySplitTouched(false);
   }, [isOpen, netAmount, activeCustomer, initialPayment, upiAccounts]);
 
-  // Focus appropriate primary control whenever step changes
-  useEffect(() => {
+  // Focus appropriate primary control cleanly on step transitions without stealing focus asynchronously
+  useSafeLayoutEffect(() => {
     if (!isOpen) return;
-    const id = requestAnimationFrame(() => {
-      if (step === 'credit_ask') {
-        creditNoBtnRef.current?.focus();
-      } else if (step === 'credit_details') {
+    const shouldFocusDefaultControl = () => {
+      const active = document.activeElement;
+      return !active || active === document.body || active === modalRef.current || !modalRef.current?.contains(active);
+    };
+    if (step === 'credit_details') {
+      if (shouldFocusDefaultControl()) {
         creditAmtRef.current?.focus();
         creditAmtRef.current?.select();
-      } else if (step === 'gpay_ask') {
-        gpayNoBtnRef.current?.focus();
-      } else if (step === 'gpay_details') {
+      }
+      return;
+    }
+    if (step === 'gpay_details') {
+      if (shouldFocusDefaultControl()) {
         gpayAmtRef.current?.focus();
         gpayAmtRef.current?.select();
+      }
+      return;
+    }
+    const id = requestAnimationFrame(() => {
+      if (!shouldFocusDefaultControl()) return;
+      if (step === 'credit_ask') {
+        creditNoBtnRef.current?.focus();
+      } else if (step === 'gpay_ask') {
+        gpayNoBtnRef.current?.focus();
       }
     });
     return () => cancelAnimationFrame(id);
