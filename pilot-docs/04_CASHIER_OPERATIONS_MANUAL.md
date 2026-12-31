@@ -17,11 +17,11 @@ Role scope: `User` (signed in via the **Shop / Staff** tab with assigned branch 
 ## 2. Fast Keyboard-Driven Billing (`Classic Sales Terminal`)
 
 ### Adding Items
-- **Standard / Manual Counter (`BCODE` unchecked by default):**
-  1. Type product **Code** in **`Item Code...`** (`data-nav-order="100"`) or product name prefix in **Name** popup, then press **`Enter`**.
+- **Standard / Manual Counter (`BCODE` unchecked — verified default on clean terminals):**
+  1. Type product **Code** in **`Item Code...`** (`data-nav-order="100"`) or product name prefix in **Name** popup (indexed search responds in `< 1 ms` across 10,000+ SKUs), then press **`Enter`**.
   2. Focus jumps to **`Qty`** (`data-nav-order="140"`). Enter quantity (whole integers for `Nos`/`PCS`/`Box`; decimals allowed for `Kg`/`L` weighted items) and press **`Enter`**.
   3. Repeat for all cart items.
-- **Barcode Scanner Counter (`BCODE` checked in top toolbar):**
+- **Barcode Scanner Counter (`BCODE` checked manually per scanner counter):**
   1. Check **`BCODE`** once to reveal the yellow **Barcode** field (`Scan Barcode / Code...`, `data-nav-order="90"`).
   2. Scan barcode with USB HID scanner (with `Enter` suffix) — item adds cleanly and focus returns ready for the next scan.
 

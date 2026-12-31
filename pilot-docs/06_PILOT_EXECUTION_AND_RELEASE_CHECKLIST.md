@@ -37,16 +37,25 @@
 
 ---
 
-## 3. Final Release Readiness Sign-Off Matrix
+## 3. Consolidated Final Release-Gate Checklist
 
-| Gate | Requirement | Status in Phase 9A |
+| Gate | Requirement & Verification Command / Evidence | Status |
 | :--- | :--- | :--- |
-| **Desktop Packaging & Launch** | NSIS Installer, Cross-version `1.21.1 → 1.21.3` Upgrade, and Portable EXE launch without external Node.js/npm | **VERIFIED** |
-| **BCODE Default State** | `BCODE` disabled (`false`) by default; opt-in enables yellow barcode box & scanner lookup | **VERIFIED** |
-| **Cash Drawer Guard Across Restarts** | Persisted in SQLite `local_app_settings` + `drawer-triggered.json`; blocks duplicate triggers after restart | **VERIFIED** |
-| **Production Sim Lockout** | `app.isPackaged === true` locks out all hardware simulation flags unconditionally | **VERIFIED** |
-| **Offline Billing & Reconciliation** | Atomic SQLite WAL commit, `SIGKILL` recovery, `outcome_unknown` receipt reconciliation, zero duplicates | **VERIFIED** |
-| **CI (`mariadb:12.3` + PHP 8.3 + Playwright)** | Automated build, Vitest, PHP rules, MariaDB 12.3 HTTP/E2E, and clean prod artifact gates | **VERIFIED** |
-| **Physical POS Hardware on Store Floor** | Live thermal printer roll, RJ11 cash drawer pulse, and USB scanner burst validation | **PENDING SITE EQUIPMENT** |
-| **Windows Authenticode Certificate Signing** | Public SmartScreen-free signed `.exe` via EV/OV code-signing certificate | **PENDING RELEASE CERT** |
+| **Release Artifact Traceability** | `prepare-release-manifest.mjs` + `verify-release-manifest.mjs --require-desktop`: links exact 40-char commit SHA, `v1.21.3`, `SHA256SUMS.txt`, clean backend archive (`10` PHP files, `0` QA hooks), NSIS, Portable & ASAR | **VERIFIED** |
+| **Clean Backend + Desktop Compat** | `scripts/verify-desktop-backend-compat.mjs`: clean prod archive + PHP 8.3 + TLS + packaged `Barakah Bepaar.exe` offline billing & exact-once sync (`bills=1, receipts=1, stock=19`) | **VERIFIED** (CI: MariaDB 12.3; Local Win: MySQL 8.0.43 + reproducible `run-mariadb-12.3-compat.sh`) |
+| **Windows Installer, Upgrade & Portable** | NSIS clean install, `v1.21.1 -> v1.21.3` upgrade, uninstall shortcut removal with `barakah-data` preservation, Portable `.exe` launch without Node/npm | **VERIFIED** |
+| **Hosting Preflight Readiness** | `tests/check_hosting_prereqs.php` (PHP `8.3`, `pdo_mysql`, `mbstring`, `openssl` `prime256v1`, 12/12 tables read-only) & `scripts/check-hosting-readiness.mjs` | **VERIFIED ON ISOLATED TEST** (Prod server untouched until go-live) |
+| **10,000-SKU Catalogue Performance** | `web/electron/benchmark-10k-skus.mjs`: `217.74 ms` SQLite ingest, `402.11 ms` p95 SQLite query, `8.8 ms` index build, `0.5 ms` p95 across 200 queries on packaged `Barakah Bepaar.exe` | **VERIFIED** |
+| **BCODE Default & Hardware Security** | `BCODE` disabled (`false`) by default; cross-restart cash drawer duplicate protection via SQLite + `drawer-triggered.json`; production sim lockout (`app.isPackaged === true`) | **VERIFIED** |
+| **Operational Recovery & Sync** | Atomic SQLite WAL commit, `SIGKILL` recovery, `outcome_unknown` receipt reconciliation, watermark backup guard | **VERIFIED** |
+| **Windows Authenticode Code Signing** | `signtoolOptions` (`sha256` + RFC 3161) configured; current test builds report `Status: NotSigned` until EV/OV cert injected & `signAndEditExecutable: true` set | **PENDING RELEASE CERT** |
+| **Physical POS Hardware Site Check** | `58mm`/`80mm` thermal print alignment/cutter test, live RJ11 ESC/POS drawer kick (`winspool.Drv`), and USB HID scanner `CR` suffix test on physical devices | **PENDING SITE EQUIPMENT** |
+
+---
+
+## 4. Final Physical Hardware Acceptance Sign-Off Template (On-Site / QA)
+
+- [ ] **58mm / 80mm Thermal Printer:** Print test receipt + multi-line itemized invoice + Tamil Unicode product name; verify cutter, paper width margin, **Silent Print**, and `PRINTER_DISCONNECTED` recovery (receipt modal stays open for retry).
+- [ ] **USB HID Barcode Scanner:** Confirm **`BCODE`** defaults unchecked on fresh launch; enable **`BCODE`**; scan primary barcode, variant barcode, and extra barcode rapidly with `CR` suffix; confirm unchecking **`BCODE`** blocks barcode lookup while keeping `Item Code` active.
+- [ ] **RJ11 Cash Drawer:** Confirm Admin online **Settings → Test Drawer** pops drawer; confirm `CASH` and `SPLIT (cash > 0)` sales open drawer once; confirm replay across app restart returns `CASH_DRAWER_DUPLICATE_BLOCKED`; confirm `UPI`, `CARD`, `CREDIT`, and `EST` never pop drawer.
 

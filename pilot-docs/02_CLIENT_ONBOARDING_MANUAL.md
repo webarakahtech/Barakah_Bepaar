@@ -4,6 +4,15 @@ Complete setup order for bringing a new client store and its branches online cle
 
 ---
 
+## Step 0: Pre-Onboarding Hosting & Release Verification (Non-Destructive)
+Before onboarding any store account or master data on an authorized server:
+1. Verify deployed archive traceability against `SHA256SUMS.txt` and `release-manifest-1.21.3-<sha>.json` (`scripts/verify-release-manifest.mjs`), confirming `api/config.php` is preserved intact on the host and never overwritten by deployment archives.
+2. Run the read-only PHP/DB & OpenSSL ECDSA preflight check:
+   - On server CLI (if permitted): `php tests/check_hosting_prereqs.php` (verifies PHP `8.2/8.3`, `pdo_mysql`, `mbstring`, `json`, `openssl` `prime256v1`, database connectivity, and 12/12 required tables without writing rows).
+   - Over HTTPS from admin workstation: `node scripts/check-hosting-readiness.mjs --base-url https://pos.yourstore.com --require-https` (verifies TLS, `/api/health.php`, and `401` unauthenticated gates).
+
+---
+
 ## Step 1: Business & Branch Configuration
 1. Sign in via the **Admin** tab (`Administrator` credentials) over HTTPS (`Server Configured`).
 2. **Company Profile (`Dashboard → Settings → Company Information` / POS `File → Company Info`):**

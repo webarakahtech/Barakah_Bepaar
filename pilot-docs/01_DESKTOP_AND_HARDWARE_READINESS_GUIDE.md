@@ -36,23 +36,46 @@ All store data lives strictly outside `%LOCALAPPDATA%\Programs\Barakah Bepaar`:
 
 ---
 
-## 3. Windows Code-Signing Requirements (Pre-Public Distribution)
+## 3. Windows Code-Signing Requirements & Release Packaging Process
 
-Current build artifacts are compiled with `"signAndEditExecutable": false` and unsigned PE headers (`cscInfo=null`). Before distributing binaries to live client counters without Windows SmartScreen warnings:
-1. Obtain a **Code Signing Certificate** (EV Authenticode USB/HSM token, Azure Trusted Signing, or OV `.pfx`).
-2. Configure signing credentials in the release pipeline (`CSC_LINK` / `CSC_KEY_PASSWORD` or `win.signtoolOptions.sign` custom HSM script) with an **RFC 3161 timestamp server**.
-3. Set `"signAndEditExecutable": true` in `web/electron-builder.json` so `Barakah Bepaar.exe`, `__uninstaller-nsis-*.exe`, `Barakah-Bepaar-Setup-*.exe`, and `Barakah-Bepaar-*-Portable-*.exe` carry embedded PE metadata and valid Authenticode signatures.
+### A. Authenticode Signing Readiness
+Current test/verification artifacts use `"signAndEditExecutable": false` with `signtoolOptions` configured (`publisherName: ["Barakah Tech"]`, `signingHashAlgorithms: ["sha256"]`, `rfc3161TimeStampServer: "http://timestamp.digicert.com"`), and **remain unsigned** (`Status: NotSigned`) until release credentials are supplied. Never treat unsigned binaries as signed.
+
+Before distributing installers to external client counters without SmartScreen warnings:
+1. Obtain an **OV or EV Authenticode Certificate** (`.pfx` via `CSC_LINK` + `CSC_KEY_PASSWORD` / `WIN_CSC_LINK`, EV HSM token via `win.signtoolOptions.sign`, or Azure Trusted Signing).
+2. Enable `"signAndEditExecutable": true` in [web/electron-builder.json](../web/electron-builder.json) during authorized release signing.
+3. Verify signatures post-build on Windows:
+   ```powershell
+   Get-AuthenticodeSignature "web\release\Barakah-Bepaar-Setup-1.21.3-x64.exe"
+   Get-AuthenticodeSignature "web\release\Barakah-Bepaar-1.21.3-Portable-x64.exe"
+   ```
+   Both must report `Status : Valid` with a timestamped Barakah Tech certificate chain before client distribution.
+
+### B. Repeatable Release Artifact & Manifest Workflow
+- Owner-authorized GitHub candidate workflow: `.github/workflows/build-production.yml` (preserved unchanged).
+- Local repeatable release candidate manifest & checksum verification:
+  ```bash
+  node scripts/prepare-release-manifest.mjs --out ./release-candidate
+  node scripts/verify-release-manifest.mjs --manifest ./release-candidate/release-manifest-1.21.3-<sha>.json --require-desktop
+  ```
+- Verifies exact Git commit SHA traceability, version match (`1.21.3`), clean backend archive (`10 PHP files, 0 QA hooks`, zero `api/config.php`), `SHA256SUMS.txt` parity, and explicit Authenticode status.
 
 ---
 
 ## 4. MariaDB 12.3 & OpenSSL Compatibility
 
-- **Backend Database:** Tested continuously against **MariaDB 12.3** + **PHP 8.3** in CI (`qa-verify.yml`) and locally against **MySQL 8.0.43** + **PHP 8.3.37** over HTTPS TLS.
+- **Backend Database:** Verified continuously against **MariaDB 12.3** + **PHP 8.3** in GitHub Actions CI (`qa-verify.yml`), reproducibly via `tests/mariadb-12.3-docker-compose.yml` + `scripts/run-mariadb-12.3-compat.sh` on Linux/Docker hosts, and locally on Windows against **MySQL 8.0.43** + **PHP 8.3.37** over HTTPS TLS via `scripts/verify-desktop-backend-compat.mjs`.
 - **OpenSSL ECDSA Prerequisite:** Production PHP 8.2/8.3 servers must enable `extension=openssl` (`prime256v1` P-256 curve) so `/api/auth.php` issues signed `offlineGrant` tokens (`PRODUCTION_OPENSSL_PREREQUISITES.md`).
+
+### Observed 10,000-SKU Performance Baselines (`web/electron/benchmark-10k-skus.mjs`)
+- SQLite 10,000-SKU ingestion (`upsertCatalogSnapshot`): `217.74 ms`
+- SQLite 10,000-SKU cashier-scoped read (`getLocalCatalogSnapshot`): `320.94 ms` p50 / `402.11 ms` p95
+- Packaged `Barakah Bepaar.exe` window bootstrap + IPC snapshot read (`10,000` SKUs): `1791.52 ms` / `995.2 ms`
+- Indexed 10,000-SKU search index build + 200 mixed lookups: `8.8 ms` build, `0.3 ms` p50 / `0.5 ms` p95 (`< 1 ms` max)
 
 ---
 
-## 5. Hardware Setup Instructions (`Settings → Settings and System Configuration`)
+## 5. Hardware Setup Instructions & Physical Acceptance Checklist (`Settings → Settings and System Configuration`)
 
 ### A. Thermal Receipt Printer (`58mm` / `80mm`)
 1. Install the manufacturer Windows driver and verify printer status is **Ready** in Windows **Printers & Scanners**.
