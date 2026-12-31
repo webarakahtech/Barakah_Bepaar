@@ -249,6 +249,53 @@ try {
       assert.equal(dupKick.ok, false);
       assert.equal(dupKick.code, 'CASH_DRAWER_DUPLICATE_BLOCKED');
 
+      // Simulate full Electron application restart: close SQLite, clear all in-memory sets/maps, reopen SQLite
+      store.close();
+      hardwareMod.clearDrawerDedupForTests({ memoryOnly: true });
+      const reopened = recoveryMod.initializeSqliteWithRecovery(dataDir);
+      try {
+        const restartDupSqlite = await hardwareMod.openCashDrawer(
+          { dataDir, sqliteDb: reopened.db },
+          {
+            authorized: true,
+            billId: cashBill.billId,
+            paymentMode: 'CASH',
+            cashAmount: 55,
+            printerName: 'Barakah-Thermal-80mm-Sim'
+          }
+        );
+        assert.equal(restartDupSqlite.ok, false);
+        assert.equal(restartDupSqlite.code, 'CASH_DRAWER_DUPLICATE_BLOCKED');
+
+        const restartDupByBillNo = await hardwareMod.openCashDrawer(
+          { dataDir, sqliteDb: reopened.db },
+          {
+            authorized: true,
+            billNo: 'HW-C1',
+            paymentMode: 'CASH',
+            cashAmount: 55,
+            printerName: 'Barakah-Thermal-80mm-Sim'
+          }
+        );
+        assert.equal(restartDupByBillNo.ok, false);
+        assert.equal(restartDupByBillNo.code, 'CASH_DRAWER_DUPLICATE_BLOCKED');
+
+        const restartDupApi = await hardwareMod.openCashDrawer(
+          { dataDir, sqliteDb: reopened.db },
+          {
+            authorized: true,
+            billId: 'api-bill-cash-1',
+            paymentMode: 'CASH',
+            cashAmount: 99,
+            printerName: 'Barakah-Thermal-80mm-Sim'
+          }
+        );
+        assert.equal(restartDupApi.ok, false);
+        assert.equal(restartDupApi.code, 'CASH_DRAWER_DUPLICATE_BLOCKED');
+      } finally {
+        reopened.close();
+      }
+
       // Production lockout check: even when ALL simulation & harness env flags are set,
       // isPackaged=true MUST lock out simulation unconditionally!
       const prevSim = process.env.BARAKAH_HARDWARE_SIMULATION;

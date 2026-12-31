@@ -20,6 +20,7 @@
     "!electron/e2e-phase8-hardware-runtime.mjs",
     "!electron/e2e-hybrid-desktop.mjs",
     "!electron/e2e-phase7-installer.mjs",
+    "!electron/e2e-phase9a-pilot-readiness.mjs",
     "!**/*.map",
     "!**/tests-e2e/**"
   ],
