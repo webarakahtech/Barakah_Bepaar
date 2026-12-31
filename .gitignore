@@ -11,7 +11,6 @@ web/release/
 # Keep local-only reference, docs, and Vercel files out of GitHub / Hostinger
 extracted_pptx/
 docs/
-web/build/
 web/start-dev.bat
 vercel.json
 web/vercel.json

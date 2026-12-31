@@ -58,7 +58,19 @@ function infer_uom_from_token_or_code_php(string $norm, string $code = ''): arra
     if ($norm === 'dozen' || $norm === 'doz') {
         return ['semanticType' => 'pack', 'canonicalToken' => 'dozen'];
     }
+    if (in_array($norm, ['tin', 'tins', 'can', 'cans', 'carton', 'cartons', 'tray', 'trays', 'bottle', 'bottles', 'jar', 'jars', 'crate', 'crates', 'bundle', 'bundles', 'sack', 'sacks'], true)) {
+        return ['semanticType' => 'pack', 'canonicalToken' => rtrim($norm, 's') ?: $norm];
+    }
     return ['semanticType' => 'count', 'canonicalToken' => $norm !== '' ? $norm : 'nos'];
+}
+
+function is_pack_container_token_php(string $canonToken, string $semanticType = ''): bool
+{
+    $sem = strtolower(trim($semanticType));
+    if ($sem !== '') {
+        return $sem === 'pack';
+    }
+    return in_array(strtolower(trim($canonToken)), ['box', 'bag', 'pack', 'dozen', 'tin', 'can', 'carton', 'tray', 'bottle', 'jar', 'crate', 'bundle', 'sack'], true);
 }
 
 function resolve_uom_semantic_php(
@@ -149,7 +161,8 @@ function get_unit_factor_ratio_php(
     string $baseUnit,
     float $boxSize = 1.0,
     array $baseUnits = [],
-    ?string $baseUnitId = null
+    ?string $baseUnitId = null,
+    ?string $packContentUnit = null
 ): array {
     $selInfo = resolve_uom_semantic_php($selectedUnit, $baseUnits, $baseUnitId, $baseUnit);
     $baseInfo = resolve_uom_semantic_php($baseUnit, $baseUnits, $baseUnitId, $baseUnit);
@@ -162,21 +175,49 @@ function get_unit_factor_ratio_php(
     if ($sel === $base || $sel === '') {
         return ['num' => 1.0, 'den' => 1.0];
     }
-    if ($sel === 'bag' || $sel === 'box') {
-        $num = ($base === 'bag' || $base === 'box') ? 1.0 : $pack;
-        return ['num' => $num, 'den' => 1.0];
-    }
-    if ($sel === 'pack') {
-        if ($base === 'box' || $base === 'bag') {
+
+    // Universal Pack Content Conversion (e.g. 1 Bag = 10 Kg, 1 Can = 5 L, 1 Box = 60 Pcs)
+    $contentRaw = trim((string) ($packContentUnit ?? ''));
+    if ($contentRaw !== '' && is_pack_container_token_php($base, $baseSemantic)) {
+        $contentInfo = resolve_uom_semantic_php($contentRaw, $baseUnits, null, null);
+        $contentToken = $contentInfo['canonicalToken'];
+        $contentSem = $contentInfo['semanticType'];
+        if ($sel === $contentToken) {
             return ['num' => 1.0, 'den' => $pack];
         }
-        return ['num' => 1.0, 'den' => 1.0];
-    }
-    if ($sel === 'dozen') {
-        if ($base === 'bag' || $base === 'box') {
+        if ($contentSem === 'weight') {
+            if ($contentToken === 'kg' && ($sel === 'g' || $sel === 'gram' || $sel === 'grams')) {
+                return ['num' => 1.0, 'den' => $pack * 1000.0];
+            }
+            if (($contentToken === 'g' || $contentToken === 'gram' || $contentToken === 'grams') && $sel === 'kg') {
+                return ['num' => 1000.0, 'den' => $pack];
+            }
+        }
+        if ($contentSem === 'volume') {
+            if ($contentToken === 'l' && $sel === 'ml') {
+                return ['num' => 1.0, 'den' => $pack * 1000.0];
+            }
+            if ($contentToken === 'ml' && $sel === 'l') {
+                return ['num' => 1000.0, 'den' => $pack];
+            }
+        }
+        if ($contentSem === 'count' && ($sel === 'dozen' || $sel === 'doz')) {
             return ['num' => 12.0, 'den' => $pack];
         }
-        return ['num' => 12.0, 'den' => 1.0];
+        if ($sel === 'nos' && $contentSem === 'count') {
+            return ['num' => 1.0, 'den' => $pack];
+        }
+    }
+
+    if (is_pack_container_token_php($sel, $selSemantic)) {
+        if ($sel === 'pack') {
+            return is_pack_container_token_php($base, $baseSemantic) ? ['num' => 1.0, 'den' => $pack] : ['num' => 1.0, 'den' => 1.0];
+        }
+        if ($sel === 'dozen') {
+            return is_pack_container_token_php($base, $baseSemantic) ? ['num' => 12.0, 'den' => $pack] : ['num' => 12.0, 'den' => 1.0];
+        }
+        $num = is_pack_container_token_php($base, $baseSemantic) ? 1.0 : $pack;
+        return ['num' => $num, 'den' => 1.0];
     }
     if (
         ($base === 'kg' || ($baseSemantic === 'weight' && $base !== 'g' && $base !== 'gram' && $base !== 'grams' && $base !== 'bag')) &&
@@ -200,10 +241,10 @@ function get_unit_factor_ratio_php(
     if ($base === 'dozen' && $isCountSel) {
         return ['num' => 1.0, 'den' => 12.0];
     }
-    if (($base === 'bag' || $base === 'box') && ($sel === 'kg' || $sel === 'l' || $isCountSel)) {
+    if (is_pack_container_token_php($base, $baseSemantic) && ($sel === 'kg' || $sel === 'l' || $isCountSel)) {
         return ['num' => 1.0, 'den' => $pack];
     }
-    if (($base === 'bag' || $base === 'box') && ($sel === 'g' || $sel === 'ml')) {
+    if (is_pack_container_token_php($base, $baseSemantic) && ($sel === 'g' || $sel === 'ml')) {
         return ['num' => 1.0, 'den' => $pack * 1000.0];
     }
     return ['num' => 1.0, 'den' => 1.0];
@@ -217,9 +258,10 @@ function resolve_trusted_bill_base_milli(
     mixed $clientBaseQtyRaw = null,
     ?float $subMasterFactorToBase = null,
     array $baseUnits = [],
-    ?string $baseUnitId = null
+    ?string $baseUnitId = null,
+    ?string $packContentUnit = null
 ): int {
-    $ratio = get_unit_factor_ratio_php($sellingUnit, $baseUnit, $boxSize, $baseUnits, $baseUnitId);
+    $ratio = get_unit_factor_ratio_php($sellingUnit, $baseUnit, $boxSize, $baseUnits, $baseUnitId, $packContentUnit);
     $expectedBase = ($subMasterFactorToBase !== null && $subMasterFactorToBase > 0.0)
         ? ($soldQty * $subMasterFactorToBase)
         : (($soldQty * $ratio['num']) / $ratio['den']);
@@ -632,6 +674,13 @@ function encode_product_meta_payload(array $p): string
     $baseUnitId = trim((string) ($p['baseUnitId'] ?? ''));
     $defaultVendorId = trim((string) ($p['defaultVendorId'] ?? ''));
     $defaultVendorName = trim((string) ($p['defaultVendorName'] ?? ''));
+    $packContentQty = isset($p['packContentQty']) && is_numeric($p['packContentQty']) && (float) $p['packContentQty'] > 0
+        ? (float) $p['packContentQty']
+        : null;
+    $packContentUnit = trim((string) ($p['packContentUnit'] ?? ''));
+    $packContentUnitId = trim((string) ($p['packContentUnitId'] ?? ''));
+    $uomConfigStatus = trim((string) ($p['uomConfigStatus'] ?? ''));
+    $uomConfigNote = trim((string) ($p['uomConfigNote'] ?? ''));
 
     $cleanShopRates = [];
     foreach ($shopRates as $sid => $subMap) {
@@ -648,6 +697,11 @@ function encode_product_meta_payload(array $p): string
         || !empty($cleanShopRates)
         || $defaultVendorId !== ''
         || $defaultVendorName !== ''
+        || $packContentQty !== null
+        || $packContentUnit !== ''
+        || $packContentUnitId !== ''
+        || $uomConfigStatus !== ''
+        || $uomConfigNote !== ''
     ) {
         $payload = ['extraRates' => $extraRates, 'variants' => $variants];
         if ($hsnCode !== '') {
@@ -665,6 +719,21 @@ function encode_product_meta_payload(array $p): string
         if ($defaultVendorName !== '') {
             $payload['defaultVendorName'] = $defaultVendorName;
         }
+        if ($packContentQty !== null) {
+            $payload['packContentQty'] = $packContentQty;
+        }
+        if ($packContentUnit !== '') {
+            $payload['packContentUnit'] = $packContentUnit;
+        }
+        if ($packContentUnitId !== '') {
+            $payload['packContentUnitId'] = $packContentUnitId;
+        }
+        if ($uomConfigStatus !== '') {
+            $payload['uomConfigStatus'] = $uomConfigStatus;
+        }
+        if ($uomConfigNote !== '') {
+            $payload['uomConfigNote'] = $uomConfigNote;
+        }
         return json_encode($payload, JSON_UNESCAPED_UNICODE);
     }
     return json_encode($extraRates, JSON_UNESCAPED_UNICODE);
@@ -680,6 +749,11 @@ function decode_product_meta_payload(?string $raw): array
         'shopRates' => [],
         'defaultVendorId' => '',
         'defaultVendorName' => '',
+        'packContentQty' => null,
+        'packContentUnit' => '',
+        'packContentUnitId' => '',
+        'uomConfigStatus' => '',
+        'uomConfigNote' => '',
     ];
     if (!is_string($raw) || $raw === '') {
         return $empty;
@@ -696,6 +770,9 @@ function decode_product_meta_payload(?string $raw): array
         || array_key_exists('shopRates', $decoded)
         || array_key_exists('defaultVendorId', $decoded)
         || array_key_exists('defaultVendorName', $decoded)
+        || array_key_exists('packContentUnit', $decoded)
+        || array_key_exists('packContentQty', $decoded)
+        || array_key_exists('uomConfigStatus', $decoded)
     ) {
         return [
             'extraRates' => is_array($decoded['extraRates'] ?? null) ? $decoded['extraRates'] : [],
@@ -705,9 +782,14 @@ function decode_product_meta_payload(?string $raw): array
             'shopRates' => is_array($decoded['shopRates'] ?? null) ? $decoded['shopRates'] : [],
             'defaultVendorId' => (string) ($decoded['defaultVendorId'] ?? ''),
             'defaultVendorName' => (string) ($decoded['defaultVendorName'] ?? ''),
+            'packContentQty' => isset($decoded['packContentQty']) && is_numeric($decoded['packContentQty']) ? (float) $decoded['packContentQty'] : null,
+            'packContentUnit' => (string) ($decoded['packContentUnit'] ?? ''),
+            'packContentUnitId' => (string) ($decoded['packContentUnitId'] ?? ''),
+            'uomConfigStatus' => (string) ($decoded['uomConfigStatus'] ?? ''),
+            'uomConfigNote' => (string) ($decoded['uomConfigNote'] ?? ''),
         ];
     }
-    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => [], 'defaultVendorId' => '', 'defaultVendorName' => ''];
+    return ['extraRates' => $decoded, 'variants' => [], 'hsnCode' => '', 'baseUnitId' => '', 'shopRates' => [], 'defaultVendorId' => '', 'defaultVendorName' => '', 'packContentQty' => null, 'packContentUnit' => '', 'packContentUnitId' => '', 'uomConfigStatus' => '', 'uomConfigNote' => ''];
 }
 
 function get_submaster_hq_rate(array $prod, array $meta, string $subMasterId = '__base__'): float
@@ -1588,7 +1670,10 @@ function compute_purchase_receiving_totals(array $params): array
         }
     }
     if (!$matchedVariant) {
-        $ratio = get_unit_factor_ratio_php($selectedUnit, $baseUnit, $boxSize, $baseUnits, $baseUnitId);
+        $packContentUnit = isset($params['packContentUnit']) && trim((string) $params['packContentUnit']) !== ''
+            ? trim((string) $params['packContentUnit'])
+            : null;
+        $ratio = get_unit_factor_ratio_php($selectedUnit, $baseUnit, $boxSize, $baseUnits, $baseUnitId, $packContentUnit);
         $ratioNum = (float) $ratio['num'];
         $ratioDen = max(1.0, (float) $ratio['den']);
         if ($ratioNum === 1.0 && $ratioDen === 1.0 && isset($params['unitsPerPack']) && is_numeric($params['unitsPerPack'])) {
