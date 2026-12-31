@@ -199,11 +199,137 @@ function getDesktopAuthSession() {
   return { ...activeDesktopSession };
 }
 
-function clearDrawerDedupForTests() {
+const DRAWER_LEDGER_FILENAME = 'drawer-triggered.json';
+const DRAWER_SETTING_PREFIX = 'cash_drawer_triggered:';
+
+function readDrawerLedgerMap(dataDir) {
+  if (!dataDir) return {};
+  try {
+    const ledgerPath = resolveWithinDir(path.join(dataDir, 'logs'), DRAWER_LEDGER_FILENAME);
+    if (!fs.existsSync(ledgerPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDrawerLedgerKeys(dataDir, keys, meta = {}) {
+  if (!dataDir || !Array.isArray(keys) || keys.length === 0) return;
+  try {
+    const logsDir = path.join(path.resolve(dataDir), 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const ledgerPath = resolveWithinDir(logsDir, DRAWER_LEDGER_FILENAME);
+    const map = readDrawerLedgerMap(dataDir);
+    const nowIso = new Date().toISOString();
+    const record = {
+      triggeredAt: nowIso,
+      billId: meta.billId || null,
+      billNo: meta.billNo || null,
+      operationId: meta.operationId || null,
+      reason: meta.reason || null
+    };
+    for (const k of keys) {
+      map[k] = record;
+    }
+    const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(map, null, 2), 'utf8');
+    fs.renameSync(tmpPath, ledgerPath);
+  } catch {
+    // Non-fatal fallback; SQLite local_app_settings retains durable lock when open
+  }
+}
+
+function hasPersistedDrawerTrigger(sqliteDb, dataDir, keys) {
+  const cleanKeys = Array.isArray(keys)
+    ? keys.map((k) => (typeof k === 'string' ? k.trim() : '')).filter(Boolean)
+    : [];
+  if (cleanKeys.length === 0) return false;
+  if (cleanKeys.some((k) => triggeredDrawerKeys.has(k))) {
+    return true;
+  }
+
+  if (sqliteDb && !sqliteDb.isClosed()) {
+    try {
+      const stmt = sqliteDb.prepare('SELECT setting_key FROM local_app_settings WHERE setting_key = ? LIMIT 1');
+      for (const key of cleanKeys) {
+        if (stmt.get(`${DRAWER_SETTING_PREFIX}${key}`)) {
+          return true;
+        }
+      }
+    } catch {
+      // Fallback to JSON ledger if local_app_settings unavailable
+    }
+  }
+
+  const ledgerMap = readDrawerLedgerMap(dataDir);
+  return cleanKeys.some((k) => Boolean(ledgerMap[k]));
+}
+
+function recordTriggeredDrawerKeys(sqliteDb, dataDir, keys, meta = {}) {
+  const cleanKeys = Array.isArray(keys)
+    ? Array.from(new Set(keys.map((k) => (typeof k === 'string' ? k.trim() : '')).filter(Boolean)))
+    : [];
+  if (cleanKeys.length === 0) return;
+
+  for (const key of cleanKeys) {
+    triggeredDrawerKeys.add(key);
+  }
+
+  if (sqliteDb && !sqliteDb.isClosed()) {
+    try {
+      const nowIso = new Date().toISOString();
+      const valJson = JSON.stringify({
+        triggeredAt: nowIso,
+        billId: meta.billId || null,
+        billNo: meta.billNo || null,
+        operationId: meta.operationId || null,
+        reason: meta.reason || null
+      });
+      const stmt = sqliteDb.prepare(
+        `INSERT INTO local_app_settings (setting_key, setting_value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(setting_key) DO UPDATE SET
+           setting_value_json = excluded.setting_value_json,
+           updated_at = excluded.updated_at`
+      );
+      for (const key of cleanKeys) {
+        stmt.run(`${DRAWER_SETTING_PREFIX}${key}`, valJson, nowIso);
+      }
+    } catch {
+      // Fallback JSON ledger still persists below
+    }
+  }
+
+  writeDrawerLedgerKeys(dataDir, cleanKeys, meta);
+}
+
+function clearDrawerDedupForTests(options = {}) {
   if (simulationState.lockedOutInProduction) return;
   triggeredDrawerKeys.clear();
   committedCashInvoices.clear();
   setDesktopAuthSession({ authenticated: false });
+
+  if (options && options.memoryOnly === true) {
+    return;
+  }
+  if (options && options.sqliteDb && !options.sqliteDb.isClosed()) {
+    try {
+      options.sqliteDb
+        .prepare("DELETE FROM local_app_settings WHERE setting_key LIKE ?")
+        .run(`${DRAWER_SETTING_PREFIX}%`);
+    } catch {
+      // ignore in tests
+    }
+  }
+  if (options && options.dataDir) {
+    try {
+      const ledgerPath = resolveWithinDir(path.join(options.dataDir, 'logs'), DRAWER_LEDGER_FILENAME);
+      if (fs.existsSync(ledgerPath)) fs.unlinkSync(ledgerPath);
+    } catch {
+      // ignore in tests
+    }
+  }
 }
 
 function escapeHtml(raw) {
@@ -582,6 +708,15 @@ function validateCommittedInvoiceDrawerRequest(sqliteDb, request, options = {}) 
     };
   }
 
+  const rawKeys = [billId, operationId, billNo].filter(Boolean);
+  if (hasPersistedDrawerTrigger(sqliteDb, options.dataDir, rawKeys)) {
+    return {
+      ok: false,
+      code: 'CASH_DRAWER_DUPLICATE_BLOCKED',
+      message: `Cash drawer already triggered for invoice "${billNo || rawKeys[0]}".`
+    };
+  }
+
   let verifiedEntry = null;
   if (sqliteDb && !sqliteDb.isClosed()) {
     const row = billId
@@ -649,7 +784,7 @@ function validateCommittedInvoiceDrawerRequest(sqliteDb, request, options = {}) 
         .filter(Boolean)
     )
   );
-  if (dedupKeys.some((k) => triggeredDrawerKeys.has(k))) {
+  if (hasPersistedDrawerTrigger(sqliteDb, options.dataDir, dedupKeys)) {
     return {
       ok: false,
       code: 'CASH_DRAWER_DUPLICATE_BLOCKED',
@@ -664,7 +799,7 @@ async function openCashDrawer({ webContents, dataDir, sqliteDb, authSession }, r
   const simActive = !simulationState.lockedOutInProduction && simulationState.enabled;
   const triggerReason = String(request.reason || 'AUTHORIZED_CASH_PAYMENT');
 
-  const authCheck = validateCommittedInvoiceDrawerRequest(sqliteDb, request, { authSession });
+  const authCheck = validateCommittedInvoiceDrawerRequest(sqliteDb, request, { authSession, dataDir });
   if (!authCheck.ok) {
     logHardwareEvent(dataDir, {
       type: authCheck.code === 'CASH_DRAWER_DUPLICATE_BLOCKED' ? 'drawer_duplicate_blocked' : 'drawer_blocked',
@@ -709,9 +844,12 @@ async function openCashDrawer({ webContents, dataDir, sqliteDb, authSession }, r
       return errRes;
     }
 
-    for (const key of authCheck.dedupKeys || []) {
-      triggeredDrawerKeys.add(key);
-    }
+    recordTriggeredDrawerKeys(sqliteDb, dataDir, authCheck.dedupKeys || [], {
+      billId: request.billId || null,
+      billNo: request.billNo || null,
+      operationId: request.operationId || null,
+      reason: triggerReason
+    });
     const okRes = {
       ok: true,
       printerName: selected.name,
@@ -733,9 +871,12 @@ async function openCashDrawer({ webContents, dataDir, sqliteDb, authSession }, r
     };
   }
 
-  for (const key of authCheck.dedupKeys || []) {
-    triggeredDrawerKeys.add(key);
-  }
+  recordTriggeredDrawerKeys(sqliteDb, dataDir, authCheck.dedupKeys || [], {
+    billId: request.billId || null,
+    billNo: request.billNo || null,
+    operationId: request.operationId || null,
+    reason: triggerReason
+  });
   const okRes = {
     ok: true,
     printerName: selected.name,

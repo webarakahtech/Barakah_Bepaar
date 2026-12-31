@@ -90,6 +90,10 @@ describe('Phase 8 Hardware Bridge & Large Catalogue Performance', () => {
     expect(findDirectPosProductMatchIndexed(index, '', 'Aachi Masala Chilli Powder 100g', { allowBarcodeLookup: false })?.id).toBe('prod-7777');
     expect(filterAndRankPosProductsIndexed(index, '8900000007777', 60, { allowBarcodeLookup: false })).toEqual([]);
     expect(filterAndRankPosProductsIndexed(index, '17777', 60, { allowBarcodeLookup: false })[0]?.id).toBe('prod-7777');
+
+    // Verify clean fresh preference state leaves BCODE disabled by default
+    expect(localStorage.getItem('barakah_pos_bcode_enabled_v1')).toBeNull();
+    expect(localStorage.getItem('barakah_pos_bcode_enabled_v1') === 'true').toBe(false);
   });
 
   it('authorizes cash drawer strictly for finalized CASH or SPLIT (with cash > 0) payments', () => {
