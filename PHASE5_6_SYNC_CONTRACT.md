@@ -13,9 +13,9 @@ Every queued offline/hybrid mutation carries one immutable envelope reusing exis
 | Field | Type | Rules |
 | :--- | :--- | :--- |
 | `contractVersion` | `string` | `"1.0"` |
-| `schemaVersion` | `number` | Local SQLite schema version (`2` in Phase 5) |
+| `schemaVersion` | `number` | Local SQLite schema version (`3` in CR-03) |
 | `operationId` | `string` | Immutable unique operation ID (`1..64` chars, e.g. `bill-...`, `delta-...`, `pur:...`), never regenerated on retry |
-| `opType` | `string` | `"pos_bill"` \| `"purchase_inward"` \| `"allocate_stock"` \| `"return_to_hq"` \| `"shop_transfer"` \| `"collect_udhar"` \| `"cancel_return_bill"` \| `"vendor_payment"` \| `"record_pos_event"` \| `"upsert_customer"` \| `"upsert_product"` \| `"upsert_shop_rates"` \| `"stock_adjust"` |
+| `opType` | `string` | `"pos_bill"` \| `"purchase_inward"` \| `"allocate_stock"` \| `"return_to_hq"` \| `"shop_transfer"` \| `"collect_udhar"` \| `"cancel_return_bill"` \| `"vendor_payment"` \| `"record_pos_event"` \| `"upsert_customer"` \| `"upsert_product"` \| `"upsert_shop_rates"` \| `"stock_adjust"` \| `"upsert_staff_allocation"` \| `"upsert_eb_config"` \| `"record_eb_bill"` \| `"pay_eb_bill"` |
 | `localSeq` | `number` | Positive strictly monotonic local sequence (`INTEGER PRIMARY KEY` / monotonic counter per database) |
 | `deviceId` | `string` | Stable terminal/device identifier (`1..64` chars, `[A-Za-z0-9._:-]+`) |
 | `ownerUsername` | `string` | Uppercase canonical authenticated username |

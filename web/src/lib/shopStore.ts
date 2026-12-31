@@ -88,8 +88,13 @@ export interface AdminProduct {
   name: string;
   tamilName: string;
   category: string;
-  unit: string; // 'Kg' | 'g' | 'L' | 'ml' | 'Nos' | 'Box' | 'Bag' | 'Pack' | 'Dozen'
-  boxSize: number; // e.g., 25 Kg per bag, 40 pcs per box, 1 for loose
+  unit: string; // 'Kg' | 'g' | 'L' | 'ml' | 'Nos' | 'Box' | 'Bag' | 'Pack' | 'Dozen' | custom
+  boxSize: number; // e.g., 10 Kg per bag, 60 pcs per box, 1 for loose
+  packContentQty?: number;
+  packContentUnit?: string;
+  packContentUnitId?: string;
+  uomConfigStatus?: 'resolved' | 'ambiguous_review';
+  uomConfigNote?: string;
   purchasePrice: number;
   mrp: number;
   rate: number; // HQ Base Retail Selling Price (floor for Shop overrides)
@@ -224,7 +229,7 @@ export interface AdminPurchaseEntry {
   vendorName: string;
   productId: string;
   productName: string;
-  packType: 'Loose' | 'Box' | 'Bag';
+  packType: 'Loose' | 'Box' | 'Bag' | string;
   selectedUnit?: string;
   packCount: number;
   unitsPerPack: number;
@@ -262,6 +267,20 @@ export interface StockMovementRecord {
   createdAt: string;
 }
 
+export type ExpenseStatus = 'Recognized' | 'Reversed';
+
+export const STANDARD_EXPENSE_CATEGORIES = [
+  'Shop Rent',
+  'Electricity (EB)',
+  'Staff Salary',
+  'Staff Salary Advance',
+  'Logistics',
+  'Packing & Supplies',
+  'Staff Tea & Welfare',
+  'Maintenance',
+  'Other Expenses'
+] as const;
+
 export interface AdminExpense {
   id: string;
   date: string;
@@ -269,6 +288,145 @@ export interface AdminExpense {
   category: string;
   shopId: string;
   amount: number;
+  status?: ExpenseStatus;
+  sourceModule?: 'MANUAL' | 'SHOP_RENT' | 'EB_BILL' | 'SALARY_SETTLEMENT' | 'STAFF_ADVANCE' | 'POS';
+  sourceRefId?: string;
+  operationId?: string;
+  createdBy?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+  reversalReason?: string;
+  paymentMode?: 'CASH' | 'UPI' | 'BANK';
+  notes?: string;
+}
+
+export function isExpenseRecognized(exp: Pick<AdminExpense, 'status' | 'amount'>): boolean {
+  return exp.status !== 'Reversed' && Number(exp.amount || 0) > 0;
+}
+
+export interface ShopRentConfig {
+  id: string;
+  shopId: string;
+  landlordName: string;
+  landlordPhone?: string;
+  monthlyRent: number;
+  dueDay: number;
+  securityDeposit?: number;
+  agreementStartDate?: string;
+  notes?: string;
+  status: 'Active' | 'Inactive';
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface ShopRentPaymentRecord {
+  id: string;
+  shopId: string;
+  rentConfigId?: string;
+  billingMonth: string; // 'YYYY-MM'
+  dueDate: string;
+  dueAmount: number;
+  paidAmount: number;
+  paidDate?: string;
+  paymentMethod?: 'CASH' | 'UPI' | 'BANK';
+  referenceNo?: string;
+  status: 'Pending' | 'Paid';
+  approvedBy?: string;
+  expenseId?: string;
+  operationId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface EbTariffSlab {
+  fromUnit: number;
+  toUnit: number | null;
+  ratePerUnit: number;
+}
+
+export interface EbTariffConfig {
+  id: string;
+  shopId: string;
+  tariffName: string;
+  meterNumber?: string;
+  tariffType: 'Flat' | 'Slab';
+  flatRatePerUnit: number;
+  slabs: EbTariffSlab[];
+  fixedMonthlyCharge: number;
+  dutyPercent: number;
+  additionalSurcharge: number;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface EbBillRecord {
+  id: string;
+  shopId: string;
+  configId?: string;
+  billingMonth: string; // 'YYYY-MM'
+  billNumber?: string;
+  readingDate: string;
+  dueDate?: string;
+  previousReading: number;
+  currentReading: number;
+  unitsConsumed: number;
+  energyCharges: number;
+  fixedCharges: number;
+  dutyAmount: number;
+  additionalSurcharge: number;
+  totalBillAmount: number;
+  slabBreakdown?: { label: string; units: number; rate: number; amount: number }[];
+  paymentStatus: 'Pending' | 'Paid';
+  paidDate?: string;
+  paymentMethod?: 'CASH' | 'UPI' | 'BANK';
+  paidAmount?: number;
+  expenseId?: string;
+  approvedBy?: string;
+  operationId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface StaffSalarySettlement {
+  id: string;
+  staffId: string;
+  staffName: string;
+  shopId: string;
+  billingMonth: string; // 'YYYY-MM'
+  daysPresent: number;
+  overtimeMinutes: number;
+  grossEarned: number;
+  advancesDeducted: number;
+  advancesAlreadyExpensed: number;
+  netPayablePaid: number;
+  expensePostedAmount: number;
+  paymentMethod: 'CASH' | 'UPI' | 'BANK';
+  paidDate: string;
+  approvedBy: string;
+  expenseId?: string;
+  operationId?: string;
+  notes?: string;
+  status: 'Settled' | 'Reversed';
+  createdAt: string;
+}
+
+export interface StaffAllocationRecord {
+  id: string;
+  staffId: string;
+  staffName?: string;
+  shopId: string;
+  shiftId: string;
+  shiftName?: string;
+  allocationType: 'Permanent' | 'Effective' | 'Temporary' | 'Weekly';
+  effectiveFrom: string;
+  effectiveTo?: string;
+  weekdays?: number[]; // 0=Sun..6=Sat
+  roleAtShop?: string;
+  status: 'Active' | 'Ended' | 'Cancelled';
+  notes?: string;
+  createdBy?: string;
+  updatedAt?: string;
+  operationId?: string;
 }
 
 export interface StockAllocationRecord {
@@ -429,6 +587,8 @@ export interface AdminBaseUnit {
   semanticType?: 'count' | 'weight' | 'volume' | 'pack';
   canonicalCode?: string;
   isDefaultCount?: boolean;
+  defaultContentQty?: number;
+  defaultContentUnit?: string;
 }
 
 export function getAvailableBaseUnits(store?: Pick<AdminStoreData, 'baseUnits'>): string[] {
@@ -536,6 +696,7 @@ export interface AdminCustomer extends Customer {
 export interface StaffShift {
   id: string;
   name: string;
+  shopId?: string; // Empty/undefined = global template; otherwise shop-specific shift
   startTime: string; // HH:mm
   endTime: string;   // HH:mm
   graceMinutes: number;
@@ -586,9 +747,12 @@ export interface StaffAdvanceRecord {
   date: string;
   staffId: string;
   staffName: string;
+  shopId?: string;
   amount: number;
   method: 'CASH' | 'UPI';
   note: string;
+  expenseId?: string;
+  expensePosted?: boolean;
 }
 
 export interface PurchaseOrderRecord {
@@ -751,6 +915,12 @@ export interface AdminStoreData {
   staff?: StaffMember[];
   attendanceLogs?: AttendancePunchRecord[];
   staffAdvances?: StaffAdvanceRecord[];
+  shopRentConfigs?: ShopRentConfig[];
+  shopRentPayments?: ShopRentPaymentRecord[];
+  ebConfigs?: EbTariffConfig[];
+  ebBills?: EbBillRecord[];
+  staffAllocations?: StaffAllocationRecord[];
+  staffSalarySettlements?: StaffSalarySettlement[];
   stockMovements?: StockMovementRecord[];
   purchaseOrders?: PurchaseOrderRecord[];
   ewmBins?: WarehouseBin[];
@@ -1458,9 +1628,9 @@ function buildInitialSeedData(): AdminStoreData {
     stockConversions: [],
     categoryPoints: {},
     shifts: [
-      { id: 'shf-1', name: 'Morning Shift', startTime: '09:00', endTime: '18:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
-      { id: 'shf-2', name: 'Evening Shift', startTime: '13:00', endTime: '22:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
-      { id: 'shf-3', name: 'Full Day Retail', startTime: '09:30', endTime: '21:00', graceMinutes: 15, halfDayMinutes: 300, overtimeMultiplier: 1.5 }
+      { id: 'shf-1', name: '1st Shift', startTime: '09:00', endTime: '18:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
+      { id: 'shf-2', name: '2nd Shift', startTime: '13:00', endTime: '22:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
+      { id: 'shf-3', name: 'Full Day', startTime: '09:30', endTime: '21:00', graceMinutes: 15, halfDayMinutes: 300, overtimeMultiplier: 1.5 }
     ],
     staff: [
       { id: 'stf-1', empCode: 'EMP-01', deviceUserId: '101', name: 'A. Kareem', phone: '9840112233', shopId: demoShop.id, role: 'Manager', shiftId: 'shf-3', payType: 'Monthly', basePay: 24000, fingerEnrolled: true, enrolledFingers: 2, rfidCardNo: 'RF-1001', pinFallback: '1101', status: 'Active', joinedDate: todayStr(-180) },
@@ -1638,6 +1808,12 @@ export function hydrateAdminStoreDefaults(parsed: AdminStoreData): AdminStoreDat
   if (!Array.isArray(parsed.staff)) parsed.staff = fresh.staff;
   if (!Array.isArray(parsed.attendanceLogs)) parsed.attendanceLogs = fresh.attendanceLogs;
   if (!Array.isArray(parsed.staffAdvances)) parsed.staffAdvances = fresh.staffAdvances;
+  if (!Array.isArray(parsed.shopRentConfigs)) parsed.shopRentConfigs = [];
+  if (!Array.isArray(parsed.shopRentPayments)) parsed.shopRentPayments = [];
+  if (!Array.isArray(parsed.ebConfigs)) parsed.ebConfigs = [];
+  if (!Array.isArray(parsed.ebBills)) parsed.ebBills = [];
+  if (!Array.isArray(parsed.staffAllocations)) parsed.staffAllocations = [];
+  if (!Array.isArray(parsed.staffSalarySettlements)) parsed.staffSalarySettlements = [];
   if (!Array.isArray(parsed.purchaseOrders)) parsed.purchaseOrders = fresh.purchaseOrders;
   if (!Array.isArray(parsed.ewmBins)) parsed.ewmBins = fresh.ewmBins;
   if (!Array.isArray(parsed.stockBatches)) parsed.stockBatches = fresh.stockBatches;
@@ -2446,7 +2622,7 @@ export function computeUnifiedFinancialReconciliationSummary(
   const collections = summarizeUdharCollections(uniqueDedupPayments, store.bills || [], dateFrom, dateTo, shopId);
   const expenses = Number(
     (store.expenses || [])
-      .filter(e => e.date >= dateFrom && e.date <= dateTo && (shopId === 'all' || e.shopId === shopId))
+      .filter(e => isExpenseRecognized(e) && e.date >= dateFrom && e.date <= dateTo && (shopId === 'all' || e.shopId === shopId))
       .reduce((s, e) => s + Number(e.amount || 0), 0)
       .toFixed(2)
   );
@@ -2549,7 +2725,7 @@ export function computeDayEndCashReconciliation(
   );
   const todayExpenses = Number(
     (store.expenses || [])
-      .filter(e => e.date === dateIso && (shopId === 'all' || e.shopId === shopId))
+      .filter(e => isExpenseRecognized(e) && e.date === dateIso && (shopId === 'all' || e.shopId === shopId))
       .reduce((s, e) => s + Number(e.amount || 0), 0)
       .toFixed(2)
   );
@@ -2675,7 +2851,7 @@ export function buildDailyClosingWhatsAppMessage(store: AdminStoreData): string 
   const upiSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).upi, 0);
   const cardSum = todayBills.reduce((s, b) => s + getBillPaymentTotals(b).card, 0);
   const creditPending = activeBills.reduce((s, b) => s + b.pendingAmount, 0);
-  const todayExp = store.expenses.filter(e => e.date === today).reduce((s, e) => s + e.amount, 0);
+  const todayExp = store.expenses.filter(e => isExpenseRecognized(e) && e.date === today).reduce((s, e) => s + e.amount, 0);
   const lowCount = store.products.filter(p => p.currentStock > 0 && p.currentStock <= p.lowStockThreshold).length;
   const outCount = store.products.filter(p => p.currentStock <= 0).length;
 
@@ -3658,6 +3834,10 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         unit: p.unit,
         baseUnitId: p.baseUnitId,
         boxSize: p.boxSize || 1,
+        packContentQty: p.packContentQty,
+        packContentUnit: p.packContentUnit,
+        packContentUnitId: p.packContentUnitId,
+        uomConfigStatus: p.uomConfigStatus,
         isDecimal: p.isDecimal ?? (seed ? seed.isDecimal : ['weight', 'volume'].includes(resolveUomDefinition(p.unit, store.baseUnits, p.baseUnitId, p.unit).semanticType)),
         isRateAlter: Boolean(p.isRateAlter),
         isWeighingMachine: p.isWeighingMachine ?? (seed ? seed.isWeighingMachine : resolveUomDefinition(p.unit, store.baseUnits, p.baseUnitId, p.unit).semanticType === 'weight'),
@@ -3700,6 +3880,10 @@ export function getSharedProductsForPos(shopId?: string): Product[] {
         unit: v.unit || p.unit,
         baseUnitId: (v.unit || p.unit).trim().toLowerCase() === p.unit.trim().toLowerCase() ? p.baseUnitId : undefined,
         boxSize: p.boxSize || 1,
+        packContentQty: p.packContentQty,
+        packContentUnit: p.packContentUnit,
+        packContentUnitId: p.packContentUnitId,
+        uomConfigStatus: p.uomConfigStatus,
         isDecimal: ['weight', 'volume'].includes(resolveUomDefinition(v.unit || p.unit, store.baseUnits, p.baseUnitId, p.unit).semanticType),
         isWeighingMachine: resolveUomDefinition(v.unit || p.unit, store.baseUnits, p.baseUnitId, p.unit).semanticType === 'weight',
         taxSlabId: v.taxSlabId || p.taxSlabId || '',
@@ -4145,7 +4329,9 @@ export function recordPosExpenseToStore(params: {
     title: params.title,
     category: params.category || 'POS',
     shopId: activeShop?.id || params.shopId || 'shop-1',
-    amount: Number(params.amount || 0)
+    amount: Number(params.amount || 0),
+    status: 'Recognized',
+    sourceModule: 'POS'
   };
   saveAdminStore({ ...store, expenses: [rec, ...store.expenses] });
   if (getApiToken()) {
@@ -5094,7 +5280,19 @@ export function recordStaffAttendancePunch(params: {
 
   const date = params.date || todayStr(0);
   const punchTime = params.time || currentHHMM();
-  const shift = shifts.find(sh => sh.id === member.shiftId) || shifts[0];
+  const activeDateAllocation = (store.staffAllocations || []).find(a => {
+    if (a.staffId !== member.id || a.status !== 'Active') return false;
+    if (a.effectiveFrom && date < a.effectiveFrom) return false;
+    if (a.effectiveTo && date > a.effectiveTo) return false;
+    if (a.allocationType === 'Weekly' && Array.isArray(a.weekdays) && a.weekdays.length > 0) {
+      const dow = new Date(`${date}T00:00:00`).getDay();
+      if (!a.weekdays.includes(dow)) return false;
+    }
+    return true;
+  });
+  const effectiveShopId = activeDateAllocation?.shopId || member.shopId;
+  const effectiveShiftId = activeDateAllocation?.shiftId || member.shiftId;
+  const shift = shifts.find(sh => sh.id === effectiveShiftId) || shifts[0];
   const punchMin = parseHHMMToMinutes(punchTime) ?? 540;
   const shiftStartMin = parseHHMMToMinutes(shift?.startTime) ?? 540;
   const shiftEndMin = parseHHMMToMinutes(shift?.endTime) ?? 1080;
@@ -5116,7 +5314,7 @@ export function recordStaffAttendancePunch(params: {
       staffId: member.id,
       empCode: member.empCode,
       staffName: member.name,
-      shopId: member.shopId,
+      shopId: effectiveShopId,
       date,
       checkIn: punchTime,
       method: params.method,

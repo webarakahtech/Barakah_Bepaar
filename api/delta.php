@@ -94,14 +94,7 @@ if ($method === 'GET' && $action === 'poll_live') {
         return $c;
     }, $pdo->query('SELECT * FROM customers')->fetchAll());
 
-    $expenses = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'title' => $r['title'],
-        'category' => $r['category'],
-        'shopId' => $r['shop_id'],
-        'amount' => (float) $r['amount'],
-    ], $pdo->query('SELECT * FROM expenses ORDER BY date DESC')->fetchAll());
+    $expenses = fetch_all_expenses_hydrated($pdo);
 
     $salesReturns = array_map(static fn(array $r) => [
         'id' => $r['id'],
@@ -221,15 +214,8 @@ if ($method === 'GET' && $action === 'poll_live') {
     $vendorPayments = fetch_all_vendor_payments_hydrated($pdo);
     $stockMovements = fetch_all_stock_movements_hydrated($pdo, $auth);
 
-    $staffAdvances = array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'date' => $r['date'],
-        'staffId' => $r['staff_id'],
-        'staffName' => $r['staff_name'],
-        'amount' => (float) $r['amount'],
-        'method' => $r['method'],
-        'note' => $r['note'],
-    ], $pdo->query('SELECT * FROM staff_advances ORDER BY date DESC')->fetchAll());
+    $staffAdvances = fetch_all_staff_advances_hydrated($pdo);
+    $cr03Cols = fetch_cr03_collections($pdo);
 
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shops = fetch_all_shops_with_biometrics($pdo);
@@ -261,6 +247,12 @@ if ($method === 'GET' && $action === 'poll_live') {
         'staff' => $staff,
         'attendanceLogs' => $attendanceLogs,
         'staffAdvances' => $staffAdvances,
+        'shopRentConfigs' => $cr03Cols['shopRentConfigs'],
+        'shopRentPayments' => $cr03Cols['shopRentPayments'],
+        'ebConfigs' => $cr03Cols['ebConfigs'],
+        'ebBills' => $cr03Cols['ebBills'],
+        'staffAllocations' => $cr03Cols['staffAllocations'],
+        'staffSalarySettlements' => $cr03Cols['staffSalarySettlements'],
         'stockMovements' => $stockMovements,
         'ownerWhatsapp' => is_string($ownerWaRow) ? $ownerWaRow : '',
     ];
@@ -660,14 +652,16 @@ if ($method === 'POST' && $action === 'upsert_shift') {
     $pdo->beginTransaction();
     try {
         $pdo->prepare(
-            'INSERT INTO shifts (id, name, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            'INSERT INTO shifts (id, name, shop_id, start_time, end_time, grace_minutes, half_day_minutes, overtime_multiplier)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
-                name = VALUES(name), start_time = VALUES(start_time), end_time = VALUES(end_time),
+                name = VALUES(name), shop_id = VALUES(shop_id), start_time = VALUES(start_time), end_time = VALUES(end_time),
                 grace_minutes = VALUES(grace_minutes), half_day_minutes = VALUES(half_day_minutes),
                 overtime_multiplier = VALUES(overtime_multiplier)'
         )->execute([
-            (string) $sh['id'], (string) $sh['name'], (string) ($sh['startTime'] ?? '09:00'),
+            (string) $sh['id'], (string) $sh['name'],
+            isset($sh['shopId']) && trim((string) $sh['shopId']) !== '' ? (string) $sh['shopId'] : null,
+            (string) ($sh['startTime'] ?? '09:00'),
             (string) ($sh['endTime'] ?? '18:00'), (int) ($sh['graceMinutes'] ?? 15),
             (int) ($sh['halfDayMinutes'] ?? 240), (float) ($sh['overtimeMultiplier'] ?? 1.5),
         ]);
@@ -743,27 +737,34 @@ if ($method === 'POST' && $action === 'staff_advance') {
     $pdo->beginTransaction();
     try {
         $advAmt = parse_supported_decimal($adv['amount'] ?? 0, 'Staff advance amount', 2, 9999999999.99, false);
+        $exp = $body['expense'] ?? null;
+        $advShopId = isset($adv['shopId']) && trim((string) $adv['shopId']) !== '' ? api_str($adv['shopId'], 'Shop ID', 64) : (is_array($exp) && !empty($exp['shopId']) ? api_str($exp['shopId'], 'Shop ID', 64) : null);
+        $advExpId = !empty($adv['expenseId']) ? api_str($adv['expenseId'], 'Expense ID', 64) : (is_array($exp) && !empty($exp['id']) ? api_str($exp['id'], 'Expense ID', 64) : null);
+        $advExpPosted = (!empty($adv['expensePosted']) || (is_array($exp) && !empty($exp['id']))) ? 1 : 0;
         $pdo->prepare(
-            'INSERT INTO staff_advances (id, date, staff_id, staff_name, amount, method, note)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE amount = VALUES(amount), note = VALUES(note)'
+            'INSERT INTO staff_advances (id, date, staff_id, staff_name, shop_id, amount, method, note, expense_id, expense_posted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE amount = VALUES(amount), note = VALUES(note), expense_id = VALUES(expense_id), expense_posted = VALUES(expense_posted)'
         )->execute([
             api_str($adv['id'], 'Advance ID', 64), api_str($adv['date'], 'Date', 32), api_str($adv['staffId'], 'Staff ID', 64),
-            api_str($adv['staffName'], 'Staff name', 160), $advAmt,
+            api_str($adv['staffName'], 'Staff name', 160), $advShopId, $advAmt,
             api_str($adv['method'] ?? 'CASH', 'Method', 32, 'CASH'), api_str($adv['note'] ?? '', 'Note', 255),
+            $advExpId, $advExpPosted,
         ]);
 
-        $exp = $body['expense'] ?? null;
         if (is_array($exp) && !empty($exp['id'])) {
             $expAmt = parse_supported_decimal($exp['amount'] ?? 0, 'Advance expense amount', 2, 9999999999.99, false);
             $pdo->prepare(
-                'INSERT INTO expenses (id, date, title, category, shop_id, amount)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE amount = VALUES(amount)'
+                "INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, created_by)
+                 VALUES (?, ?, ?, ?, ?, ?, 'Recognized', 'STAFF_ADVANCE', ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), status = 'Recognized'"
             )->execute([
                 api_str($exp['id'], 'Expense ID', 64), api_str($exp['date'], 'Expense date', 32), api_str($exp['title'], 'Expense title', 255),
-                api_str($exp['category'] ?? 'Staff Salary / Advance', 'Category', 120, 'Staff Salary / Advance'),
+                api_str($exp['category'] ?? 'Staff Salary Advance', 'Category', 120, 'Staff Salary Advance'),
                 api_str($exp['shopId'] ?? 'shop-1', 'Shop ID', 64, 'shop-1'), $expAmt,
+                api_str($adv['id'], 'Advance ID', 64),
+                api_str($adv['method'] ?? 'CASH', 'Method', 24, 'CASH'),
+                (string) ($auth['username'] ?? 'ADMIN'),
             ]);
         }
         $rev = bump_store_revision($pdo);
@@ -2387,6 +2388,38 @@ if ($method === 'POST' && $action === 'confirm_grn') {
     $canViewCosts = can_view_financial_costs_for_auth($pdo, $auth);
     $safeReceiptResult = redact_financial_costs_recursive($receiptResult, $canViewCosts);
     json_ok(array_merge(['action' => 'confirm_grn', 'operationId' => $opId], $safeReceiptResult));
+}
+
+if ($method === 'POST' && $action === 'upsert_shop_rent_config') {
+    json_ok(upsert_shop_rent_config_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'pay_shop_rent') {
+    json_ok(pay_shop_rent_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'upsert_eb_config') {
+    json_ok(upsert_eb_config_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'record_eb_bill') {
+    json_ok(record_eb_bill_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'pay_eb_bill') {
+    json_ok(pay_eb_bill_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'reverse_expense') {
+    json_ok(reverse_expense_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'upsert_staff_allocation') {
+    json_ok(upsert_staff_allocation_transaction($pdo, $auth, read_json_body()));
+}
+
+if ($method === 'POST' && $action === 'settle_staff_salary') {
+    json_ok(settle_staff_salary_transaction($pdo, $auth, read_json_body()));
 }
 
 json_error('Unsupported delta route.', 404);

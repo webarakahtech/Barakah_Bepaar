@@ -293,21 +293,27 @@ export function buildQaFixtures() {
     receiptInformation: true, salesReturnInformation: true, itemGroupCreation: true,
     itemInformation: true, customerInformation: true, purchaseInformation: true,
     purchaseReturnInformation: true, voucherInformation: true, salesInformation: true,
-    salesOrder: true, deliveryNote: true, closingStock: true, stockUpdate: true, stockConvertor: true
+    salesOrder: true, deliveryNote: true, closingStock: true, stockUpdate: true, stockConvertor: true,
+    viewShopStaff: true, manageShopShifts: true, viewShopSalary: true,
+    manageShopExpenses: true, viewShopRent: true, viewShopProfit: true
   };
   const cashierPerms = {
     companyInformation: false, userInformation: false, configuration: false, denomination: true,
     receiptInformation: true, salesReturnInformation: true, itemGroupCreation: false,
     itemInformation: false, addCustomer: true, customerInformation: true, purchaseInformation: false,
     purchaseReturnInformation: false, voucherInformation: false, salesInformation: true,
-    salesOrder: true, deliveryNote: true, closingStock: true, stockUpdate: true, stockConvertor: false
+    salesOrder: true, deliveryNote: true, closingStock: true, stockUpdate: true, stockConvertor: false,
+    viewShopStaff: false, manageShopShifts: false, viewShopSalary: false,
+    manageShopExpenses: false, viewShopRent: false, viewShopProfit: false
   };
   const restrictedPerms = {
     companyInformation: false, userInformation: false, configuration: false, denomination: false,
     receiptInformation: false, salesReturnInformation: false, itemGroupCreation: false,
     itemInformation: false, customerInformation: false, purchaseInformation: false,
     purchaseReturnInformation: false, voucherInformation: false, salesInformation: true,
-    salesOrder: false, deliveryNote: false, closingStock: false, stockUpdate: false, stockConvertor: false
+    salesOrder: false, deliveryNote: false, closingStock: false, stockUpdate: false, stockConvertor: false,
+    viewShopStaff: false, manageShopShifts: false, viewShopSalary: false,
+    manageShopExpenses: false, viewShopRent: false, viewShopProfit: false
   };
 
   const users = [
@@ -352,10 +358,19 @@ export function buildQaFixtures() {
     purchaseReturns: [],
     vendorPayments: [],
     denominationLogs: [],
-    shifts: [{ id: 'shf-qa-1', name: 'QA General', startTime: '09:00', endTime: '21:00' }],
+    shifts: [
+      { id: 'shf-1', name: '1st Shift', startTime: '09:00', endTime: '17:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 },
+      { id: 'shf-2', name: '2nd Shift', startTime: '14:00', endTime: '22:00', graceMinutes: 15, halfDayMinutes: 240, overtimeMultiplier: 1.5 }
+    ],
     staff: [],
     attendanceLogs: [],
     staffAdvances: [],
+    shopRentConfigs: [],
+    shopRentPayments: [],
+    ebConfigs: [],
+    ebBills: [],
+    staffAllocations: [],
+    staffSalarySettlements: [],
     purchaseOrders: [],
     ewmBins: [],
     stockBatches: [],

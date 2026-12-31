@@ -505,17 +505,253 @@ function fetch_all_shops_with_biometrics(PDO $pdo): array
     }, $pdo->query('SELECT * FROM shops ORDER BY code ASC')->fetchAll());
 }
 
+function attach_product_meta_fields_php(array &$p, array $meta): void
+{
+    if (!empty($meta['baseUnitId'])) {
+        $p['baseUnitId'] = $meta['baseUnitId'];
+    }
+    if (!empty($meta['defaultVendorId'])) {
+        $p['defaultVendorId'] = $meta['defaultVendorId'];
+    }
+    if (!empty($meta['defaultVendorName'])) {
+        $p['defaultVendorName'] = $meta['defaultVendorName'];
+    }
+    if (isset($meta['packContentQty']) && is_numeric($meta['packContentQty']) && (float) $meta['packContentQty'] > 0) {
+        $p['packContentQty'] = (float) $meta['packContentQty'];
+    }
+    if (!empty($meta['packContentUnit'])) {
+        $p['packContentUnit'] = (string) $meta['packContentUnit'];
+    }
+    if (!empty($meta['packContentUnitId'])) {
+        $p['packContentUnitId'] = (string) $meta['packContentUnitId'];
+    }
+    if (!empty($meta['uomConfigStatus'])) {
+        $p['uomConfigStatus'] = (string) $meta['uomConfigStatus'];
+    }
+    if (!empty($meta['uomConfigNote'])) {
+        $p['uomConfigNote'] = (string) $meta['uomConfigNote'];
+    }
+}
+
 function fetch_all_shifts(PDO $pdo): array
 {
-    return array_map(static fn(array $r) => [
-        'id' => $r['id'],
-        'name' => $r['name'],
-        'startTime' => $r['start_time'],
-        'endTime' => $r['end_time'],
-        'graceMinutes' => (int) $r['grace_minutes'],
-        'halfDayMinutes' => (int) $r['half_day_minutes'],
-        'overtimeMultiplier' => (float) $r['overtime_multiplier'],
-    ], $pdo->query('SELECT * FROM shifts')->fetchAll());
+    return array_map(static function (array $r): array {
+        $row = [
+            'id' => $r['id'],
+            'name' => $r['name'],
+            'startTime' => $r['start_time'],
+            'endTime' => $r['end_time'],
+            'graceMinutes' => (int) $r['grace_minutes'],
+            'halfDayMinutes' => (int) $r['half_day_minutes'],
+            'overtimeMultiplier' => (float) $r['overtime_multiplier'],
+        ];
+        if (!empty($r['shop_id'])) {
+            $row['shopId'] = (string) $r['shop_id'];
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM shifts')->fetchAll());
+}
+
+function fetch_all_expenses_hydrated(PDO $pdo): array
+{
+    return array_map(static function (array $r): array {
+        $row = [
+            'id' => (string) $r['id'],
+            'date' => (string) $r['date'],
+            'title' => (string) $r['title'],
+            'category' => (string) $r['category'],
+            'shopId' => (string) $r['shop_id'],
+            'amount' => (float) $r['amount'],
+            'status' => !empty($r['status']) ? (string) $r['status'] : 'Recognized',
+        ];
+        foreach ([
+            'source_module' => 'sourceModule',
+            'source_ref_id' => 'sourceRefId',
+            'payment_mode' => 'paymentMode',
+            'notes' => 'notes',
+            'created_by' => 'createdBy',
+            'updated_by' => 'updatedBy',
+            'updated_at' => 'updatedAt',
+            'reversal_reason' => 'reversalReason',
+            'operation_id' => 'operationId',
+        ] as $col => $key) {
+            if (!empty($r[$col])) {
+                $row[$key] = (string) $r[$col];
+            }
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM expenses ORDER BY date DESC')->fetchAll());
+}
+
+function fetch_all_staff_advances_hydrated(PDO $pdo): array
+{
+    return array_map(static function (array $r): array {
+        $row = [
+            'id' => (string) $r['id'],
+            'date' => (string) $r['date'],
+            'staffId' => (string) $r['staff_id'],
+            'staffName' => (string) $r['staff_name'],
+            'amount' => (float) $r['amount'],
+            'method' => (string) $r['method'],
+            'note' => (string) $r['note'],
+        ];
+        if (!empty($r['shop_id'])) {
+            $row['shopId'] = (string) $r['shop_id'];
+        }
+        if (!empty($r['expense_id'])) {
+            $row['expenseId'] = (string) $r['expense_id'];
+        }
+        if (array_key_exists('expense_posted', $r)) {
+            $row['expensePosted'] = ((int) $r['expense_posted']) === 1;
+        }
+        return $row;
+    }, $pdo->query('SELECT * FROM staff_advances ORDER BY date DESC')->fetchAll());
+}
+
+function fetch_cr03_collections(PDO $pdo): array
+{
+    $rentConfigs = array_map(static function (array $r): array {
+        return array_filter([
+            'id' => (string) $r['id'],
+            'shopId' => (string) $r['shop_id'],
+            'landlordName' => (string) $r['landlord_name'],
+            'landlordPhone' => !empty($r['landlord_phone']) ? (string) $r['landlord_phone'] : null,
+            'monthlyRent' => (float) $r['monthly_rent'],
+            'dueDay' => (int) $r['due_day'],
+            'securityDeposit' => (float) ($r['security_deposit'] ?? 0),
+            'agreementStartDate' => !empty($r['agreement_start_date']) ? (string) $r['agreement_start_date'] : null,
+            'notes' => !empty($r['notes']) ? (string) $r['notes'] : null,
+            'status' => (string) ($r['status'] ?? 'Active'),
+            'updatedBy' => !empty($r['updated_by']) ? (string) $r['updated_by'] : null,
+            'updatedAt' => !empty($r['updated_at']) ? (string) $r['updated_at'] : null,
+        ], static fn($v) => $v !== null);
+    }, $pdo->query('SELECT * FROM shop_rent_configs')->fetchAll());
+
+    $rentPayments = array_map(static function (array $r): array {
+        return array_filter([
+            'id' => (string) $r['id'],
+            'shopId' => (string) $r['shop_id'],
+            'rentConfigId' => !empty($r['rent_config_id']) ? (string) $r['rent_config_id'] : null,
+            'billingMonth' => (string) $r['billing_month'],
+            'dueDate' => (string) $r['due_date'],
+            'dueAmount' => (float) $r['due_amount'],
+            'paidAmount' => (float) $r['paid_amount'],
+            'paidDate' => !empty($r['paid_date']) ? (string) $r['paid_date'] : null,
+            'paymentMethod' => !empty($r['payment_method']) ? (string) $r['payment_method'] : null,
+            'referenceNo' => !empty($r['reference_no']) ? (string) $r['reference_no'] : null,
+            'status' => (string) ($r['status'] ?? 'Pending'),
+            'approvedBy' => !empty($r['approved_by']) ? (string) $r['approved_by'] : null,
+            'expenseId' => !empty($r['expense_id']) ? (string) $r['expense_id'] : null,
+            'operationId' => !empty($r['operation_id']) ? (string) $r['operation_id'] : null,
+            'notes' => !empty($r['notes']) ? (string) $r['notes'] : null,
+            'createdAt' => (string) $r['created_at'],
+        ], static fn($v) => $v !== null);
+    }, $pdo->query('SELECT * FROM shop_rent_payments ORDER BY billing_month DESC, created_at DESC')->fetchAll());
+
+    $ebConfigs = array_map(static function (array $r): array {
+        $slabs = json_decode((string) ($r['slabs_json'] ?? '[]'), true);
+        return array_filter([
+            'id' => (string) $r['id'],
+            'shopId' => (string) $r['shop_id'],
+            'tariffName' => (string) $r['tariff_name'],
+            'meterNumber' => !empty($r['meter_number']) ? (string) $r['meter_number'] : null,
+            'tariffType' => (string) ($r['tariff_type'] ?? 'Flat'),
+            'flatRatePerUnit' => (float) $r['flat_rate_per_unit'],
+            'slabs' => is_array($slabs) ? $slabs : [],
+            'fixedMonthlyCharge' => (float) $r['fixed_monthly_charge'],
+            'dutyPercent' => (float) $r['duty_percent'],
+            'additionalSurcharge' => (float) $r['additional_surcharge'],
+            'updatedBy' => !empty($r['updated_by']) ? (string) $r['updated_by'] : null,
+            'updatedAt' => !empty($r['updated_at']) ? (string) $r['updated_at'] : null,
+        ], static fn($v) => $v !== null);
+    }, $pdo->query('SELECT * FROM shop_eb_configs')->fetchAll());
+
+    $ebBills = array_map(static function (array $r): array {
+        $bd = json_decode((string) ($r['slab_breakdown_json'] ?? '[]'), true);
+        return array_filter([
+            'id' => (string) $r['id'],
+            'shopId' => (string) $r['shop_id'],
+            'configId' => !empty($r['config_id']) ? (string) $r['config_id'] : null,
+            'billingMonth' => (string) $r['billing_month'],
+            'billNumber' => !empty($r['bill_number']) ? (string) $r['bill_number'] : null,
+            'readingDate' => (string) $r['reading_date'],
+            'dueDate' => !empty($r['due_date']) ? (string) $r['due_date'] : null,
+            'previousReading' => (float) $r['previous_reading'],
+            'currentReading' => (float) $r['current_reading'],
+            'unitsConsumed' => (float) $r['units_consumed'],
+            'energyCharges' => (float) $r['energy_charges'],
+            'fixedCharges' => (float) $r['fixed_charges'],
+            'dutyAmount' => (float) $r['duty_amount'],
+            'additionalSurcharge' => (float) $r['additional_surcharge'],
+            'totalBillAmount' => (float) $r['total_bill_amount'],
+            'slabBreakdown' => is_array($bd) ? $bd : [],
+            'paymentStatus' => (string) ($r['payment_status'] ?? 'Pending'),
+            'paidDate' => !empty($r['paid_date']) ? (string) $r['paid_date'] : null,
+            'paymentMethod' => !empty($r['payment_method']) ? (string) $r['payment_method'] : null,
+            'paidAmount' => (float) ($r['paid_amount'] ?? 0),
+            'expenseId' => !empty($r['expense_id']) ? (string) $r['expense_id'] : null,
+            'approvedBy' => !empty($r['approved_by']) ? (string) $r['approved_by'] : null,
+            'operationId' => !empty($r['operation_id']) ? (string) $r['operation_id'] : null,
+            'notes' => !empty($r['notes']) ? (string) $r['notes'] : null,
+            'createdAt' => (string) $r['created_at'],
+        ], static fn($v) => $v !== null);
+    }, $pdo->query('SELECT * FROM shop_eb_bills ORDER BY reading_date DESC, created_at DESC')->fetchAll());
+
+    $staffAllocations = array_map(static function (array $r): array {
+        $wds = !empty($r['weekdays_json']) ? json_decode((string) $r['weekdays_json'], true) : null;
+        return array_filter([
+            'id' => (string) $r['id'],
+            'staffId' => (string) $r['staff_id'],
+            'staffName' => !empty($r['staff_name']) ? (string) $r['staff_name'] : null,
+            'shopId' => (string) $r['shop_id'],
+            'shiftId' => (string) $r['shift_id'],
+            'shiftName' => !empty($r['shift_name']) ? (string) $r['shift_name'] : null,
+            'allocationType' => (string) ($r['allocation_type'] ?? 'Permanent'),
+            'effectiveFrom' => (string) $r['effective_from'],
+            'effectiveTo' => !empty($r['effective_to']) ? (string) $r['effective_to'] : null,
+            'weekdays' => is_array($wds) ? $wds : null,
+            'roleAtShop' => !empty($r['role_at_shop']) ? (string) $r['role_at_shop'] : null,
+            'status' => (string) ($r['status'] ?? 'Active'),
+            'notes' => !empty($r['notes']) ? (string) $r['notes'] : null,
+            'createdBy' => !empty($r['created_by']) ? (string) $r['created_by'] : null,
+            'updatedAt' => !empty($r['updated_at']) ? (string) $r['updated_at'] : null,
+            'operationId' => !empty($r['operation_id']) ? (string) $r['operation_id'] : null,
+        ], static fn($v) => $v !== null);
+    }, $pdo->query('SELECT * FROM staff_allocations ORDER BY effective_from DESC')->fetchAll());
+
+    $salarySettlements = array_map(static function (array $r): array {
+        return array_filter([
+            'id' => (string) $r['id'],
+            'staffId' => (string) $r['staff_id'],
+            'staffName' => (string) $r['staff_name'],
+            'shopId' => (string) $r['shop_id'],
+            'billingMonth' => (string) $r['billing_month'],
+            'daysPresent' => (float) $r['days_present'],
+            'overtimeMinutes' => (int) $r['overtime_minutes'],
+            'grossEarned' => (float) $r['gross_earned'],
+            'advancesDeducted' => (float) $r['advances_deducted'],
+            'advancesAlreadyExpensed' => (float) $r['advances_already_expensed'],
+            'netPayablePaid' => (float) $r['net_payable_paid'],
+            'expensePostedAmount' => (float) $r['expense_posted_amount'],
+            'paymentMethod' => (string) ($r['payment_method'] ?? 'BANK'),
+            'paidDate' => (string) $r['paid_date'],
+            'approvedBy' => (string) $r['approved_by'],
+            'expenseId' => !empty($r['expense_id']) ? (string) $r['expense_id'] : null,
+            'operationId' => !empty($r['operation_id']) ? (string) $r['operation_id'] : null,
+            'notes' => !empty($r['notes']) ? (string) $r['notes'] : null,
+            'status' => (string) ($r['status'] ?? 'Settled'),
+            'createdAt' => (string) $r['created_at'],
+        ], static fn($v) => $v !== null);
+    }, $pdo->query('SELECT * FROM staff_salary_settlements ORDER BY billing_month DESC, created_at DESC')->fetchAll());
+
+    return [
+        'shopRentConfigs' => $rentConfigs,
+        'shopRentPayments' => $rentPayments,
+        'ebConfigs' => $ebConfigs,
+        'ebBills' => $ebBills,
+        'staffAllocations' => $staffAllocations,
+        'staffSalarySettlements' => $salarySettlements,
+    ];
 }
 
 function fetch_all_staff_with_biometrics(PDO $pdo, bool $includeSensitive = false): array
@@ -812,7 +1048,8 @@ function apply_bill_item_stock_deduction(
     string $shopId,
     int $direction = -1,
     ?string $refId = null,
-    string $actor = 'POS'
+    string $actor = 'POS',
+    string $note = 'POS Billing'
 ): void {
     $prodId = resolve_bill_item_master_id($it);
     if ($prodId === '') {
@@ -856,7 +1093,7 @@ function apply_bill_item_stock_deduction(
     $mvType = $direction >= 0 ? 'BILL_EDIT_RESTORE' : 'SALE';
     $fromLoc = $direction >= 0 ? 'CUSTOMER_BILL' : $shopId;
     $toLoc = $direction >= 0 ? $shopId : 'CUSTOMER_BILL';
-    record_stock_movement($pdo, $mvType, $prodId, $fromLoc, $toLoc, abs(from_milli($deltaMilli)), $refId, $actor, 'POS Billing');
+    record_stock_movement($pdo, $mvType, $prodId, $fromLoc, $toLoc, abs(from_milli($deltaMilli)), $refId, $actor, $note);
 }
 
 /**
@@ -1375,7 +1612,8 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth, bool $bumpRevis
             }
         }
         $clientBaseRaw = $it['baseQtyDeducted'] ?? ($it['baseQty'] ?? null);
-        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride, $erpBaseUnits, $prodBaseUnitId);
+        $packContentUnitMeta = !empty($pMeta['packContentUnit']) ? (string) $pMeta['packContentUnit'] : null;
+        $lineReqMilli = resolve_trusted_bill_base_milli($soldQty, $sellingUnit, $prodBaseUnit, $prodBoxSize, $clientBaseRaw, $subFactorOverride, $erpBaseUnits, $prodBaseUnitId, $packContentUnitMeta);
         $lineBaseQty = from_milli($lineReqMilli);
         $it['unit'] = $sellingUnit;
         $it['baseQtyDeducted'] = $lineBaseQty;
@@ -1728,8 +1966,9 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth, bool $bumpRevis
 
         $sortedRestoreItems = $oldRestoreItems;
         usort($sortedRestoreItems, static fn(array $a, array $b): int => strcmp(resolve_bill_item_master_id($a), resolve_bill_item_master_id($b)));
+        $billRef = trim((string) ($b['billNo'] ?? '')) ?: $billId;
         foreach ($sortedRestoreItems as $restoreItem) {
-            apply_bill_item_stock_deduction($pdo, $restoreItem, $oldShopId, 1, $billId, (string) ($auth['username'] ?? 'POS'));
+            apply_bill_item_stock_deduction($pdo, $restoreItem, $oldShopId, 1, $billRef, (string) ($auth['username'] ?? 'POS'), 'Bill Edit Restore ' . $billRef);
         }
         foreach ($sortedMasterIds as $mId) {
             $selProdFloor->execute([$mId]);
@@ -1835,10 +2074,11 @@ function upsert_pos_bill_record(PDO $pdo, array $b, array $auth, bool $bumpRevis
             (float) ($it['total'] ?? 0),
         ]);
     }
+    $billRef = trim((string) ($b['billNo'] ?? '')) ?: $billId;
     $sortedDeductItems = $cleanItems;
     usort($sortedDeductItems, static fn(array $a, array $b): int => strcmp(resolve_bill_item_master_id($a), resolve_bill_item_master_id($b)));
     foreach ($sortedDeductItems as $it) {
-        apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billId, (string) ($auth['username'] ?? 'POS'));
+        apply_bill_item_stock_deduction($pdo, $it, $shopId, -1, $billRef, (string) ($auth['username'] ?? 'POS'), 'Bill ' . $billRef);
     }
 
     unset($b['approvedEditCount'], $b['editApprovedAt'], $b['editApprovedBy'], $b['approvalHistory']);
@@ -2112,6 +2352,8 @@ function default_permission_map(bool $allEnabled): array
         'voucherInformation', 'stockConvertor', 'stockUpdate', 'redemption',
         'supplierReport', 'purchaseReport', 'purchaseReturnReport', 'stockDetails',
         'customerReport', 'salesReport', 'salesReturnReport', 'accountsReports',
+        'viewShopStaff', 'manageShopShifts', 'viewShopSalary',
+        'manageShopExpenses', 'viewShopRent', 'viewShopProfit',
     ];
     $map = [];
     foreach ($keys as $k) {
@@ -2548,6 +2790,7 @@ function ensure_all_runtime_tables(PDO $pdo): void
     ensure_tax_slab_classification_column($pdo);
     ensure_financial_reconciliation_schema($pdo);
     ensure_cr01_stock_workflow_schema($pdo);
+    ensure_cr03_customizations_schema($pdo);
     // Seed initial singleton app_settings rows outside transactions so FOR UPDATE always locks an existing row under READ COMMITTED.
     try {
         $pdo->prepare("INSERT IGNORE INTO app_settings (setting_key, setting_value) VALUES ('store_revision', '1')")->execute();
@@ -2651,6 +2894,198 @@ function ensure_cr01_stock_workflow_schema(PDO $pdo): void
     }
 }
 
+function ensure_cr03_customizations_schema(PDO $pdo): void
+{
+    static $checked = false;
+    if ($checked || $pdo->inTransaction()) {
+        return;
+    }
+    try {
+        $expCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM expenses')->fetchAll() as $colRow) {
+            $expCols[(string) ($colRow['Field'] ?? '')] = $colRow;
+        }
+        foreach ([
+            'status' => "ADD COLUMN status VARCHAR(24) NOT NULL DEFAULT 'Recognized'",
+            'source_module' => 'ADD COLUMN source_module VARCHAR(48) NULL',
+            'source_ref_id' => 'ADD COLUMN source_ref_id VARCHAR(96) NULL',
+            'payment_mode' => 'ADD COLUMN payment_mode VARCHAR(24) NULL',
+            'notes' => 'ADD COLUMN notes VARCHAR(255) NULL',
+            'created_by' => 'ADD COLUMN created_by VARCHAR(64) NULL',
+            'updated_by' => 'ADD COLUMN updated_by VARCHAR(64) NULL',
+            'updated_at' => 'ADD COLUMN updated_at VARCHAR(48) NULL',
+            'reversal_reason' => 'ADD COLUMN reversal_reason VARCHAR(255) NULL',
+            'operation_id' => 'ADD COLUMN operation_id VARCHAR(64) NULL',
+        ] as $col => $ddl) {
+            if (!isset($expCols[$col])) {
+                $pdo->exec("ALTER TABLE expenses {$ddl}");
+            }
+        }
+
+        $shfCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM shifts')->fetchAll() as $colRow) {
+            $shfCols[(string) ($colRow['Field'] ?? '')] = $colRow;
+        }
+        if (!isset($shfCols['shop_id'])) {
+            $pdo->exec('ALTER TABLE shifts ADD COLUMN shop_id VARCHAR(64) NULL');
+        }
+
+        $advCols = [];
+        foreach ($pdo->query('SHOW COLUMNS FROM staff_advances')->fetchAll() as $colRow) {
+            $advCols[(string) ($colRow['Field'] ?? '')] = $colRow;
+        }
+        foreach ([
+            'shop_id' => 'ADD COLUMN shop_id VARCHAR(64) NULL',
+            'expense_id' => 'ADD COLUMN expense_id VARCHAR(64) NULL',
+            'expense_posted' => 'ADD COLUMN expense_posted TINYINT(1) NOT NULL DEFAULT 0',
+        ] as $col => $ddl) {
+            if (!isset($advCols[$col])) {
+                $pdo->exec("ALTER TABLE staff_advances {$ddl}");
+            }
+        }
+
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS shop_rent_configs (
+                id VARCHAR(64) PRIMARY KEY,
+                shop_id VARCHAR(64) NOT NULL,
+                landlord_name VARCHAR(160) NOT NULL,
+                landlord_phone VARCHAR(40) NULL,
+                monthly_rent DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                due_day INT NOT NULL DEFAULT 5,
+                security_deposit DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                agreement_start_date VARCHAR(32) NULL,
+                notes VARCHAR(255) NULL,
+                status VARCHAR(24) NOT NULL DEFAULT \'Active\',
+                updated_by VARCHAR(64) NULL,
+                updated_at VARCHAR(48) NULL,
+                UNIQUE KEY uk_rent_cfg_shop (shop_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS shop_rent_payments (
+                id VARCHAR(64) PRIMARY KEY,
+                shop_id VARCHAR(64) NOT NULL,
+                rent_config_id VARCHAR(64) NULL,
+                billing_month VARCHAR(16) NOT NULL,
+                due_date VARCHAR(32) NOT NULL,
+                due_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                paid_date VARCHAR(32) NULL,
+                payment_method VARCHAR(24) NULL,
+                reference_no VARCHAR(96) NULL,
+                status VARCHAR(24) NOT NULL DEFAULT \'Pending\',
+                approved_by VARCHAR(64) NULL,
+                expense_id VARCHAR(64) NULL,
+                operation_id VARCHAR(64) NULL,
+                notes VARCHAR(255) NULL,
+                created_at VARCHAR(48) NOT NULL,
+                INDEX ix_rent_pay_shop_month (shop_id, billing_month),
+                INDEX ix_rent_pay_op (operation_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS shop_eb_configs (
+                id VARCHAR(64) PRIMARY KEY,
+                shop_id VARCHAR(64) NOT NULL,
+                tariff_name VARCHAR(160) NOT NULL,
+                meter_number VARCHAR(64) NULL,
+                tariff_type VARCHAR(16) NOT NULL DEFAULT \'Flat\',
+                flat_rate_per_unit DECIMAL(12,4) NOT NULL DEFAULT 0.0000,
+                slabs_json LONGTEXT NULL,
+                fixed_monthly_charge DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                duty_percent DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+                additional_surcharge DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                updated_by VARCHAR(64) NULL,
+                updated_at VARCHAR(48) NULL,
+                UNIQUE KEY uk_eb_cfg_shop (shop_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS shop_eb_bills (
+                id VARCHAR(64) PRIMARY KEY,
+                shop_id VARCHAR(64) NOT NULL,
+                config_id VARCHAR(64) NULL,
+                billing_month VARCHAR(16) NOT NULL,
+                bill_number VARCHAR(64) NULL,
+                reading_date VARCHAR(32) NOT NULL,
+                due_date VARCHAR(32) NULL,
+                previous_reading DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+                current_reading DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+                units_consumed DECIMAL(12,3) NOT NULL DEFAULT 0.000,
+                energy_charges DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                fixed_charges DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                duty_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                additional_surcharge DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                total_bill_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                slab_breakdown_json LONGTEXT NULL,
+                payment_status VARCHAR(24) NOT NULL DEFAULT \'Pending\',
+                paid_date VARCHAR(32) NULL,
+                payment_method VARCHAR(24) NULL,
+                paid_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                expense_id VARCHAR(64) NULL,
+                approved_by VARCHAR(64) NULL,
+                operation_id VARCHAR(64) NULL,
+                notes VARCHAR(255) NULL,
+                created_at VARCHAR(48) NOT NULL,
+                INDEX ix_eb_bill_shop_month (shop_id, billing_month),
+                INDEX ix_eb_bill_op (operation_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS staff_allocations (
+                id VARCHAR(64) PRIMARY KEY,
+                staff_id VARCHAR(64) NOT NULL,
+                staff_name VARCHAR(160) NULL,
+                shop_id VARCHAR(64) NOT NULL,
+                shift_id VARCHAR(64) NOT NULL,
+                shift_name VARCHAR(120) NULL,
+                allocation_type VARCHAR(24) NOT NULL DEFAULT \'Permanent\',
+                effective_from VARCHAR(32) NOT NULL,
+                effective_to VARCHAR(32) NULL,
+                weekdays_json VARCHAR(64) NULL,
+                role_at_shop VARCHAR(64) NULL,
+                status VARCHAR(24) NOT NULL DEFAULT \'Active\',
+                notes VARCHAR(255) NULL,
+                created_by VARCHAR(64) NULL,
+                updated_at VARCHAR(48) NULL,
+                operation_id VARCHAR(64) NULL,
+                INDEX ix_salloc_staff_status (staff_id, status),
+                INDEX ix_salloc_shop_dates (shop_id, effective_from, effective_to)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS staff_salary_settlements (
+                id VARCHAR(64) PRIMARY KEY,
+                staff_id VARCHAR(64) NOT NULL,
+                staff_name VARCHAR(160) NOT NULL,
+                shop_id VARCHAR(64) NOT NULL,
+                billing_month VARCHAR(16) NOT NULL,
+                days_present DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+                overtime_minutes INT NOT NULL DEFAULT 0,
+                gross_earned DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                advances_deducted DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                advances_already_expensed DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                net_payable_paid DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                expense_posted_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+                payment_method VARCHAR(24) NOT NULL DEFAULT \'BANK\',
+                paid_date VARCHAR(32) NOT NULL,
+                approved_by VARCHAR(64) NOT NULL,
+                expense_id VARCHAR(64) NULL,
+                operation_id VARCHAR(64) NULL,
+                notes VARCHAR(255) NULL,
+                status VARCHAR(24) NOT NULL DEFAULT \'Settled\',
+                created_at VARCHAR(48) NOT NULL,
+                INDEX ix_sal_staff_month (staff_id, billing_month),
+                INDEX ix_sal_shop_month (shop_id, billing_month),
+                INDEX ix_sal_op (operation_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+        );
+        $checked = true;
+    } catch (PDOException) {
+        // Initial pre-schema bootstrap applies database/schema.sql directly.
+    }
+}
+
 function fetch_all_products_hydrated(PDO $pdo): array
 {
     $products = array_map(static function (array $r): array {
@@ -2683,15 +3118,7 @@ function fetch_all_products_hydrated(PDO $pdo): array
             'barcode' => $r['barcode'],
             'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
         ];
-        if (!empty($meta['baseUnitId'])) {
-            $p['baseUnitId'] = $meta['baseUnitId'];
-        }
-        if (!empty($meta['defaultVendorId'])) {
-            $p['defaultVendorId'] = $meta['defaultVendorId'];
-        }
-        if (!empty($meta['defaultVendorName'])) {
-            $p['defaultVendorName'] = $meta['defaultVendorName'];
-        }
+        attach_product_meta_fields_php($p, $meta);
         if (!empty($r['tax_slab_id'])) {
             $p['taxSlabId'] = $r['tax_slab_id'];
         }
@@ -3985,9 +4412,29 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
         'delete_staff',
         'upsert_shift',
         'staff_advance',
+        'upsert_shop_rent_config',
+        'pay_shop_rent',
+        'reverse_expense',
+        'settle_staff_salary',
     ];
     if (in_array($opType, $adminOnlyOps, true)) {
         $deny('Forbidden: Administrator authorization required for this operation receipt.');
+    }
+    if ($opType === 'upsert_staff_allocation') {
+        $reqPerm('manageShopShifts');
+        $allocShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
+        if ($allocShop === '' || $allocShop !== $userShop) {
+            $deny('Forbidden: cannot inspect or modify staff shifts outside your assigned shop.');
+        }
+        return;
+    }
+    if (in_array($opType, ['upsert_eb_config', 'record_eb_bill', 'pay_eb_bill'], true)) {
+        $reqPerm('manageShopExpenses');
+        $ebShop = (string) ($resultPayload['shopId'] ?? ($rowStoreId !== '' && $rowStoreId !== '__hq__' ? $rowStoreId : ''));
+        if ($ebShop === '' || $ebShop !== $userShop) {
+            $deny('Forbidden: cannot access EB bills outside your assigned shop.');
+        }
+        return;
     }
     if (in_array($opType, ['purchase_inward', 'create_purchase_order', 'confirm_grn'], true)) {
         $reqPerm('purchaseInformation');
@@ -4058,7 +4505,7 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
         } elseif ($evType === 'customer_receipt') {
             $reqPerm('receiptInformation');
         } elseif ($evType === 'expense') {
-            $reqPerm('voucherInformation', 'salesInformation');
+            $reqPerm('voucherInformation', 'salesInformation', 'manageShopExpenses');
         } elseif ($evType === 'denomination') {
             $reqPerm('salesInformation', 'voucherInformation', 'accountsReports');
         } else {
@@ -4093,7 +4540,7 @@ function authorize_operation_receipt_access(PDO $pdo, array $auth, string $opTyp
 /**
  * Server-side cost & ledger redaction for restricted users across store, sync, and live poll endpoints.
  */
-function redact_store_financial_costs(array $payload, bool $canViewCosts): array
+function redact_store_financial_costs(array $payload, bool $canViewCosts, string $billCostScopeShopId = ''): array
 {
     if ($canViewCosts) {
         return $payload;
@@ -4108,7 +4555,11 @@ function redact_store_financial_costs(array $payload, bool $canViewCosts): array
     if (isset($payload['bills']) && is_array($payload['bills'])) {
         foreach ($payload['bills'] as &$bill) {
             if (!is_array($bill)) continue;
-            unset($bill['costTotal']);
+            $billSid = (string) ($bill['shopId'] ?? '');
+            $keepOwnShopBillCost = ($billCostScopeShopId !== '' && $billSid === $billCostScopeShopId);
+            if (!$keepOwnShopBillCost) {
+                unset($bill['costTotal']);
+            }
             if (isset($bill['items']) && is_array($bill['items'])) {
                 foreach ($bill['items'] as &$it) {
                     if (is_array($it)) {
@@ -4166,13 +4617,18 @@ function redact_store_financial_costs(array $payload, bool $canViewCosts): array
 function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): array
 {
     $canViewFinancialCosts = can_view_financial_costs_for_auth($pdo, $auth);
-    $payload = redact_store_financial_costs($payload, $canViewFinancialCosts);
     if (($auth['level'] ?? '') === 'Administrator') {
-        return $payload;
+        return redact_store_financial_costs($payload, $canViewFinancialCosts);
     }
 
     $branchShopId = (string) ($auth['shopId'] ?? '');
     $perms = get_user_permissions($pdo, (string) ($auth['username'] ?? ''), (string) ($auth['level'] ?? 'User'));
+    $canMgrStaff = !empty($perms['viewShopStaff']) || !empty($perms['manageShopShifts']) || !empty($perms['viewShopSalary']);
+    $canMgrSalary = !empty($perms['viewShopSalary']);
+    $canMgrExpense = !empty($perms['manageShopExpenses']) || !empty($perms['viewShopProfit']);
+    $canMgrRent = !empty($perms['viewShopRent']) || !empty($perms['viewShopProfit']);
+    $canMgrProfit = !empty($perms['viewShopProfit']);
+    $payload = redact_store_financial_costs($payload, $canViewFinancialCosts, $canMgrProfit ? $branchShopId : '');
 
     $canCustomer = !empty($perms['salesInformation'])
         || !empty($perms['salesReturnInformation'])
@@ -4186,7 +4642,7 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
         || !empty($perms['supplierReport'])
         || !empty($perms['paymentInformation'])
         || !empty($perms['purchaseReport']);
-    $canStaff = !empty($perms['salesInformation']) || !empty($perms['stockUpdate']) || !empty($perms['redemption']);
+    $canStaff = !empty($perms['salesInformation']) || !empty($perms['stockUpdate']) || !empty($perms['redemption']) || $canMgrStaff;
     $canAccounting = !empty($perms['accountsReports']) || !empty($perms['voucherInformation']) || !empty($perms['addLedger']);
     $canConversions = !empty($perms['stockConvertor']) || !empty($perms['stockDetails']);
 
@@ -4247,9 +4703,10 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
         || !empty($perms['salesReport'])
         || !empty($perms['salesReturnInformation'])
         || !empty($perms['receiptInformation'])
-        || !empty($perms['accountsReports']);
+        || !empty($perms['accountsReports'])
+        || $canMgrProfit;
     $canSalesReturns = !empty($perms['salesReturnInformation']) || !empty($perms['salesReturnReport']);
-    $canCashOps = !empty($perms['salesInformation']) || !empty($perms['voucherInformation']) || !empty($perms['accountsReports']);
+    $canCashOps = !empty($perms['salesInformation']) || !empty($perms['voucherInformation']) || !empty($perms['accountsReports']) || $canMgrExpense;
     $canStockScope = !empty($perms['stockUpdate']) || !empty($perms['stockDetails']) || !empty($perms['salesInformation']);
 
     $shopPermMap = [
@@ -4312,9 +4769,11 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
             $payload['staff'] = [];
         } else {
             $payload['staff'] = array_values(array_map(
-                static function (array $st): array {
-                    $st['basePay'] = 0.0;
-                    $st['payType'] = '';
+                static function (array $st) use ($canMgrSalary): array {
+                    if (!$canMgrSalary) {
+                        $st['basePay'] = 0.0;
+                        $st['payType'] = '';
+                    }
                     $st['joinedDate'] = '';
                     $st['phone'] = '';
                     unset($st['biometricTemplateHash']);
@@ -4350,7 +4809,29 @@ function scope_store_payload_for_auth(PDO $pdo, array $auth, array $payload): ar
             : [];
     }
 
-    $payload['staffAdvances'] = [];
+    $payload['staffAdvances'] = ($canMgrSalary && isset($payload['staffAdvances']) && is_array($payload['staffAdvances']))
+        ? array_values(array_filter(
+            $payload['staffAdvances'],
+            static fn($a) => is_array($a) && (string) ($a['shopId'] ?? '') === $branchShopId
+        ))
+        : [];
+    foreach ([
+        'shopRentConfigs' => $canMgrRent,
+        'shopRentPayments' => $canMgrRent,
+        'ebConfigs' => $canMgrExpense,
+        'ebBills' => $canMgrExpense,
+        'staffAllocations' => $canMgrStaff,
+        'staffSalarySettlements' => ($canMgrSalary || $canMgrProfit),
+    ] as $cr03Key => $isPermitted) {
+        if (isset($payload[$cr03Key]) && is_array($payload[$cr03Key])) {
+            $payload[$cr03Key] = $isPermitted
+                ? array_values(array_filter(
+                    $payload[$cr03Key],
+                    static fn($r) => is_array($r) && (string) ($r['shopId'] ?? '') === $branchShopId
+                ))
+                : [];
+        }
+    }
     $payload['purchaseReturns'] = [];
     foreach (['ewmBins', 'warehouseTasks', 'salesOrders'] as $hqOnlyKey) {
         if (isset($payload[$hqOnlyKey])) {
@@ -4569,6 +5050,7 @@ function purchase_inward_transaction(PDO $pdo, array $auth, array $body, ?callab
                 $calc = compute_purchase_receiving_totals([
                     'baseUnit' => (string) ($prodRow['unit'] ?? 'Nos'),
                     'baseUnitId' => $prodMeta['baseUnitId'] ?? null,
+                    'packContentUnit' => $prodMeta['packContentUnit'] ?? null,
                     'baseUnits' => $baseUnits,
                     'boxSize' => (float) ($prodRow['box_size'] ?? 1.0),
                     'variants' => $prodMeta['variants'] ?? [],
@@ -5058,7 +5540,7 @@ function record_pos_event_transaction(PDO $pdo, array $auth, array $body, bool $
         } elseif ($type === 'customer_receipt') {
             check_permission_or_throw($pdo, $auth, 'receiptInformation');
         } elseif ($type === 'expense') {
-            check_permission_or_throw($pdo, $auth, 'voucherInformation', 'salesInformation');
+            check_permission_or_throw($pdo, $auth, 'voucherInformation', 'salesInformation', 'manageShopExpenses');
         } elseif ($type === 'denomination') {
             check_permission_or_throw($pdo, $auth, 'salesInformation', 'voucherInformation', 'accountsReports');
         } else {
@@ -5223,10 +5705,11 @@ function record_pos_event_transaction(PDO $pdo, array $auth, array $body, bool $
                     throw new ForbiddenException('Forbidden: expense record belongs to another shop.');
                 }
                 $expAmt = parse_supported_decimal($data['amount'] ?? 0, 'Expense amount', 2, 9999999999.99, false);
+                $expStatus = (($data['status'] ?? '') === 'Reversed') ? 'Reversed' : 'Recognized';
                 $pdo->prepare(
-                    'INSERT INTO expenses (id, date, title, category, shop_id, amount)
-                     VALUES (?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE amount = VALUES(amount), title = VALUES(title), shop_id = VALUES(shop_id)'
+                    'INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, notes, created_by, operation_id)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE amount = VALUES(amount), title = VALUES(title), shop_id = VALUES(shop_id), category = VALUES(category)'
                 )->execute([
                     $expId,
                     api_str($data['date'] ?? date('Y-m-d'), 'Expense date', 32, date('Y-m-d')),
@@ -5234,6 +5717,13 @@ function record_pos_event_transaction(PDO $pdo, array $auth, array $body, bool $
                     api_str($data['category'] ?? 'POS', 'Expense category', 120, 'POS'),
                     $shopId,
                     $expAmt,
+                    $expStatus,
+                    isset($data['sourceModule']) ? api_str($data['sourceModule'], 'Source module', 48) : 'POS',
+                    isset($data['sourceRefId']) ? api_str($data['sourceRefId'], 'Source ref ID', 96) : null,
+                    isset($data['paymentMode']) ? api_str($data['paymentMode'], 'Payment mode', 24) : null,
+                    isset($data['notes']) ? api_str($data['notes'], 'Notes', 255) : null,
+                    isset($data['createdBy']) ? api_str($data['createdBy'], 'Created by', 64) : $actor,
+                    $operationId !== '' ? $operationId : null,
                 ]);
                 $changeEvents[] = ['entityType' => 'expenses', 'entityId' => $expId, 'shopId' => $shopId, 'actionType' => 'expense', 'actor' => $actor];
             } elseif ($type === 'denomination') {
@@ -5491,7 +5981,7 @@ function return_to_hq_transaction(PDO $pdo, array $auth, array $body, bool $thro
             $selectedUnit = trim((string) ($body['selectedUnit'] ?? ''));
             $reqMilli = $inputMilli;
             if ($selectedUnit !== '' && strcasecmp($selectedUnit, $baseUnit) !== 0) {
-                $ratio = get_unit_factor_ratio_php($selectedUnit, $baseUnit, max(1.0, (float) ($prodRow['box_size'] ?? 1.0)), $baseUnits, $baseUnitId);
+                $ratio = get_unit_factor_ratio_php($selectedUnit, $baseUnit, max(1.0, (float) ($prodRow['box_size'] ?? 1.0)), $baseUnits, $baseUnitId, !empty($prodMeta['packContentUnit']) ? (string) $prodMeta['packContentUnit'] : null);
                 $rawBase = ($inputMilli * (float) $ratio['num']) / max(1.0, (float) $ratio['den']);
                 $reqMilli = (int) round($rawBase);
                 if (abs($rawBase - (float) $reqMilli) > 0.0001 || $reqMilli <= 0 || $reqMilli > MAX_SCHEMA_STOCK_MILLI) {
@@ -5742,7 +6232,7 @@ function shop_transfer_transaction(PDO $pdo, array $auth, array $body, bool $thr
                     if ($pln['productId'] !== $pid) continue;
                     $lineMilli = $pln['qMilli'];
                     if ($pln['selectedUnit'] !== '' && strcasecmp($pln['selectedUnit'], $baseUnit) !== 0) {
-                        $ratio = get_unit_factor_ratio_php($pln['selectedUnit'], $baseUnit, max(1.0, (float) ($dbProd['box_size'] ?? 1.0)), $trBaseUnits, $baseUnitId);
+                        $ratio = get_unit_factor_ratio_php($pln['selectedUnit'], $baseUnit, max(1.0, (float) ($dbProd['box_size'] ?? 1.0)), $trBaseUnits, $baseUnitId, !empty($prodMeta['packContentUnit']) ? (string) $prodMeta['packContentUnit'] : null);
                         $rawConv = ($lineMilli * (float) $ratio['num']) / max(1.0, (float) $ratio['den']);
                         $lineMilli = (int) round($rawConv);
                         if (abs($rawConv - (float) $lineMilli) > 0.0001 || $lineMilli <= 0 || $lineMilli > MAX_SCHEMA_STOCK_MILLI) {
@@ -6676,32 +7166,77 @@ function upsert_product_transaction(PDO $pdo, array $auth, array $body, bool $th
             $unitLbl = $prodBaseUnit;
             if (!$existingProdRow) {
                 $openingDate = trim((string) ($body['openingDate'] ?? '')) ?: date('Y-m-d');
+                $openingStamp = str_replace('-', '', $openingDate);
+                $openingCode = trim((string) ($p['code'] ?? $p['id'])) ?: (string) $p['id'];
+                $clientOpenBatch = is_array($body['openingBatch'] ?? null) ? $body['openingBatch'] : null;
+                $erpBatchesUpdated = false;
+                $nextErpBatches = is_array($erpStateForUom['stockBatches'] ?? null) ? $erpStateForUom['stockBatches'] : [];
                 if (to_milli($cleanCentralQty) > 0) {
+                    $openLotNo = ($clientOpenBatch && !empty($clientOpenBatch['batchNo']) && (($clientOpenBatch['locationId'] ?? '') === 'Central'))
+                        ? api_str($clientOpenBatch['batchNo'], 'Opening lot', 64)
+                        : ("OPEN-{$openingStamp}-{$openingCode}-HQ");
                     record_stock_movement(
                         $pdo, 'OPENING_STOCK', (string) $p['id'], 'OPENING_BALANCE', 'HQ',
-                        $cleanCentralQty, (string) $p['id'], $actor,
+                        $cleanCentralQty, $openLotNo, $actor,
                         sprintf('Opening HQ stock %.3g %s', $cleanCentralQty, $unitLbl),
-                        null, $openingDate
+                        $openLotNo, $openingDate
                     );
+                    $nextErpBatches[] = [
+                        'id' => ($clientOpenBatch && !empty($clientOpenBatch['id'])) ? (string) $clientOpenBatch['id'] : ('batch-open-' . (string) $p['id'] . '-hq'),
+                        'batchNo' => $openLotNo,
+                        'productId' => (string) $p['id'],
+                        'productName' => $prodName,
+                        'locationId' => 'Central',
+                        'binCode' => 'RCV-DOCK',
+                        'qty' => $cleanCentralQty,
+                        'unit' => $unitLbl,
+                        'mfgDate' => $openingDate,
+                        'unitCost' => $cleanPurchasePrice,
+                        'sourceGrnNo' => $openLotNo,
+                        'status' => 'Active',
+                    ];
+                    $erpBatchesUpdated = true;
                     record_admin_audit_log(
                         $pdo, 'product', (string) $p['id'], 'OPENING_STOCK', $actor,
                         sprintf('%s: Opening HQ Stock %.3g %s (valuation @ ₹%.2f)', $prodName, $cleanCentralQty, $unitLbl, $cleanPurchasePrice),
-                        ['centralStock' => 0], ['centralStock' => $cleanCentralQty, 'purchasePrice' => $cleanPurchasePrice]
+                        ['centralStock' => 0], ['centralStock' => $cleanCentralQty, 'purchasePrice' => $cleanPurchasePrice, 'lotNo' => $openLotNo]
                     );
                 }
                 foreach ($shopStocks as $sid => $sqty) {
                     if (to_milli((float) $sqty) <= 0) continue;
+                    $openLotShop = ($clientOpenBatch && !empty($clientOpenBatch['batchNo']) && (($clientOpenBatch['locationId'] ?? '') === (string) $sid))
+                        ? api_str($clientOpenBatch['batchNo'], 'Opening lot', 64)
+                        : ("OPEN-{$openingStamp}-{$openingCode}-" . strtoupper(preg_replace('/[^A-Za-z0-9]/', '', (string) $sid)));
                     record_stock_movement(
                         $pdo, 'OPENING_STOCK', (string) $p['id'], 'OPENING_BALANCE', (string) $sid,
-                        (float) $sqty, (string) $p['id'], $actor,
+                        (float) $sqty, $openLotShop, $actor,
                         sprintf('Opening shop stock at %s: %.3g %s', $sid, (float) $sqty, $unitLbl),
-                        null, $openingDate
+                        $openLotShop, $openingDate
                     );
+                    $nextErpBatches[] = [
+                        'id' => ($clientOpenBatch && !empty($clientOpenBatch['id']) && (($clientOpenBatch['locationId'] ?? '') === (string) $sid)) ? (string) $clientOpenBatch['id'] : ('batch-open-' . (string) $p['id'] . '-' . (string) $sid),
+                        'batchNo' => $openLotShop,
+                        'productId' => (string) $p['id'],
+                        'productName' => $prodName,
+                        'locationId' => (string) $sid,
+                        'binCode' => strtoupper((string) $sid) . '-FLOOR',
+                        'qty' => (float) $sqty,
+                        'unit' => $unitLbl,
+                        'mfgDate' => $openingDate,
+                        'unitCost' => $cleanPurchasePrice,
+                        'sourceGrnNo' => $openLotShop,
+                        'status' => 'Active',
+                    ];
+                    $erpBatchesUpdated = true;
                     record_admin_audit_log(
                         $pdo, 'product', (string) $p['id'], 'OPENING_STOCK', $actor,
                         sprintf('%s: Opening Shop %s Stock %.3g %s (valuation @ ₹%.2f)', $prodName, $sid, (float) $sqty, $unitLbl, $cleanPurchasePrice),
-                        ['shopId' => $sid, 'qty' => 0], ['shopId' => $sid, 'qty' => (float) $sqty, 'purchasePrice' => $cleanPurchasePrice]
+                        ['shopId' => $sid, 'qty' => 0], ['shopId' => $sid, 'qty' => (float) $sqty, 'purchasePrice' => $cleanPurchasePrice, 'lotNo' => $openLotShop]
                     );
+                }
+                if ($erpBatchesUpdated) {
+                    $erpStateForUom['stockBatches'] = $nextErpBatches;
+                    save_app_setting_json($pdo, 'erp_state', $erpStateForUom);
                 }
             } else {
                 $auditDiff = detect_product_audit_changes($existingProdRow, $p);
@@ -6929,6 +7464,697 @@ function stock_adjust_transaction(PDO $pdo, array $auth, array $body, bool $thro
                 'receiptPayload' => ['action' => 'stock_adjust', 'productId' => $prodId],
                 'entityId' => $prodId,
                 'changeEvents' => $changeEvents,
+            ];
+        }
+    );
+}
+
+function cr03_compute_eb_totals_php(array $cfg, float $prevReading, float $currReading): array
+{
+    if (!is_finite($prevReading) || !is_finite($currReading) || $prevReading < 0 || $currReading < 0) {
+        throw new InvalidArgumentException('Previous and current EB meter readings must be non-negative.');
+    }
+    if ($currReading < $prevReading) {
+        throw new InvalidArgumentException(sprintf('Current meter reading (%.3f) cannot be below previous reading (%.3f).', $currReading, $prevReading));
+    }
+    $units = from_milli(max(0, to_milli($currReading) - to_milli($prevReading)));
+    $fixed = round(max(0.0, (float) ($cfg['fixedMonthlyCharge'] ?? 0.0)), 2);
+    $dutyPct = max(0.0, (float) ($cfg['dutyPercent'] ?? 0.0));
+    $surcharge = round(max(0.0, (float) ($cfg['additionalSurcharge'] ?? 0.0)), 2);
+    $tariffType = ((string) ($cfg['tariffType'] ?? 'Flat')) === 'Slab' ? 'Slab' : 'Flat';
+    $energy = 0.0;
+    $breakdown = [];
+
+    if ($tariffType === 'Flat') {
+        $rate = max(0.0, (float) ($cfg['flatRatePerUnit'] ?? 0.0));
+        $energy = round($units * $rate, 2);
+        $breakdown[] = ['label' => sprintf('Flat Rate (%.2f/kWh)', $rate), 'units' => $units, 'rate' => $rate, 'amount' => $energy];
+    } else {
+        $slabs = is_array($cfg['slabs'] ?? null) ? $cfg['slabs'] : [];
+        if (empty($slabs)) {
+            throw new InvalidArgumentException('At least one EB tariff slab must be configured in Slab mode.');
+        }
+        usort($slabs, static fn($a, $b) => ((float) ($a['fromUnit'] ?? 0)) <=> ((float) ($b['fromUnit'] ?? 0)));
+        $remaining = $units;
+        foreach ($slabs as $i => $slab) {
+            if (!is_array($slab)) continue;
+            $from = (float) ($slab['fromUnit'] ?? 0);
+            $to = array_key_exists('toUnit', $slab) && $slab['toUnit'] !== null && $slab['toUnit'] !== '' ? (float) $slab['toUnit'] : null;
+            $rate = max(0.0, (float) ($slab['ratePerUnit'] ?? 0));
+            if ($from < 0 || $rate < 0 || ($to !== null && $to <= $from)) {
+                throw new InvalidArgumentException('Invalid EB slab bounds or rate.');
+            }
+            if ($i > 0) {
+                $prevTo = array_key_exists('toUnit', $slabs[$i - 1]) && $slabs[$i - 1]['toUnit'] !== null && $slabs[$i - 1]['toUnit'] !== ''
+                    ? (float) $slabs[$i - 1]['toUnit']
+                    : null;
+                if ($prevTo === null || $from < $prevTo) {
+                    throw new InvalidArgumentException('EB tariff slabs overlap or leave open-ended slab non-final.');
+                }
+            }
+            if ($remaining <= 0.0) continue;
+            $span = $to === null ? INF : max(0.0, $to - $from);
+            $consumed = round(min($remaining, $span), 3);
+            $amt = round($consumed * $rate, 2);
+            $energy = round($energy + $amt, 2);
+            $remaining = max(0.0, from_milli(to_milli($remaining) - to_milli($consumed)));
+            $breakdown[] = ['label' => $to === null ? "{$from}+" : "{$from}-{$to}", 'units' => $consumed, 'rate' => $rate, 'amount' => $amt];
+        }
+    }
+    $dutyAmt = round(($energy + $fixed) * ($dutyPct / 100.0), 2);
+    $total = round($energy + $fixed + $dutyAmt + $surcharge, 2);
+    return [
+        'unitsConsumed' => $units,
+        'energyCharges' => $energy,
+        'fixedCharges' => $fixed,
+        'dutyAmount' => $dutyAmt,
+        'additionalSurcharge' => $surcharge,
+        'totalBillAmount' => $total,
+        'slabBreakdown' => $breakdown,
+    ];
+}
+
+function upsert_shop_rent_config_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        if ($throwOnError) throw new ForbiddenException('Only HQ Administrator can configure shop rent.');
+        json_error('Only HQ Administrator can configure shop rent.', 403);
+    }
+    $cfg = $body['config'] ?? null;
+    if (!is_array($cfg) || empty($cfg['shopId']) || trim((string) ($cfg['landlordName'] ?? '')) === '') {
+        if ($throwOnError) throw new InvalidArgumentException('Shop ID and Landlord name are required.');
+        json_error('Shop ID and Landlord name are required.', 422);
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('upsert_shop_rent_config', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'upsert_shop_rent_config', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to save shop rent configuration.',
+        static function (PDO $pdo) use ($cfg, $actor, $opId): array {
+            $shopId = api_str($cfg['shopId'], 'Shop ID', 64);
+            $monthly = parse_supported_decimal($cfg['monthlyRent'] ?? 0, 'Monthly rent', 2, 9999999999.99, false);
+            $dueDay = min(28, max(1, (int) ($cfg['dueDay'] ?? 5)));
+            $id = api_str($cfg['id'] ?? "rent-cfg-{$shopId}", 'Rent Config ID', 64);
+            $now = gmdate('c');
+            $pdo->prepare(
+                'INSERT INTO shop_rent_configs (id, shop_id, landlord_name, landlord_phone, monthly_rent, due_day, security_deposit, agreement_start_date, notes, status, updated_by, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                    landlord_name = VALUES(landlord_name), landlord_phone = VALUES(landlord_phone),
+                    monthly_rent = VALUES(monthly_rent), due_day = VALUES(due_day),
+                    notes = VALUES(notes), status = VALUES(status), updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)'
+            )->execute([
+                $id, $shopId, api_str($cfg['landlordName'], 'Landlord name', 160),
+                isset($cfg['landlordPhone']) ? api_str($cfg['landlordPhone'], 'Landlord phone', 40) : null,
+                $monthly, $dueDay,
+                round((float) ($cfg['securityDeposit'] ?? 0), 2),
+                isset($cfg['agreementStartDate']) ? api_str($cfg['agreementStartDate'], 'Start date', 32) : null,
+                isset($cfg['notes']) ? api_str($cfg['notes'], 'Notes', 255) : null,
+                (($cfg['status'] ?? 'Active') === 'Inactive') ? 'Inactive' : 'Active',
+                $actor, $now,
+            ]);
+            return [
+                'response' => ['action' => 'upsert_shop_rent_config', 'id' => $id, 'shopId' => $shopId, 'operationId' => $opId ?: null],
+                'receiptPayload' => ['id' => $id, 'shopId' => $shopId],
+                'entityId' => $id,
+                'changeEvents' => [['entityType' => 'shopRentConfigs', 'entityId' => $id, 'shopId' => $shopId, 'actionType' => 'upsert_shop_rent_config', 'actor' => $actor]],
+            ];
+        }
+    );
+}
+
+function pay_shop_rent_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        if ($throwOnError) throw new ForbiddenException('Shop Rent payment approval is restricted to HQ Administrator.');
+        json_error('Shop Rent payment approval is restricted to HQ Administrator.', 403);
+    }
+    $pay = $body['payment'] ?? null;
+    $exp = $body['expense'] ?? null;
+    if (!is_array($pay) || empty($pay['shopId']) || empty($pay['billingMonth'])) {
+        if ($throwOnError) throw new InvalidArgumentException('Shop ID and billing month are required.');
+        json_error('Shop ID and billing month are required.', 422);
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('pay_shop_rent', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'pay_shop_rent', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to post shop rent payment.',
+        static function (PDO $pdo) use ($pay, $exp, $actor, $opId): array {
+            $shopId = api_str($pay['shopId'], 'Shop ID', 64);
+            $month = api_str($pay['billingMonth'], 'Billing month', 16);
+            $selDup = $pdo->prepare("SELECT id, operation_id FROM shop_rent_payments WHERE shop_id = ? AND billing_month = ? AND status = 'Paid' LIMIT 1 FOR UPDATE");
+            $selDup->execute([$shopId, $month]);
+            $dup = $selDup->fetch();
+            if ($dup && ((string) ($dup['operation_id'] ?? '')) !== $opId) {
+                throw new InvalidArgumentException("Shop Rent for {$month} is already marked Paid.");
+            }
+            $paidAmt = parse_supported_decimal($pay['paidAmount'] ?? 0, 'Paid rent amount', 2, 9999999999.99, false);
+            $dueAmt = parse_supported_decimal($pay['dueAmount'] ?? $paidAmt, 'Due rent amount', 2, 9999999999.99, true);
+            $payId = api_str($pay['id'] ?? ("rent-{$shopId}-{$month}"), 'Rent payment ID', 64);
+            $expId = is_array($exp) && !empty($exp['id']) ? api_str($exp['id'], 'Expense ID', 64) : ("exp-rent-{$payId}");
+            $paidDate = api_str($pay['paidDate'] ?? date('Y-m-d'), 'Paid date', 32, date('Y-m-d'));
+            $mode = api_str($pay['paymentMethod'] ?? 'BANK', 'Payment method', 24, 'BANK');
+            $now = gmdate('c');
+
+            $pdo->prepare(
+                "INSERT INTO shop_rent_payments (id, shop_id, rent_config_id, billing_month, due_date, due_amount, paid_amount, paid_date, payment_method, reference_no, status, approved_by, expense_id, operation_id, notes, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Paid', ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE paid_amount = VALUES(paid_amount), paid_date = VALUES(paid_date), status = 'Paid', expense_id = VALUES(expense_id)"
+            )->execute([
+                $payId, $shopId,
+                isset($pay['rentConfigId']) ? api_str($pay['rentConfigId'], 'Config ID', 64) : null,
+                $month, api_str($pay['dueDate'] ?? $paidDate, 'Due date', 32, $paidDate),
+                $dueAmt, $paidAmt, $paidDate, $mode,
+                isset($pay['referenceNo']) ? api_str($pay['referenceNo'], 'Reference', 96) : null,
+                $actor, $expId, $opId !== '' ? $opId : null,
+                isset($pay['notes']) ? api_str($pay['notes'], 'Notes', 255) : null,
+                $now,
+            ]);
+
+            $expTitle = is_array($exp) && !empty($exp['title']) ? api_str($exp['title'], 'Expense title', 200) : "Shop Rent ({$month})";
+            $pdo->prepare(
+                "INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, created_by, operation_id)
+                 VALUES (?, ?, ?, 'Shop Rent', ?, ?, 'Recognized', 'SHOP_RENT', ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), status = 'Recognized'"
+            )->execute([
+                $expId, $paidDate, $expTitle, $shopId, $paidAmt, $payId, $mode, $actor, $opId !== '' ? $opId : null,
+            ]);
+
+            return [
+                'response' => ['action' => 'pay_shop_rent', 'id' => $payId, 'expenseId' => $expId, 'shopId' => $shopId, 'operationId' => $opId ?: null],
+                'receiptPayload' => ['id' => $payId, 'expenseId' => $expId, 'shopId' => $shopId],
+                'entityId' => $payId,
+                'changeEvents' => [
+                    ['entityType' => 'shopRentPayments', 'entityId' => $payId, 'shopId' => $shopId, 'actionType' => 'pay_shop_rent', 'actor' => $actor],
+                    ['entityType' => 'expenses', 'entityId' => $expId, 'shopId' => $shopId, 'actionType' => 'pay_shop_rent', 'actor' => $actor],
+                ],
+            ];
+        }
+    );
+}
+
+function upsert_eb_config_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    $cfg = $body['config'] ?? null;
+    if (!is_array($cfg) || empty($cfg['shopId']) || trim((string) ($cfg['tariffName'] ?? '')) === '') {
+        if ($throwOnError) throw new InvalidArgumentException('Shop ID and Tariff name are required.');
+        json_error('Shop ID and Tariff name are required.', 422);
+    }
+    $shopId = api_str($cfg['shopId'], 'Shop ID', 64);
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        $reqPerm = $throwOnError ? 'check_permission_or_throw' : 'require_permission';
+        $reqPerm($pdo, $auth, 'manageShopExpenses');
+        if ($shopId !== (string) ($auth['shopId'] ?? '')) {
+            if ($throwOnError) throw new ForbiddenException('Cannot configure EB tariff for another shop.');
+            json_error('Cannot configure EB tariff for another shop.', 403);
+        }
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('upsert_eb_config', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'upsert_eb_config', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to save EB tariff configuration.',
+        static function (PDO $pdo) use ($cfg, $shopId, $actor, $opId): array {
+            cr03_compute_eb_totals_php($cfg, 0.0, 0.0);
+            $id = api_str($cfg['id'] ?? "eb-cfg-{$shopId}", 'EB Config ID', 64);
+            $slabsJson = json_encode(is_array($cfg['slabs'] ?? null) ? $cfg['slabs'] : [], JSON_UNESCAPED_UNICODE);
+            $pdo->prepare(
+                'INSERT INTO shop_eb_configs (id, shop_id, tariff_name, meter_number, tariff_type, flat_rate_per_unit, slabs_json, fixed_monthly_charge, duty_percent, additional_surcharge, updated_by, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                    tariff_name = VALUES(tariff_name), meter_number = VALUES(meter_number),
+                    tariff_type = VALUES(tariff_type), flat_rate_per_unit = VALUES(flat_rate_per_unit),
+                    slabs_json = VALUES(slabs_json), fixed_monthly_charge = VALUES(fixed_monthly_charge),
+                    duty_percent = VALUES(duty_percent), additional_surcharge = VALUES(additional_surcharge),
+                    updated_by = VALUES(updated_by), updated_at = VALUES(updated_at)'
+            )->execute([
+                $id, $shopId, api_str($cfg['tariffName'], 'Tariff name', 160),
+                isset($cfg['meterNumber']) ? api_str($cfg['meterNumber'], 'Meter no', 64) : null,
+                (($cfg['tariffType'] ?? 'Flat') === 'Slab') ? 'Slab' : 'Flat',
+                round(max(0.0, (float) ($cfg['flatRatePerUnit'] ?? 0)), 4),
+                $slabsJson,
+                round(max(0.0, (float) ($cfg['fixedMonthlyCharge'] ?? 0)), 2),
+                round(max(0.0, (float) ($cfg['dutyPercent'] ?? 0)), 2),
+                round(max(0.0, (float) ($cfg['additionalSurcharge'] ?? 0)), 2),
+                $actor, gmdate('c'),
+            ]);
+            return [
+                'response' => ['action' => 'upsert_eb_config', 'id' => $id, 'shopId' => $shopId, 'operationId' => $opId ?: null],
+                'receiptPayload' => ['id' => $id, 'shopId' => $shopId],
+                'entityId' => $id,
+                'changeEvents' => [['entityType' => 'ebConfigs', 'entityId' => $id, 'shopId' => $shopId, 'actionType' => 'upsert_eb_config', 'actor' => $actor]],
+            ];
+        }
+    );
+}
+
+function record_eb_bill_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    $eb = $body['ebBill'] ?? null;
+    if (!is_array($eb) || empty($eb['shopId']) || empty($eb['billingMonth'])) {
+        if ($throwOnError) throw new InvalidArgumentException('Invalid EB bill payload.');
+        json_error('Invalid EB bill payload.', 422);
+    }
+    $shopId = api_str($eb['shopId'], 'Shop ID', 64);
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        $reqPerm = $throwOnError ? 'check_permission_or_throw' : 'require_permission';
+        $reqPerm($pdo, $auth, 'manageShopExpenses');
+        if ($shopId !== (string) ($auth['shopId'] ?? '')) {
+            if ($throwOnError) throw new ForbiddenException('Cannot record EB bill for another shop.');
+            json_error('Cannot record EB bill for another shop.', 403);
+        }
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('record_eb_bill', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'record_eb_bill', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to save EB bill.',
+        static function (PDO $pdo) use ($eb, $body, $shopId, $actor, $opId): array {
+            $selCfg = $pdo->prepare('SELECT * FROM shop_eb_configs WHERE shop_id = ? LIMIT 1');
+            $selCfg->execute([$shopId]);
+            $cfgRow = $selCfg->fetch();
+            $cfg = $cfgRow ? [
+                'tariffType' => $cfgRow['tariff_type'],
+                'flatRatePerUnit' => (float) $cfgRow['flat_rate_per_unit'],
+                'slabs' => json_decode((string) ($cfgRow['slabs_json'] ?? '[]'), true) ?: [],
+                'fixedMonthlyCharge' => (float) $cfgRow['fixed_monthly_charge'],
+                'dutyPercent' => (float) $cfgRow['duty_percent'],
+                'additionalSurcharge' => (float) $cfgRow['additional_surcharge'],
+            ] : [
+                'tariffType' => 'Flat',
+                'flatRatePerUnit' => 0.0,
+                'slabs' => [],
+                'fixedMonthlyCharge' => 0.0,
+                'dutyPercent' => 0.0,
+                'additionalSurcharge' => 0.0,
+            ];
+            $prevR = (float) ($eb['previousReading'] ?? 0);
+            $currR = (float) ($eb['currentReading'] ?? 0);
+            if ($cfgRow) {
+                $calc = cr03_compute_eb_totals_php($cfg, $prevR, $currR);
+            } else {
+                if ($currR < $prevR || $prevR < 0) {
+                    throw new InvalidArgumentException('Invalid EB meter readings.');
+                }
+                $calc = [
+                    'unitsConsumed' => round((float) ($eb['unitsConsumed'] ?? ($currR - $prevR)), 3),
+                    'energyCharges' => round((float) ($eb['energyCharges'] ?? 0), 2),
+                    'fixedCharges' => round((float) ($eb['fixedCharges'] ?? 0), 2),
+                    'dutyAmount' => round((float) ($eb['dutyAmount'] ?? 0), 2),
+                    'additionalSurcharge' => round((float) ($eb['additionalSurcharge'] ?? 0), 2),
+                    'totalBillAmount' => round((float) ($eb['totalBillAmount'] ?? 0), 2),
+                    'slabBreakdown' => is_array($eb['slabBreakdown'] ?? null) ? $eb['slabBreakdown'] : [],
+                ];
+            }
+
+            $billId = api_str($eb['id'] ?? ('eb-' . time()), 'EB Bill ID', 64);
+            $month = api_str($eb['billingMonth'], 'Billing month', 16);
+            $readingDate = api_str($eb['readingDate'] ?? date('Y-m-d'), 'Reading date', 32, date('Y-m-d'));
+            $isPaid = (($eb['paymentStatus'] ?? 'Pending') === 'Paid') && $calc['totalBillAmount'] > 0.0;
+            $exp = $body['expense'] ?? null;
+            $expId = ($isPaid && is_array($exp) && !empty($exp['id'])) ? api_str($exp['id'], 'Expense ID', 64) : ($isPaid ? ("exp-eb-{$billId}") : null);
+            $mode = $isPaid ? api_str($eb['paymentMethod'] ?? 'BANK', 'Payment method', 24, 'BANK') : null;
+
+            $pdo->prepare(
+                'INSERT INTO shop_eb_bills (id, shop_id, config_id, billing_month, bill_number, reading_date, due_date, previous_reading, current_reading, units_consumed, energy_charges, fixed_charges, duty_amount, additional_surcharge, total_bill_amount, slab_breakdown_json, payment_status, paid_date, payment_method, paid_amount, expense_id, approved_by, operation_id, notes, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE payment_status = VALUES(payment_status), paid_amount = VALUES(paid_amount), expense_id = VALUES(expense_id)'
+            )->execute([
+                $billId, $shopId, $cfgRow ? (string) $cfgRow['id'] : null, $month,
+                isset($eb['billNumber']) ? api_str($eb['billNumber'], 'Bill number', 64) : null,
+                $readingDate, isset($eb['dueDate']) ? api_str($eb['dueDate'], 'Due date', 32) : null,
+                $prevR, $currR, $calc['unitsConsumed'], $calc['energyCharges'], $calc['fixedCharges'],
+                $calc['dutyAmount'], $calc['additionalSurcharge'], $calc['totalBillAmount'],
+                json_encode($calc['slabBreakdown'], JSON_UNESCAPED_UNICODE),
+                $isPaid ? 'Paid' : 'Pending',
+                $isPaid ? api_str($eb['paidDate'] ?? $readingDate, 'Paid date', 32, $readingDate) : null,
+                $mode, $isPaid ? $calc['totalBillAmount'] : 0.0,
+                $expId, $isPaid ? $actor : null, $opId !== '' ? $opId : null,
+                isset($eb['notes']) ? api_str($eb['notes'], 'Notes', 255) : null,
+                gmdate('c'),
+            ]);
+
+            $events = [['entityType' => 'ebBills', 'entityId' => $billId, 'shopId' => $shopId, 'actionType' => 'record_eb_bill', 'actor' => $actor]];
+            if ($isPaid && $expId !== null) {
+                $expTitle = is_array($exp) && !empty($exp['title'])
+                    ? api_str($exp['title'], 'Expense title', 200)
+                    : sprintf('EB Electricity Bill (%s, %.3g kWh)', $month, $calc['unitsConsumed']);
+                $pdo->prepare(
+                    "INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, created_by, operation_id)
+                     VALUES (?, ?, ?, 'Electricity (EB)', ?, ?, 'Recognized', 'EB_BILL', ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE amount = VALUES(amount), status = 'Recognized'"
+                )->execute([$expId, api_str($eb['paidDate'] ?? $readingDate, 'Date', 32, $readingDate), $expTitle, $shopId, $calc['totalBillAmount'], $billId, $mode, $actor, $opId !== '' ? $opId : null]);
+                $events[] = ['entityType' => 'expenses', 'entityId' => $expId, 'shopId' => $shopId, 'actionType' => 'record_eb_bill', 'actor' => $actor];
+            }
+            return [
+                'response' => ['action' => 'record_eb_bill', 'id' => $billId, 'expenseId' => $expId, 'shopId' => $shopId, 'operationId' => $opId ?: null],
+                'receiptPayload' => ['id' => $billId, 'expenseId' => $expId, 'shopId' => $shopId],
+                'entityId' => $billId,
+                'changeEvents' => $events,
+            ];
+        }
+    );
+}
+
+function pay_eb_bill_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    $eb = $body['ebBill'] ?? null;
+    $exp = $body['expense'] ?? null;
+    if (!is_array($eb) || empty($eb['id'])) {
+        if ($throwOnError) throw new InvalidArgumentException('EB bill ID is required.');
+        json_error('EB bill ID is required.', 422);
+    }
+    $billId = api_str($eb['id'], 'EB bill ID', 64);
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        $reqPerm = $throwOnError ? 'check_permission_or_throw' : 'require_permission';
+        $reqPerm($pdo, $auth, 'manageShopExpenses');
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('pay_eb_bill', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'pay_eb_bill', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to mark EB bill paid.',
+        static function (PDO $pdo) use ($auth, $eb, $exp, $billId, $actor, $opId): array {
+            $sel = $pdo->prepare('SELECT * FROM shop_eb_bills WHERE id = ? LIMIT 1 FOR UPDATE');
+            $sel->execute([$billId]);
+            $row = $sel->fetch();
+            if (!$row) {
+                throw new InvalidArgumentException('EB bill not found.');
+            }
+            $shopId = (string) $row['shop_id'];
+            if (($auth['level'] ?? '') !== 'Administrator' && $shopId !== (string) ($auth['shopId'] ?? '')) {
+                throw new ForbiddenException('Cannot pay EB bill belonging to another shop.');
+            }
+            if ((string) ($row['payment_status'] ?? 'Pending') === 'Paid') {
+                return [
+                    'response' => ['action' => 'pay_eb_bill', 'id' => $billId, 'idempotent' => true, 'shopId' => $shopId],
+                    'receiptPayload' => ['id' => $billId, 'shopId' => $shopId],
+                    'entityId' => $billId,
+                    'changeEvents' => [],
+                ];
+            }
+            $amt = round((float) $row['total_bill_amount'], 2);
+            $paidDate = api_str($eb['paidDate'] ?? date('Y-m-d'), 'Paid date', 32, date('Y-m-d'));
+            $mode = api_str($eb['paymentMethod'] ?? 'BANK', 'Payment method', 24, 'BANK');
+            $expId = is_array($exp) && !empty($exp['id']) ? api_str($exp['id'], 'Expense ID', 64) : ("exp-eb-{$billId}");
+
+            $pdo->prepare("UPDATE shop_eb_bills SET payment_status = 'Paid', paid_date = ?, payment_method = ?, paid_amount = ?, expense_id = ?, approved_by = ? WHERE id = ?")
+                ->execute([$paidDate, $mode, $amt, $expId, $actor, $billId]);
+            $expTitle = is_array($exp) && !empty($exp['title']) ? api_str($exp['title'], 'Expense title', 200) : sprintf('EB Electricity Bill (%s)', $row['billing_month']);
+            $pdo->prepare(
+                "INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, created_by, operation_id)
+                 VALUES (?, ?, ?, 'Electricity (EB)', ?, ?, 'Recognized', 'EB_BILL', ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE amount = VALUES(amount), status = 'Recognized'"
+            )->execute([$expId, $paidDate, $expTitle, $shopId, $amt, $billId, $mode, $actor, $opId !== '' ? $opId : null]);
+
+            return [
+                'response' => ['action' => 'pay_eb_bill', 'id' => $billId, 'expenseId' => $expId, 'shopId' => $shopId],
+                'receiptPayload' => ['id' => $billId, 'expenseId' => $expId, 'shopId' => $shopId],
+                'entityId' => $billId,
+                'changeEvents' => [
+                    ['entityType' => 'ebBills', 'entityId' => $billId, 'shopId' => $shopId, 'actionType' => 'pay_eb_bill', 'actor' => $actor],
+                    ['entityType' => 'expenses', 'entityId' => $expId, 'shopId' => $shopId, 'actionType' => 'pay_eb_bill', 'actor' => $actor],
+                ],
+            ];
+        }
+    );
+}
+
+function reverse_expense_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        if ($throwOnError) throw new ForbiddenException('Only HQ Administrator can reverse recognized expenses.');
+        json_error('Only HQ Administrator can reverse recognized expenses.', 403);
+    }
+    $expenseId = trim((string) ($body['expenseId'] ?? ''));
+    $reason = trim((string) ($body['reason'] ?? ''));
+    if ($expenseId === '' || $reason === '') {
+        if ($throwOnError) throw new InvalidArgumentException('Expense ID and reversal reason are required.');
+        json_error('Expense ID and reversal reason are required.', 422);
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('reverse_expense', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'reverse_expense', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to reverse expense.',
+        static function (PDO $pdo) use ($expenseId, $reason, $actor): array {
+            $sel = $pdo->prepare('SELECT * FROM expenses WHERE id = ? LIMIT 1 FOR UPDATE');
+            $sel->execute([$expenseId]);
+            $row = $sel->fetch();
+            if (!$row) {
+                throw new InvalidArgumentException('Expense entry not found.');
+            }
+            if ((string) ($row['status'] ?? 'Recognized') === 'Reversed') {
+                throw new InvalidArgumentException('This expense has already been reversed.');
+            }
+            $now = gmdate('c');
+            $pdo->prepare("UPDATE expenses SET status = 'Reversed', reversal_reason = ?, updated_by = ?, updated_at = ? WHERE id = ?")
+                ->execute([api_str($reason, 'Reversal reason', 255), $actor, $now, $expenseId]);
+            $pdo->prepare("UPDATE shop_rent_payments SET status = 'Pending', paid_amount = 0 WHERE expense_id = ?")->execute([$expenseId]);
+            $pdo->prepare("UPDATE shop_eb_bills SET payment_status = 'Pending', paid_amount = 0 WHERE expense_id = ?")->execute([$expenseId]);
+            $pdo->prepare("UPDATE staff_salary_settlements SET status = 'Reversed' WHERE expense_id = ?")->execute([$expenseId]);
+            $pdo->prepare('UPDATE staff_advances SET expense_posted = 0 WHERE expense_id = ?')->execute([$expenseId]);
+
+            $shopId = (string) ($row['shop_id'] ?? '');
+            return [
+                'response' => ['action' => 'reverse_expense', 'expenseId' => $expenseId, 'status' => 'Reversed'],
+                'receiptPayload' => ['expenseId' => $expenseId, 'status' => 'Reversed'],
+                'entityId' => $expenseId,
+                'changeEvents' => [
+                    ['entityType' => 'expenses', 'entityId' => $expenseId, 'shopId' => $shopId, 'actionType' => 'reverse_expense', 'actor' => $actor],
+                    ['entityType' => 'shopRentPayments', 'entityId' => '*', 'shopId' => $shopId, 'actionType' => 'reverse_expense', 'actor' => $actor],
+                    ['entityType' => 'ebBills', 'entityId' => '*', 'shopId' => $shopId, 'actionType' => 'reverse_expense', 'actor' => $actor],
+                    ['entityType' => 'staffSalarySettlements', 'entityId' => '*', 'shopId' => $shopId, 'actionType' => 'reverse_expense', 'actor' => $actor],
+                ],
+            ];
+        }
+    );
+}
+
+function upsert_staff_allocation_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    $alloc = $body['allocation'] ?? null;
+    if (!is_array($alloc) || empty($alloc['staffId']) || empty($alloc['shopId']) || empty($alloc['shiftId']) || empty($alloc['effectiveFrom'])) {
+        if ($throwOnError) throw new InvalidArgumentException('Staff ID, shop, shift, and effective date are required.');
+        json_error('Staff ID, shop, shift, and effective date are required.', 422);
+    }
+    $shopId = api_str($alloc['shopId'], 'Shop ID', 64);
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        $reqPerm = $throwOnError ? 'check_permission_or_throw' : 'require_permission';
+        $reqPerm($pdo, $auth, 'manageShopShifts');
+        if ($shopId !== (string) ($auth['shopId'] ?? '')) {
+            if ($throwOnError) throw new ForbiddenException('Managers can only allocate shifts within their assigned shop.');
+            json_error('Managers can only allocate shifts within their assigned shop.', 403);
+        }
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('upsert_staff_allocation', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'SYSTEM');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'upsert_staff_allocation', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to save staff allocation.',
+        static function (PDO $pdo) use ($auth, $alloc, $body, $shopId, $actor, $opId): array {
+            $id = api_str($alloc['id'] ?? ('salloc-' . time()), 'Allocation ID', 64);
+            $staffId = api_str($alloc['staffId'], 'Staff ID', 64);
+            $shiftId = api_str($alloc['shiftId'], 'Shift ID', 64);
+            $from = api_str($alloc['effectiveFrom'], 'Effective from', 32);
+            $to = isset($alloc['effectiveTo']) && trim((string) $alloc['effectiveTo']) !== '' ? api_str($alloc['effectiveTo'], 'Effective to', 32) : null;
+            if ($to !== null && $to < $from) {
+                throw new InvalidArgumentException('Effective To date cannot precede Effective From date.');
+            }
+            $type = api_str($alloc['allocationType'] ?? 'Permanent', 'Allocation type', 24, 'Permanent');
+            $weekdays = is_array($alloc['weekdays'] ?? null) ? array_values(array_map('intval', $alloc['weekdays'])) : null;
+            $status = api_str($alloc['status'] ?? 'Active', 'Status', 24, 'Active');
+
+            // Ensure non-Admin manager cannot reassign staff owned by another shop
+            if (($auth['level'] ?? '') !== 'Administrator') {
+                $stChk = $pdo->prepare('SELECT shop_id FROM staff WHERE id = ? LIMIT 1');
+                $stChk->execute([$staffId]);
+                $ownerShop = $stChk->fetchColumn();
+                if ($ownerShop !== false && (string) $ownerShop !== $shopId) {
+                    throw new ForbiddenException('Cannot manage shifts for staff assigned to another branch.');
+                }
+            }
+
+            $endOverlapIds = is_array($body['endOverlapIds'] ?? null) ? array_map('strval', $body['endOverlapIds']) : [];
+            if (!empty($endOverlapIds)) {
+                $updEnd = $pdo->prepare("UPDATE staff_allocations SET status = 'Ended', effective_to = ? WHERE id = ? AND staff_id = ?");
+                foreach ($endOverlapIds as $eid) {
+                    $updEnd->execute([$from, $eid, $staffId]);
+                }
+            }
+
+            if ($status === 'Active') {
+                $selExisting = $pdo->prepare("SELECT * FROM staff_allocations WHERE staff_id = ? AND status = 'Active' AND id <> ? FOR UPDATE");
+                $selExisting->execute([$staffId, $id]);
+                $cToCmp = $to ?? '9999-12-31';
+                foreach ($selExisting->fetchAll() as $ex) {
+                    $eFrom = (string) ($ex['effective_from'] ?? '0000-01-01');
+                    $eToCmp = !empty($ex['effective_to']) ? (string) $ex['effective_to'] : '9999-12-31';
+                    if ($from <= $eToCmp && $eFrom <= $cToCmp) {
+                        $eWds = !empty($ex['weekdays_json']) ? json_decode((string) $ex['weekdays_json'], true) : null;
+                        if ($type === 'Weekly' && ((string) $ex['allocation_type']) === 'Weekly' && is_array($weekdays) && is_array($eWds)) {
+                            if (empty(array_intersect($weekdays, array_map('intval', $eWds)))) {
+                                continue;
+                            }
+                        }
+                        throw new InvalidArgumentException(sprintf(
+                            'Staff %s already has an overlapping active allocation (%s to %s). End existing allocation first.',
+                            $staffId,
+                            $eFrom,
+                            !empty($ex['effective_to']) ? (string) $ex['effective_to'] : 'Ongoing'
+                        ));
+                    }
+                }
+            }
+
+            $pdo->prepare(
+                'INSERT INTO staff_allocations (id, staff_id, staff_name, shop_id, shift_id, shift_name, allocation_type, effective_from, effective_to, weekdays_json, role_at_shop, status, notes, created_by, updated_at, operation_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                    shop_id = VALUES(shop_id), shift_id = VALUES(shift_id), shift_name = VALUES(shift_name),
+                    allocation_type = VALUES(allocation_type), effective_from = VALUES(effective_from),
+                    effective_to = VALUES(effective_to), weekdays_json = VALUES(weekdays_json),
+                    status = VALUES(status), updated_at = VALUES(updated_at)'
+            )->execute([
+                $id, $staffId, isset($alloc['staffName']) ? api_str($alloc['staffName'], 'Staff name', 160) : null,
+                $shopId, $shiftId, isset($alloc['shiftName']) ? api_str($alloc['shiftName'], 'Shift name', 120) : null,
+                $type, $from, $to, $weekdays !== null ? json_encode($weekdays) : null,
+                isset($alloc['roleAtShop']) ? api_str($alloc['roleAtShop'], 'Role', 64) : null,
+                $status, isset($alloc['notes']) ? api_str($alloc['notes'], 'Notes', 255) : null,
+                $actor, gmdate('c'), $opId !== '' ? $opId : null,
+            ]);
+
+            if ($type === 'Permanent' && $status === 'Active' && ($auth['level'] ?? '') === 'Administrator') {
+                $pdo->prepare('UPDATE staff SET shop_id = ?, shift_id = ? WHERE id = ?')->execute([$shopId, $shiftId, $staffId]);
+            }
+
+            return [
+                'response' => ['action' => 'upsert_staff_allocation', 'id' => $id, 'shopId' => $shopId, 'operationId' => $opId ?: null],
+                'receiptPayload' => ['id' => $id, 'shopId' => $shopId],
+                'entityId' => $id,
+                'changeEvents' => [
+                    ['entityType' => 'staffAllocations', 'entityId' => $id, 'shopId' => $shopId, 'actionType' => 'upsert_staff_allocation', 'actor' => $actor],
+                    ['entityType' => 'staff', 'entityId' => $staffId, 'shopId' => $shopId, 'actionType' => 'upsert_staff_allocation', 'actor' => $actor],
+                ],
+            ];
+        }
+    );
+}
+
+function settle_staff_salary_transaction(PDO $pdo, array $auth, array $body, bool $throwOnError = false): array
+{
+    if (($auth['level'] ?? '') !== 'Administrator') {
+        if ($throwOnError) throw new ForbiddenException('Salary settlement approval is restricted to HQ Administrator.');
+        json_error('Salary settlement approval is restricted to HQ Administrator.', 403);
+    }
+    $sal = $body['settlement'] ?? null;
+    $exp = $body['expense'] ?? null;
+    if (!is_array($sal) || empty($sal['staffId']) || empty($sal['billingMonth'])) {
+        if ($throwOnError) throw new InvalidArgumentException('Staff ID and billing month are required.');
+        json_error('Staff ID and billing month are required.', 422);
+    }
+    $opStoreScope = resolve_authenticated_store_scope($auth);
+    $opId = extract_operation_id($body);
+    $fp = $opId !== '' ? compute_request_fingerprint('settle_staff_salary', $body) : '';
+    $actor = (string) ($auth['username'] ?? 'ADMIN');
+
+    return run_idempotent_tx_operation(
+        $pdo, $auth, 'settle_staff_salary', "{$opStoreScope}::{$opId}", $opStoreScope, $opId, $fp, $throwOnError,
+        'Failed to settle staff salary.',
+        static function (PDO $pdo) use ($sal, $exp, $actor, $opId): array {
+            $staffId = api_str($sal['staffId'], 'Staff ID', 64);
+            $month = api_str($sal['billingMonth'], 'Billing month', 16);
+            $selDup = $pdo->prepare("SELECT id, operation_id FROM staff_salary_settlements WHERE staff_id = ? AND billing_month = ? AND status = 'Settled' LIMIT 1 FOR UPDATE");
+            $selDup->execute([$staffId, $month]);
+            $dup = $selDup->fetch();
+            if ($dup && ((string) ($dup['operation_id'] ?? '')) !== $opId) {
+                throw new InvalidArgumentException("Salary for {$staffId} ({$month}) has already been settled.");
+            }
+
+            $shopId = api_str($sal['shopId'] ?? 'shop-1', 'Shop ID', 64, 'shop-1');
+            $grossEarned = round(max(0.0, (float) ($sal['grossEarned'] ?? 0)), 2);
+
+            // Recompute authoritative advances from staff_advances joined with Recognized expenses to eliminate double-counting
+            $advRows = $pdo->prepare('SELECT * FROM staff_advances WHERE staff_id = ? AND date LIKE ?');
+            $advRows->execute([$staffId, $month . '%']);
+            $totalAdv = 0.0;
+            $expensedAdv = 0.0;
+            $chkExp = $pdo->prepare("SELECT status FROM expenses WHERE id = ? LIMIT 1");
+            foreach ($advRows->fetchAll() as $ar) {
+                $aAmt = round(max(0.0, (float) ($ar['amount'] ?? 0)), 2);
+                $totalAdv = round($totalAdv + $aAmt, 2);
+                if (!empty($ar['expense_posted'])) {
+                    $eid = trim((string) ($ar['expense_id'] ?? ''));
+                    if ($eid === '') {
+                        $expensedAdv = round($expensedAdv + $aAmt, 2);
+                    } else {
+                        $chkExp->execute([$eid]);
+                        $est = $chkExp->fetchColumn();
+                        if ($est === false || $est !== 'Reversed') {
+                            $expensedAdv = round($expensedAdv + $aAmt, 2);
+                        }
+                    }
+                }
+            }
+            $netPayable = round(max(0.0, $grossEarned - $totalAdv), 2);
+            $expToPost = round(max(0.0, $grossEarned - $expensedAdv), 2);
+
+            $salId = api_str($sal['id'] ?? ("sal-{$staffId}-{$month}"), 'Settlement ID', 64);
+            $paidDate = api_str($sal['paidDate'] ?? date('Y-m-d'), 'Paid date', 32, date('Y-m-d'));
+            $mode = api_str($sal['paymentMethod'] ?? 'BANK', 'Payment method', 24, 'BANK');
+            $expId = ($expToPost > 0.0)
+                ? (is_array($exp) && !empty($exp['id']) ? api_str($exp['id'], 'Expense ID', 64) : "exp-sal-{$salId}")
+                : null;
+
+            $pdo->prepare(
+                "INSERT INTO staff_salary_settlements (id, staff_id, staff_name, shop_id, billing_month, days_present, overtime_minutes, gross_earned, advances_deducted, advances_already_expensed, net_payable_paid, expense_posted_amount, payment_method, paid_date, approved_by, expense_id, operation_id, notes, status, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Settled', ?)
+                 ON DUPLICATE KEY UPDATE status = 'Settled', expense_id = VALUES(expense_id)"
+            )->execute([
+                $salId, $staffId, api_str($sal['staffName'] ?? $staffId, 'Staff name', 160), $shopId, $month,
+                round((float) ($sal['daysPresent'] ?? 0), 2), (int) ($sal['overtimeMinutes'] ?? 0),
+                $grossEarned, $totalAdv, $expensedAdv, $netPayable, $expToPost, $mode, $paidDate, $actor,
+                $expId, $opId !== '' ? $opId : null, isset($sal['notes']) ? api_str($sal['notes'], 'Notes', 255) : null, gmdate('c'),
+            ]);
+
+            $events = [['entityType' => 'staffSalarySettlements', 'entityId' => $salId, 'shopId' => $shopId, 'actionType' => 'settle_staff_salary', 'actor' => $actor]];
+            if ($expId !== null && $expToPost > 0.0) {
+                $expTitle = is_array($exp) && !empty($exp['title']) ? api_str($exp['title'], 'Expense title', 200) : sprintf('Staff Salary - %s (%s)', (string) ($sal['staffName'] ?? $staffId), $month);
+                $pdo->prepare(
+                    "INSERT INTO expenses (id, date, title, category, shop_id, amount, status, source_module, source_ref_id, payment_mode, created_by, operation_id)
+                     VALUES (?, ?, ?, 'Staff Salary', ?, ?, 'Recognized', 'SALARY_SETTLEMENT', ?, ?, ?, ?)
+                     ON DUPLICATE KEY UPDATE amount = VALUES(amount), status = 'Recognized'"
+                )->execute([$expId, $paidDate, $expTitle, $shopId, $expToPost, $salId, $mode, $actor, $opId !== '' ? $opId : null]);
+                $events[] = ['entityType' => 'expenses', 'entityId' => $expId, 'shopId' => $shopId, 'actionType' => 'settle_staff_salary', 'actor' => $actor];
+            }
+
+            return [
+                'response' => ['action' => 'settle_staff_salary', 'id' => $salId, 'expenseId' => $expId, 'expensePostedAmount' => $expToPost, 'operationId' => $opId ?: null],
+                'receiptPayload' => ['id' => $salId, 'expenseId' => $expId, 'expensePostedAmount' => $expToPost, 'shopId' => $shopId],
+                'entityId' => $salId,
+                'changeEvents' => $events,
             ];
         }
     );

@@ -269,6 +269,8 @@ $tables = [
     'shop_transfer_meta', 'shop_transfers', 'stock_allocations',
     'shop_stock_balances', 'stock_movements', 'admin_audit_logs',
     'expenses', 'denomination_logs', 'attendance_logs', 'staff_advances',
+    'shop_rent_configs', 'shop_rent_payments', 'shop_eb_configs', 'shop_eb_bills',
+    'staff_allocations', 'staff_salary_settlements',
     'purchases', 'purchase_returns', 'vendor_payments', 'customer_payments',
     'products', 'categories', 'tax_slabs', 'customers', 'vendors',
     'shops', 'staff', 'shifts', 'user_sessions', 'user_permissions', 'users', 'app_settings',

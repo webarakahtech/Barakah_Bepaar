@@ -10,6 +10,7 @@ $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $action = api_str($_GET['action'] ?? '', 'Action', 64);
 
 if ($method === 'GET' && $action === 'catalog') {
+    ensure_all_runtime_tables($pdo);
     $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     $pdo->exec('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
     try {
@@ -60,11 +61,9 @@ if ($method === 'GET' && $action === 'catalog') {
             'barcode' => $r['barcode'],
             'lastSoldDaysAgo' => (int) $r['last_sold_days_ago'],
         ];
+        attach_product_meta_fields_php($p, $meta);
         if (!empty($r['tax_slab_id'])) {
             $p['taxSlabId'] = $r['tax_slab_id'];
-        }
-        if (!empty($meta['baseUnitId'])) {
-            $p['baseUnitId'] = $meta['baseUnitId'];
         }
         return $p;
     }, $pdo->query('SELECT * FROM products')->fetchAll());
@@ -107,8 +106,11 @@ if ($method === 'GET' && $action === 'catalog') {
     ], $pdo->query('SELECT * FROM vendors')->fetchAll());
     $shopTransfers = fetch_all_shop_transfers($pdo);
     $shifts = fetch_all_shifts($pdo);
-    $staff = fetch_all_staff_with_biometrics($pdo, $auth['level'] === 'Administrator');
+    $staff = fetch_all_staff_with_biometrics($pdo, true);
     $attendanceLogs = fetch_all_attendance_logs($pdo);
+    $expenses = fetch_all_expenses_hydrated($pdo);
+    $staffAdvances = fetch_all_staff_advances_hydrated($pdo);
+    $cr03Cols = fetch_cr03_collections($pdo);
 
     $catalogPayload = [
         'shops' => $shops,
@@ -121,6 +123,14 @@ if ($method === 'GET' && $action === 'catalog') {
         'shifts' => $shifts,
         'staff' => $staff,
         'attendanceLogs' => $attendanceLogs,
+        'expenses' => $expenses,
+        'staffAdvances' => $staffAdvances,
+        'shopRentConfigs' => $cr03Cols['shopRentConfigs'],
+        'shopRentPayments' => $cr03Cols['shopRentPayments'],
+        'ebConfigs' => $cr03Cols['ebConfigs'],
+        'ebBills' => $cr03Cols['ebBills'],
+        'staffAllocations' => $cr03Cols['staffAllocations'],
+        'staffSalarySettlements' => $cr03Cols['staffSalarySettlements'],
         'ownerWhatsapp' => is_string($ownerWaRow) ? $ownerWaRow : '',
         ...(is_array($companyCfg) ? ['company' => $companyCfg] : []),
     ];
@@ -552,17 +562,22 @@ if ($method === 'GET' && $action === 'pull_changes') {
                         ? $allCP
                         : array_values(array_filter($allCP, static fn(array $cp): bool => isset($idSet[(string) $cp['id']])));
                 } elseif ($eType === 'expenses') {
-                    $allExp = array_map(static fn(array $r) => [
-                        'id' => $r['id'],
-                        'date' => $r['date'],
-                        'title' => $r['title'],
-                        'category' => $r['category'],
-                        'shopId' => $r['shop_id'],
-                        'amount' => (float) $r['amount'],
-                    ], $pdo->query('SELECT * FROM expenses ORDER BY date DESC')->fetchAll());
+                    $allExp = fetch_all_expenses_hydrated($pdo);
                     $changes['expenses'] = $fetchAllForType
                         ? $allExp
                         : array_values(array_filter($allExp, static fn(array $e): bool => isset($idSet[(string) $e['id']])));
+                } elseif (in_array($eType, ['shopRentConfigs', 'shopRentPayments', 'ebConfigs', 'ebBills', 'staffAllocations', 'staffSalarySettlements'], true)) {
+                    $cr03Pull = fetch_cr03_collections($pdo);
+                    $allCr = $cr03Pull[$eType] ?? [];
+                    $changes[$eType] = $fetchAllForType
+                        ? $allCr
+                        : array_values(array_filter($allCr, static fn(array $r): bool => isset($idSet[(string) ($r['id'] ?? '')])));
+                } elseif ($eType === 'shifts') {
+                    $changes['shifts'] = fetch_all_shifts($pdo);
+                } elseif ($eType === 'staff') {
+                    $changes['staff'] = fetch_all_staff_with_biometrics($pdo, true);
+                } elseif ($eType === 'staffAdvances') {
+                    $changes['staffAdvances'] = fetch_all_staff_advances_hydrated($pdo);
                 } elseif ($eType === 'denominationLogs') {
                     $allDen = array_map(static function (array $r): array {
                         $row = [
@@ -813,6 +828,7 @@ if ($method === 'POST' && $action === 'push_operations') {
         'pos_bill', 'purchase_inward', 'allocate_stock', 'return_to_hq',
         'shop_transfer', 'collect_udhar', 'cancel_return_bill', 'vendor_payment',
         'record_pos_event', 'upsert_customer', 'upsert_product', 'upsert_shop_rates', 'stock_adjust',
+        'upsert_eb_config', 'record_eb_bill', 'pay_eb_bill', 'upsert_staff_allocation',
     ];
 
     $indexedOps = [];
@@ -948,6 +964,18 @@ if ($method === 'POST' && $action === 'push_operations') {
             } elseif ($opType === 'stock_adjust') {
                 $fallbackEntityId = (string) ($payload['productId'] ?? $opId);
                 $txRes = stock_adjust_transaction($pdo, $auth, $payload, true);
+            } elseif ($opType === 'upsert_eb_config') {
+                $fallbackEntityId = (string) ($payload['config']['id'] ?? $opId);
+                $txRes = upsert_eb_config_transaction($pdo, $auth, $payload, true);
+            } elseif ($opType === 'record_eb_bill') {
+                $fallbackEntityId = (string) ($payload['ebBill']['id'] ?? $opId);
+                $txRes = record_eb_bill_transaction($pdo, $auth, $payload, true);
+            } elseif ($opType === 'pay_eb_bill') {
+                $fallbackEntityId = (string) ($payload['ebBill']['id'] ?? $opId);
+                $txRes = pay_eb_bill_transaction($pdo, $auth, $payload, true);
+            } elseif ($opType === 'upsert_staff_allocation') {
+                $fallbackEntityId = (string) ($payload['allocation']['id'] ?? $opId);
+                $txRes = upsert_staff_allocation_transaction($pdo, $auth, $payload, true);
             }
 
             $isDuplicate = !empty($txRes['idempotent']) || !empty($txRes['duplicate']) || !empty($txRes['alreadyCancelled']);

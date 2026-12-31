@@ -593,7 +593,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       boxSize,
       isPackVariant ? (prod.factorToBase || 1) : undefined,
       adminStore.baseUnits,
-      masterProd?.baseUnitId
+      masterProd?.baseUnitId,
+      masterProd?.packContentUnit || prod.packContentUnit
     );
     if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
       void posAlert(
@@ -933,7 +934,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
             boxSize,
             isPackVariant ? (item.product.factorToBase || 1) : undefined,
             loadAdminStore().baseUnits,
-            masterProd?.baseUnitId
+            masterProd?.baseUnitId,
+            masterProd?.packContentUnit || item.product.packContentUnit
           );
           if (!qtyValidation.ok || qtyValidation.baseQty === undefined) {
             void posAlert(
@@ -1580,7 +1582,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         boxSize,
         isPackVariant ? (item.product.factorToBase || 1) : undefined,
         adminStoreForSave.baseUnits,
-        masterProd?.baseUnitId
+        masterProd?.baseUnitId,
+        masterProd?.packContentUnit || item.product.packContentUnit
       );
       if (!qCheck.ok) {
         void posAlert(
@@ -3315,7 +3318,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               const activeU = entryUnit || selectedProduct.unit;
               const adminUnitsStore = loadAdminStore();
               const adminProdRef = adminUnitsStore.products.find(p => p.id === (selectedProduct.baseProductId || selectedProduct.id));
-              const factor = getUnitFactorToBase(activeU, masterU, selectedProduct.boxSize || 1, adminUnitsStore.baseUnits, adminProdRef?.baseUnitId);
+              const factor = getUnitFactorToBase(
+                activeU,
+                masterU,
+                selectedProduct.boxSize || 1,
+                adminUnitsStore.baseUnits,
+                adminProdRef?.baseUnitId,
+                adminProdRef?.packContentUnit || selectedProduct.packContentUnit
+              );
               const converted = masterPool / Math.max(1e-6, factor);
               const dec = Math.abs(converted - Number(converted.toFixed(2))) > 0.0004 ? 3 : 2;
               return `Stock : ${converted.toFixed(dec)} ${activeU}`;
@@ -3501,7 +3511,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       const baseUnitForList = selectedProduct.masterUnit || selectedProduct.unit;
                       const adminUnitsStore = loadAdminStore();
                       const adminProdRef = adminUnitsStore.products.find(p => p.id === (selectedProduct.baseProductId || selectedProduct.id));
-                      return getCompatibleUnits(baseUnitForList, adminUnitsStore.baseUnits, adminProdRef?.baseUnitId).map(u => (
+                      return getCompatibleUnits(
+                        baseUnitForList,
+                        adminUnitsStore.baseUnits,
+                        adminProdRef?.baseUnitId,
+                        adminProdRef?.packContentUnit || selectedProduct.packContentUnit
+                      ).map(u => (
                         <option key={u} value={u}>{u}</option>
                       ));
                     })()}

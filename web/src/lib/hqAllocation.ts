@@ -5,20 +5,30 @@
  * schema limit BEFORE converting to JS Numbers, preventing IEEE-754 precision loss
  * and ensuring splits never create or lose stock.
  */
-import type { AdminProduct, AdminStoreData, ShopProfile, StockAllocationRecord } from './shopStore';
-import { MAX_SCHEMA_STOCK_MILLI, sumShopStocks } from './uom';
+import type { AdminBaseUnit, AdminProduct, AdminStoreData, ShopProfile, StockAllocationRecord } from './shopStore';
+import { getUomFamily, isPackContainerUnit, MAX_SCHEMA_STOCK_MILLI, sumShopStocks } from './uom';
 
 export type AllocationInputMode = 'PACK' | 'BASE';
 export const ALL_SHOPS_TARGET = '__ALL__';
 
-const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
 const DECIMAL_UNIT_RE = /^(kg|kgs|kilo|kilogram|kilograms|g|gm|gms|gram|grams|mg|milligram|milligrams|ltr|ltrs|l|lt|litre|liter|litres|liters|ml|millilitre|milliliter|millilitres|milliliters)$/i;
 const MAX_SCHEMA_MILLI_BIG = BigInt(MAX_SCHEMA_STOCK_MILLI);
 const MAX_SAFE_INT_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 
 /** Units that may be split into decimals (weight / volume). Everything else (Nos, Pcs, Box...) is whole-number only. */
-export function isDecimalUnit(unit: string | undefined | null): boolean {
-  return DECIMAL_UNIT_RE.test(String(unit || '').trim());
+export function isDecimalUnit(
+  unit: string | undefined | null,
+  baseUnits?: AdminBaseUnit[],
+  baseUnitId?: string
+): boolean {
+  const clean = String(unit || '').trim();
+  if (!clean) return false;
+  if (DECIMAL_UNIT_RE.test(clean)) return true;
+  if (baseUnits && baseUnits.length > 0) {
+    const fam = getUomFamily(clean, baseUnits, baseUnitId, clean);
+    if (fam === 'weight' || fam === 'volume') return true;
+  }
+  return false;
 }
 
 const toMilli = (v: number): number => {
@@ -61,14 +71,16 @@ export type AllocationPlan = AllocationPlanOk | AllocationPlanError;
  * (unit = 'Box' | 'Bag' | 'Pack' | 'Dozen') already count whole boxes natively, so
  * enabling PACK mode on them would double-multiply by boxSize.
  */
-export function supportsPackMode(product: Pick<AdminProduct, 'unit' | 'boxSize'>): boolean {
-  const unitLower = String(product.unit || '').trim().toLowerCase();
+export function supportsPackMode(
+  product: Pick<AdminProduct, 'unit' | 'boxSize' | 'baseUnitId'>,
+  baseUnits?: AdminBaseUnit[]
+): boolean {
   const box = Number(product.boxSize);
-  if (!Number.isFinite(box) || box <= 1 || PACK_UNITS.has(unitLower)) {
+  if (!Number.isFinite(box) || box <= 1 || isPackContainerUnit(product.unit, baseUnits, product.baseUnitId, product.unit)) {
     return false;
   }
   // Whole-number units (Nos) cannot split a fractional box cleanly without breaking unit conservation
-  return isDecimalUnit(product.unit) || Math.abs(box - Math.round(box)) < 1e-6;
+  return isDecimalUnit(product.unit, baseUnits, product.baseUnitId) || Math.abs(box - Math.round(box)) < 1e-6;
 }
 
 /**

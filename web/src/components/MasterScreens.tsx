@@ -534,6 +534,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
       return;
     }
 
+    const baseUnitObj = (store.baseUnits || []).find(u => u.name.trim().toLowerCase() === unit.trim().toLowerCase());
     const productToSave = existing
       ? {
         ...existing,
@@ -541,6 +542,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         tamilName: extractedTamil || '',
         category,
         unit,
+        baseUnitId: baseUnitObj?.id || existing.baseUnitId,
         purchasePrice: prateNum,
         mrp: mrpNum,
         rate: rateNum,
@@ -563,6 +565,7 @@ export const ProductMasterScreen: React.FC<MasterScreenProps> = ({ onClose, isEn
         tamilName: extractedTamil || '',
         category,
         unit,
+        baseUnitId: baseUnitObj?.id,
         boxSize: 1,
         purchasePrice: prateNum,
         mrp: mrpNum,
@@ -2342,7 +2345,7 @@ export const DayEndReportScreen: React.FC<MasterScreenProps> = ({ onClose, isEng
           <span>{dayEnd.openingBalanceStatus === 'confirmed' ? `Opening (${dayEnd.openingBalanceDate})` : 'Opening Balance (Missing)'}</span>
           <span>{dayEnd.openingBalance.toFixed(2)}</span>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Udhaar (+)</span><span>{dayEnd.todayCashUdhaarCollections.toFixed(2)}</span></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Credit (Udhar) (+)</span><span>{dayEnd.todayCashUdhaarCollections.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Paid In (+)</span><span>{dayEnd.todayPaidIn.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Cash Returns (-)</span><span>{cashReturns.toFixed(2)}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Today Expenses (-)</span><span>{todayExpenses.toFixed(2)}</span></div>

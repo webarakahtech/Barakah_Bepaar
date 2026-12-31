@@ -8,6 +8,7 @@ import {
   saveShopBiometricConfig,
   saveStaffBiometricEnrollment
 } from '../lib/shopStore';
+import { resolveEffectiveStaffAssignment } from '../lib/cr03ExpensesAndProfit';
 import {
   BiometricDriver,
   HardwareProbeResult,
@@ -41,12 +42,20 @@ export const PosAttendanceScreen: React.FC<PosAttendanceScreenProps> = ({
     store.shops[0];
   const currentShopId = activeShop?.id || 'shop-1';
 
+  const today = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+
   const shopStaff = useMemo(
     () =>
-      (store.staff || []).filter(
-        s => s.status === 'Active' && (isAdmin || s.shopId === currentShopId)
-      ),
-    [store.staff, currentShopId, isAdmin]
+      (store.staff || []).filter(s => {
+        if (s.status !== 'Active') return false;
+        if (isAdmin) return true;
+        if (s.shopId === currentShopId) return true;
+        return resolveEffectiveStaffAssignment(store, s.id, today).shopId === currentShopId;
+      }),
+    [store, currentShopId, isAdmin, today]
   );
 
   const [selectedStaffId, setSelectedStaffId] = useState<string>(() => shopStaff[0]?.id || '');
@@ -82,10 +91,6 @@ export const PosAttendanceScreen: React.FC<PosAttendanceScreenProps> = ({
   }, []);
 
   const selectedMember = shopStaff.find(s => s.id === selectedStaffId) || shopStaff[0];
-  const today = (() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  })();
   const todayLogs = useMemo(
     () =>
       (store.attendanceLogs || []).filter(
@@ -386,9 +391,11 @@ export const PosAttendanceScreen: React.FC<PosAttendanceScreenProps> = ({
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ fontSize: 11, color: '#475569' }}>
-              {selectedMember
-                ? `Shift Rule applies automatically · Device ID: ${selectedMember.deviceUserId}${selectedMember.fingerEnrolled ? ' · Biometric Ready' : ''}`
-                : 'Assign staff to this shop in Admin HQ → Staff & Attendance.'}
+              {selectedMember ? (() => {
+                const eff = resolveEffectiveStaffAssignment(store, selectedMember.id, today);
+                const sh = (store.shifts || []).find(x => x.id === eff.shiftId);
+                return `Assigned Shift: ${sh ? `${sh.name} (${sh.startTime}–${sh.endTime})` : eff.shiftId} · Device ID: ${selectedMember.deviceUserId}${selectedMember.fingerEnrolled ? ' · Biometric Ready' : ''}`;
+              })() : 'Assign staff to this shop in Admin HQ → Staff & Attendance.'}
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
               <button

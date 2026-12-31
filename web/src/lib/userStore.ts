@@ -1,4 +1,5 @@
 export type UserLevel = 'User' | 'Administrator';
+export type PosRolePreset = 'Cashier' | 'Manager';
 
 export interface UserAccount {
   username: string;
@@ -16,7 +17,7 @@ export interface UserPermissions {
   addLedger: boolean;
   barcodeGenerator: boolean;
   editProduct: boolean;
-  // Transations (10)
+  // Transactions (10)
   salesInformation: boolean;
   salesReturnInformation: boolean;
   purchaseInformation: boolean;
@@ -36,6 +37,13 @@ export interface UserPermissions {
   salesReport: boolean;
   salesReturnReport: boolean;
   accountsReports: boolean;
+  // Shop Manager & Operations (6 — Cashiers must not inherit Manager privileges)
+  viewShopStaff: boolean;
+  manageShopShifts: boolean;
+  viewShopSalary: boolean;
+  manageShopExpenses: boolean;
+  viewShopRent: boolean;
+  viewShopProfit: boolean;
 }
 
 const USERS_STORAGE_KEY = 'barakah_users_v1';
@@ -73,11 +81,71 @@ export const createAllPermissions = (enabled: boolean): UserPermissions => ({
   customerReport: enabled,
   salesReport: enabled,
   salesReturnReport: enabled,
-  accountsReports: enabled
+  accountsReports: enabled,
+  viewShopStaff: enabled,
+  manageShopShifts: enabled,
+  viewShopSalary: enabled,
+  manageShopExpenses: enabled,
+  viewShopRent: enabled,
+  viewShopProfit: enabled
 });
 
+export const CASHIER_PRESET_PERMISSIONS: UserPermissions = {
+  ...createAllPermissions(false),
+  addCustomer: true,
+  salesInformation: true,
+  receiptInformation: true,
+  redemption: true
+};
+
+export const SHOP_MANAGER_PRESET_PERMISSIONS: UserPermissions = {
+  ...createAllPermissions(false),
+  addCustomer: true,
+  salesInformation: true,
+  salesReturnInformation: true,
+  receiptInformation: true,
+  voucherInformation: true,
+  stockUpdate: true,
+  redemption: true,
+  stockDetails: true,
+  customerReport: true,
+  salesReport: true,
+  salesReturnReport: true,
+  viewShopStaff: true,
+  manageShopShifts: true,
+  viewShopSalary: true,
+  manageShopExpenses: true,
+  viewShopRent: true,
+  viewShopProfit: true
+};
+
+export function hasAnyShopManagerPermission(perms?: Partial<UserPermissions> | null): boolean {
+  if (!perms) return false;
+  return Boolean(
+    perms.viewShopStaff ||
+      perms.manageShopShifts ||
+      perms.viewShopSalary ||
+      perms.manageShopExpenses ||
+      perms.viewShopRent ||
+      perms.viewShopProfit
+  );
+}
+
+export function inferPosRolePreset(perms?: Partial<UserPermissions> | null): PosRolePreset | 'Custom' {
+  if (!perms) return 'Cashier';
+  if (hasAnyShopManagerPermission(perms)) return 'Manager';
+  if (perms.salesInformation && !perms.purchaseInformation && !perms.editProduct) return 'Cashier';
+  return 'Custom';
+}
+
 export const DEFAULT_USER_PERMISSIONS: UserPermissions = {
-  ...createAllPermissions(true)
+  ...createAllPermissions(true),
+  viewShopStaff: false,
+  manageShopShifts: false,
+  viewShopSalary: false,
+  manageShopExpenses: false,
+  viewShopRent: false,
+  viewShopProfit: false
 };
 
 function isExplicitDevBuild(): boolean {

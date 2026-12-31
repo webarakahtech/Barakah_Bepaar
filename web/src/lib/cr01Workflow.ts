@@ -21,8 +21,10 @@ import { isDecimalUnit, supportsPackMode } from './hqAllocation';
 import {
   addStock3,
   fromMilliUnits,
+  getCompatibleUnits,
   getUnitFactorRatio,
   getUomFamily,
+  isPackContainerUnit,
   MAX_SCHEMA_STOCK_MILLI,
   resolveUomDefinition,
   roundStock3,
@@ -35,44 +37,58 @@ export interface ReceivingUnitOption {
   key: string;
   label: string;
   unit: string;
-  packType: 'Loose' | 'Box' | 'Bag';
+  packType: 'Loose' | 'Box' | 'Bag' | string;
   factorToBase: number;
   variantId?: string;
 }
 
 export function getReceivingUnitOptions(
-  product: Pick<AdminProduct, 'unit' | 'boxSize' | 'baseUnitId' | 'variants'>,
+  product: Pick<AdminProduct, 'unit' | 'boxSize' | 'baseUnitId' | 'packContentUnit' | 'packContentQty' | 'variants'>,
   baseUnits?: AdminBaseUnit[]
 ): ReceivingUnitOption[] {
   const baseUnit = (product.unit || 'Nos').trim() || 'Nos';
   const boxSize = Number(product.boxSize) || 1;
+  const packContentUnit = product.packContentUnit?.trim() || undefined;
   const options: ReceivingUnitOption[] = [
     {
       key: `base:${baseUnit}`,
       label: `${baseUnit} (Base ×1)`,
       unit: baseUnit,
-      packType: 'Loose',
+      packType: isPackContainerUnit(baseUnit, baseUnits, product.baseUnitId) ? baseUnit : 'Loose',
       factorToBase: 1
     }
   ];
 
-  const baseLower = baseUnit.toLowerCase();
-  if (boxSize > 1 && baseLower !== 'box' && baseLower !== 'bag') {
-    const packLabel = getUomFamily(baseUnit, baseUnits, product.baseUnitId, baseUnit) === 'weight' ? 'Bag' : 'Box';
+  // Include compatible derived & packaging units (weight/volume/count/packContentUnit)
+  const compat = getCompatibleUnits(baseUnit, baseUnits, product.baseUnitId, packContentUnit);
+  for (const cu of compat) {
+    if (cu.toLowerCase() === baseUnit.toLowerCase()) continue;
+    const ratio = getUnitFactorRatio(cu, baseUnit, boxSize, baseUnits, product.baseUnitId, packContentUnit);
+    if (ratio.factor <= 0) continue;
+    const packKind = isPackContainerUnit(cu, baseUnits)
+      ? (cu.toLowerCase() === 'bag' ? 'Bag' : cu.toLowerCase() === 'box' ? 'Box' : cu)
+      : 'Loose';
     options.push({
-      key: `pack:${packLabel}`,
-      label: `${packLabel} (${boxSize} ${baseUnit})`,
-      unit: packLabel,
-      packType: packLabel === 'Bag' ? 'Bag' : 'Box',
-      factorToBase: boxSize
+      key: `uom:${cu}`,
+      label: `${cu} (${Number(ratio.factor.toFixed(6))} ${baseUnit})`,
+      unit: cu,
+      packType: packKind,
+      factorToBase: ratio.factor
     });
   }
 
-  // Compatible derived weight/volume units
-  if (baseLower === 'kg') {
-    options.push({ key: 'uom:g', label: 'g (0.001 Kg)', unit: 'g', packType: 'Loose', factorToBase: 0.001 });
-  } else if (baseLower === 'l' || baseLower === 'ltr' || baseLower === 'litre') {
-    options.push({ key: 'uom:ml', label: 'ml (0.001 L)', unit: 'ml', packType: 'Loose', factorToBase: 0.001 });
+  if (boxSize > 1 && !isPackContainerUnit(baseUnit, baseUnits, product.baseUnitId)) {
+    const fam = getUomFamily(baseUnit, baseUnits, product.baseUnitId, baseUnit);
+    const packLabel = fam === 'weight' ? 'Bag' : fam === 'volume' ? 'Can' : 'Box';
+    if (!options.some(o => o.unit.toLowerCase() === packLabel.toLowerCase())) {
+      options.push({
+        key: `pack:${packLabel}`,
+        label: `${packLabel} (${boxSize} ${baseUnit})`,
+        unit: packLabel,
+        packType: packLabel === 'Bag' ? 'Bag' : packLabel === 'Box' ? 'Box' : packLabel,
+        factorToBase: boxSize
+      });
+    }
   }
 
   // Sub-Masters with valid positive conversions
@@ -99,7 +115,7 @@ export interface PurchasePreviewResult {
   ok: boolean;
   error?: string;
   selectedUnit: string;
-  packType: 'Loose' | 'Box' | 'Bag';
+  packType: string;
   variantId?: string;
   packCount: number;
   unitsPerPack: number;
@@ -126,7 +142,7 @@ const toPaise = (v: number): number => Math.round((Number(v) + Number.EPSILON) *
 const fromPaise = (p: number): number => Number((p / 100).toFixed(2));
 
 export function computePurchaseReceivingPreview(params: {
-  product: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'centralStock' | 'shopStocks' | 'variants'>;
+  product: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'packContentUnit' | 'packContentQty' | 'centralStock' | 'shopStocks' | 'variants'>;
   vendor?: AdminVendor | null;
   shops: ShopProfile[];
   baseUnits?: AdminBaseUnit[];
@@ -142,6 +158,7 @@ export function computePurchaseReceivingPreview(params: {
   const { product, vendor, shops, baseUnits } = params;
   const baseUnit = (product.unit || 'Nos').trim() || 'Nos';
   const boxSize = Math.max(1, Number(product.boxSize) || 1);
+  const packContentUnit = product.packContentUnit?.trim() || undefined;
   const rawLoc = String(params.targetLocation || 'Central').trim();
   const targetLocation = !rawLoc || /^hq$/i.test(rawLoc) || /^central$/i.test(rawLoc) ? 'Central' : rawLoc;
 
@@ -155,13 +172,17 @@ export function computePurchaseReceivingPreview(params: {
   if (matchedVariant && Number(matchedVariant.factorToBase) > 0) {
     factorToBase = Number(matchedVariant.factorToBase);
   } else {
-    const ratio = getUnitFactorRatio(selectedUnit, baseUnit, boxSize, baseUnits, product.baseUnitId);
+    const ratio = getUnitFactorRatio(selectedUnit, baseUnit, boxSize, baseUnits, product.baseUnitId, packContentUnit);
     factorToBase = ratio.num / Math.max(1, ratio.den);
   }
 
   const selLower = selectedUnit.toLowerCase();
-  const packType: 'Loose' | 'Box' | 'Bag' =
-    selLower === 'bag' ? 'Bag' : (selLower === 'box' || factorToBase > 1) ? 'Box' : 'Loose';
+  const packType: 'Loose' | 'Box' | 'Bag' | string =
+    selLower === 'bag' ? 'Bag'
+      : selLower === 'box' ? 'Box'
+      : isPackContainerUnit(selectedUnit, baseUnits) ? selectedUnit
+      : factorToBase > 1 ? 'Box'
+      : 'Loose';
 
   const hqBefore = roundStock3(Number(product.centralStock) || 0);
   const destBefore =
@@ -949,8 +970,11 @@ export function computeUnifiedTransferPlan(params: {
 }): UnifiedTransferPlan {
   const { product, shops, fromLocation, toLocation, inputMode } = params;
   const baseUnit = (product.unit || 'Nos').trim() || 'Nos';
-  const usePack = inputMode === 'PACK' && supportsPackMode(product);
-  const selectedUnit = usePack ? (getUomFamily(baseUnit, params.baseUnits, product.baseUnitId, baseUnit) === 'weight' ? 'Bag' : 'Box') : baseUnit;
+  const usePack = inputMode === 'PACK' && supportsPackMode(product, params.baseUnits);
+  const baseFam = getUomFamily(baseUnit, params.baseUnits, product.baseUnitId, baseUnit);
+  const selectedUnit = usePack
+    ? (baseFam === 'weight' ? 'Bag' : baseFam === 'volume' ? 'Can' : 'Box')
+    : baseUnit;
   const packFactor = usePack ? Math.max(1, Number(product.boxSize) || 1) : 1;
 
   const locLabel = (loc: string) => {
@@ -1007,7 +1031,7 @@ export function computeUnifiedTransferPlan(params: {
   if (!Number.isFinite(rawNum) || rawNum <= 0) {
     return fail('Enter a transfer quantity greater than 0.');
   }
-  if (!isDecimalUnit(selectedUnit) && Math.abs(rawNum - Math.round(rawNum)) >= 1e-6) {
+  if (!isDecimalUnit(selectedUnit, params.baseUnits, product.baseUnitId) && Math.abs(rawNum - Math.round(rawNum)) >= 1e-6) {
     return fail(`${selectedUnit} must be transferred in whole numbers.`);
   }
   const qtyBaseRaw = rawNum * packFactor;
@@ -1016,7 +1040,7 @@ export function computeUnifiedTransferPlan(params: {
     return fail(`Transfer quantity exceeds 3-decimal ${baseUnit} precision.`);
   }
   const qtyBase = fromMilliUnits(qtyBaseMilli);
-  if (!isDecimalUnit(baseUnit) && qtyBaseMilli % 1000 !== 0) {
+  if (!isDecimalUnit(baseUnit, params.baseUnits, product.baseUnitId) && qtyBaseMilli % 1000 !== 0) {
     return fail(`Fractional ${baseUnit} transfers are not allowed.`);
   }
   if (qtyBaseMilli > toMilliUnits(srcBefore)) {

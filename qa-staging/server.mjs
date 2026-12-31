@@ -164,7 +164,13 @@ const DEFAULT_PERMS_FALSE = {
   customerReport: false,
   salesReport: false,
   salesReturnReport: false,
-  accountsReports: false
+  accountsReports: false,
+  viewShopStaff: false,
+  manageShopShifts: false,
+  viewShopSalary: false,
+  manageShopExpenses: false,
+  viewShopRent: false,
+  viewShopProfit: false
 };
 
 let cachedEcSigningKeys = null;
@@ -415,7 +421,7 @@ function processPosBillInDb(db, b, user) {
     p.shopStocks = { ...(p.shopStocks || {}), [shopId]: nextQ };
     p.currentStock = sumShopStocks(p.shopStocks);
     db.shopStockBalances[`${shopId}:${p.id}`] = nextQ;
-    recordMovement(db, 'SALE', p.id, shopId, 'CUSTOMER_BILL', baseQ, b.id, user.username, 'POS Billing');
+    recordMovement(db, 'SALE', p.id, shopId, 'CUSTOMER_BILL', baseQ, b.billNo || b.id, user.username, `Bill ${b.billNo || b.id}`);
   }
 
   const custCode = String(b.customerCode || 'F1').trim().toUpperCase();
@@ -584,7 +590,7 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
-  const redactFinancialCosts = (storeObj, canView) => {
+  const redactFinancialCosts = (storeObj, canView, billCostScopeShopId = '') => {
     if (canView) return storeObj;
     const clone = structuredClone(storeObj);
     clone.products = (clone.products || []).map(p => {
@@ -592,6 +598,9 @@ async function handleApi(req, res, urlObj) {
       return rest;
     });
     clone.bills = (clone.bills || []).map(b => {
+      if (billCostScopeShopId && String(b.shopId || '') === billCostScopeShopId) {
+        return b;
+      }
       const { costTotal: _ct, ...bRest } = b;
       return {
         ...bRest,
@@ -611,6 +620,94 @@ async function handleApi(req, res, urlObj) {
     return clone;
   };
 
+  const scopeStoreForQaAuth = (user, storeObj) => {
+    const isAdmin = user.level === 'Administrator';
+    const perms = user.permissions || {};
+    const canViewCosts = isAdmin || Boolean(perms.accountsReports || perms.purchaseReport || perms.purchaseInformation);
+    const billCostShop = (!isAdmin && perms.viewShopProfit) ? String(user.shopId || '') : '';
+    const redacted = redactFinancialCosts(storeObj, canViewCosts, billCostShop);
+    if (isAdmin) return redacted;
+    const sid = String(user.shopId || 'shop-1');
+    const canMgrStaff = Boolean(perms.viewShopStaff || perms.manageShopShifts || perms.viewShopSalary);
+    const canMgrSalary = Boolean(perms.viewShopSalary);
+    const canMgrExp = Boolean(perms.manageShopExpenses || perms.viewShopProfit);
+    const canMgrRent = Boolean(perms.viewShopRent || perms.viewShopProfit);
+    const canStaff = Boolean(perms.salesInformation || perms.stockUpdate || perms.redemption || canMgrStaff);
+    const filterByShop = arr => (arr || []).filter(x => String(x?.shopId || '') === sid);
+    return {
+      ...redacted,
+      products: (redacted.products || []).map(p => ({
+        ...p,
+        currentStock: Number(p.shopStocks?.[sid] || 0),
+        shopStocks: { [sid]: Number(p.shopStocks?.[sid] || 0) }
+      })),
+      bills: filterByShop(redacted.bills),
+      expenses: canMgrExp ? filterByShop(redacted.expenses) : [],
+      staffAdvances: canMgrSalary ? filterByShop(redacted.staffAdvances) : [],
+      shopRentConfigs: canMgrRent ? filterByShop(redacted.shopRentConfigs) : [],
+      shopRentPayments: canMgrRent ? filterByShop(redacted.shopRentPayments) : [],
+      ebConfigs: canMgrExp ? filterByShop(redacted.ebConfigs) : [],
+      ebBills: canMgrExp ? filterByShop(redacted.ebBills) : [],
+      staffAllocations: canMgrStaff ? filterByShop(redacted.staffAllocations) : [],
+      staffSalarySettlements: canMgrSalary ? filterByShop(redacted.staffSalarySettlements) : [],
+      staff: canStaff ? (redacted.staff || []).filter(st => !st.shopId || String(st.shopId) === sid) : [],
+      shifts: (redacted.shifts || []).filter(sh => !sh.shopId || String(sh.shopId) === sid)
+    };
+  };
+
+  if (apiName === 'users.php') {
+    if (method === 'GET') {
+      const db = loadOrInitDb();
+      const { user } = requireAuth(req, db);
+      if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator permission required'), { status: 403 });
+      const permsObj = {};
+      for (const u of db.users || []) permsObj[u.username.toUpperCase()] = { ...DEFAULT_PERMS_FALSE, ...(u.permissions || {}) };
+      return sendJson(res, 200, {
+        users: (db.users || []).map(u => ({ username: u.username, level: u.level, shopId: u.shopId })),
+        permissions: permsObj
+      });
+    }
+    if (method === 'DELETE') {
+      return withDbTransaction(async db => {
+        const { user } = requireAuth(req, db);
+        if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator required'), { status: 403 });
+        const target = String(urlObj.searchParams.get('username') || '').trim().toUpperCase();
+        db.users = (db.users || []).filter(u => u.username.toUpperCase() !== target);
+        return {};
+      }).then(() => sendJson(res, 200, {}));
+    }
+    const body = await readJsonBody(req);
+    return withDbTransaction(async db => {
+      const { user } = requireAuth(req, db);
+      if (user.level !== 'Administrator') throw Object.assign(new Error('Administrator required'), { status: 403 });
+      if (action === 'save_permissions') {
+        const target = String(body.username || '').trim().toUpperCase();
+        const idx = (db.users || []).findIndex(u => u.username.toUpperCase() === target);
+        if (idx < 0) throw Object.assign(new Error('User not found'), { status: 404 });
+        db.users[idx].permissions = { ...DEFAULT_PERMS_FALSE, ...(body.permissions || {}) };
+        return { permissions: db.users[idx].permissions };
+      }
+      if (action === 'update_password') {
+        const target = String(body.username || '').trim().toUpperCase();
+        const idx = (db.users || []).findIndex(u => u.username.toUpperCase() === target);
+        if (idx < 0) throw Object.assign(new Error('User not found'), { status: 404 });
+        db.users[idx].password = String(body.password || '');
+        return {};
+      }
+      const uname = String(body.username || '').trim().toUpperCase();
+      if (!uname || (db.users || []).some(u => u.username.toUpperCase() === uname)) {
+        throw Object.assign(new Error('Duplicate or invalid username'), { status: 409 });
+      }
+      const lvl = body.level === 'Administrator' ? 'Administrator' : 'User';
+      const perms = lvl === 'Administrator'
+        ? Object.fromEntries(Object.keys(DEFAULT_PERMS_FALSE).map(k => [k, true]))
+        : { ...DEFAULT_PERMS_FALSE, ...(body.permissions || {}) };
+      const created = { username: uname, password: String(body.password || ''), level: lvl, shopId: lvl === 'User' ? (body.shopId || 'shop-1') : 'shop-1', permissions: perms };
+      db.users.push(created);
+      return { user: { username: created.username, level: created.level, shopId: created.shopId }, permissions: perms };
+    }).then(d => sendJson(res, 200, d));
+  }
+
   if (apiName === 'store.php') {
     if (method === 'GET') {
       const db = loadOrInitDb();
@@ -623,7 +720,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, {
         empty: false,
         canViewFinancialCosts: canView,
-        store: redactFinancialCosts(rawStore, canView)
+        store: scopeStoreForQaAuth(user, rawStore)
       });
     }
     if (method === 'POST') {
@@ -657,7 +754,7 @@ async function handleApi(req, res, urlObj) {
       const db = loadOrInitDb();
       const { user } = requireAuth(req, db);
       const canView = user.level === 'Administrator';
-      const redactedStore = redactFinancialCosts(db.store, canView);
+      const scoped = scopeStoreForQaAuth(user, db.store);
       return sendJson(res, 200, {
         serverTime: new Date().toISOString(),
         canViewFinancialCosts: canView,
@@ -665,13 +762,21 @@ async function handleApi(req, res, urlObj) {
           shops: db.store.shops,
           categories: db.store.categories,
           taxSlabs: db.store.taxSlabs,
-          products: redactedStore.products,
+          products: scoped.products,
           customers: db.store.customers,
           vendors: canView ? db.store.vendors : (db.store.vendors || []).map(v => ({ id: v.id, code: v.code, name: v.name, category: v.category })),
           shopTransfers: db.store.shopTransfers,
-          shifts: db.store.shifts,
-          staff: db.store.staff,
+          shifts: scoped.shifts,
+          staff: scoped.staff,
           attendanceLogs: db.store.attendanceLogs,
+          expenses: scoped.expenses,
+          staffAdvances: scoped.staffAdvances,
+          shopRentConfigs: scoped.shopRentConfigs,
+          shopRentPayments: scoped.shopRentPayments,
+          ebConfigs: scoped.ebConfigs,
+          ebBills: scoped.ebBills,
+          staffAllocations: scoped.staffAllocations,
+          staffSalarySettlements: scoped.staffSalarySettlements,
           ownerWhatsapp: db.store.ownerWhatsapp,
           company: db.store.company,
           baseUnits: db.store.baseUnits,
@@ -738,6 +843,13 @@ async function handleApi(req, res, urlObj) {
           attendanceLogs: db.store.attendanceLogs,
           salesReturns: db.store.salesReturns,
           expenses: db.store.expenses,
+          staffAdvances: db.store.staffAdvances || [],
+          shopRentConfigs: db.store.shopRentConfigs || [],
+          shopRentPayments: db.store.shopRentPayments || [],
+          ebConfigs: db.store.ebConfigs || [],
+          ebBills: db.store.ebBills || [],
+          staffAllocations: db.store.staffAllocations || [],
+          staffSalarySettlements: db.store.staffSalarySettlements || [],
           baseUnits: db.store.baseUnits,
           schemes: db.store.schemes,
           stockBatches: db.store.stockBatches,
@@ -1196,6 +1308,199 @@ async function handleApi(req, res, urlObj) {
         if (existingIdx >= 0) db.store.shopTransfers[existingIdx] = savedTr;
         else db.store.shopTransfers.unshift(savedTr);
         return { action: 'shop_transfer' };
+      }
+
+      if (action === 'record_pos_event') {
+        const evtType = String(body.type || body.eventType || '').toLowerCase();
+        const evtData = body.data && typeof body.data === 'object' ? body.data : {};
+        if ((evtType === 'expense' || evtType === 'add_expense') && (evtData.id || body.expense)) {
+          const ex = evtData.id ? evtData : body.expense;
+          const sid = String(ex.shopId || user.shopId || '');
+          if (user.level !== 'Administrator') {
+            requirePerm(user, 'manageShopExpenses', 'voucherInformation', 'salesInformation');
+            if (sid !== String(user.shopId || '')) throw Object.assign(new Error('Cannot post expense for another shop.'), { status: 403 });
+          }
+          db.store.expenses = db.store.expenses || [];
+          if (!db.store.expenses.some(x => x.id === ex.id)) db.store.expenses.unshift({ ...ex, status: ex.status || 'Recognized' });
+          return { action: 'record_pos_event', id: ex.id };
+        }
+        if (evtType === 'ADD_ADVANCE' && body.advance) {
+          db.store.staffAdvances = db.store.staffAdvances || [];
+          if (!db.store.staffAdvances.some(x => x.id === body.advance.id)) db.store.staffAdvances.unshift(body.advance);
+          if (body.expense) {
+            db.store.expenses = db.store.expenses || [];
+            if (!db.store.expenses.some(x => x.id === body.expense.id)) db.store.expenses.unshift({ ...body.expense, status: 'Recognized' });
+          }
+          return { action: 'record_pos_event', id: body.advance.id };
+        }
+        if (evtType === 'ATTENDANCE_PUNCH' && body.log) {
+          db.store.attendanceLogs = db.store.attendanceLogs || [];
+          const i = db.store.attendanceLogs.findIndex(x => x.id === body.log.id);
+          if (i >= 0) db.store.attendanceLogs[i] = body.log;
+          else db.store.attendanceLogs.unshift(body.log);
+          return { action: 'record_pos_event' };
+        }
+        if (evtType === 'UPSERT_SHIFT' && body.shift) {
+          if (user.level !== 'Administrator') requirePerm(user, 'manageShopShifts');
+          db.store.shifts = db.store.shifts || [];
+          const i = db.store.shifts.findIndex(x => x.id === body.shift.id);
+          if (i >= 0) db.store.shifts[i] = body.shift;
+          else db.store.shifts.push(body.shift);
+          return { action: 'record_pos_event' };
+        }
+        return { action: 'record_pos_event' };
+      }
+
+      if (action === 'upsert_shop_rent_config') {
+        if (user.level !== 'Administrator') throw Object.assign(new Error('Only HQ Administrator can configure shop rent.'), { status: 403 });
+        const cfg = body.config;
+        if (!cfg?.shopId || !String(cfg.landlordName || '').trim()) throw Object.assign(new Error('Shop ID and Landlord name required.'), { status: 422 });
+        db.store.shopRentConfigs = db.store.shopRentConfigs || [];
+        const id = cfg.id || `rent-cfg-${cfg.shopId}`;
+        const saved = { ...cfg, id };
+        const idx = db.store.shopRentConfigs.findIndex(x => x.shopId === cfg.shopId || x.id === id);
+        if (idx >= 0) db.store.shopRentConfigs[idx] = saved;
+        else db.store.shopRentConfigs.push(saved);
+        return { action: 'upsert_shop_rent_config', id };
+      }
+
+      if (action === 'pay_shop_rent') {
+        if (user.level !== 'Administrator') throw Object.assign(new Error('Shop Rent payment approval is restricted to HQ Administrator.'), { status: 403 });
+        const pay = body.payment;
+        if (!pay?.shopId || !pay?.billingMonth) throw Object.assign(new Error('Shop ID and billing month required.'), { status: 422 });
+        db.store.shopRentPayments = db.store.shopRentPayments || [];
+        const dup = db.store.shopRentPayments.find(x => x.shopId === pay.shopId && x.billingMonth === pay.billingMonth && x.status === 'Paid');
+        if (dup) throw Object.assign(new Error(`Shop Rent for ${pay.billingMonth} is already marked Paid.`), { status: 422 });
+        const payId = pay.id || `rent-${pay.shopId}-${pay.billingMonth}`;
+        const expId = body.expense?.id || `exp-rent-${payId}`;
+        db.store.shopRentPayments.unshift({ ...pay, id: payId, status: 'Paid', expenseId: expId });
+        db.store.expenses = db.store.expenses || [];
+        db.store.expenses.unshift({
+          id: expId,
+          date: pay.paidDate || new Date().toISOString().slice(0, 10),
+          title: body.expense?.title || `Shop Rent (${pay.billingMonth})`,
+          category: 'Shop Rent',
+          shopId: pay.shopId,
+          amount: Number(pay.paidAmount || 0),
+          status: 'Recognized',
+          sourceModule: 'SHOP_RENT',
+          sourceRefId: payId
+        });
+        return { action: 'pay_shop_rent', id: payId, expenseId: expId };
+      }
+
+      if (action === 'upsert_eb_config') {
+        const cfg = body.config;
+        if (!cfg?.shopId || !String(cfg.tariffName || '').trim()) throw Object.assign(new Error('Shop ID and Tariff name required.'), { status: 422 });
+        if (user.level !== 'Administrator') {
+          requirePerm(user, 'manageShopExpenses');
+          if (cfg.shopId !== user.shopId) throw Object.assign(new Error('Cannot configure EB tariff for another shop.'), { status: 403 });
+        }
+        db.store.ebConfigs = db.store.ebConfigs || [];
+        const id = cfg.id || `eb-cfg-${cfg.shopId}`;
+        const idx = db.store.ebConfigs.findIndex(x => x.shopId === cfg.shopId || x.id === id);
+        if (idx >= 0) db.store.ebConfigs[idx] = { ...cfg, id };
+        else db.store.ebConfigs.push({ ...cfg, id });
+        return { action: 'upsert_eb_config', id };
+      }
+
+      if (action === 'record_eb_bill') {
+        const eb = body.ebBill;
+        if (!eb?.shopId || !eb?.billingMonth) throw Object.assign(new Error('Invalid EB bill payload.'), { status: 422 });
+        if (user.level !== 'Administrator') {
+          requirePerm(user, 'manageShopExpenses');
+          if (eb.shopId !== user.shopId) throw Object.assign(new Error('Cannot record EB bill for another shop.'), { status: 403 });
+        }
+        db.store.ebBills = db.store.ebBills || [];
+        db.store.ebBills.unshift(eb);
+        if (eb.paymentStatus === 'Paid' && body.expense) {
+          db.store.expenses = db.store.expenses || [];
+          db.store.expenses.unshift({ ...body.expense, status: 'Recognized' });
+        }
+        return { action: 'record_eb_bill', id: eb.id };
+      }
+
+      if (action === 'pay_eb_bill') {
+        const ebId = String(body.ebBillId || '');
+        const idx = (db.store.ebBills || []).findIndex(x => x.id === ebId);
+        if (idx < 0) throw Object.assign(new Error('EB bill not found.'), { status: 404 });
+        const cur = db.store.ebBills[idx];
+        if (user.level !== 'Administrator') {
+          requirePerm(user, 'manageShopExpenses');
+          if (cur.shopId !== user.shopId) throw Object.assign(new Error('Cannot pay EB bill for another shop.'), { status: 403 });
+        }
+        if (cur.paymentStatus === 'Paid') return { action: 'pay_eb_bill', id: ebId, idempotent: true };
+        const expId = body.expense?.id || `exp-eb-${ebId}`;
+        db.store.ebBills[idx] = { ...cur, paymentStatus: 'Paid', paidDate: body.paidDate || new Date().toISOString().slice(0, 10), paymentMethod: body.paymentMethod || 'CASH', expenseId: expId };
+        db.store.expenses = db.store.expenses || [];
+        db.store.expenses.unshift({
+          id: expId,
+          date: body.paidDate || new Date().toISOString().slice(0, 10),
+          title: body.expense?.title || `EB Bill (${cur.billingMonth})`,
+          category: 'Electricity (EB)',
+          shopId: cur.shopId,
+          amount: Number(cur.totalBillAmount || 0),
+          status: 'Recognized',
+          sourceModule: 'EB_BILL',
+          sourceRefId: ebId
+        });
+        return { action: 'pay_eb_bill', id: ebId, expenseId: expId };
+      }
+
+      if (action === 'reverse_expense') {
+        const expId = String(body.expenseId || '');
+        const reason = String(body.reason || '').trim();
+        if (!reason) throw Object.assign(new Error('Reversal reason is required.'), { status: 422 });
+        const idx = (db.store.expenses || []).findIndex(x => x.id === expId);
+        if (idx < 0) throw Object.assign(new Error('Expense not found.'), { status: 404 });
+        const row = db.store.expenses[idx];
+        if (user.level !== 'Administrator') {
+          requirePerm(user, 'manageShopExpenses');
+          if (row.shopId !== user.shopId) throw Object.assign(new Error('Cannot reverse expense of another shop.'), { status: 403 });
+          if (row.sourceModule === 'SHOP_RENT' || row.sourceModule === 'SALARY_SETTLEMENT') {
+            throw Object.assign(new Error('Only HQ Administrator can reverse rent or salary settlement expenses.'), { status: 403 });
+          }
+        }
+        db.store.expenses[idx] = { ...row, status: 'Reversed', reversalReason: reason, updatedBy: user.username };
+        return { action: 'reverse_expense', id: expId };
+      }
+
+      if (action === 'upsert_staff_allocation') {
+        const al = body.allocation;
+        if (!al?.staffId || !al?.shopId || !al?.shiftId) throw Object.assign(new Error('Staff, shop and shift required.'), { status: 422 });
+        if (user.level !== 'Administrator') {
+          requirePerm(user, 'manageShopShifts');
+          if (al.shopId !== user.shopId) throw Object.assign(new Error('Cannot allocate staff for another shop.'), { status: 403 });
+        }
+        db.store.staffAllocations = db.store.staffAllocations || [];
+        if (body.replaceExistingActive) {
+          db.store.staffAllocations = db.store.staffAllocations.map(x =>
+            x.staffId === al.staffId && x.status === 'Active' ? { ...x, status: 'Ended' } : x
+          );
+        }
+        const i = db.store.staffAllocations.findIndex(x => x.id === al.id);
+        if (i >= 0) db.store.staffAllocations[i] = al;
+        else db.store.staffAllocations.unshift(al);
+        if (al.allocationType === 'Permanent' && al.status === 'Active') {
+          const stIdx = (db.store.staff || []).findIndex(s => s.id === al.staffId);
+          if (stIdx >= 0) db.store.staff[stIdx] = { ...db.store.staff[stIdx], shopId: al.shopId, shiftId: al.shiftId };
+        }
+        return { action: 'upsert_staff_allocation', id: al.id };
+      }
+
+      if (action === 'settle_staff_salary') {
+        if (user.level !== 'Administrator') throw Object.assign(new Error('Salary settlement approval is restricted to HQ Administrator.'), { status: 403 });
+        const stl = body.settlement;
+        if (!stl?.staffId || !stl?.billingMonth) throw Object.assign(new Error('Staff ID and billing month required.'), { status: 422 });
+        db.store.staffSalarySettlements = db.store.staffSalarySettlements || [];
+        const dup = db.store.staffSalarySettlements.find(x => x.staffId === stl.staffId && x.billingMonth === stl.billingMonth && x.status === 'Settled');
+        if (dup) throw Object.assign(new Error('Salary already settled for this staff and month.'), { status: 422 });
+        db.store.staffSalarySettlements.unshift({ ...stl, status: 'Settled' });
+        if (body.expense && Number(stl.expensePostedAmount || 0) > 0) {
+          db.store.expenses = db.store.expenses || [];
+          db.store.expenses.unshift({ ...body.expense, status: 'Recognized' });
+        }
+        return { action: 'settle_staff_salary', id: stl.id };
       }
 
       return { action: action || 'ok' };

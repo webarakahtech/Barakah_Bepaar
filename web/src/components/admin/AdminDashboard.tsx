@@ -18,8 +18,10 @@ import {
   formatINR,
   buildDailyClosingWhatsAppMessage,
   getBillOriginalPaymentAttribution,
+  isExpenseRecognized,
   localTodayStr
 } from '../../lib/shopStore';
+import { computeShopProfitabilityMatrix } from '../../lib/cr03ExpensesAndProfit';
 import { DonutChart, ExpenseProfitAreaChart } from './AdminCharts';
 import { InsightsChart } from './InsightsChart';
 
@@ -440,6 +442,92 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           SECTION 3.5: HOURLY & WEEKLY SHOP TRANSACTIONS INSIGHTS CHART
           ==================================================================== */}
       <InsightsChart bills={store.bills} shops={store.shops} />
+
+      {/* ====================================================================
+          SECTION 3.6: SHOP-WISE MARGIN - EXPENSES = PROFIT MATRIX (CR-03)
+          ==================================================================== */}
+      {(() => {
+        const monthFrom = `${localTodayStr(0).slice(0, 7)}-01`;
+        const monthTo = localTodayStr(0);
+        const dashProfitMatrix = computeShopProfitabilityMatrix(store, monthFrom, monthTo);
+        const totalMonthRecExp = (store.expenses || []).filter(e => isExpenseRecognized(e) && e.date >= monthFrom && e.date <= monthTo).reduce((s, e) => s + e.amount, 0);
+        return (
+          <div className="bb-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 700 }}>
+                  {isEnglish ? `Shop-Wise Margin − Expenses = Profit (${monthFrom.slice(0, 7)} MTD)` : `கடை வாரியான லாப-செலவு அட்டவணை (${monthFrom.slice(0, 7)})`}
+                </h3>
+                <div style={{ fontSize: 11.5, color: 'var(--bb-text-muted)', marginTop: 2 }}>
+                  {dashProfitMatrix.expenseRecognitionBasis} · {isEnglish ? 'Recognized Month Expenses:' : 'மாத செலவு:'} {formatINR(totalMonthRecExp)}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="bb-btn-outline" style={{ fontSize: 12, padding: '5px 10px' }} onClick={() => onNavigate('expenses')}>
+                  {isEnglish ? 'Manage Rent, EB & Expenses' : 'வாடகை / EB / செலவுகள்'}
+                </button>
+                <button className="bb-btn-outline" style={{ fontSize: 12, padding: '5px 10px' }} onClick={() => onNavigate('reporting')}>
+                  {isEnglish ? 'Full Reporting' : 'முழு அறிக்கை'}
+                </button>
+              </div>
+            </div>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="bb-table">
+                <thead>
+                  <tr>
+                    <th>{isEnglish ? 'Shop' : 'கடை'}</th>
+                    <th>{isEnglish ? 'Net Sales' : 'நிகர விற்பனை'}</th>
+                    <th>{isEnglish ? 'COGS' : 'அடக்க விலை'}</th>
+                    <th>{isEnglish ? 'Gross Margin' : 'மொத்த லாபம்'}</th>
+                    <th>{isEnglish ? 'Rent' : 'வாடகை'}</th>
+                    <th>{isEnglish ? 'EB' : 'மின்சாரம்'}</th>
+                    <th>{isEnglish ? 'Salary & Adv.' : 'சம்பளம்'}</th>
+                    <th>{isEnglish ? 'Other Exp.' : 'மற்றவை'}</th>
+                    <th>{isEnglish ? 'Total Exp.' : 'மொத்த செலவு'}</th>
+                    <th>{isEnglish ? 'Net Profit' : 'நிகர லாபம்'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashProfitMatrix.rows.map(r => (
+                    <tr key={r.shopId}>
+                      <td style={{ fontWeight: 700 }}>{r.shopCode} — {r.shopName}</td>
+                      <td>{formatINR(r.netSales)}</td>
+                      <td style={{ color: 'var(--bb-text-muted)' }}>{formatINR(r.cogs)}</td>
+                      <td style={{ fontWeight: 700, color: 'var(--bb-accent-link)' }}>
+                        {formatINR(r.grossMargin)} ({r.grossMarginPercent.toFixed(1)}%)
+                      </td>
+                      <td>{formatINR(r.rentExpense)}</td>
+                      <td>{formatINR(r.electricityExpense)}</td>
+                      <td>{formatINR(r.salaryAndAdvancesExpense)}</td>
+                      <td>{formatINR(r.otherExpenses)}</td>
+                      <td style={{ color: 'var(--bb-status-red)', fontWeight: 600 }}>{formatINR(r.totalRecognizedExpenses)}</td>
+                      <td style={{ fontWeight: 800, color: r.netOperatingProfit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)' }}>
+                        {formatINR(r.netOperatingProfit)} ({r.operatingMarginPercent.toFixed(1)}%)
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr style={{ fontWeight: 800, background: 'var(--bb-surface-soft)' }}>
+                    <td>{dashProfitMatrix.totals.shopName}</td>
+                    <td>{formatINR(dashProfitMatrix.totals.netSales)}</td>
+                    <td>{formatINR(dashProfitMatrix.totals.cogs)}</td>
+                    <td style={{ color: 'var(--bb-accent-link)' }}>{formatINR(dashProfitMatrix.totals.grossMargin)}</td>
+                    <td>{formatINR(dashProfitMatrix.totals.rentExpense)}</td>
+                    <td>{formatINR(dashProfitMatrix.totals.electricityExpense)}</td>
+                    <td>{formatINR(dashProfitMatrix.totals.salaryAndAdvancesExpense)}</td>
+                    <td>{formatINR(dashProfitMatrix.totals.otherExpenses)}</td>
+                    <td style={{ color: 'var(--bb-status-red)' }}>{formatINR(dashProfitMatrix.totals.totalRecognizedExpenses)}</td>
+                    <td style={{ color: dashProfitMatrix.totals.netOperatingProfit >= 0 ? 'var(--bb-status-green)' : 'var(--bb-status-red)' }}>
+                      {formatINR(dashProfitMatrix.totals.netOperatingProfit)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ====================================================================
           SECTION 4: SKYWALK RECENT BILLS & FINANCIAL MONITORING STRIP

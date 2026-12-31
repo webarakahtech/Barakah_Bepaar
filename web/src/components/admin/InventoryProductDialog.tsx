@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRightLeft, Layers, PackageCheck, X, ExternalLink, AlertCircle, Info } from 'lucide-react';
-import { AdminProduct, AdminStoreData, formatINR, localTodayStr } from '../../lib/shopStore';
+import { AdminProduct, AdminStoreData, formatINR, getDefaultCountUnitName, localTodayStr } from '../../lib/shopStore';
 import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
 import {
   ALL_SHOPS_TARGET,
@@ -11,7 +11,7 @@ import {
   isDecimalUnit,
   supportsPackMode
 } from '../../lib/hqAllocation';
-import { roundStock3, toMilliUnits } from '../../lib/uom';
+import { getUomFamily, isPackContainerUnit, resolveDefaultPackContentUnit, roundStock3, toMilliUnits } from '../../lib/uom';
 import { applyUnifiedTransferToStore, computeUnifiedTransferPlan } from '../../lib/cr01Workflow';
 import { AdminDeltaAction } from '../../lib/apiClient';
 import { AdminDeltaResult, AdminNotifyFn, DispatchSlipData } from './AdminNotifications';
@@ -32,8 +32,6 @@ export interface InventoryProductDialogProps {
   triggerElement?: HTMLElement | null;
   isEnglish?: boolean;
 }
-
-const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
 
 const FOCUSABLE_IN_DIALOG_SELECTOR = [
   'button:not(:disabled)',
@@ -70,21 +68,35 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
     return store.shops.filter(s => String(s.status || '').trim().toLowerCase() === 'active');
   }, [store.shops]);
 
-  const packAvailable = supportsPackMode(product);
-  const unitLower = String(product.unit || '').trim().toLowerCase();
-  const isNativePackUnit = PACK_UNITS.has(unitLower);
-  const packUnitLabel = isDecimalUnit(product.unit) ? 'Bag' : 'Box';
+  const packAvailable = supportsPackMode(product, store.baseUnits);
+  const isNativePackUnit = isPackContainerUnit(product.unit, store.baseUnits, product.baseUnitId);
+  const packContentLabel = resolveDefaultPackContentUnit(
+    product.unit,
+    product.packContentUnit,
+    store.baseUnits,
+    product.baseUnitId
+  );
+  const baseFam = getUomFamily(product.unit, store.baseUnits, product.baseUnitId, product.unit);
+  const packUnitLabel = isNativePackUnit
+    ? product.unit
+    : baseFam === 'weight'
+      ? 'Bag'
+      : baseFam === 'volume'
+        ? 'Can'
+        : 'Box';
   const packConversionText = useMemo(() => {
     if (product.boxSize <= 1) {
       return `${isEnglish ? 'Base Unit:' : 'அடிப்படை அலகு:'} ${product.unit}`;
     }
     if (isNativePackUnit) {
-      return isEnglish ? `1 ${product.unit} = ${product.boxSize} Nos` : `1 ${product.unit} = ${product.boxSize} எண்`;
+      return isEnglish
+        ? `1 ${product.unit} = ${product.boxSize} ${packContentLabel}`
+        : `1 ${product.unit} = ${product.boxSize} ${packContentLabel}`;
     }
-    const labelEn = isDecimalUnit(product.unit) ? 'Bag' : 'Box';
-    const labelTa = isDecimalUnit(product.unit) ? 'பை' : 'பெட்டி';
+    const labelEn = packUnitLabel;
+    const labelTa = baseFam === 'weight' ? 'பை' : baseFam === 'volume' ? 'கேன்' : 'பெட்டி';
     return isEnglish ? `1 ${labelEn} = ${product.boxSize} ${product.unit}` : `1 ${labelTa} = ${product.boxSize} ${product.unit}`;
-  }, [product.boxSize, product.unit, isNativePackUnit, isEnglish]);
+  }, [product.boxSize, product.unit, isNativePackUnit, packContentLabel, packUnitLabel, baseFam, isEnglish]);
 
   const [activeTab, setActiveTab] = useState<'send' | 'details'>('send');
   const [fromLocation, setFromLocation] = useState<'Central' | string>('Central');
@@ -272,7 +284,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
     };
   }, []);
 
-  const hqFmt = formatPackAndPiecesBreakdown(product.centralStock, product.unit, product.boxSize, packUnitLabel);
+  const hqFmt = formatPackAndPiecesBreakdown(product.centralStock, product.unit, product.boxSize, packUnitLabel, packContentLabel);
   const activeVariants = (product.variants || []).filter(v => !v.archived);
 
   const availableLotsAtSource = useMemo(() => {
@@ -523,7 +535,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
   };
 
   const hqAfterFmt = plan.ok
-    ? formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel)
+    ? formatPackAndPiecesBreakdown(plan.hqAfter, product.unit, product.boxSize, packUnitLabel, packContentLabel)
     : null;
   const showPackSplitNotice = Boolean(
     plan.ok &&
@@ -647,7 +659,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
               {store.shops.map(sh => {
                 const qty = roundStock3(product.shopStocks?.[sh.id] ?? 0);
-                const shFmt = formatPackAndPiecesBreakdown(qty, product.unit, product.boxSize, packUnitLabel);
+                const shFmt = formatPackAndPiecesBreakdown(qty, product.unit, product.boxSize, packUnitLabel, packContentLabel);
                 return (
                   <div
                     key={sh.id}
@@ -807,7 +819,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                 <input
                   id="inv-alloc-qty"
                   type="text"
-                  inputMode={inputMode === 'BASE' && isDecimalUnit(product.unit) ? 'decimal' : 'numeric'}
+                  inputMode={inputMode === 'BASE' && isDecimalUnit(product.unit, store.baseUnits, product.baseUnitId) ? 'decimal' : 'numeric'}
                   value={qtyInput}
                   disabled={isSubmitting}
                   onChange={e => setQtyInput(e.target.value)}
@@ -886,7 +898,7 @@ export const InventoryProductDialog: React.FC<InventoryProductDialogProps> = ({
                       )}
                     </div>
                     {plan.shares.map(sh => {
-                      const afterFmt = formatPackAndPiecesBreakdown(sh.after, product.unit, product.boxSize, packUnitLabel);
+                      const afterFmt = formatPackAndPiecesBreakdown(sh.after, product.unit, product.boxSize, packUnitLabel, packContentLabel);
                       return (
                         <div key={sh.shopId} style={{ color: 'var(--bb-text-secondary)' }}>
                           <strong>{sh.shopCode}:</strong> {sh.before} → <strong>{sh.after} {plan.unit}</strong> (+{sh.qty} {plan.unit})

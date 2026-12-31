@@ -1,8 +1,16 @@
 import type { AdminBaseUnit, AdminProduct, ProductVariant } from './shopStore';
-import { getDefaultCountUnit, getUnitFactorToBase, roundStock3 } from './uom';
+import {
+  getCanonicalUnitToken,
+  getDefaultCountUnit,
+  getUnitFactorToBase,
+  getUomFamily,
+  isPackContainerUnit,
+  resolveDefaultPackContentUnit,
+  roundStock3
+} from './uom';
 
-const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen']);
-const COUNT_SUB_UNITS = new Set(['nos', 'pcs', 'piece', 'pieces']);
+const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen', 'tin', 'can', 'carton', 'crate', 'jar', 'bottle', 'tray', 'sack', 'bundle']);
+const COUNT_SUB_UNITS = new Set(['nos', 'no', 'pcs', 'pc', 'piece', 'pieces']);
 const WEIGHT_VOLUME_SUB_UNITS = new Set([
   'kg', 'kgs', 'kilo', 'kilogram', 'kilograms',
   'g', 'gm', 'gms', 'gram', 'grams',
@@ -270,22 +278,194 @@ export function generateDeterministicBarcodeFromCode(code: string): string {
   return `8901${String(hash).padStart(6, '0')}${digitsOnly.padStart(3, '0').slice(-3)}`;
 }
 
+export interface PackAndLoosePairSpec {
+  packLabel: string;
+  packUnit: string;
+  packFactor: number;
+  looseLabel: string;
+  looseUnit: string;
+  looseFactor: number;
+}
+
+export function buildPackAndLoosePairSpec(
+  masterUnit: string,
+  packSize: number,
+  baseUnits?: AdminBaseUnit[],
+  baseUnitId?: string,
+  explicitPackContentUnit?: string
+): PackAndLoosePairSpec {
+  const fam = getUomFamily(masterUnit, baseUnits, baseUnitId, masterUnit);
+  const canon = getCanonicalUnitToken(masterUnit, baseUnits, baseUnitId, masterUnit);
+  const pack = Math.max(1, Number(packSize) || (canon === 'dozen' ? 12 : 12));
+  const countUnit = getDefaultCountUnit(baseUnits);
+  const kgUnit = baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'kg')?.name || 'Kg';
+  const lUnit = baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'l')?.name || 'L';
+  const bagUnit = baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'bag')?.name || 'Bag';
+  const boxUnit = baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'box')?.name || 'Box';
+
+  if (fam === 'weight') {
+    const looseUnit = canon === 'g' ? (baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'g')?.name || 'g') : kgUnit;
+    return {
+      packLabel: bagUnit,
+      packUnit: bagUnit,
+      packFactor: pack,
+      looseLabel: `1 ${looseUnit}`,
+      looseUnit,
+      looseFactor: 1
+    };
+  }
+  if (fam === 'volume') {
+    const looseUnit = canon === 'ml' ? (baseUnits?.find(u => getCanonicalUnitToken(u.name, baseUnits, u.id) === 'ml')?.name || 'ml') : lUnit;
+    return {
+      packLabel: boxUnit,
+      packUnit: boxUnit,
+      packFactor: pack,
+      looseLabel: `1 ${looseUnit}`,
+      looseUnit,
+      looseFactor: 1
+    };
+  }
+
+  const isPack = isPackContainerUnit(masterUnit, baseUnits, baseUnitId, masterUnit);
+  if (isPack) {
+    const contentUnit = resolveDefaultPackContentUnit(masterUnit, explicitPackContentUnit, baseUnits, baseUnitId);
+    const contentFam = getUomFamily(contentUnit, baseUnits);
+    const looseUnit = contentFam === 'weight' ? kgUnit : contentFam === 'volume' ? lUnit : countUnit;
+    return {
+      packLabel: masterUnit.trim() || boxUnit,
+      packUnit: masterUnit.trim() || boxUnit,
+      packFactor: 1,
+      looseLabel: contentFam === 'count' ? 'Piece' : `1 ${looseUnit}`,
+      looseUnit,
+      looseFactor: getUnitFactorToBase(looseUnit, masterUnit, pack, baseUnits, baseUnitId, contentUnit)
+    };
+  }
+
+  return {
+    packLabel: boxUnit,
+    packUnit: boxUnit,
+    packFactor: pack,
+    looseLabel: 'Piece',
+    looseUnit: countUnit,
+    looseFactor: 1
+  };
+}
+
 export function buildBoxAndPiecePairFactors(
   masterUnit: string,
   packSize: number,
   baseUnits?: AdminBaseUnit[],
-  baseUnitId?: string
+  baseUnitId?: string,
+  explicitPackContentUnit?: string
 ): {
   boxFactor: number;
   pieceFactor: number;
 } {
-  const pack = Math.max(1, Number(packSize) || 12);
-  const isPackUnit = ['box', 'bag', 'pack'].includes(masterUnit.trim().toLowerCase());
-  const countUnit = getDefaultCountUnit(baseUnits);
+  const spec = buildPackAndLoosePairSpec(masterUnit, packSize, baseUnits, baseUnitId, explicitPackContentUnit);
   return {
-    boxFactor: isPackUnit ? 1 : pack,
-    pieceFactor: isPackUnit ? getUnitFactorToBase(countUnit, masterUnit, pack, baseUnits, baseUnitId) : 1
+    boxFactor: spec.packFactor,
+    pieceFactor: spec.looseFactor
   };
+}
+
+/**
+ * Normalizes any packaging container (Bag/Box/Pack/Dozen/Tin/Can) into its canonical
+ * inner unit (Nos/Pcs, Kg, L, etc.) scaling stock, purchase cost, threshold & variants cleanly.
+ */
+export function convertPackContainerToCanonicalUnit(params: {
+  unit: string;
+  boxSize: number;
+  centralStock: number;
+  purchasePrice: number;
+  lowStockThreshold: number;
+  variants: ProductVariant[];
+  targetUnit?: string;
+  packContentUnit?: string;
+  baseUnits?: AdminBaseUnit[];
+}): {
+  unit: string;
+  baseUnitId?: string;
+  centralStock: number;
+  purchasePrice: number;
+  lowStockThreshold: number;
+  variants: ProductVariant[];
+} {
+  const pack = Math.max(1, Number(params.boxSize) || 1);
+  const autoTarget = resolveAutoNormalizeTargetUnit({
+    unit: params.unit,
+    boxSize: pack,
+    variants: params.variants,
+    packContentUnit: params.packContentUnit,
+    baseUnits: params.baseUnits
+  });
+  const targetClean =
+    (params.targetUnit || autoTarget || resolveDefaultPackContentUnit(params.unit, params.packContentUnit, params.baseUnits) || 'Nos').trim() || 'Nos';
+  const isContainer = PACK_UNITS.has(params.unit.trim().toLowerCase()) || isPackContainerUnit(params.unit, params.baseUnits);
+  if (!isContainer || pack <= 1) {
+    return { ...params, unit: params.unit };
+  }
+  const factorScale = params.unit.trim().toLowerCase() === 'dozen' && pack === 1 ? 12 : pack;
+  const matchedTarget = params.baseUnits?.find(u => u.name.trim().toLowerCase() === targetClean.toLowerCase());
+  const targetFam = getUomFamily(targetClean, params.baseUnits, matchedTarget?.id);
+  const scaledLow = Math.max(0, Number((Number(params.lowStockThreshold) || 0) * factorScale));
+  return {
+    unit: matchedTarget?.name || targetClean,
+    ...(matchedTarget?.id ? { baseUnitId: matchedTarget.id } : {}),
+    centralStock: roundStock3((Number(params.centralStock) || 0) * factorScale),
+    purchasePrice:
+      params.purchasePrice > 0
+        ? Number((params.purchasePrice / factorScale).toFixed(4))
+        : 0,
+    lowStockThreshold: targetFam === 'count' ? Math.round(scaledLow) : roundStock3(scaledLow),
+    variants: params.variants.map(v => ({
+      ...v,
+      factorToBase: roundFactorPrecision(Math.max(0.000001, (v.factorToBase || 1) * factorScale))
+    }))
+  };
+}
+
+/**
+ * Returns the canonical target unit if a container Master (Box/Bag/Pack/Dozen/Tin/Can) on NEW creation
+ * has loose sub-masters matching its configured content unit, preventing decimal underflow or drift.
+ * Never alters weight/volume containers into count 'Nos'.
+ */
+export function resolveAutoNormalizeTargetUnit(params: {
+  unit: string;
+  boxSize: number;
+  variants: ProductVariant[];
+  packContentUnit?: string;
+  baseUnits?: AdminBaseUnit[];
+}): string | null {
+  const unitLower = params.unit.trim().toLowerCase();
+  const isContainer = PACK_UNITS.has(unitLower) || isPackContainerUnit(params.unit, params.baseUnits);
+  if (!isContainer) return null;
+  const pack = Math.max(1, Number(params.boxSize) || 1);
+  if (pack <= 1) return null;
+
+  const active = (params.variants || []).filter(v => !v.archived);
+  const explicitContent = params.packContentUnit?.trim() || '';
+  const contentFam = explicitContent ? getUomFamily(explicitContent, params.baseUnits) : null;
+
+  if (contentFam === 'weight' || contentFam === 'volume') {
+    const hasSubWeightOrVol = active.some(v => {
+      const vf = getUomFamily(v.unit || '', params.baseUnits);
+      return vf === contentFam;
+    });
+    if (hasSubWeightOrVol) {
+      const kgLbl = params.baseUnits?.find(u => getCanonicalUnitToken(u.name, params.baseUnits, u.id) === 'kg')?.name || 'Kg';
+      const lLbl = params.baseUnits?.find(u => getCanonicalUnitToken(u.name, params.baseUnits, u.id) === 'l')?.name || 'L';
+      return contentFam === 'weight' ? kgLbl : lLbl;
+    }
+    return null;
+  }
+
+  const hasCountLoose = active.some(v => {
+    const vu = (v.unit || '').trim().toLowerCase();
+    if (COUNT_SUB_UNITS.has(vu)) return true;
+    if (WEIGHT_VOLUME_SUB_UNITS.has(vu)) return false;
+    return unitLower !== 'bag' && (v.factorToBase || 1) < 0.999;
+  });
+  return hasCountLoose ? getDefaultCountUnit(params.baseUnits) : null;
 }
 
 /**
@@ -297,11 +477,17 @@ export function shouldAutoNormalizePackToNos(params: {
   unit: string;
   boxSize: number;
   variants: ProductVariant[];
+  packContentUnit?: string;
+  baseUnits?: AdminBaseUnit[];
 }): boolean {
   const unitLower = params.unit.trim().toLowerCase();
-  if (!PACK_UNITS.has(unitLower)) return false;
+  if (!PACK_UNITS.has(unitLower) && !isPackContainerUnit(params.unit, params.baseUnits)) return false;
   const pack = Math.max(1, Number(params.boxSize) || 1);
   if (pack <= 1) return false;
+  if (params.packContentUnit?.trim()) {
+    const fam = getUomFamily(params.packContentUnit, params.baseUnits);
+    if (fam === 'weight' || fam === 'volume') return false;
+  }
   const active = (params.variants || []).filter(v => !v.archived);
   return active.some(v => {
     const vu = (v.unit || '').trim().toLowerCase();
@@ -313,13 +499,14 @@ export function shouldAutoNormalizePackToNos(params: {
 }
 
 /**
- * Formats base stock alongside an exact "X Box + Y Nos" breakdown whenever boxSize > 1.
+ * Formats base stock alongside an exact "X Box + Y Nos" or "X Bag + Y Kg" breakdown whenever boxSize > 1.
  */
 export function formatPackAndPiecesBreakdown(
   totalQty: number,
   unit: string,
   boxSize = 1,
-  packLabel = 'Box'
+  packLabel = 'Box',
+  contentLabel = 'Nos'
 ): { primary: string; breakdown: string; boxes: number; loosePieces: number } {
   const safeRaw = Number.isFinite(Number(totalQty)) ? Number(totalQty) : 0;
   const qty = roundStock3(Math.max(0, safeRaw));
@@ -327,29 +514,33 @@ export function formatPackAndPiecesBreakdown(
   const box = Number.isFinite(rawBox) && rawBox > 1 ? rawBox : 1;
   const uTrim = (unit || 'Nos').trim();
   const uLower = uTrim.toLowerCase();
+  const innerLbl = (contentLabel || 'Nos').trim() || 'Nos';
 
   if (box <= 1) {
     return { primary: `${qty} ${uTrim}`, breakdown: '', boxes: 0, loosePieces: qty };
   }
 
   if (PACK_UNITS.has(uLower)) {
-    const totalPieces = Math.round(qty * box);
-    const boxes = Math.floor(totalPieces / box);
-    const loosePieces = totalPieces - boxes * box;
+    const totalInner = roundStock3(qty * box);
+    const boxes = Math.floor(totalInner / box);
+    const looseInner = roundStock3(totalInner - boxes * box);
     return {
       primary: `${qty} ${uTrim}`,
-      breakdown: `${boxes} ${uTrim} + ${loosePieces} Nos (${totalPieces} Nos)`,
+      breakdown: `${boxes} ${uTrim} + ${looseInner} ${innerLbl} (${totalInner} ${innerLbl})`,
       boxes,
-      loosePieces
+      loosePieces: looseInner
     };
   }
 
-  if (['nos', 'pcs', 'piece', 'pieces'].includes(uLower)) {
+  if (COUNT_SUB_UNITS.has(uLower) || WEIGHT_VOLUME_SUB_UNITS.has(uLower)) {
     const boxes = Math.floor(qty / box);
     const loosePieces = roundStock3(qty - boxes * box);
+    const resolvedPack = packLabel === 'Box' && WEIGHT_VOLUME_SUB_UNITS.has(uLower)
+      ? (uLower === 'l' || uLower === 'ml' ? 'Can' : 'Bag')
+      : packLabel;
     return {
       primary: `${qty} ${uTrim}`,
-      breakdown: `${boxes} ${packLabel} + ${loosePieces} ${uTrim}`,
+      breakdown: `${boxes} ${resolvedPack} + ${loosePieces} ${uTrim}`,
       boxes,
       loosePieces
     };
