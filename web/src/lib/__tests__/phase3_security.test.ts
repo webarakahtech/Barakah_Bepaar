@@ -15,6 +15,7 @@ import {
   isElectronRuntime,
   isOfflineAuthorizationExpired,
   loginWithApi,
+  logoutApi,
   OfflineAuthorizationGrant,
   refreshCachedOfflineGrant,
   revalidateServerAuth,
@@ -974,5 +975,41 @@ describe('Phase 3 Frontend Security, Offline Ownership & UI Guards', () => {
     );
     expect(html).toContain('REPORTS — ACCESS RESTRICTED');
     expect(html).not.toContain('SALES BRIEF');
+  });
+
+  it('prevents delayed logoutApi or stale 401 revalidation from clobbering a subsequent login session', async () => {
+    setApiToken('tok-shop1');
+    setApiSessionIdentity({ username: 'QASHOP1', role: 'User', shopId: 'shop-1', canViewFinancialCosts: false });
+
+    let resolveLogoutFetch: () => void = () => {};
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (String(url).includes('action=logout')) {
+        return new Promise<Response>(resolve => {
+          resolveLogoutFetch = () => resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+        });
+      }
+      if (String(url).includes('action=login')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          ok: true,
+          token: 'tok-staff-new',
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          user: { username: 'QASTAFF', role: 'User', shopId: 'shop-1' },
+          permissions: DEFAULT_USER_PERMISSIONS,
+          canViewFinancialCosts: false
+        }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: false, error: 'Unauthorized' }), { status: 401 }));
+    }));
+
+    const logoutPromise = logoutApi();
+    expect(getApiToken()).toBeNull();
+
+    await loginWithApi('QASTAFF', 'StaffPass!1', 'shop');
+    expect(getApiToken()).toBe('tok-staff-new');
+
+    resolveLogoutFetch?.();
+    await logoutPromise;
+    expect(getApiToken()).toBe('tok-staff-new');
+    expect(isAuthRevalidationNeeded()).toBe(false);
   });
 });

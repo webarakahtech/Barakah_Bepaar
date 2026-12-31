@@ -20,10 +20,40 @@ import {
 } from './apiClient';
 import {
   AdminBill,
+  hydrateAdminStoreDefaults,
   loadAdminStore,
   saveAdminStore
 } from './shopStore';
 import { syncPurchaseIntentsWithOutboxOutcome } from './cr01Workflow';
+import {
+  bootstrapDesktopSqliteForSession,
+  enqueueDesktopDeltaOp,
+  getActiveDesktopSyncPromise,
+  getDesktopOutcomeUnknownOpsSnapshot,
+  getDesktopOutboxCountsSnapshot,
+  getDesktopRejectedBillsSnapshot,
+  getDesktopRejectedDeltaOpsSnapshot,
+  hasSqliteDesktopBridge,
+  isDesktopAuthRequired,
+  isDesktopOutboxCacheHydrated,
+  isDesktopSyncInProgress,
+  mirrorCatalogSnapshotToDesktopSqlite,
+  reconcileOrRetryDesktopOp,
+  recordDesktopLocalBill,
+  refreshDesktopOutboxCache,
+  resolveDesktopAuthScope,
+  retryRejectedDesktopBillOrOp,
+  runDesktopHybridSync,
+  setDesktopAuthRequired
+} from './sqliteDesktopBridge';
+
+export {
+  bootstrapDesktopSqliteForSession,
+  hasSqliteDesktopBridge,
+  mirrorCatalogSnapshotToDesktopSqlite,
+  refreshDesktopOutboxCache,
+  resolveDesktopAuthScope
+};
 
 const OUTBOX_KEY = 'barakah_sync_outbox_v1';
 const LAST_SYNC_KEY = 'barakah_last_sync_v1';
@@ -40,6 +70,25 @@ let isSyncInProgress = false;
 let outboxStorageError: string | null = null;
 let authRequiredState = false;
 let activeSyncPromise: Promise<{ synced: number; remaining: number }> | null = null;
+let lastOnlineAutoSyncAtMs = 0;
+let localStoreEpoch = 0;
+
+export function bumpLocalStoreEpoch(): number {
+  localStoreEpoch += 1;
+  return localStoreEpoch;
+}
+
+export function getLocalStoreEpoch(): number {
+  return localStoreEpoch;
+}
+
+export function getActiveSyncPromise(): Promise<{ synced: number; remaining: number }> | null {
+  return getActiveDesktopSyncPromise() || activeSyncPromise;
+}
+
+export function wasOnlineAutoSyncTriggeredWithin(windowMs = 2000): boolean {
+  return Date.now() - lastOnlineAutoSyncAtMs < windowMs;
+}
 let inProcessLockChain: Promise<void> = Promise.resolve();
 
 export function getPersistedStoreRevision(): number | null {
@@ -484,20 +533,32 @@ export function getPendingDeltaOps(): QueuedDeltaOp[] {
 }
 
 export function getRejectedDeltaOps(): QueuedDeltaOp[] {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    return getDesktopRejectedDeltaOpsSnapshot();
+  }
   return (readOutbox().deltaOps || []).filter(op => op.status === 'rejected');
 }
 
 export function getOutcomeUnknownDeltaOps(): QueuedDeltaOp[] {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    return getDesktopOutcomeUnknownOpsSnapshot();
+  }
   return (readOutbox().deltaOps || []).filter(op => op.status === 'outcome_unknown');
 }
 
 export function getPendingOutboxCount(): number {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    return getDesktopOutboxCountsSnapshot().pendingCount;
+  }
   const ob = readOutbox();
   const pendingDelta = (ob.deltaOps || []).filter(op => (op.status || 'pending') === 'pending').length;
   return ob.bills.length + (ob.pendingAdminStore ? 1 : 0) + pendingDelta;
 }
 
 export function getRejectedOutboxCount(): number {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    return getDesktopOutboxCountsSnapshot().rejectedCount;
+  }
   const ob = readOutbox();
   const rejectedBills = (ob.rejectedBills || []).filter(r => (r.opStatus || 'rejected') === 'rejected').length;
   const rejectedDelta = (ob.deltaOps || []).filter(op => op.status === 'rejected').length;
@@ -505,11 +566,18 @@ export function getRejectedOutboxCount(): number {
 }
 
 export function getOutcomeUnknownCount(): number {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    return getDesktopOutboxCountsSnapshot().outcomeUnknownCount;
+  }
   const ob = readOutbox();
   return (ob.deltaOps || []).filter(op => op.status === 'outcome_unknown').length;
 }
 
 export function hasPendingAdminSync(): boolean {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    const counts = getDesktopOutboxCountsSnapshot();
+    return counts.pendingCount + counts.rejectedCount + counts.outcomeUnknownCount > 0;
+  }
   const ob = readOutbox();
   const unresolvedDelta = (ob.deltaOps || []).some(op => {
     const st = op.status || 'pending';
@@ -560,6 +628,16 @@ export async function enqueueAdminDeltaOp(
       operationId: requestedOpId,
       error: authBlockedMsg
     };
+  }
+  if (hasSqliteDesktopBridge()) {
+    const sqlRes = await enqueueDesktopDeltaOp(action, data, requestedOpId, loadAdminStore);
+    if (sqlRes.handledBySqlite) {
+      return {
+        ok: sqlRes.ok,
+        operationId: sqlRes.operationId,
+        ...(sqlRes.error ? { error: sqlRes.error } : {})
+      };
+    }
   }
   const identity = getApiSessionIdentity();
   const payloadHash = computeDeltaPayloadIdentity(action, data);
@@ -640,6 +718,22 @@ export async function updateQueuedDeltaOpStatus(
     expectedPayloadHash?: string;
   } = {}
 ): Promise<boolean> {
+  if (hasSqliteDesktopBridge() && window.barakahDb) {
+    const scope = resolveDesktopAuthScope();
+    if (scope && (status === 'pending' || status === 'rejected' || status === 'outcome_unknown')) {
+      try {
+        await window.barakahDb.transitionOutboxStatus(scope, operationId, status, {
+          ...(meta.lastError !== undefined ? { lastError: meta.lastError } : {}),
+          ...(meta.lastHttpStatus !== undefined ? { lastHttpStatus: meta.lastHttpStatus } : {}),
+          ...(meta.attempts !== undefined ? { retryCount: meta.attempts } : {})
+        });
+        await refreshDesktopOutboxCache(scope);
+        return true;
+      } catch {
+        // Fall through to browser outbox if operation lives outside SQLite (e.g. legacy non-contract delta)
+      }
+    }
+  }
   let matchedAction: AdminDeltaAction | undefined;
   let updated = false;
   const res = await mutateOutboxLockedAsync(current => {
@@ -684,6 +778,21 @@ export async function acknowledgeQueuedDeltaOp(
   operationId: string,
   expected?: { generation?: number; payloadHash?: string }
 ): Promise<boolean> {
+  if (hasSqliteDesktopBridge() && window.barakahDb) {
+    const scope = resolveDesktopAuthScope();
+    if (scope) {
+      try {
+        await window.barakahDb.recordServerReceipt(scope, {
+          operationId,
+          storeRevision: getPersistedStoreRevision() ?? 0
+        });
+        await refreshDesktopOutboxCache(scope);
+        return true;
+      } catch {
+        // Fall through to browser outbox if operation lives outside SQLite
+      }
+    }
+  }
   let removed = false;
   let removedAction: AdminDeltaAction | undefined;
   const res = await mutateOutboxLockedAsync(current => {
@@ -883,6 +992,20 @@ export async function reconcileOrRetryDeltaOp(
   storeRevision?: number;
   error?: string;
 }> {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    const sqlRes = await reconcileOrRetryDesktopOp(operationId, {
+      loadStore: loadAdminStore,
+      saveStore: saveAdminStore,
+      hydrateDefaults: hydrateAdminStoreDefaults
+    });
+    return {
+      ok: sqlRes.ok,
+      status: sqlRes.ok ? 'committed' : 'rejected',
+      operationId,
+      ...(sqlRes.recoveredFromReceipt !== undefined ? { recoveredFromReceipt: sqlRes.recoveredFromReceipt } : {}),
+      ...(sqlRes.error ? { error: sqlRes.error } : {})
+    };
+  }
   const target = (readOutbox().deltaOps || []).find(op => op.operationId === operationId);
   const ownership = checkManualRecoveryOwnership(target);
   if (!ownership.allowed) {
@@ -1008,6 +1131,14 @@ export async function retryQueuedDeltaOp(
   operationId: string,
   expected?: { generation?: number; payloadHash?: string }
 ): Promise<boolean> {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    const handled = await retryRejectedDesktopBillOrOp(operationId, {
+      loadStore: loadAdminStore,
+      saveStore: saveAdminStore,
+      hydrateDefaults: hydrateAdminStoreDefaults
+    });
+    if (handled) return true;
+  }
   const preTarget = (readOutbox().deltaOps || []).find(op =>
     op.operationId === operationId &&
     (expected?.generation === undefined || (op.generation || 0) === expected.generation) &&
@@ -1059,6 +1190,9 @@ export function getLastSyncTime(): string | null {
 }
 
 export function getRejectedBills(): RejectedOutboxBill[] {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    return getDesktopRejectedBillsSnapshot();
+  }
   return (readOutbox().rejectedBills || []).filter(r => (r.opStatus || 'rejected') === 'rejected');
 }
 
@@ -1067,6 +1201,17 @@ export function getRejectedBillHistory(): RejectedOutboxBill[] {
 }
 
 export async function retryRejectedBill(selector: string | OperationIdentity): Promise<boolean> {
+  if (hasSqliteDesktopBridge() && isDesktopOutboxCacheHydrated()) {
+    const opId = typeof selector === 'object' && selector !== null ? selector.operationId : selector;
+    if (opId) {
+      const handled = await retryRejectedDesktopBillOrOp(opId, {
+        loadStore: loadAdminStore,
+        saveStore: saveAdminStore,
+        hydrateDefaults: hydrateAdminStoreDefaults
+      });
+      if (handled) return true;
+    }
+  }
   let retriedBill: AdminBill | null = null;
   let authorizedOk = true;
   const res = await mutateOutboxLockedAsync(current => {
@@ -1180,6 +1325,44 @@ export async function enqueuePendingBill(bill: AdminBill): Promise<boolean> {
     )
   ) {
     return false;
+  }
+  if (hasSqliteDesktopBridge()) {
+    const identity = getApiSessionIdentity();
+    const assignedOpId = bill.operationId || generateOperationId('bill');
+    const billWithOwner = bill as AdminBill & {
+      ownerUsername?: string;
+      ownerLevel?: string;
+      ownerShopId?: string;
+    };
+    const candidateBill: AdminBill & {
+      ownerUsername?: string;
+      ownerLevel?: string;
+      ownerShopId?: string;
+    } = {
+      ...bill,
+      operationId: assignedOpId,
+      ...(identity
+        ? {
+            ownerUsername: billWithOwner.ownerUsername || identity.username,
+            ownerLevel: billWithOwner.ownerLevel || identity.role,
+            ownerShopId: billWithOwner.ownerShopId || identity.shopId
+          }
+        : {})
+    };
+    const sqlRes = await recordDesktopLocalBill(candidateBill, loadAdminStore);
+    if (!sqlRes.ok) {
+      outboxStorageError = sqlRes.error || 'Failed to persist local transaction in SQLite.';
+      emitSyncState();
+      return false;
+    }
+    outboxStorageError = null;
+    try {
+      const win = window as unknown as { barakahFs?: { appendBillEvent?: (b: AdminBill) => Promise<void> } };
+      if (win.barakahFs?.appendBillEvent) {
+        void win.barakahFs.appendBillEvent(candidateBill).catch(() => {});
+      }
+    } catch {}
+    return true;
   }
   const payloadHash = computeBillPayloadIdentity(bill);
   const identity = getApiSessionIdentity();
@@ -1400,13 +1583,33 @@ function computeBackoffMs(attempts: number): number {
 }
 
 export function isAuthRequired(): boolean {
-  if (authRequiredState || !getApiToken()) return true;
+  if (authRequiredState || isDesktopAuthRequired()) return true;
   const identity = getApiSessionIdentity();
+  if (!getApiToken()) {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.onLine === false &&
+      identity?.authMode === 'offline_grant' &&
+      !isOfflineAuthorizationExpired(identity)
+    ) {
+      return false;
+    }
+    return true;
+  }
   if (!identity && isDevLoginFallbackAllowed()) return false;
   return isOfflineAuthorizationExpired(identity);
 }
 
 export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): Promise<{ synced: number; remaining: number }> {
+  if (hasSqliteDesktopBridge()) {
+    const res = await runDesktopHybridSync(options, {
+      loadStore: loadAdminStore,
+      saveStore: saveAdminStore,
+      hydrateDefaults: hydrateAdminStoreDefaults
+    });
+    authRequiredState = isDesktopAuthRequired();
+    return res;
+  }
   if (activeSyncPromise) {
     return activeSyncPromise;
   }
@@ -1901,12 +2104,14 @@ export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): P
       ) {
         try {
           const revBeforeCatalog = getPersistedStoreRevision();
+          const epochBeforeCatalog = getLocalStoreEpoch();
           const catRes = await fetchCatalogFromApi();
+          const revAdvanced = revBeforeCatalog !== null && getPersistedStoreRevision() !== revBeforeCatalog;
           const acceptCatalog = canAcceptServerSnapshot({
             currentRevision: getPersistedStoreRevision(),
             incomingRevision: catRes?.storeRevision,
-            requestEpoch: 0,
-            currentEpoch: getPersistedStoreRevision() !== revBeforeCatalog ? 1 : 0,
+            requestEpoch: epochBeforeCatalog,
+            currentEpoch: revAdvanced ? getLocalStoreEpoch() + 1 : getLocalStoreEpoch(),
             hasPendingLocalMutations:
               hasPendingAdminSync() ||
               getPendingOutboxCount() > 0 ||
@@ -1939,7 +2144,7 @@ export async function syncOfflineData(options?: { forceAuthCheck?: boolean }): P
               ...(catRes.catalog.posFinancialConfig ? { posFinancialConfig: catRes.catalog.posFinancialConfig } : {}),
               ...(catRes.catalog.company ? { company: catRes.catalog.company } : {})
             };
-            if (saveAdminStore(merged)) {
+            if (saveAdminStore(merged, { fromServerSync: true })) {
               if (typeof catRes.storeRevision === 'number') {
                 setPersistedStoreRevision(catRes.storeRevision);
               }
@@ -1986,6 +2191,7 @@ export function initOfflineSyncEngine(): void {
   engineStarted = true;
 
   window.addEventListener('online', () => {
+    lastOnlineAutoSyncAtMs = Date.now();
     markAuthRevalidationNeeded();
     emitSyncState();
     void syncOfflineData({ forceAuthCheck: true });
@@ -2000,6 +2206,7 @@ export function initOfflineSyncEngine(): void {
   });
   window.addEventListener(BARAKAH_AUTH_VALIDATED_EVENT, () => {
     authRequiredState = false;
+    setDesktopAuthRequired(false);
     emitSyncState();
   });
 
@@ -2054,7 +2261,7 @@ export function useNetworkStatus(): {
 } {
   const compute = () => {
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
-    const isSyncing = isSyncInProgress;
+    const isSyncing = isSyncInProgress || isDesktopSyncInProgress();
     const authRequired = isAuthRequired();
     const outboxUnreadable = isOutboxUnreadable();
     const pendingCount = getPendingOutboxCount();

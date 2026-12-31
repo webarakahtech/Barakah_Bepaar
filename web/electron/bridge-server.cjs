@@ -5,7 +5,7 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const { resolveWithinDir } = require('./ipc-validation.cjs');
-const { assertOriginSafe, recordOriginLock } = require('./local-storage.cjs');
+const { assertOriginSafe, recordOriginLock, getOriginLockStatus } = require('./local-storage.cjs');
 
 // Locked single primary loopback port preserves origin-scoped localStorage, IndexedDB,
 // and offline outbox visibility across restarts. Never silently hop ports on collision.
@@ -156,6 +156,84 @@ function readBackendConfig(dataDir, options = {}) {
   return { targetUrl: null, source: null, rejectedReason: null, allowLoopbackHttp };
 }
 
+function normalizeTargetHref(parsedUrl) {
+  const cleanPath = parsedUrl.pathname === '/' ? '' : parsedUrl.pathname.replace(/\/+$/, '');
+  return `${parsedUrl.origin}${cleanPath}`;
+}
+
+function getBackendConfigStatus(dataDir, options = {}) {
+  const cfg = readBackendConfig(dataDir, options);
+  const lockStatus = dataDir ? getOriginLockStatus(dataDir) : { hasUnresolvedOperations: false, pendingOperationsCount: 0 };
+  return {
+    configured: Boolean(cfg.targetUrl),
+    apiTarget: cfg.targetUrl ? normalizeTargetHref(cfg.targetUrl) : null,
+    origin: cfg.targetUrl ? cfg.targetUrl.origin : null,
+    source: cfg.source || null,
+    rejectedReason: cfg.rejectedReason || null,
+    allowLoopbackHttp: Boolean(cfg.allowLoopbackHttp),
+    envLocked: Boolean(typeof process.env.BARAKAH_API_TARGET === 'string' && process.env.BARAKAH_API_TARGET.trim()),
+    hasUnresolvedOperations: Boolean(lockStatus.hasUnresolvedOperations),
+    pendingOperationsCount: Number(lockStatus.pendingOperationsCount || 0)
+  };
+}
+
+function writeBackendConfig(dataDir, payload = {}) {
+  if (typeof dataDir !== 'string' || !dataDir.trim()) {
+    throw new Error('Local data directory is not initialized.');
+  }
+  const allowLoopbackHttp = Boolean(payload.allowLoopbackHttp || process.env.BARAKAH_ALLOW_LOOPBACK_HTTP === '1');
+  const check = validateApiTarget(payload.apiTarget, { allowLoopbackHttp });
+  if (!check.valid) {
+    const err = new Error(
+      check.reason === 'HTTPS_REQUIRED_FOR_NON_LOOPBACK'
+        ? 'Backend server URL must use https:// (HTTP is only allowed for local loopback).'
+        : check.reason === 'EMBEDDED_CREDENTIALS_FORBIDDEN'
+          ? 'Embedded credentials in server URL are not allowed.'
+          : check.reason === 'LOOPBACK_HTTP_NOT_PERMITTED'
+            ? 'HTTP loopback target requires explicit loopback permission; use https://.'
+            : 'Please enter a valid backend server URL (for example https://pos.yourstore.com).'
+    );
+    err.code = check.reason;
+    throw err;
+  }
+
+  const currentCfg = readBackendConfig(dataDir, { allowLoopbackHttp });
+  const lockStatus = getOriginLockStatus(dataDir);
+  if (
+    currentCfg.targetUrl &&
+    currentCfg.targetUrl.origin !== check.url.origin &&
+    lockStatus.hasUnresolvedOperations
+  ) {
+    const err = new Error(
+      `Cannot switch backend server from ${currentCfg.targetUrl.origin} to ${check.url.origin} while ${lockStatus.pendingOperationsCount || 1} unresolved offline transaction(s) exist.`
+    );
+    err.code = 'BACKEND_SWITCH_BLOCKED_UNRESOLVED_OPS';
+    throw err;
+  }
+
+  const resolvedDir = path.resolve(dataDir);
+  const configDir = resolveWithinDir(resolvedDir, 'config');
+  fs.mkdirSync(configDir, { recursive: true });
+  const configPath = resolveWithinDir(configDir, 'backend.json');
+  const normalizedTarget = normalizeTargetHref(check.url);
+  const tmpPath = path.join(configDir, `.backend.json.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(
+    tmpPath,
+    JSON.stringify(
+      {
+        apiTarget: normalizedTarget,
+        allowLoopbackHttp: check.protocol === 'http:' ? true : allowLoopbackHttp,
+        updatedAt: new Date().toISOString()
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+  fs.renameSync(tmpPath, configPath);
+  return getBackendConfigStatus(resolvedDir, { allowLoopbackHttp });
+}
+
 function isSafeRedirectLocation(locationHeader, targetBaseUrl, allowLoopbackHttp) {
   if (typeof locationHeader !== 'string' || !locationHeader.trim()) return false;
   let resolved;
@@ -251,9 +329,52 @@ function proxyApiRequest(req, res, targetBaseUrl, requestPathWithQuery, proxyOpt
           resHeaders[key] = value;
         }
       }
-      setSecurityHeaders(res);
-      res.writeHead(status, resHeaders);
-      upstreamRes.pipe(res);
+
+      const [pathnameOnly] = requestPathWithQuery.split('?');
+      const shouldInspectJson =
+        typeof proxyOptions.onApiResponse === 'function' &&
+        (pathnameOnly === '/api/auth.php' ||
+          (method === 'POST' && (pathnameOnly === '/api/pos_bill.php' || pathnameOnly === '/api/sync.php')));
+
+      if (!shouldInspectJson) {
+        setSecurityHeaders(res);
+        res.writeHead(status, resHeaders);
+        upstreamRes.pipe(res);
+        return;
+      }
+
+      const resChunks = [];
+      let resBytes = 0;
+      let exceedLimit = false;
+      upstreamRes.on('data', (chunk) => {
+        resChunks.push(chunk);
+        resBytes += chunk.length;
+        if (resBytes > 1024 * 1024) {
+          exceedLimit = true;
+        }
+      });
+      upstreamRes.on('end', () => {
+        const resBuffer = Buffer.concat(resChunks);
+        setSecurityHeaders(res);
+        res.writeHead(status, resHeaders);
+        res.end(resBuffer);
+        if (!exceedLimit) {
+          try {
+            const responseJson = JSON.parse(resBuffer.toString('utf8'));
+            const requestJson = bodyBuffer.length > 0 ? JSON.parse(bodyBuffer.toString('utf8')) : null;
+            proxyOptions.onApiResponse({
+              method,
+              pathname: pathnameOnly,
+              requestPathWithQuery,
+              status,
+              requestJson,
+              responseJson
+            });
+          } catch {
+            // Non-JSON response ignored
+          }
+        }
+      });
     });
 
     upstreamReq.on('timeout', () => {
@@ -318,6 +439,7 @@ async function createBridgeServer(options = {}) {
   const appVersion = options.appVersion || '0.0.0';
   const allowLoopbackHttp = Boolean(options.allowLoopbackHttp);
   const caCert = options.caCert;
+  const onApiResponse = typeof options.onApiResponse === 'function' ? options.onApiResponse : null;
 
   let backendConfig;
   if (options.apiTarget !== undefined) {
@@ -402,7 +524,8 @@ async function createBridgeServer(options = {}) {
       }
       proxyApiRequest(req, res, backendConfig.targetUrl, `${requestPath}${requestSearch}`, {
         allowLoopbackHttp: backendConfig.allowLoopbackHttp,
-        caCert
+        caCert,
+        onApiResponse
       });
       return;
     }
@@ -483,9 +606,22 @@ async function createBridgeServer(options = {}) {
     host,
     port: boundPort,
     origin,
-    backendConfigured: Boolean(backendConfig.targetUrl),
-    backendOrigin: backendConfig.targetUrl ? backendConfig.targetUrl.origin : null,
-    backendRejectedReason: backendConfig.rejectedReason || null,
+    get backendConfigured() {
+      return Boolean(backendConfig.targetUrl);
+    },
+    get backendOrigin() {
+      return backendConfig.targetUrl ? backendConfig.targetUrl.origin : null;
+    },
+    get backendRejectedReason() {
+      return backendConfig.rejectedReason || null;
+    },
+    reloadBackendConfig: () => {
+      if (options.apiTarget !== undefined) {
+        return getBackendConfigStatus(options.dataDir, { allowLoopbackHttp });
+      }
+      backendConfig = readBackendConfig(options.dataDir, { allowLoopbackHttp });
+      return getBackendConfigStatus(options.dataDir, { allowLoopbackHttp });
+    },
     close: () =>
       new Promise((closeResolve) => {
         server.close(() => closeResolve());
@@ -501,5 +637,7 @@ module.exports = {
   validateApiTarget,
   normalizeApiTarget,
   readBackendConfig,
+  getBackendConfigStatus,
+  writeBackendConfig,
   isSafeRedirectLocation
 };

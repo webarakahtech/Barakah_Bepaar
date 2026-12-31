@@ -15,7 +15,7 @@ const webRoot = path.resolve(__dirname, '..');
 const ipcVal = require('./ipc-validation.cjs');
 const localStorageMod = require('./local-storage.cjs');
 const bridgeMod = require('./bridge-server.cjs');
-const { createBridgeServer, validateApiTarget, isSafeRedirectLocation, PRIMARY_BRIDGE_PORT } = bridgeMod;
+const { createBridgeServer, validateApiTarget, isSafeRedirectLocation, PRIMARY_BRIDGE_PORT, getBackendConfigStatus, writeBackendConfig } = bridgeMod;
 
 let passed = 0;
 async function test(name, fn) {
@@ -34,8 +34,24 @@ function httpGet(url, headers = {}) {
   });
 }
 
+// Canonical ASN.1 DER INTEGER value normalization (strips redundant leading 0x00, preserves [0], pads 0x00 iff MSB set)
+function normalizeDerIntBytes(buf) {
+  let start = 0;
+  while (start < buf.length && buf[start] === 0) {
+    start += 1;
+  }
+  let b = buf.subarray(start);
+  if (b.length === 0) {
+    return Buffer.from([0]);
+  }
+  if ((b[0] & 0x80) !== 0) {
+    return Buffer.concat([Buffer.from([0]), b]);
+  }
+  return Buffer.from(b);
+}
+
 // Minimal DER/PEM self-signed X.509 certificate generator (pure Node crypto, cross-platform)
-function generateSelfSignedCert(commonName = '127.0.0.1') {
+function generateSelfSignedCert(commonName = '127.0.0.1', options = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
 
@@ -50,13 +66,21 @@ function generateSelfSignedCert(commonName = '127.0.0.1') {
   const seq = (...parts) => tag(0x30, Buffer.concat(parts));
   const set = (...parts) => tag(0x31, Buffer.concat(parts));
   const oid = (bytes) => tag(0x06, Buffer.from(bytes));
-  const intBuf = (buf) => {
-    const b = (buf[0] & 0x80) ? Buffer.concat([Buffer.from([0]), buf]) : buf;
-    return tag(0x02, b);
-  };
+  const intBuf = (buf) => tag(0x02, normalizeDerIntBytes(buf));
   const utf8 = (s) => tag(0x0c, Buffer.from(s, 'utf8'));
   const utc = (d) => tag(0x17, Buffer.from(d.toISOString().replace(/[-:T]/g, '').slice(2, 14) + 'Z', 'ascii'));
   const bitStr = (buf) => tag(0x03, Buffer.concat([Buffer.from([0]), buf]));
+
+  const serialBytes = options.serialBytes
+    ? Buffer.from(options.serialBytes)
+    : (() => {
+        const rnd = crypto.randomBytes(8);
+        rnd[0] &= 0x7f;
+        if (rnd.every((byte) => byte === 0)) {
+          rnd[rnd.length - 1] = 1;
+        }
+        return rnd;
+      })();
 
   const sha256RsaAlg = seq(oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), tag(0x05, Buffer.alloc(0)));
   const name = seq(set(seq(oid([0x55, 0x04, 0x03]), utf8(commonName))));
@@ -68,7 +92,7 @@ function generateSelfSignedCert(commonName = '127.0.0.1') {
   );
   const tbs = seq(
     tag(0xa0, intBuf(Buffer.from([2]))), // v3
-    intBuf(crypto.randomBytes(8)),
+    intBuf(serialBytes),
     sha256RsaAlg,
     name,
     seq(utc(now), utc(later)),
@@ -108,6 +132,7 @@ await test('preload.cjs uses contextBridge without exposing raw Node/fs/ipcRende
   assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('electronAPI'/);
   assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('electronApp'/);
   assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('barakahFs'/);
+  assert.match(preloadSrc, /contextBridge\.exposeInMainWorld\('barakahDb'/);
   assert.doesNotMatch(preloadSrc, /require\(['"]node:fs['"]\)/);
   assert.doesNotMatch(preloadSrc, /require\(['"]fs['"]\)/);
   assert.doesNotMatch(preloadSrc, /require\(['"]child_process['"]\)/);
@@ -130,7 +155,16 @@ await test('preload.cjs exposes all methods declared in web/src/types/index.ts p
     'getDiagnostic',
     'getDatabaseReadiness',
     'getOriginLockStatus',
-    'reportOutboxStatus'
+    'reportOutboxStatus',
+    'getReadiness',
+    'getSyncCheckpoints',
+    'listOutbox',
+    'upsertCatalogSnapshot',
+    'recordLocalBill',
+    'planBrowserMigration',
+    'executeBrowserMigration',
+    'getBrowserMigrationCutoverStatus',
+    'isLegacyOperationMigrated'
   ];
   for (const m of expectedMethods) {
     assert.ok(preloadSrc.includes(`${m}:`), `Missing method in preload.cjs: ${m}`);
@@ -351,7 +385,7 @@ try {
       await untrustedBridge.close();
     }
 
-    // 7b. Trusted CA cert succeeds and preserves auth headers, while blocking insecure 302 redirect
+  // 7b. Trusted CA cert succeeds and preserves auth headers, while blocking insecure 302 redirect
     const trustedBridge = await createBridgeServer({
       distDir: fakeDist,
       port: 0,
@@ -372,13 +406,125 @@ try {
     }
   });
 
-  // 8. electron-builder.json validity
-  await test('electron-builder.json is valid JSON with asar enabled and safe NSIS data retention', () => {
+  // 7c. Regression test for canonical DER INTEGER serial encoding (OpenSSL 3.5+ / Node 22.24.0 ERR_OSSL_ASN1_ILLEGAL_PADDING)
+  await test('DER INTEGER normalization handles serial edge bytes (0x00, 0x00 0x05, 0x00 0xff, 0x80 0x01) with X509Certificate & TLS', async () => {
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x00])), Buffer.from([0x00]));
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x00, 0x05])), Buffer.from([0x05]));
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x00, 0xff])), Buffer.from([0x00, 0xff]));
+    assert.deepEqual(normalizeDerIntBytes(Buffer.from([0x80, 0x01])), Buffer.from([0x00, 0x80, 0x01]));
+
+    const edgeCases = [
+      { bytes: [0x00], expectedSerialHex: '00' },
+      { bytes: [0x00, 0x05], expectedSerialHex: '05' },
+      { bytes: [0x00, 0xff], expectedSerialHex: 'FF' },
+      { bytes: [0x80, 0x01], expectedSerialHex: '8001' }
+    ];
+
+    const fakeDistEdge = path.join(tempRoot, 'fake-dist-tls-edge');
+    fs.mkdirSync(fakeDistEdge, { recursive: true });
+    fs.writeFileSync(path.join(fakeDistEdge, 'index.html'), '<!doctype html><html><body>TLS Edge</body></html>', 'utf8');
+
+    for (const edge of edgeCases) {
+      const { cert, key } = generateSelfSignedCert('127.0.0.1', { serialBytes: edge.bytes });
+      const x509 = new crypto.X509Certificate(cert);
+      assert.equal(x509.serialNumber.replace(/^0+/, '') || '00', edge.expectedSerialHex.replace(/^0+/, '') || '00');
+
+      const tlsServer = https.createServer({ cert, key }, (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, serial: x509.serialNumber }));
+      });
+      await new Promise((r) => tlsServer.listen(0, '127.0.0.1', r));
+      const port = tlsServer.address().port;
+
+      const untrusted = await createBridgeServer({
+        distDir: fakeDistEdge,
+        port: 0,
+        apiTarget: `https://127.0.0.1:${port}`
+      });
+      try {
+        const failRes = await httpGet(`${untrusted.origin}/api/me.php`);
+        assert.equal(failRes.status, 502);
+        assert.equal(JSON.parse(failRes.body).code, 'DESKTOP_TLS_VERIFICATION_FAILED');
+      } finally {
+        await untrusted.close();
+      }
+
+      const trusted = await createBridgeServer({
+        distDir: fakeDistEdge,
+        port: 0,
+        apiTarget: `https://127.0.0.1:${port}`,
+        caCert: cert
+      });
+      try {
+        const okRes = await httpGet(`${trusted.origin}/api/me.php`);
+        assert.equal(okRes.status, 200);
+        assert.equal(JSON.parse(okRes.body).ok, true);
+      } finally {
+        await trusted.close();
+        await new Promise((r) => tlsServer.close(r));
+      }
+    }
+  });
+
+  // 8. electron-builder.json validity & Phase 7 Windows branding assets
+  await test('electron-builder.json is valid JSON with asar enabled, safe NSIS data retention, and Phase 7 assets', () => {
     const builderPath = path.join(webRoot, 'electron-builder.json');
     const cfg = JSON.parse(fs.readFileSync(builderPath, 'utf8'));
     assert.equal(cfg.asar, true);
     assert.equal(cfg.nsis.deleteAppDataOnUninstall, false);
+    assert.equal(cfg.nsis.createDesktopShortcut, true);
+    assert.equal(cfg.nsis.createStartMenuShortcut, true);
+    assert.equal(cfg.nsis.oneClick, false);
     assert.equal(cfg.extraMetadata.main, 'electron/main.cjs');
+    assert.equal(cfg.extraMetadata.productName, 'Barakah Bepaar');
+    for (const rel of ['build/icon.ico', 'build/icon.png', 'build/installerHeader.bmp', 'build/installerSidebar.bmp', 'build/installer.nsh']) {
+      assert.ok(fs.existsSync(path.join(webRoot, rel)), `Missing Phase 7 asset: ${rel}`);
+    }
+    const nshSrc = fs.readFileSync(path.join(webRoot, 'build/installer.nsh'), 'utf8');
+    assert.doesNotMatch(nshSrc, /IfFileExists\s+.*\s+\+\d+/, 'installer.nsh must use LogicLib ${If} ${FileExists} instead of brittle relative opcode jumps');
+    assert.match(nshSrc, /\$\{If\}\s+\$\{FileExists\}/);
+    const mainSrc = fs.readFileSync(path.join(webRoot, 'electron/main.cjs'), 'utf8');
+    assert.match(mainSrc, /clearStorageData\(\{\s*storages:\s*\['serviceworkers',\s*'cachestorage'\]\s*\}\)/);
+  });
+
+  // 9. Phase 7 backend-config IPC validation & live reload without origin switch
+  await test('writeBackendConfig validates HTTPS, blocks switch with unresolved ops, and hot-reloads bridge', async () => {
+    const fakeDistP7 = path.join(tempRoot, 'fake-dist-phase7');
+    const cfgDataDir = path.join(tempRoot, 'data-phase7-cfg');
+    fs.mkdirSync(fakeDistP7, { recursive: true });
+    fs.writeFileSync(path.join(fakeDistP7, 'index.html'), '<!doctype html><html><body>Phase 7</body></html>', 'utf8');
+    localStorageMod.initializeLocalDataDir(cfgDataDir, { appVersion: '1.21.1' });
+
+    assert.throws(() => ipcVal.validateBackendConfigArgs({ apiTarget: 'https://x.test', sql: 'SELECT 1' }), /disallowed field/);
+    assert.throws(() => writeBackendConfig(cfgDataDir, { apiTarget: 'http://retail.example.com' }), /https:\/\//i);
+    assert.throws(() => writeBackendConfig(cfgDataDir, { apiTarget: 'https://user:pass@retail.example.com' }), /credentials/i);
+
+    const bridge = await createBridgeServer({ distDir: fakeDistP7, dataDir: cfgDataDir, port: 0 });
+    try {
+      const beforeHealth = await httpGet(`${bridge.origin}/__barakah_health`);
+      assert.equal(JSON.parse(beforeHealth.body).backendConfigured, false);
+
+      const saved = writeBackendConfig(cfgDataDir, { apiTarget: 'https://pos-a.example.com/api-root/' });
+      assert.equal(saved.configured, true);
+      assert.equal(saved.apiTarget, 'https://pos-a.example.com/api-root');
+      const reloaded = bridge.reloadBackendConfig();
+      assert.equal(reloaded.origin, 'https://pos-a.example.com');
+
+      const afterHealth = await httpGet(`${bridge.origin}/__barakah_health`);
+      const healthJson = JSON.parse(afterHealth.body);
+      assert.equal(healthJson.backendConfigured, true);
+      assert.equal(healthJson.backendOrigin, 'https://pos-a.example.com');
+
+      localStorageMod.updatePendingOperationsState(cfgDataDir, { pendingCount: 2 });
+      assert.throws(
+        () => writeBackendConfig(cfgDataDir, { apiTarget: 'https://pos-b.example.com' }),
+        /unresolved offline transaction/i
+      );
+      const sameOriginUpdate = writeBackendConfig(cfgDataDir, { apiTarget: 'https://pos-a.example.com/v2' });
+      assert.equal(sameOriginUpdate.apiTarget, 'https://pos-a.example.com/v2');
+    } finally {
+      await bridge.close();
+    }
   });
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });

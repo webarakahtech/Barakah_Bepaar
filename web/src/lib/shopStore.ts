@@ -12,6 +12,7 @@ import {
 } from './apiClient';
 import {
   acknowledgeQueuedDeltaOp,
+  bumpLocalStoreEpoch,
   enqueueAdminDeltaOp,
   enqueueBillForSync,
   generateOperationId,
@@ -183,7 +184,7 @@ export interface AdminBill {
   paymentBreakdown?: PaymentSplitBreakdown;
   status: 'Completed' | 'Credit Pending' | 'Cancelled';
   saleType: 'Retail' | 'Wholesale';
-  syncStatus?: 'pending' | 'synced' | 'rejected';
+  syncStatus?: 'pending' | 'synced' | 'rejected' | 'outcome_unknown';
   syncError?: string;
   syncGeneration?: number;
   payloadHash?: string;
@@ -1994,9 +1995,12 @@ export function collectCustomerUdharPayment(
   };
 }
 
-export function saveAdminStore(data: AdminStoreData): boolean {
+export function saveAdminStore(data: AdminStoreData, options: { fromServerSync?: boolean } = {}): boolean {
   try {
     localStorage.setItem(ADMIN_STORE_KEY, JSON.stringify(data));
+    if (!options.fromServerSync) {
+      bumpLocalStoreEpoch();
+    }
     return true;
   } catch {
     return false;
@@ -2956,6 +2960,7 @@ export function recordPosInvoiceToAdminStore(
     : undefined;
 
   const uniqueBillId = existingBill ? existingBill.id : `${shopCode}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const stableOperationId = existingBill?.operationId || generateOperationId('bill');
   const dateCompact = todayStr(0).replace(/-/g, '').slice(2);
   const prefixedBillNo = existingBill
     ? existingBill.billNo
@@ -3081,6 +3086,7 @@ export function recordPosInvoiceToAdminStore(
     status: pendingAmount > 0 ? 'Credit Pending' : 'Completed',
     saleType: inv.rateType.toLowerCase().includes('wholesale') || inv.rateType.includes('3') ? 'Wholesale' : 'Retail',
     syncStatus: 'pending',
+    operationId: stableOperationId,
     items: lineItems,
     ...editMetadata
   };
@@ -3189,12 +3195,19 @@ export function recordPosInvoiceToAdminStore(
     bills: nextBills
   });
 
-  void enqueueBillForSync(newBill).then((queued) => {
+  lastPendingBillEnqueuePromise = enqueueBillForSync(newBill).then((queued) => {
     if (queued && typeof navigator !== 'undefined' && navigator.onLine && getApiToken()) {
       void syncOfflineData();
     }
+    return queued;
   });
   return newBill;
+}
+
+let lastPendingBillEnqueuePromise: Promise<boolean> = Promise.resolve(true);
+
+export async function awaitPendingBillEnqueue(): Promise<boolean> {
+  return lastPendingBillEnqueuePromise;
 }
 
 function sendShopDeltaWithRevision(
@@ -4806,7 +4819,7 @@ export function upsertProductInStore(product: AdminProduct): AdminStoreData {
   return nextStore;
 }
 
-export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
+export function upsertCustomerInStore(customer: AdminCustomer, options: { skipApiSync?: boolean } = {}): AdminStoreData {
   const store = loadAdminStore();
   const cleanCode = customer.code.trim().toUpperCase();
   const normalized: AdminCustomer = { ...customer, code: cleanCode };
@@ -4816,8 +4829,10 @@ export function upsertCustomerInStore(customer: AdminCustomer): AdminStoreData {
   else nextCusts.push(normalized);
   const nextStore = { ...store, customers: nextCusts };
   saveAdminStore(nextStore);
-  window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
-  if (getApiToken()) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('barakah:store-synced', { detail: nextStore }));
+  }
+  if (getApiToken() && !options.skipApiSync) {
     const payload = { customer: normalized };
     sendShopDeltaWithRevision('upsert_customer', payload);
   }

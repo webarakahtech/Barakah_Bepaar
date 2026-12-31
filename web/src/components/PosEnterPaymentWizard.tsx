@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+const useSafeLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 import { Customer, PaymentDetails, PosPaymentMode, UpiSlotId } from '../types';
 import { UpiAccountConfig } from '../lib/shopStore';
 import {
@@ -8,6 +9,7 @@ import {
   findCustomerByPhone,
   normalizePhoneDigits
 } from '../lib/posBillingHelpers';
+import { isPaymentAuthorizedForCashDrawer, loadHardwareSettings } from '../lib/hardwareBridge';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
@@ -64,6 +66,7 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const gpaySubmitRef = useRef<HTMLButtonElement>(null);
 
   const submitLockRef = useRef(false);
+  const wasOpenRef = useRef(false);
   const [step, setStep] = useState<WizardStep>('credit_ask');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -81,9 +84,16 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const [cashInput, setCashInput] = useState('0.00');
   const [gpaySplitTouched, setGpaySplitTouched] = useState(false);
 
-  // Initialize fresh state whenever wizard opens
-  useEffect(() => {
-    if (!isOpen) return;
+  // Initialize fresh state strictly on closed -> open transition BEFORE paint so stale steps never flash
+  useSafeLayoutEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = true;
     submitLockRef.current = false;
     setIsSubmitting(false);
     setErrorMsg('');
@@ -123,20 +133,33 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
     setGpaySplitTouched(false);
   }, [isOpen, netAmount, activeCustomer, initialPayment, upiAccounts]);
 
-  // Focus appropriate primary control whenever step changes
-  useEffect(() => {
+  // Focus appropriate primary control cleanly on step transitions without stealing focus asynchronously
+  useSafeLayoutEffect(() => {
     if (!isOpen) return;
-    const id = requestAnimationFrame(() => {
-      if (step === 'credit_ask') {
-        creditNoBtnRef.current?.focus();
-      } else if (step === 'credit_details') {
+    const shouldFocusDefaultControl = () => {
+      const active = document.activeElement;
+      return !active || active === document.body || active === modalRef.current || !modalRef.current?.contains(active);
+    };
+    if (step === 'credit_details') {
+      if (shouldFocusDefaultControl()) {
         creditAmtRef.current?.focus();
         creditAmtRef.current?.select();
-      } else if (step === 'gpay_ask') {
-        gpayNoBtnRef.current?.focus();
-      } else if (step === 'gpay_details') {
+      }
+      return;
+    }
+    if (step === 'gpay_details') {
+      if (shouldFocusDefaultControl()) {
         gpayAmtRef.current?.focus();
         gpayAmtRef.current?.select();
+      }
+      return;
+    }
+    const id = requestAnimationFrame(() => {
+      if (!shouldFocusDefaultControl()) return;
+      if (step === 'credit_ask') {
+        creditNoBtnRef.current?.focus();
+      } else if (step === 'gpay_ask') {
+        gpayNoBtnRef.current?.focus();
       }
     });
     return () => cancelAnimationFrame(id);
@@ -145,8 +168,49 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   useModalFocusTrap({
     isOpen,
     containerRef: modalRef,
+    initialFocusRef: creditNoBtnRef,
     higherModalSelector: '[data-bb-top-modal="pos-dialog"]',
-    onClose
+    onClose,
+    onKeyDown: e => {
+      if (e.key === 'F2' && (step === 'credit_ask' || step === 'gpay_ask')) {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpenOtherPaymentModal();
+        return true;
+      }
+      if ((step === 'credit_ask' || step === 'gpay_ask') && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'y') {
+          e.preventDefault();
+          e.stopPropagation();
+          setStep(step === 'credit_ask' ? 'credit_details' : 'gpay_details');
+          return true;
+        }
+        if (lower === 'n') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (step === 'credit_ask') {
+            setStep('gpay_ask');
+          } else {
+            void runFinalizeOnce({
+              payment: {
+                mode: 'CASH',
+                amount: netAmount,
+                paidAmount: netAmount,
+                changeAmount: 0
+              }
+            });
+          }
+          return true;
+        }
+      }
+      if (e.repeat && e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        return true;
+      }
+      return false;
+    }
   });
 
   if (!isOpen) return null;
@@ -154,6 +218,31 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
   const selectedUpiCfg = upiAccounts.find(a => a.id === upiSlot) || upiAccounts[0];
   const creditCalc = computeCreditAllocationBreakdown(netAmount, creditInput);
   const gpayCalc = computeGPayCashSplitBreakdown(netAmount, gpayInput, cashInput);
+  const hwSettings = loadHardwareSettings();
+  const creditDrawerAuthorized =
+    hwSettings.cashDrawerEnabled &&
+    isPaymentAuthorizedForCashDrawer({
+      paymentMode: creditCalc.isFullCredit ? 'CREDIT' : upfrontMode === 'CASH' ? 'SPLIT' : upfrontMode,
+      cashAmount: !creditCalc.isFullCredit && upfrontMode === 'CASH' ? creditCalc.payableNowAmount : 0,
+      isEstimate: false,
+      openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+    });
+  const gpayAskCashAuthorized =
+    hwSettings.cashDrawerEnabled &&
+    isPaymentAuthorizedForCashDrawer({
+      paymentMode: 'CASH',
+      cashAmount: netAmount,
+      isEstimate: false,
+      openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+    });
+  const gpayDetailsDrawerAuthorized =
+    hwSettings.cashDrawerEnabled &&
+    isPaymentAuthorizedForCashDrawer({
+      paymentMode: gpayCalc.mode,
+      cashAmount: gpayCalc.cashAmount,
+      isEstimate: false,
+      openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+    });
 
   const runFinalizeOnce = async (payload: EnterWizardSubmitPayload) => {
     if (submitLockRef.current || isSubmitting) return;
@@ -183,9 +272,14 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
       setNameInput(found.name);
       return;
     }
-    if (matchedCustomer && normalizePhoneDigits(matchedCustomer.phone1) !== normalizePhoneDigits(raw)) {
+    const normRaw = normalizePhoneDigits(raw);
+    if (
+      matchedCustomer &&
+      normalizePhoneDigits(matchedCustomer.phone1) !== normRaw &&
+      normalizePhoneDigits(matchedCustomer.phone2) !== normRaw
+    ) {
       // Only detach matched customer if cashier changed away from that customer's phone
-      if (raw.trim() !== (matchedCustomer.phone1 || '').trim()) {
+      if (raw.trim() !== (matchedCustomer.phone1 || '').trim() && raw.trim() !== (matchedCustomer.phone2 || '').trim()) {
         setMatchedCustomer(undefined);
       }
     }
@@ -649,6 +743,26 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                 </div>
               )}
 
+              {hwSettings.cashDrawerEnabled && (
+                <div
+                  data-testid="wizard-drawer-status"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: creditDrawerAuthorized ? '#166534' : '#475569',
+                    background: creditDrawerAuthorized ? '#F0FDF4' : '#F8FAFC',
+                    border: `1px solid ${creditDrawerAuthorized ? '#86EFAC' : '#CBD5E1'}`,
+                    padding: '3px 8px'
+                  }}
+                >
+                  {creditDrawerAuthorized
+                    ? 'Cash Drawer: Opens on Save (Cash received upfront)'
+                    : creditCalc.isFullCredit
+                      ? 'Cash Drawer: Locked (Full Credit sale)'
+                      : 'Cash Drawer: Stays closed (Non-cash upfront)'}
+                </div>
+              )}
+
               {errorMsg && (
                 <div role="alert" style={{ fontSize: 11.5, fontWeight: 'bold', color: '#B91C1C', background: '#FEE2E2', padding: '5px 8px', border: '1px solid #EF4444' }}>
                   {errorMsg}
@@ -746,6 +860,21 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                   ஆம் (GPay)
                 </button>
               </div>
+              {hwSettings.cashDrawerEnabled && (
+                <div
+                  data-testid="wizard-drawer-status"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: gpayAskCashAuthorized ? '#166534' : '#475569',
+                    marginBottom: 6
+                  }}
+                >
+                  {gpayAskCashAuthorized
+                    ? 'Cash Drawer: Auto-opens on இல்லை (Cash) save'
+                    : 'Cash Drawer: Disabled / Manual'}
+                </div>
+              )}
               {errorMsg && (
                 <div role="alert" style={{ fontSize: 11.5, fontWeight: 'bold', color: '#B91C1C', background: '#FEE2E2', padding: '5px 8px', border: '1px solid #EF4444', marginBottom: 8 }}>
                   {errorMsg}
@@ -847,6 +976,24 @@ export const PosEnterPaymentWizard: React.FC<PosEnterPaymentWizardProps> = ({
                   />
                 </div>
               </div>
+
+              {hwSettings.cashDrawerEnabled && (
+                <div
+                  data-testid="wizard-drawer-status"
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    color: gpayDetailsDrawerAuthorized ? '#166534' : '#475569',
+                    background: gpayDetailsDrawerAuthorized ? '#F0FDF4' : '#F8FAFC',
+                    border: `1px solid ${gpayDetailsDrawerAuthorized ? '#86EFAC' : '#CBD5E1'}`,
+                    padding: '3px 8px'
+                  }}
+                >
+                  {gpayDetailsDrawerAuthorized
+                    ? `Cash Drawer: Opens on Save (Cash ₹${gpayCalc.cashAmount.toFixed(2)})`
+                    : 'Cash Drawer: Locked (GPay / UPI only — ₹0 Cash)'}
+                </div>
+              )}
 
               {errorMsg && (
                 <div role="alert" style={{ fontSize: 11.5, fontWeight: 'bold', color: '#B91C1C', background: '#FEE2E2', padding: '5px 8px', border: '1px solid #EF4444' }}>

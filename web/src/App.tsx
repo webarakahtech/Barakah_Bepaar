@@ -19,8 +19,25 @@ import {
   revalidateServerAuth
 } from './lib/apiClient';
 import { useModalFocusTrap } from './lib/useModalFocusTrap';
-import { getOutcomeUnknownCount, getPendingOutboxCount, getPersistedStoreRevision, getRejectedOutboxCount, hasPendingAdminSync, initOfflineSyncEngine, setPersistedStoreRevision, STORE_SYNCED_EVENT, syncOfflineData } from './lib/offlineSync';
-import { hydrateAdminStoreDefaults, saveAdminStore } from './lib/shopStore';
+import {
+  bootstrapDesktopSqliteForSession,
+  getActiveSyncPromise,
+  getLocalStoreEpoch,
+  getOutcomeUnknownCount,
+  getPendingOutboxCount,
+  getPersistedStoreRevision,
+  getRejectedOutboxCount,
+  hasPendingAdminSync,
+  hasSqliteDesktopBridge,
+  initOfflineSyncEngine,
+  mirrorCatalogSnapshotToDesktopSqlite,
+  resolveDesktopAuthScope,
+  setPersistedStoreRevision,
+  STORE_SYNCED_EVENT,
+  syncOfflineData,
+  wasOnlineAutoSyncTriggeredWithin
+} from './lib/offlineSync';
+import { hydrateAdminStoreDefaults, loadAdminStore, saveAdminStore } from './lib/shopStore';
 import { getPermissionsForUser, savePermissionsForUser, UserLevel } from './lib/userStore';
 import './styles/classicTheme.css';
 
@@ -592,6 +609,25 @@ export const App: React.FC = () => {
 
     const verifyAndSyncSession = async (isReconnectEvent: boolean) => {
       if (cancelled) return;
+      if (hasSqliteDesktopBridge()) {
+        const sqlScope = resolveDesktopAuthScope({
+          username: currentUser.username,
+          role: currentUser.role as UserLevel,
+          shopId: currentUser.shopId
+        });
+        if (sqlScope) {
+          try {
+            await bootstrapDesktopSqliteForSession(sqlScope, {
+              loadStore: loadAdminStore,
+              saveStore: saveAdminStore,
+              hydrateDefaults: hydrateAdminStoreDefaults
+            });
+          } catch {
+            // Preserve active session continuity if bootstrap encounters transient issues
+          }
+        }
+      }
+      if (cancelled) return;
       if (runActiveExpiryCheck(false)) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
@@ -657,9 +693,15 @@ export const App: React.FC = () => {
       }
 
       try {
-        await syncOfflineData();
+        const activeSync = getActiveSyncPromise();
+        if (isReconnectEvent && activeSync) {
+          await activeSync;
+        } else if (!isReconnectEvent || !wasOnlineAutoSyncTriggeredWithin(2500)) {
+          await syncOfflineData();
+        }
         if (cancelled) return;
         const revBeforeFetch = getPersistedStoreRevision();
+        const epochBeforeFetch = getLocalStoreEpoch();
         const storeRes = await fetchStoreFromApi();
         if (
           !cancelled &&
@@ -673,15 +715,19 @@ export const App: React.FC = () => {
         ) {
           const latestRev = getPersistedStoreRevision();
           const revAdvancedDuringFetch = revBeforeFetch !== null && latestRev !== null && latestRev > revBeforeFetch;
+          const epochAdvancedDuringFetch = getLocalStoreEpoch() !== epochBeforeFetch;
           const incomingOld =
             typeof storeRes.storeRevision === 'number' &&
             latestRev !== null &&
             Math.floor(storeRes.storeRevision) < latestRev;
-          if (!revAdvancedDuringFetch && !incomingOld) {
+          if (!revAdvancedDuringFetch && !epochAdvancedDuringFetch && !incomingOld) {
             const hydrated = hydrateAdminStoreDefaults(storeRes.store);
-            if (saveAdminStore(hydrated)) {
+            if (saveAdminStore(hydrated, { fromServerSync: true })) {
               if (typeof storeRes.storeRevision === 'number') {
                 setPersistedStoreRevision(storeRes.storeRevision);
+              }
+              if (hasSqliteDesktopBridge()) {
+                await mirrorCatalogSnapshotToDesktopSqlite(hydrated, storeRes.storeRevision);
               }
               window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
             }

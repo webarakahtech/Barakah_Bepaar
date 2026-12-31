@@ -162,14 +162,9 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
         return;
       }
 
-      // Prevent background POS / MDI global function, nav, or modifier shortcuts from firing behind dialog
+      // Prevent background POS / MDI global function or modifier shortcuts from firing behind dialog
       if (/^F\d{1,2}$/.test(e.key)) {
         e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        return;
-      }
-      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.stopPropagation();
         e.stopImmediatePropagation();
         return;
@@ -182,6 +177,17 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
           return;
         }
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+      }
+    };
+
+    // Block Arrow navigation keys after React's delegated root listeners run inside the modal,
+    // so modal buttons/controls (e.g. Yes/No choices) handle arrows without leaking to window-level MDI nav.
+    const handleBubbleKeyDown = (e: KeyboardEvent) => {
+      if (isBlockedByHigher()) return;
+      if (!containerRef.current) return;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.stopPropagation();
         e.stopImmediatePropagation();
       }
@@ -201,6 +207,7 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
     // Attach modal keyboard & focusin trap synchronously on commit alongside `inert`
     // so fast Escape/Tab presses immediately after mount never slip past post-paint effects.
     window.addEventListener('keydown', handleKeyDown, true);
+    document.addEventListener('keydown', handleBubbleKeyDown, false);
     document.addEventListener('focusin', handleFocusIn, true);
 
     const focusInitial = () => {
@@ -225,6 +232,7 @@ export function useModalFocusTrap(options: UseModalFocusTrapOptions): void {
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
+      document.removeEventListener('keydown', handleBubbleKeyDown, false);
       document.removeEventListener('focusin', handleFocusIn, true);
       if (rafId) {
         if (typeof window.cancelAnimationFrame === 'function') {

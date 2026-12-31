@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Product, CartItem, Customer, PaymentDetails, Invoice, Estimation } from '../types';
 import { SEED_PRODUCTS, SEED_CUSTOMERS } from '../data/seedData';
 import { PaymentModal } from './PaymentModal';
@@ -8,25 +8,34 @@ import { ThermalReceiptModal } from './ThermalReceiptModal';
 import { TransferSlipModal } from './TransferSlipModal';
 import { GridNumericInput } from './GridCellInput';
 import {
+  awaitPendingBillEnqueue,
+  loadAdminStore,
   recordPosInvoiceToAdminStore,
+  saveAdminStore,
   getSharedProductsForPos,
   getSharedCustomersForPos,
   getSharedInvoicesForPos,
   getNextInvoiceSeqForShop,
   getConfiguredUpiAccounts,
-  loadAdminStore,
   upsertCustomerInStore,
   AdminCustomer,
   ShopTransferRecord,
   UpiAccountConfig
 } from '../lib/shopStore';
-import { generateOperationId, STORE_SYNCED_EVENT } from '../lib/offlineSync';
+import {
+  generateOperationId,
+  getOutboxStorageError,
+  hasSqliteDesktopBridge,
+  setPersistedStoreRevision,
+  STORE_SYNCED_EVENT
+} from '../lib/offlineSync';
 import { checkAndEnforceActiveAuthExpiry, getApiSessionIdentity, getApiToken, sendAdminDeltaToApi } from '../lib/apiClient';
 import { getPermissionsForUser } from '../lib/userStore';
 import { getCompatibleUnits, getUnitFactorToBase, summarizePosCartQuantities, validatePosSellingAndBaseQty } from '../lib/uom';
 import {
   applyActiveOfferWithSubMasters,
   apportionPosInvoiceTax,
+  buildPosProductSearchIndex,
   checkCumulativeCartMasterStock,
   computeInclusiveTaxAmount,
   computeInvoiceNetRoundOff,
@@ -34,8 +43,8 @@ import {
   computePosLineTotal,
   computePosTaxBreakdown,
   computePosUnitChangeQuote,
-  filterAndRankPosProducts,
-  findDirectPosProductMatch,
+  filterAndRankPosProductsIndexed,
+  findDirectPosProductMatchIndexed,
   findScaleBarcodeProductMatch,
   formatPosQty,
   formatPosUnitRate,
@@ -50,6 +59,11 @@ import {
   validateEntireCartStrictStock,
   validatePosFinancialInputs
 } from '../lib/posBillingHelpers';
+import {
+  isPaymentAuthorizedForCashDrawer,
+  loadHardwareSettings,
+  triggerAuthorizedCashDrawer
+} from '../lib/hardwareBridge';
 import { formatPackAndPiecesBreakdown } from '../lib/masterHelpers';
 import { extractTamilSegment, formatUnifiedProductName } from '../lib/tamilKeyboard';
 import { posAlert, posConfirm } from '../lib/posDialog';
@@ -80,6 +94,33 @@ const parseDMY = (rawStr: string): number | null => {
   const fullYear = y < 100 ? 2000 + y : y;
   return new Date(fullYear, m - 1, d).getTime();
 };
+
+// Isolated 1-second clock prevents full 4,000-line POS tree re-renders every second while preserving bold CR-02 DD/MM/YYYY + live time
+const PosLiveClock: React.FC = React.memo(() => {
+  const [nowParts, setNowParts] = useState(() => {
+    const d = new Date();
+    return {
+      dateStr: d.toLocaleDateString('en-GB'),
+      timeStr: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    };
+  });
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const d = new Date();
+      setNowParts({
+        dateStr: d.toLocaleDateString('en-GB'),
+        timeStr: d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <>
+      <span data-testid="pos-live-date" style={{ fontWeight: 'bold' }}>{nowParts.dateStr}</span>
+      <span data-testid="pos-live-time" style={{ fontWeight: 'bold' }}>{nowParts.timeStr}</span>
+    </>
+  );
+});
 
 interface PosBillingScreenProps {
   onOpenSettings: () => void;
@@ -143,6 +184,17 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const [showBarcodeCol, setShowBarcodeCol] = useState<boolean>(() => loadBcodePreference());
   const isEnglishOnly = isEnglishMode;
   const [showName, setShowName] = useState(true);
+  const [hardwareWarningMsg, setHardwareWarningMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(POS_BCODE_PREF_KEY, String(showBarcodeCol));
+    } catch {}
+    if (!showBarcodeCol) {
+      setEntryBarcode('');
+      setIsAutoCompleteOpen(false);
+    }
+  }, [showBarcodeCol]);
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'info' | 'list' | 'transfer'>('info');
@@ -151,8 +203,6 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   // Invoice & Customer Fields
   const [invoiceNo, setInvoiceNo] = useState(() => `SI${getNextInvoiceSeqForShop(shopId)}`);
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toLocaleDateString('en-GB'));
-  const [currentDateStr, setCurrentDateStr] = useState(() => new Date().toLocaleDateString('en-GB'));
-  const [currentTime, setCurrentTime] = useState(() => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
   const [rateType, setRateType] = useState('1 RRate');
   const [customerCodeInput, setCustomerCodeInput] = useState('F1');
   const [customerNameInput, setCustomerNameInput] = useState('Cash');
@@ -313,33 +363,28 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     if (activeTab === 'list') scrollActiveRowIntoView(listGridRef.current);
   }, [activeTab, listSelectedRow]);
 
-  // Clock timer (live DD/MM/YYYY + local time without altering saved historical invoiceDate)
-  useEffect(() => {
-    const updateClock = () => {
-      const now = new Date();
-      setCurrentDateStr(now.toLocaleDateString('en-GB'));
-      setCurrentTime(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
-    };
-    const timer = setInterval(updateClock, 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   // Initial focus on active product entry box (Barcode when BCODE enabled, Code when disabled)
   useEffect(() => {
     focusProductEntry();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [showBarcodeCol]);
 
   // Calculate Rate & Floor based on selected product and rate type
   const getProductRate = (prod: Product): number => {
     return resolvePosRateAndFloorForTier(prod, rateType).rate;
   };
 
-  // Filtered products & active sub-masters ranked so exact code/barcode matches appear first
-  const filteredProducts = filterAndRankPosProducts(
-    products,
-    showBarcodeCol ? (entryName || entryBarcode) : entryName,
-    { includeBarcode: showBarcodeCol }
+  // Pre-normalized O(1) lookup index + capped ranking for 10,000+ SKU responsiveness (gating barcode lookup by BCODE)
+  const productSearchIndex = useMemo(() => buildPosProductSearchIndex(products), [products]);
+  const filteredProducts = useMemo(
+    () =>
+      filterAndRankPosProductsIndexed(
+        productSearchIndex,
+        showBarcodeCol ? (entryName || entryBarcode) : entryName,
+        80,
+        { allowBarcodeLookup: showBarcodeCol }
+      ),
+    [productSearchIndex, entryName, entryBarcode, showBarcodeCol]
   );
 
   const getProductSlabs = (prod: Product): { mrp: number; rate: number; prate: number }[] => {
@@ -392,7 +437,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const handleSelectProduct = (prod: Product) => {
     setSelectedProduct(prod);
     setEntryCode(prod.code);
-    setEntryBarcode(prod.barcode);
+    setEntryBarcode(showBarcodeCol ? prod.barcode : '');
     setEntryName(prod.name);
     setEntryMrp(formatPosUnitRate(prod.mrp));
     const r = getProductRate(prod);
@@ -744,19 +789,22 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setEntryValue(computePosLineTotal(q, r).toFixed(2));
   };
 
-  // Add Item to Table
-  const handleAddItem = () => {
-    if (!selectedProduct) {
-      const rawScan = showBarcodeCol ? entryBarcode.trim() : entryCode.trim();
-      const directFound = findDirectPosProductMatch(products, rawScan, entryName, { includeBarcode: showBarcodeCol });
-      if (directFound) {
-        handleSelectProduct(directFound);
-        return;
-      }
+  // Add Item to Table (barcode-specific scanning/lookup runs only when BCODE is checked; manual code/name always preserved)
+  const resolveScanOrEntryProduct = (explicitScan?: string) => {
+    const rawScan = (explicitScan !== undefined ? explicitScan : (showBarcodeCol ? entryBarcode : entryCode)).trim();
+    const directFound = findDirectPosProductMatchIndexed(
+      productSearchIndex,
+      rawScan,
+      entryName,
+      { allowBarcodeLookup: showBarcodeCol }
+    );
+    if (directFound) {
+      handleSelectProduct(directFound);
+      return true;
+    }
+    if (showBarcodeCol && !disableWeighingMachine) {
       const scaleAdminStore = loadAdminStore();
-      const scaleHit = showBarcodeCol && !disableWeighingMachine
-        ? findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits)
-        : null;
+      const scaleHit = findScaleBarcodeProductMatch(rawScan, products, scaleAdminStore.products, scaleAdminStore.baseUnits);
       if (scaleHit) {
         const baseRate = getProductRate(scaleHit.prod);
         const unitSel = scaleHit.prod.variantId ? '__variant__' : scaleHit.prod.unit;
@@ -768,6 +816,15 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
           scaleHit.prod.mrp,
           getTaxPercentFromSlab(scaleHit.prod.taxSlabId)
         );
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handleAddItem = () => {
+    if (!selectedProduct) {
+      if (resolveScanOrEntryProduct()) {
         return;
       }
       void posAlert(
@@ -1319,7 +1376,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       const newEst: Estimation = {
         estimateCode: `EST-${Date.now().toString().slice(-4)}`,
         date: invoiceDate,
-        time: currentTime,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
         customer: activeCustomer,
         items: cartItems,
         grossAmount: totalGrossAmt,
@@ -1385,7 +1442,11 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   };
 
   // Unified Finalize & Save Invoice (used by Enter Wizard and F2 PaymentModal)
-  const finalizeAndSaveInvoice = (finalPayment: PaymentDetails, shouldPrint: boolean, customerOverride?: Customer): boolean => {
+  const finalizeAndSaveInvoice = async (
+    finalPayment: PaymentDetails,
+    shouldPrint: boolean,
+    customerOverride?: Customer
+  ): Promise<boolean> => {
     const effectiveCustomer = customerOverride || activeCustomer;
     if (checkAndEnforceActiveAuthExpiry().expired) {
       setIsSaveConfirmOpen(false);
@@ -1587,7 +1648,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       id: editingBillId || `inv-${Date.now()}`,
       invoiceNo: invoiceNo,
       date: invoiceDate,
-      time: currentTime,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       customer: effectiveCustomer,
       rateType,
       items: apportionedForSave.items,
@@ -1612,7 +1673,24 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       createdAt: editingOriginalInv?.createdAt || new Date().toISOString()
     };
 
+    const preSaveStoreSnapshot = hasSqliteDesktopBridge() ? loadAdminStore() : null;
     const savedBill = recordPosInvoiceToAdminStore(newInv, cashierUsername, shopId, editingBillId || undefined);
+    const persistedOk = await awaitPendingBillEnqueue();
+    if (!persistedOk && preSaveStoreSnapshot) {
+      saveAdminStore(preSaveStoreSnapshot);
+      setProducts(getSharedProductsForPos(shopId));
+      const rolledCust = getSharedCustomersForPos();
+      setCustomers(rolledCust);
+      setInvoicesHistory(getSharedInvoicesForPos(shopId));
+      void posAlert(
+        getOutboxStorageError() ||
+          (isEnglishOnly
+            ? 'Failed to commit bill into local SQLite database. Transaction was rolled back.'
+            : 'உள்ளூர் SQLite தரவுத்தளத்தில் பில்லை சேமிக்க முடியவில்லை. பரிவர்த்தனை ரத்து செய்யப்பட்டது.'),
+        { title: isEnglishOnly ? 'Local Database Rollback' : 'தரவுத்தளப் பிழை', tone: 'warning' }
+      );
+      return false;
+    }
     setProducts(getSharedProductsForPos(shopId));
     const freshCustomers = getSharedCustomersForPos();
     setCustomers(freshCustomers);
@@ -1630,6 +1708,44 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     setLatestInvoice(enrichedInv);
     window.barakahFs?.appendTransaction({ type: isEdit ? 'INVOICE_EDIT' : 'INVOICE', ...enrichedInv }).catch(() => {});
     window.barakahFs?.saveSnapshot(`invoice_${savedBill.billNo}`, enrichedInv).catch(() => {});
+
+    // Trigger cash drawer kick ONLY after invoice commit is confirmed for valid cash/authorized payments (deduped per bill)
+    setHardwareWarningMsg(null);
+    const hwSettings = loadHardwareSettings();
+    const cashPaidForDrawer =
+      finalPayment.mode === 'CASH'
+        ? Number(finalPayment.paidAmount || 0)
+        : finalPayment.mode === 'SPLIT'
+          ? Number(finalPayment.split?.cashAmount || 0)
+          : 0;
+    if (
+      !isEdit &&
+      !newInv.isEstimate &&
+      persistedOk &&
+      hwSettings.cashDrawerEnabled &&
+      cashPaidForDrawer > 0 &&
+      isPaymentAuthorizedForCashDrawer({
+        paymentMode: finalPayment.mode,
+        cashAmount: cashPaidForDrawer,
+        isEstimate: false,
+        openDrawerOnCashOnly: hwSettings.openDrawerOnCashOnly
+      })
+    ) {
+      void triggerAuthorizedCashDrawer({
+        paymentMode: finalPayment.mode,
+        cashAmount: cashPaidForDrawer,
+        billId: savedBill.id,
+        billNo: savedBill.billNo,
+        operationId: savedBill.operationId,
+        isEstimate: false,
+        authorized: true,
+        reason: `BILL_${savedBill.billNo}_${finalPayment.mode}`
+      }).then(drawerRes => {
+        if (!drawerRes.ok && drawerRes.code !== 'HARDWARE_BRIDGE_UNAVAILABLE') {
+          setHardwareWarningMsg(drawerRes.message || 'Cash drawer disconnected or failed to open.');
+        }
+      });
+    }
 
     if (shouldPrint) {
       setIsReceiptModalOpen(true);
@@ -1691,11 +1807,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       };
       try {
         const res = await sendAdminDeltaToApi('upsert_customer', { customer: newAdminCust }, generateOperationId('cust'));
+        if (typeof res?.storeRevision === 'number') {
+          setPersistedStoreRevision(res.storeRevision);
+        }
         const serverCust = (res && typeof res === 'object' && 'customer' in res && (res as { customer?: AdminCustomer }).customer)
           ? (res as { customer: AdminCustomer }).customer
           : newAdminCust;
         const safeCust: AdminCustomer = { ...serverCust, balance: Number(serverCust.balance) || 0 };
-        upsertCustomerInStore(safeCust);
+        upsertCustomerInStore(safeCust, { skipApiSync: true });
         setCustomers(getSharedCustomersForPos());
         selectCustomer(safeCust);
         resolvedCustomer = safeCust;
@@ -1708,7 +1827,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
     }
 
     setChangeReturnedAmt((payload.payment.changeAmount || 0).toFixed(2));
-    const saved = finalizeAndSaveInvoice(payload.payment, true, resolvedCustomer);
+    const saved = await finalizeAndSaveInvoice(payload.payment, true, resolvedCustomer);
     return saved ? { ok: true } : { ok: false, error: 'Invoice validation blocked saving. Check bill details.' };
   };
 
@@ -1896,8 +2015,8 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
   const totalCessAmt = apportionedFooterTax.cessAmount;
   const netSettlement = computeInvoiceNetRoundOff(totalNetAmt);
 
-  // Computed filtered lists for Sales List (Images 3 & 4) and Inline Search Customer (Image 2)
-  const filteredSalesInvoices = invoicesHistory.filter(inv => {
+  // Computed filtered lists memoized for large-catalogue & sales-history responsiveness
+  const filteredSalesInvoices = useMemo(() => invoicesHistory.filter(inv => {
     if (listFilterInv && !inv.invoiceNo.toLowerCase().includes(listFilterInv.toLowerCase())) return false;
     if (listFilterAmt && !inv.netAmount.toString().includes(listFilterAmt)) return false;
     if (listFilterCust && !inv.customer.name.toLowerCase().includes(listFilterCust.toLowerCase())) return false;
@@ -1911,18 +2030,18 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       }
     }
     return true;
-  });
+  }), [invoicesHistory, listFilterInv, listFilterAmt, listFilterCust, appliedFromDate, appliedToDate]);
 
-  const filteredSearchCustomers = customers.filter(c => {
+  const filteredSearchCustomers = useMemo(() => customers.filter(c => {
     const q = custSearchTerm.trim().toLowerCase();
     if (!q) return true;
     if (custSearchBy === 'name') return c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q);
     if (custSearchBy === 'phone1') return c.phone1.includes(q);
     if (custSearchBy === 'phone2') return (c.phone2 && c.phone2.includes(q)) || false;
     return c.phone1.includes(q) || (c.phone2 && c.phone2.includes(q)) || c.name.toLowerCase().includes(q);
-  });
+  }), [customers, custSearchTerm, custSearchBy]);
 
-  const customerDropMatches = customers.filter(c => {
+  const customerDropMatches = useMemo(() => customers.filter(c => {
     const q = customerNameInput.trim().toLowerCase();
     if (!q || q === activeCustomer.name.toLowerCase()) return true;
     return (
@@ -1930,7 +2049,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
       c.code.toLowerCase().includes(q) ||
       c.phone1.includes(q)
     );
-  });
+  }), [customers, customerNameInput, activeCustomer.name]);
 
   useModalFocusTrap({
     isOpen: isHoldConfirmOpen,
@@ -2118,7 +2237,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOverlayOpen, cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, activeTransferSlip, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, currentTime]);
+  }, [isOverlayOpen, cartItems, activeTab, selectedProduct, isRateSlabOpen, rateSlabs, slabRowIdx, slabColIdx, isDateFilterOpen, isInvoicePickerOpen, invoicePickerIdx, invoicesHistory, nextInvoiceSeq, isCustomerDropOpen, customerDropMatches, customerDropIdx, isAutoCompleteOpen, filteredProducts, autoCompleteIndex, heldBills, isHoldListOpen, holdListIndex, isSaveConfirmOpen, isHoldConfirmOpen, isPaymentModalOpen, isReceiptModalOpen, activeTransferSlip, isCustomerSearchOpen, filteredSearchCustomers, custSearchRowIdx, custSearchColIdx, filteredSalesInvoices, listSelectedRow, listSelectedCol, rateType, activeCustomer, invoiceDate, showBarcodeCol]);
 
   return (
     <div className="win-pos-docked">
@@ -2200,10 +2319,14 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
               : `${isEnglishOnly ? 'Catalog' : 'பொருட்கள்'} - ${products.length}`}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12.5, color: '#000080', fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>
-            <span data-testid="pos-live-date" style={{ fontWeight: 'bold' }}>{currentDateStr}</span>
-            <span data-testid="pos-live-time" style={{ fontWeight: 'bold' }}>{currentTime}</span>
+            <PosLiveClock />
             <span style={{ fontSize: 11, fontWeight: 'bold' }}>{cashierUsername}</span>
           </div>
+          {hardwareWarningMsg && (
+            <div style={{ fontSize: 10, color: '#B45309', fontWeight: 600 }}>
+              ⚠ {hardwareWarningMsg}
+            </div>
+          )}
         </div>
 
         {/* Right: The 5 Iconic Buttons + Checkboxes */}
@@ -3077,7 +3200,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
 
         <span style={{ position: 'absolute', top: -8, left: 70, fontSize: 10, color: '#666' }}>0</span>
 
-        {/* Top line: Conditional Barcode input (when BCODE enabled) + Scale + Expiry + Cost + Green Stock Balance */}
+        {/* Top line: Conditional Barcode input (when BCODE enabled) + Scale + Stock Balance */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 2, minHeight: 22 }}>
           {showBarcodeCol && (
             <>
@@ -3129,7 +3252,12 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                       suppressEmptyEnterUntilRef.current = Date.now() + 500;
                     }
                     barcodeBurstCharsRef.current = 0;
-                    if (isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
+                    const exactHit = findDirectPosProductMatchIndexed(productSearchIndex, trimmed, undefined, {
+                      includeBarcode: true
+                    });
+                    if (exactHit) {
+                      handleSelectProduct(exactHit);
+                    } else if (isAutoCompleteOpen && filteredProducts[autoCompleteIndex]) {
                       handleSelectProduct(filteredProducts[autoCompleteIndex]);
                     } else {
                       handleAddItem();
@@ -3223,18 +3351,29 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     if (e.repeat) return;
-                    const q = entryCode.trim().toLowerCase();
+                    const q = entryCode.trim();
                     if (!q && !selectedProduct) {
                       if (cartItems.length > 0) handleSaveBill();
                       return;
                     }
-                    const found = products.find(
-                      p => p.code.toLowerCase() === q || (showBarcodeCol && p.barcode === entryCode.trim())
+                    const exactManualCode = findDirectPosProductMatchIndexed(
+                      productSearchIndex,
+                      q,
+                      undefined,
+                      { allowBarcodeLookup: false }
                     );
-                    if (found) {
-                      handleSelectProduct(found);
+                    if (exactManualCode) {
+                      handleSelectProduct(exactManualCode);
                     } else {
-                      handleAddItem();
+                      void posAlert(
+                        isEnglishOnly
+                          ? 'Product not found for entered code.'
+                          : 'பொருள் காணப்படவில்லை!',
+                        {
+                          title: isEnglishOnly ? 'Product Not Found' : 'பொருள் இல்லை',
+                          tone: 'warning'
+                        }
+                      );
                     }
                   }
                 }}
@@ -4075,7 +4214,7 @@ export const PosBillingScreen: React.FC<PosBillingScreenProps> = ({
         onConfirmPayment={p => {
           setIsPaymentModalOpen(false);
           setChangeReturnedAmt(p.changeAmount.toFixed(2));
-          finalizeAndSaveInvoice(p, true);
+          void finalizeAndSaveInvoice(p, true);
         }}
       />
 

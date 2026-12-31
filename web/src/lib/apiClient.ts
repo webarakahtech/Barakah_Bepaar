@@ -91,6 +91,7 @@ export function setApiToken(token: string | null): void {
 
 let authRevalidationNeeded = false;
 let activeRevalidationPromise: Promise<RevalidateAuthResult> | null = null;
+let activeRevalidationToken: string | null = null;
 
 function parseAuthTimestampMs(raw?: string | null): number | null {
   if (typeof raw !== 'string') return null;
@@ -315,16 +316,19 @@ async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T
 
   if (!res.ok || json?.ok === false) {
     const errMsg = json?.error || `Request failed (${res.status})`;
-    if (res.status === 401 && !path.includes('/api/auth.php?action=login')) {
+    const isAuthEndpoint =
+      path.includes('/api/auth.php?action=login') || path.includes('/api/auth.php?action=logout');
+    const isCurrentSessionToken = token === getApiToken();
+    if (res.status === 401 && !isAuthEndpoint && isCurrentSessionToken) {
       markAuthRevalidationNeeded();
       dispatchAuthEvent(BARAKAH_AUTH_REQUIRED_EVENT, { status: 401, message: errMsg });
     }
-    if (res.status === 403 && /disabled/i.test(String(errMsg))) {
+    if (res.status === 403 && /disabled/i.test(String(errMsg)) && isCurrentSessionToken) {
       const id = getApiSessionIdentity();
       if (id?.username) {
         revokeCachedOfflineCredential(id.username);
       }
-      if (!path.includes('/api/auth.php?action=login')) {
+      if (!isAuthEndpoint) {
         markAuthRevalidationNeeded();
         dispatchAuthEvent(BARAKAH_AUTH_REQUIRED_EVENT, { status: 403, message: errMsg });
       }
@@ -368,6 +372,8 @@ export async function loginWithApi(
     body: JSON.stringify({ username, password, loginMode })
   });
   setApiToken(res.token);
+  activeRevalidationPromise = null;
+  activeRevalidationToken = null;
   const canViewCosts =
     typeof res.canViewFinancialCosts === 'boolean'
       ? res.canViewFinancialCosts
@@ -405,10 +411,16 @@ export type RevalidateAuthResult =
  * Revalidates server authorization before replaying pending offline operations on reconnect.
  * Clears invalid/revoked Bearer tokens while preserving pending offline outbox records intact.
  */
-export async function revalidateServerAuth(_options?: { force?: boolean }): Promise<RevalidateAuthResult> {
-  if (activeRevalidationPromise) {
+export async function revalidateServerAuth(options?: { force?: boolean }): Promise<RevalidateAuthResult> {
+  const currentTokenNow = getApiToken();
+  if (
+    activeRevalidationPromise &&
+    !options?.force &&
+    activeRevalidationToken === currentTokenNow
+  ) {
     return activeRevalidationPromise;
   }
+  const runToken = currentTokenNow;
   const run = async (): Promise<RevalidateAuthResult> => {
     try {
       const token = getApiToken();
@@ -513,6 +525,14 @@ export async function revalidateServerAuth(_options?: { force?: boolean }): Prom
       return { ok: true, me };
     } catch (err) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        if (getApiToken() !== runToken) {
+          return {
+            ok: false,
+            status: err.status,
+            reason: 'auth_required',
+            message: 'Session changed during revalidation.'
+          };
+        }
         if (err.status === 403 && /disabled/i.test(err.message)) {
           const prevId = getApiSessionIdentity();
           if (prevId?.username) {
@@ -532,7 +552,9 @@ export async function revalidateServerAuth(_options?: { force?: boolean }): Prom
       }
       const status = err instanceof ApiError ? err.status : 0;
       const msg = err instanceof Error ? err.message : 'Unable to revalidate session.';
-      markAuthRevalidationNeeded();
+      if (getApiToken() === runToken) {
+        markAuthRevalidationNeeded();
+      }
       return {
         ok: false,
         status,
@@ -540,24 +562,35 @@ export async function revalidateServerAuth(_options?: { force?: boolean }): Prom
         message: msg
       };
     } finally {
-      activeRevalidationPromise = null;
+      if (activeRevalidationToken === runToken) {
+        activeRevalidationPromise = null;
+        activeRevalidationToken = null;
+      }
     }
   };
 
+  activeRevalidationToken = runToken;
   activeRevalidationPromise = run();
   return activeRevalidationPromise;
 }
 
 export async function logoutApi(): Promise<void> {
+  const tokenToRevoke = getApiToken();
+  clearAuthRevalidationNeeded();
+  activeRevalidationPromise = null;
+  activeRevalidationToken = null;
+  setApiToken(null);
+  if (!tokenToRevoke) return;
   try {
-    if (getApiToken()) {
-      await apiRequest('/api/auth.php?action=logout', { method: 'POST' });
-    }
+    await fetch('/api/auth.php?action=logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${tokenToRevoke}`
+      }
+    });
   } catch {
-    // Ignore errors during logout cleanup
-  } finally {
-    clearAuthRevalidationNeeded();
-    setApiToken(null);
+    // Ignore errors during best-effort remote token revocation after synchronous local clear
   }
 }
 
@@ -653,6 +686,104 @@ export async function fetchCatalogFromApi(): Promise<{
   };
 }> {
   return apiRequest('/api/sync.php?action=catalog', { method: 'GET' });
+}
+
+export interface HybridPushOperationEnvelope {
+  operationId: string;
+  opType: string;
+  localSeq: number;
+  deviceId?: string;
+  fingerprint?: string;
+  payload: Record<string, unknown>;
+}
+
+export interface HybridPushOperationResultItem {
+  operationId: string;
+  localSeq: number;
+  opType: string;
+  status: 'committed' | 'duplicate' | 'rejected' | 'conflict';
+  httpStatus: number;
+  errorCode?: string;
+  error?: string;
+  receipt?: {
+    found?: boolean;
+    operationId: string;
+    operationType?: string;
+    entityId?: string;
+    storeRevision?: number;
+    committedAt?: string;
+    fingerprint?: string;
+    result?: Record<string, unknown>;
+  };
+}
+
+export interface HybridPushOperationsResponse {
+  storeRevision: number;
+  serverTime: string;
+  checkpoint?: Record<string, unknown>;
+  results: HybridPushOperationResultItem[];
+}
+
+export async function pushOperationsToApi(
+  deviceId: string,
+  operations: HybridPushOperationEnvelope[]
+): Promise<HybridPushOperationsResponse> {
+  return apiRequest<HybridPushOperationsResponse>('/api/sync.php?action=push_operations', {
+    method: 'POST',
+    body: JSON.stringify({
+      contractVersion: '1.0',
+      deviceId,
+      operations
+    })
+  });
+}
+
+export interface HybridReconcileResponse {
+  storeRevision: number;
+  receipts: Record<string, OperationReceiptApiResponse & { storeRevision?: number }>;
+  serverTime: string;
+}
+
+export async function reconcileOperationsFromApi(
+  operationIds: string[],
+  shopId?: string
+): Promise<HybridReconcileResponse> {
+  return apiRequest<HybridReconcileResponse>('/api/sync.php?action=reconcile_operations', {
+    method: 'POST',
+    body: JSON.stringify({
+      operationIds,
+      ...(shopId ? { shopId } : {})
+    })
+  });
+}
+
+export interface HybridPullChangesResponse {
+  fromRevision: number;
+  storeRevision: number;
+  minAvailableRevision: number;
+  resetRequired: boolean;
+  changedEntities: string[];
+  changes: Record<string, unknown>;
+  deleted?: Record<string, string[]>;
+  checkpoint?: Record<string, unknown> | null;
+  canViewFinancialCosts?: boolean;
+  serverTime: string;
+}
+
+export async function pullChangesFromApi(
+  sinceRevision: number,
+  deviceId?: string
+): Promise<HybridPullChangesResponse> {
+  const qs = new URLSearchParams({
+    action: 'pull_changes',
+    sinceRevision: String(Math.max(0, Math.floor(sinceRevision)))
+  });
+  if (deviceId) {
+    qs.set('deviceId', deviceId);
+  }
+  return apiRequest<HybridPullChangesResponse>(`/api/sync.php?${qs.toString()}`, {
+    method: 'GET'
+  });
 }
 
 /* ============================================================================

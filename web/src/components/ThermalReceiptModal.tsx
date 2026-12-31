@@ -1,6 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Invoice } from '../types';
 import { formatPosQty, formatPosUnitRate, formatReceiptLineDescription } from '../lib/posBillingHelpers';
+import { loadHardwareSettings, printThermalReceiptWithBridge } from '../lib/hardwareBridge';
 import { loadAdminStore } from '../lib/shopStore';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
@@ -21,8 +22,19 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
   const modalRef = useRef<HTMLDivElement>(null);
   const printBtnRef = useRef<HTMLButtonElement>(null);
   const isPrintingLockRef = useRef(false);
-  const handlePrint = () => {
-    if (isPrintingLockRef.current) return;
+  const receiptAreaRef = useRef<HTMLDivElement>(null);
+  const [printStatusMsg, setPrintStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isPrinting, setIsPrinting] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      isPrintingLockRef.current = false;
+      setPrintStatusMsg(null);
+      setIsPrinting(false);
+    }
+  }, [isOpen, invoice?.invoiceNo]);
+
+  const handleBrowserPrintFallback = () => {
     isPrintingLockRef.current = true;
     document.body.classList.add('bb-printing-receipt');
     const cleanup = () => {
@@ -32,6 +44,67 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
     window.addEventListener('afterprint', cleanup, { once: true });
     window.print();
     window.setTimeout(cleanup, 1200);
+  };
+
+  const handlePrint = async (silentOverride?: boolean) => {
+    if (!invoice || isPrinting || isPrintingLockRef.current) return;
+    if (!window.barakahHardware) {
+      handleBrowserPrintFallback();
+      return;
+    }
+
+    isPrintingLockRef.current = true;
+    setIsPrinting(true);
+    setPrintStatusMsg(null);
+    const store = loadAdminStore();
+    const company = store.company;
+    const hw = loadHardwareSettings();
+    try {
+      const res = await printThermalReceiptWithBridge({
+        silentOverride,
+        receiptHtml: receiptAreaRef.current?.outerHTML || '',
+        receiptData: {
+          storeTitle: company?.name || 'BARAKAH BEPAAR',
+          storeAddress: company?.address || '',
+          storePhone: company?.phone || '',
+          storeGstin: company?.gstin || '',
+          invoiceNo: invoice.invoiceNo,
+          date: invoice.date,
+          time: invoice.time,
+          itemsCount: invoice.itemsCount,
+          grossAmount: invoice.grossAmount,
+          netAmount: invoice.netAmount,
+          paymentMode: invoice.payment.mode,
+          paidAmount: invoice.payment.paidAmount,
+          changeAmount: invoice.payment.changeAmount,
+          footer: company?.receiptFooter || 'THANK YOU. VISIT AGAIN.',
+          items: invoice.items.map(it => ({
+            name: formatReceiptLineDescription(it),
+            qty: it.quantity,
+            unit: it.unit || it.product.unit,
+            rate: it.rate,
+            lineValue: it.lineValue
+          }))
+        }
+      });
+
+      if (res.ok) {
+        setPrintStatusMsg({
+          ok: true,
+          text: isEnglish
+            ? `Printed to ${res.printerName || hw.printerName || 'Default'} (${res.paperWidth || hw.paperWidth})`
+            : `${res.printerName || 'அச்சுப்பொறி'} இல் அச்சிடப்பட்டது`
+        });
+      } else {
+        setPrintStatusMsg({
+          ok: false,
+          text: res.message || (isEnglish ? 'Printer disconnected or print failed.' : 'அச்சுப்பொறி இணைக்கப்படவில்லை.')
+        });
+      }
+    } finally {
+      setIsPrinting(false);
+      isPrintingLockRef.current = false;
+    }
   };
 
   useModalFocusTrap({
@@ -152,7 +225,7 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           const totalGstAmt = totalCgst + totalSgst + totalCess;
 
           return (
-        <div className="bb-print-receipt-area" style={{
+        <div ref={receiptAreaRef} className="bb-print-receipt-area" style={{
           flex: 1,
           overflowY: 'auto',
           background: '#FFFFFF',
@@ -300,25 +373,65 @@ export const ThermalReceiptModal: React.FC<ThermalReceiptModalProps> = ({
           );
         })()}
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: 6, background: '#ECE9D8', borderTop: '1px solid #808080' }}>
-          <button
-            ref={printBtnRef}
-            type="button"
-            className="win-btn-classic"
-            style={{ width: 110, fontWeight: 'bold' }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && e.repeat) {
-                e.preventDefault();
-                e.stopPropagation();
-              }
+        {printStatusMsg && (
+          <div
+            role="status"
+            style={{
+              padding: '5px 8px',
+              margin: '0 6px 4px',
+              fontSize: 11,
+              fontWeight: 600,
+              borderRadius: 2,
+              background: printStatusMsg.ok ? '#DCFCE7' : '#FEE2E2',
+              color: printStatusMsg.ok ? '#166534' : '#991B1B',
+              border: `1px solid ${printStatusMsg.ok ? '#86EFAC' : '#FCA5A5'}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6
             }}
-            onClick={handlePrint}
           >
-            {isEnglish ? 'Print (Enter / Alt+P)' : 'அச்சிடு (Enter)'}
-          </button>
-          <button type="button" className="win-btn-classic" style={{ width: 70 }} onClick={onClose}>
-            {isEnglish ? 'Close' : 'மூடு'}
-          </button>
+            <span style={{ flex: 1 }}>{printStatusMsg.text}</span>
+            {!printStatusMsg.ok && typeof window !== 'undefined' && window.barakahHardware && (
+              <button
+                type="button"
+                className="win-btn-classic"
+                style={{ fontSize: 10, height: 20, padding: '0 6px' }}
+                onClick={() => handleBrowserPrintFallback()}
+              >
+                {isEnglish ? 'System Dialog' : 'உரையாடல்'}
+              </button>
+            )}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: 6, background: '#ECE9D8', borderTop: '1px solid #808080' }}>
+          <span style={{ fontSize: 10, color: '#475569' }}>
+            {typeof window !== 'undefined' && window.barakahHardware
+              ? `${loadHardwareSettings().paperWidth} · ${loadHardwareSettings().printerName || (isEnglish ? 'Default Printer' : 'இயல்புநிலை')}`
+              : ''}
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              ref={printBtnRef}
+              type="button"
+              disabled={isPrinting}
+              className="win-btn-classic"
+              style={{ width: 105, fontWeight: 'bold' }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && e.repeat) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              onClick={() => void handlePrint()}
+            >
+              {isPrinting ? (isEnglish ? 'Printing...' : 'அச்சிடுகிறது...') : (isEnglish ? 'Print (Alt+P)' : 'அச்சிடு (Alt+P)')}
+            </button>
+            <button type="button" className="win-btn-classic" style={{ width: 70 }} onClick={onClose}>
+              {isEnglish ? 'Close' : 'மூடு'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

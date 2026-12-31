@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { BarakahBridgeDiagnostic } from '../types';
+import { BarakahBridgeDiagnostic, SqliteRecoveryStatus, ThermalPrinterInfo } from '../types';
 import { APP_VERSION_TAG } from '../lib/version';
+import {
+  HardwareTerminalSettings,
+  loadHardwareSettings,
+  saveHardwareSettings
+} from '../lib/hardwareBridge';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
 import '../styles/classicTheme.css';
 
@@ -34,9 +39,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cardTerminal, setCardTerminal] = useState(settings.cardTerminal);
   const modalRef = useRef<HTMLDivElement>(null);
   const [diag, setDiag] = useState<BarakahBridgeDiagnostic | null>(null);
+  const [backendStatus, setBackendStatus] = useState<{
+    configured: boolean;
+    apiTarget: string | null;
+    envLocked: boolean;
+    hasUnresolvedOperations: boolean;
+  } | null>(null);
+  const [editingBackend, setEditingBackend] = useState(false);
+  const [backendInput, setBackendInput] = useState('');
+  const [backendMsg, setBackendMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [recoveryInfo, setRecoveryInfo] = useState<SqliteRecoveryStatus | null>(null);
   const [scaleProbeMsg, setScaleProbeMsg] = useState<string | null>(null);
+  const [printers, setPrinters] = useState<ThermalPrinterInfo[]>([]);
+  const [hwSettings, setHwSettings] = useState<HardwareTerminalSettings>(() => loadHardwareSettings());
+  const [hwFeedback, setHwFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const supportsWebSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
+
+  const refreshPrinters = () => {
+    if (window.barakahHardware) {
+      window.barakahHardware.listPrinters().then(setPrinters).catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -46,9 +70,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setBaudRate(settings.baudRate);
       setScaleModel(settings.scaleModel);
       setCardTerminal(settings.cardTerminal);
+      setEditingBackend(false);
+      setBackendMsg(null);
+      setHwSettings(loadHardwareSettings());
+      setHwFeedback(null);
       if (window.barakahFs) {
         window.barakahFs.getDiagnostic().then(setDiag).catch(() => {});
+        window.barakahFs.getBackendConfigStatus?.().then((st) => {
+          setBackendStatus(st);
+          setBackendInput(st.apiTarget || 'https://');
+        }).catch(() => {});
       }
+      if (window.barakahDb?.getRecoveryStatus) {
+        window.barakahDb.getRecoveryStatus().then(setRecoveryInfo).catch(() => {});
+      }
+      refreshPrinters();
     }
   }, [isOpen, settings]);
 
@@ -62,6 +98,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null;
 
   const handleSave = () => {
+    saveHardwareSettings(hwSettings);
     onSaveSettings({
       language,
       scaleEnabled,
@@ -84,14 +121,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         aria-label={isEng ? 'Settings and System Configuration' : 'அமைப்புகள் & கணினி கட்டமைப்பு'}
         tabIndex={-1}
         className="win-modal-window"
-        style={{ width: 510 }}
+        style={{ width: 540, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
       >
         <div className="win-modal-titlebar">
           <span>{isEng ? '⚙ Settings & System Configuration' : '⚙ அமைப்புகள் & கணினி கட்டமைப்பு'}</span>
           <button type="button" aria-label="Close" className="win-control-btn" style={{ color: '#B91C1C' }} onClick={onClose}>✕</button>
         </div>
 
-        <div style={{ padding: 12 }}>
+        <div style={{ padding: 12, overflowY: 'auto', flex: 1 }}>
           {/* LANGUAGE SELECTION GROUPBOX */}
           <fieldset style={{ border: '1px solid #808080', padding: 10, marginBottom: 12 }}>
             <legend style={{ color: '#800000', fontWeight: 'bold', fontSize: 12 }}>
@@ -232,6 +269,132 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </fieldset>
 
+          {/* THERMAL PRINTER & CASH DRAWER GROUPBOX (Phase 8) */}
+          <fieldset style={{ border: '1px solid #808080', padding: 10, marginBottom: 12 }}>
+            <legend style={{ color: '#800000', fontWeight: 'bold', fontSize: 12 }}>
+              {isEng ? '🖨 Thermal Printer & Cash Drawer' : '🖨 ரசீது அச்சுப்பொறி & பணப் பெட்டி'}
+            </legend>
+            <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 6, fontSize: 12, alignItems: 'center' }}>
+              <div>{isEng ? 'Receipt Printer:' : 'அச்சுப்பொறி:'}</div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <select
+                  className="win-input-classic"
+                  style={{ flex: 1, height: 22 }}
+                  value={hwSettings.printerName}
+                  onChange={e => setHwSettings(prev => ({ ...prev, printerName: e.target.value }))}
+                >
+                  <option value="">{isEng ? 'System Default Printer' : 'இயல்புநிலை அச்சுப்பொறி'}</option>
+                  {printers.map(p => (
+                    <option key={p.name} value={p.name}>
+                      {p.displayName || p.name} {p.online ? '' : '(Offline)'}
+                    </option>
+                  ))}
+                </select>
+                {window.barakahHardware && (
+                  <button type="button" className="win-btn-classic" style={{ height: 22, fontSize: 10.5 }} onClick={refreshPrinters}>
+                    {isEng ? 'Refresh' : 'புதுப்பி'}
+                  </button>
+                )}
+              </div>
+
+              <div>{isEng ? 'Paper Width:' : 'தாள் அகலம்:'}</div>
+              <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                <select
+                  className="win-input-classic"
+                  style={{ width: 95, height: 22 }}
+                  value={hwSettings.paperWidth}
+                  onChange={e => setHwSettings(prev => ({ ...prev, paperWidth: e.target.value as '58mm' | '80mm' }))}
+                >
+                  <option value="80mm">80mm Thermal</option>
+                  <option value="58mm">58mm Thermal</option>
+                </select>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={hwSettings.silentPrint}
+                    onChange={e => setHwSettings(prev => ({ ...prev, silentPrint: e.target.checked }))}
+                  />
+                  {isEng ? 'Silent Print' : 'நேரடி அச்சு'}
+                </label>
+              </div>
+
+              <div>{isEng ? 'Cash Drawer:' : 'பணப் பெட்டி:'}</div>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={hwSettings.cashDrawerEnabled}
+                    onChange={e => setHwSettings(prev => ({ ...prev, cashDrawerEnabled: e.target.checked }))}
+                  />
+                  {isEng ? 'Open on Cash Payment' : 'ரொக்க பில்லில் திற'}
+                </label>
+                {window.barakahHardware && (
+                  <>
+                    <button
+                      type="button"
+                      className="win-btn-classic"
+                      style={{ height: 20, fontSize: 10.5 }}
+                      onClick={async () => {
+                        const res = await window.barakahHardware!.printReceipt({
+                          printerName: hwSettings.printerName || undefined,
+                          paperWidth: hwSettings.paperWidth,
+                          silent: hwSettings.silentPrint,
+                          receiptData: {
+                            storeTitle: 'BARAKAH BEPAAR',
+                            invoiceNo: 'TEST-PRINT',
+                            date: new Date().toLocaleDateString('en-GB'),
+                            time: new Date().toLocaleTimeString(),
+                            itemsCount: 1,
+                            grossAmount: 10,
+                            netAmount: 10,
+                            paymentMode: 'CASH',
+                            paidAmount: 10,
+                            changeAmount: 0,
+                            items: [{ name: 'Printer Test Line', qty: 1, unit: 'Nos', rate: 10, lineValue: 10 }]
+                          }
+                        });
+                        setHwFeedback({
+                          ok: res.ok,
+                          text: res.ok
+                            ? `Test print succeeded on ${res.printerName} (${res.paperWidth})`
+                            : res.message || 'Test print failed'
+                        });
+                      }}
+                    >
+                      {isEng ? 'Test Print' : 'சோதனை அச்சு'}
+                    </button>
+                    <button
+                      type="button"
+                      className="win-btn-classic"
+                      style={{ height: 20, fontSize: 10.5 }}
+                      onClick={async () => {
+                        const res = await window.barakahHardware!.openCashDrawer({
+                          printerName: hwSettings.printerName || undefined,
+                          authorized: true,
+                          triggerType: 'ADMIN_SETTINGS_TEST',
+                          reason: 'SETTINGS_AUTHORIZED_TEST'
+                        });
+                        setHwFeedback({
+                          ok: res.ok,
+                          text: res.ok
+                            ? `Drawer pulse sent via ${res.printerName}`
+                            : res.message || 'Drawer kick failed'
+                        });
+                      }}
+                    >
+                      {isEng ? 'Test Drawer' : 'பெட்டி சோதனை'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {hwFeedback && (
+              <div style={{ marginTop: 6, fontSize: 11, fontWeight: 600, color: hwFeedback.ok ? '#15803D' : '#B91C1C' }}>
+                {hwFeedback.text}
+              </div>
+            )}
+          </fieldset>
+
           {/* DESKTOP SHELL & LOCAL BRIDGE DIAGNOSTICS (WEIGHSoft Architecture) */}
           <fieldset style={{ border: '1px solid #808080', padding: 8, marginBottom: 12, background: '#F8FAFC' }}>
             <legend style={{ color: '#000080', fontWeight: 'bold', fontSize: 11.5 }}>
@@ -250,6 +413,77 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div style={{ fontFamily: 'monospace' }}>
                     {diag.bridgePort ? `http://127.0.0.1:${diag.bridgePort}` : (isEng ? 'Initializing...' : 'தொடங்குகிறது...')}
                   </div>
+                  {backendStatus && (
+                    <>
+                      <div>{isEng ? 'Backend API:' : 'சர்வர் முகவரி:'}</div>
+                      <div>
+                        {!editingBackend ? (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <span style={{ fontFamily: 'monospace', fontSize: 10.5, color: backendStatus.configured ? '#15803D' : '#B45309' }}>
+                              {backendStatus.apiTarget || (isEng ? 'Not Configured' : 'அமைக்கப்படவில்லை')}
+                            </span>
+                            {!backendStatus.envLocked && (
+                              <button
+                                type="button"
+                                className="win-btn-classic"
+                                style={{ fontSize: 10, height: 20 }}
+                                onClick={() => {
+                                  setBackendMsg(null);
+                                  setBackendInput(backendStatus.apiTarget || 'https://');
+                                  setEditingBackend(true);
+                                }}
+                              >
+                                {isEng ? 'Configure' : 'அமை'}
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              type="url"
+                              className="win-input-classic"
+                              value={backendInput}
+                              onChange={(e) => setBackendInput(e.target.value)}
+                              placeholder="https://pos.yourstore.com"
+                              style={{ flex: 1, height: 22, fontSize: 10.5 }}
+                            />
+                            <button
+                              type="button"
+                              className="win-btn-classic"
+                              style={{ fontSize: 10, height: 22 }}
+                              onClick={async () => {
+                                try {
+                                  const next = await window.barakahFs?.saveBackendConfig?.({ apiTarget: backendInput.trim() });
+                                  if (next) {
+                                    setBackendStatus(next);
+                                    setEditingBackend(false);
+                                    setBackendMsg({ ok: true, text: isEng ? 'Saved backend URL.' : 'சர்வர் முகவரி சேமிக்கப்பட்டது.' });
+                                  }
+                                } catch (err) {
+                                  setBackendMsg({ ok: false, text: err instanceof Error ? err.message : 'Invalid URL' });
+                                }
+                              }}
+                            >
+                              {isEng ? 'Save' : 'சேமி'}
+                            </button>
+                            <button
+                              type="button"
+                              className="win-btn-classic"
+                              style={{ fontSize: 10, height: 22 }}
+                              onClick={() => setEditingBackend(false)}
+                            >
+                              {isEng ? 'Cancel' : 'ரத்து'}
+                            </button>
+                          </div>
+                        )}
+                        {backendMsg && (
+                          <div style={{ fontSize: 10, color: backendMsg.ok ? '#15803D' : '#B91C1C', marginTop: 2 }}>
+                            {backendMsg.text}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                   <div>{isEng ? 'Local Data Dir:' : 'தரவு கோப்புறை:'}</div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontFamily: 'monospace', fontSize: 10.5 }}>{diag.dataDir}</span>
@@ -262,6 +496,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {isEng ? 'Open Folder' : 'கோப்புறை திற'}
                     </button>
                   </div>
+                  {recoveryInfo && (
+                    <>
+                      <div>{isEng ? 'SQLite Integrity:' : 'தரவு நிலை:'}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <span style={{ color: recoveryInfo.integrity?.ok ? '#15803D' : '#B91C1C', fontWeight: 600 }}>
+                          {recoveryInfo.integrity?.ok ? '✓ WAL Healthy' : '⚠ Check Failed'} · {recoveryInfo.backupCount} backup(s)
+                        </span>
+                        <button
+                          type="button"
+                          className="win-btn-classic"
+                          style={{ fontSize: 10, height: 20 }}
+                          onClick={async () => {
+                            const bRes = await window.barakahDb?.createBackup?.();
+                            const refreshed = await window.barakahDb?.getRecoveryStatus?.();
+                            if (refreshed) setRecoveryInfo(refreshed);
+                            setHwFeedback({
+                              ok: Boolean(bRes?.ok),
+                              text: bRes?.ok ? `Verified backup saved: ${bRes.fileName}` : `Backup failed: ${bRes?.reason || 'error'}`
+                            });
+                          }}
+                        >
+                          {isEng ? 'Backup Now' : 'காப்பு எடு'}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </>
               )}
             </div>

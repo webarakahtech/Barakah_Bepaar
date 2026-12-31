@@ -16,7 +16,7 @@ if (
     getenv('BARAKAH_QA_ALLOW_FAULT_INJECTION') === '1'
 ) {
     $requestedFault = trim((string) ($_SERVER['HTTP_X_QA_FAULT_INJECT'] ?? ''));
-    if (in_array($requestedFault, ['pos_bill_deadlock_once_before_commit', 'pos_bill_ambiguous_after_commit'], true)) {
+    if (in_array($requestedFault, ['pos_bill_deadlock_once_before_commit', 'pos_bill_ambiguous_after_commit', 'pos_bill_drop_ack_after_commit'], true)) {
         require_once $root . '/api/db.php';
         $pdo = get_pdo();
         ensure_bill_metadata_table($pdo);
@@ -37,6 +37,9 @@ if (
                 $ex->errorInfo = ['08S01', 2013, 'Lost connection to server during query'];
                 throw $ex;
             }
+            if ($requestedFault === 'pos_bill_drop_ack_after_commit' && $cp === 'after_commit' && $attempt === 1) {
+                throw new RuntimeException('QA_DROP_ACK_AFTER_COMMIT');
+            }
         };
         try {
             $payload = pos_bill_transaction($pdo, $auth, $b, $cb);
@@ -51,6 +54,9 @@ if (
             error_log('Barakah QA pos_bill PDO error: ' . $e->getMessage());
             json_error('Failed to commit POS bill.', 500);
         } catch (Throwable $e) {
+            if ($e->getMessage() === 'QA_DROP_ACK_AFTER_COMMIT') {
+                json_error('Simulated network interruption after commit.', 503);
+            }
             error_log('Barakah QA pos_bill error: ' . $e->getMessage());
             json_error('Failed to commit POS bill.', 500);
         }
