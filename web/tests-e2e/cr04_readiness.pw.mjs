@@ -132,8 +132,9 @@ test.describe('CR-04 Phase A Web Download, Vimbar Inventory & Shop Activation Ga
     await page.getByPlaceholder('••••••••').fill(creds.shop1);
     await page.locator('button[type="submit"]').click();
 
-    // Classic POS must stay locked behind Activation Gate while initial sync failed
-    await expect(page.getByText(/Initial Shop Sync Incomplete|Syncing Assigned Shop Data/i)).toBeVisible({ timeout: 15000 });
+    // Classic POS must stay locked behind Activation Gate and show Retry once initial outage settles
+    await expect(page.getByText(/Initial Shop Sync Incomplete/i)).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('button', { name: /Retry Initial Sync/i })).toBeVisible({ timeout: 15000 });
     await expect(page.getByText(/Barakah Bepaar - Sales Terminal/i)).toHaveCount(0);
 
     // Clear outage and click Retry Initial Sync -> unlocks Classic POS immediately

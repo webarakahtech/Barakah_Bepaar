@@ -715,6 +715,20 @@ export const App: React.FC = () => {
       const authRes = await revalidateServerAuth({ force: true });
       if (cancelled) return;
       if (!authRes.ok) {
+        if (
+          !cancelled &&
+          currentUser.role !== 'Administrator' &&
+          getPersistedStoreRevision() === null &&
+          !isCatalogSyncReadyForSession(currentUser.username, currentUser.shopId)
+        ) {
+          setInitialSyncState({
+            status: 'error',
+            error:
+              authRes.reason === 'auth_required'
+                ? authRes.message
+                : 'Unable to reach server to verify initial shop activation.'
+          });
+        }
         if (authRes.reason === 'auth_required') {
           const hasQueuedWork =
             hasPendingAdminSync() ||
