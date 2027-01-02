@@ -7100,20 +7100,66 @@ function upsert_product_transaction(PDO $pdo, array $auth, array $body, bool $th
                 }
             }
 
+            $recordingInitialOpeningOnZeroProduct = false;
             if ($existingProdRow) {
                 $oldHqMilli = to_milli((float) ($existingProdRow['central_stock'] ?? 0));
                 $newHqMilli = to_milli($cleanCentralQty);
-                if ($newHqMilli > $oldHqMilli && empty($body['allowHqAuditAdjustment'])) {
-                    throw new InvalidArgumentException('Use Add Stock / Purchase Receiving or Transfer Stock to add HQ inventory to an existing product.');
+                $oldShopMap = json_decode((string) ($existingProdRow['shop_stocks_json'] ?? '{}'), true);
+                if (!is_array($oldShopMap)) $oldShopMap = [];
+                $existingTotalShopMilli = 0;
+                foreach ($oldShopMap as $oldSq) {
+                    $existingTotalShopMilli += max(0, to_milli((float) $oldSq));
                 }
-                if (empty($body['preserveShopStocks'])) {
-                    $oldShopMap = json_decode((string) ($existingProdRow['shop_stocks_json'] ?? '{}'), true);
-                    if (!is_array($oldShopMap)) $oldShopMap = [];
+                if (!empty($body['recordOpeningStock'])) {
+                    if ($oldHqMilli > 0 || $existingTotalShopMilli > 0) {
+                        throw new InvalidArgumentException('Initial opening stock can only be recorded when current HQ and shop stocks are all 0.');
+                    }
+                    $relBalStmt = $pdo->prepare('SELECT COALESCE(SUM(qty), 0) FROM shop_stock_balances WHERE product_id = ?');
+                    $relBalStmt->execute([(string) $p['id']]);
+                    if (to_milli((float) $relBalStmt->fetchColumn()) > 0) {
+                        throw new InvalidArgumentException('Initial opening stock can only be recorded when branch stock balances are all 0.');
+                    }
+                    $purHistStmt = $pdo->prepare('SELECT COUNT(*) FROM purchases WHERE product_id = ?');
+                    $purHistStmt->execute([(string) $p['id']]);
+                    $mvHistStmt = $pdo->prepare('SELECT COUNT(*) FROM stock_movements WHERE product_id = ?');
+                    $mvHistStmt->execute([(string) $p['id']]);
+                    $allocHistStmt = $pdo->prepare('SELECT COUNT(*) FROM stock_allocations WHERE product_id = ?');
+                    $allocHistStmt->execute([(string) $p['id']]);
+                    $prHistStmt = $pdo->prepare('SELECT COUNT(*) FROM purchase_returns WHERE product_id = ?');
+                    $prHistStmt->execute([(string) $p['id']]);
+                    $billHistStmt = $pdo->prepare("SELECT COUNT(*) FROM bill_items WHERE product_id = ? OR product_id LIKE CONCAT(?, '__%')");
+                    $billHistStmt->execute([(string) $p['id'], (string) $p['id']]);
+                    $hasHistory = ((int) $purHistStmt->fetchColumn()) > 0
+                        || ((int) $mvHistStmt->fetchColumn()) > 0
+                        || ((int) $allocHistStmt->fetchColumn()) > 0
+                        || ((int) $prHistStmt->fetchColumn()) > 0
+                        || ((int) $billHistStmt->fetchColumn()) > 0;
+                    if ($hasHistory) {
+                        throw new InvalidArgumentException('Product already has inventory/sales history. Use Purchase Receiving or Transfer Stock.');
+                    }
+                    if ($isDiscreteBase && $newHqMilli > 0 && ($newHqMilli % 1000) !== 0) {
+                        throw new InvalidArgumentException(sprintf('Fractional count opening HQ stock (%.3f %s) is not allowed.', $cleanCentralQty, $prodBaseUnit));
+                    }
                     foreach ($shopStocks as $sid => $sqty) {
-                        $newShopMilli = to_milli((float) $sqty);
-                        $oldShopMilli = to_milli((float) ($oldShopMap[$sid] ?? 0));
-                        if ($newShopMilli > $oldShopMilli) {
-                            throw new InvalidArgumentException('Use Purchase Receiving or Transfer Stock to add shop inventory to an existing product.');
+                        $sMilli = to_milli((float) $sqty);
+                        if ($sMilli <= 0) continue;
+                        validate_allocation_target_shop($shopsById, (string) $sid);
+                        if ($isDiscreteBase && ($sMilli % 1000) !== 0) {
+                            throw new InvalidArgumentException(sprintf('Fractional count opening shop stock (%.3f %s) is not allowed.', (float) $sqty, $prodBaseUnit));
+                        }
+                    }
+                    $recordingInitialOpeningOnZeroProduct = ($newHqMilli > 0 || to_milli(sum_shop_stocks($shopStocks)) > 0);
+                } else {
+                    if ($newHqMilli > $oldHqMilli && empty($body['allowHqAuditAdjustment'])) {
+                        throw new InvalidArgumentException('Use Add Stock / Purchase Receiving or Transfer Stock to add HQ inventory to an existing product.');
+                    }
+                    if (empty($body['preserveShopStocks'])) {
+                        foreach ($shopStocks as $sid => $sqty) {
+                            $newShopMilli = to_milli((float) $sqty);
+                            $oldShopMilli = to_milli((float) ($oldShopMap[$sid] ?? 0));
+                            if ($newShopMilli > $oldShopMilli) {
+                                throw new InvalidArgumentException('Use Purchase Receiving or Transfer Stock to add shop inventory to an existing product.');
+                            }
                         }
                     }
                 }
@@ -7164,7 +7210,7 @@ function upsert_product_transaction(PDO $pdo, array $auth, array $body, bool $th
             }
             $prodName = (string) ($p['name'] ?? $p['id']);
             $unitLbl = $prodBaseUnit;
-            if (!$existingProdRow) {
+            if (!$existingProdRow || $recordingInitialOpeningOnZeroProduct) {
                 $openingDate = trim((string) ($body['openingDate'] ?? '')) ?: date('Y-m-d');
                 $openingStamp = str_replace('-', '', $openingDate);
                 $openingCode = trim((string) ($p['code'] ?? $p['id'])) ?: (string) $p['id'];

@@ -91,7 +91,7 @@ import {
   sumShopStocks,
   toMilliUnits
 } from '../../lib/uom';
-import { formatPackAndPiecesBreakdown } from '../../lib/masterHelpers';
+import { formatPackAndPiecesBreakdown, matchesNormalizedProductQuery } from '../../lib/masterHelpers';
 import { buildGstr1ExportData, buildGstr1ReconciliationRows } from '../../lib/posBillingHelpers';
 import { isDecimalUnit, parseAllocationQtyToSafeMilli } from '../../lib/hqAllocation';
 import { computeShopProfitabilityMatrix } from '../../lib/cr03ExpensesAndProfit';
@@ -784,10 +784,16 @@ export const AdminInventoryView: React.FC<{
     const qtyForShop = shopFilter === 'all' ? sumShopStocks(p.shopStocks) : roundStock3(p.shopStocks?.[shopFilter] ?? 0);
     if (lowStockOnly && qtyForShop > p.lowStockThreshold) return false;
     return (
-      !searchQuery ||
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.category.toLowerCase().includes(searchQuery.toLowerCase())
+      !searchQuery.trim() ||
+      matchesNormalizedProductQuery(
+        searchQuery,
+        p.name,
+        p.tamilName,
+        p.code,
+        p.barcode,
+        p.category,
+        ...(p.variants || []).flatMap(v => [v.label, v.code, v.barcode])
+      )
     );
   });
 

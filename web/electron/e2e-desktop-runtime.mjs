@@ -167,10 +167,29 @@ console.log(`Screenshots: ${SCREENSHOT_DIR}\n`);
 
 try {
   // =========================================================================
+  // 0. CR-04 Fresh Launch Defaults to Production HTTPS Server
+  // =========================================================================
+  {
+    const userDataDefaultProd = path.join(tempRoot, 'ud-default-prod');
+    const { app, page } = await launchPackagedApp(userDataDefaultProd);
+    try {
+      const defCfg = await page.evaluate(() => window.barakahFs.getBackendConfigStatus());
+      assert.equal(defCfg.configured, true, 'Packaged fresh launch must default to production backend');
+      assert.equal(defCfg.origin, 'https://bepaar.barakahtechnologies.com');
+      assert.equal(defCfg.source, 'default');
+      await page.getByRole('button', { name: /Server Configured/i }).waitFor({ timeout: 8000 });
+      assert.equal(await page.getByText(/Download Desktop App/i).count(), 0, 'Desktop app hides web Download EXE CTA');
+      console.log('  PASS  0. Packaged fresh launch defaults to https://bepaar.barakahtechnologies.com');
+    } finally {
+      await app.close();
+    }
+  }
+
+  // =========================================================================
   // 1. Packaged authentication bypass prevention & Electron security isolation
   // =========================================================================
   {
-    const { app, page } = await launchPackagedApp(userDataUnconfigured);
+    const { app, page } = await launchPackagedApp(userDataUnconfigured, { BARAKAH_DISABLE_DEFAULT_BACKEND: '1' });
     try {
       const origin = await page.evaluate(() => window.location.origin);
       assert.equal(origin, 'http://127.0.0.1:41731');

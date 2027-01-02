@@ -158,6 +158,9 @@ export function verifyProductionArtifact(outDir, { requirePhp = false } = {}) {
       if (FORBIDDEN_FILENAMES.includes(lowerName) || /^qa[_-]/.test(lowerName)) {
         errors.push(`Forbidden QA/config file in production artifact: ${entry.rel}`);
       }
+      if (/\.(exe|msi|blockmap|dmg|appimage)$/i.test(lowerName)) {
+        errors.push(`Forbidden desktop binary in web/API production artifact: ${entry.rel}`);
+      }
       const ext = path.extname(lowerName);
       if (TEXT_EXTENSIONS.has(ext)) {
         const content = fs.readFileSync(entry.abs, 'utf8');

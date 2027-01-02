@@ -6,7 +6,12 @@ node_modules/
 web/dist/
 web/release/
 *.exe
+*.msi
 *.blockmap
+web/public/downloads/*.exe
+web/public/downloads/*.msi
+web/public/downloads/*.blockmap
+web/public/downloads/SHA256SUMS.txt
 
 # Keep local-only reference, docs, and Vercel files out of GitHub / Hostinger
 extracted_pptx/

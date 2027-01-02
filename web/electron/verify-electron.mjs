@@ -526,6 +526,55 @@ try {
       await bridge.close();
     }
   });
+
+  // 10. CR-04 default production HTTPS backend & unresolved-ops lock on default origin
+  await test('CR-04 packaged desktop defaults to production HTTPS origin and locks origin switch with unresolved ops', async () => {
+    const defDataDir = path.join(tempRoot, 'cr04-default-backend');
+    const fakeDistCr04 = path.join(tempRoot, 'fake-dist-cr04');
+    fs.mkdirSync(defDataDir, { recursive: true });
+    fs.mkdirSync(fakeDistCr04, { recursive: true });
+    fs.writeFileSync(path.join(fakeDistCr04, 'index.html'), '<!doctype html><html><body>CR04</body></html>', 'utf8');
+    localStorageMod.initializeLocalDataDir(defDataDir, { appVersion: '1.22.0' });
+    const bridge = await createBridgeServer({
+      distDir: fakeDistCr04,
+      appName: 'BarakahBepaarTest',
+      appVersion: '1.22.0',
+      dataDir: defDataDir,
+      port: 0,
+      useDefaultProductionBackend: true
+    });
+    try {
+      const defStatus = getBackendConfigStatus(defDataDir, { useDefaultProductionBackend: true });
+      assert.equal(defStatus.configured, true);
+      assert.equal(defStatus.origin, 'https://bepaar.barakahtechnologies.com');
+      assert.equal(defStatus.source, 'default');
+
+      const healthRes = await httpGet(`${bridge.origin}/__barakah_health`);
+      const healthJson = JSON.parse(healthRes.body);
+      assert.equal(healthJson.backendConfigured, true);
+      assert.equal(healthJson.backendOrigin, 'https://bepaar.barakahtechnologies.com');
+
+      localStorageMod.updatePendingOperationsState(defDataDir, { pendingCount: 1 });
+      assert.throws(
+        () =>
+          writeBackendConfig(defDataDir, {
+            apiTarget: 'https://other-branch.example.com',
+            useDefaultProductionBackend: true
+          }),
+        /unresolved offline transaction/i
+      );
+
+      localStorageMod.updatePendingOperationsState(defDataDir, { pendingCount: 0 });
+      const overrideStatus = writeBackendConfig(defDataDir, {
+        apiTarget: 'https://custom-branch.example.com',
+        useDefaultProductionBackend: true
+      });
+      assert.equal(overrideStatus.origin, 'https://custom-branch.example.com');
+      assert.equal(overrideStatus.source, 'config/backend.json');
+    } finally {
+      await bridge.close();
+    }
+  });
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true });
 }

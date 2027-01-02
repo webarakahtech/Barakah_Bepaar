@@ -591,7 +591,9 @@ try {
       });
       assert.equal(runtimeCheck.diag.version, expectedInitialVer, `Expected initial app version ${expectedInitialVer}`);
       assert.ok(runtimeCheck.diag.electronVersion && runtimeCheck.diag.electronVersion.startsWith('36.'), 'Expected Electron 36');
-      assert.equal(runtimeCheck.cfg.configured, false, 'Fresh clean install should start unconfigured');
+      assert.equal(runtimeCheck.cfg.configured, true, 'Fresh clean install should default to configured production HTTPS server');
+      assert.equal(runtimeCheck.cfg.origin, 'https://bepaar.barakahtechnologies.com', 'Fresh clean install must default to production HTTPS backend');
+      assert.equal(runtimeCheck.cfg.source, 'default', 'Default backend source must report default');
 
       // Switch clean fresh install from default Tamil to English for readable POS UI verification
       const engBtn = page.getByRole('button', { name: 'English' });
@@ -599,8 +601,8 @@ try {
         await engBtn.click();
       }
 
-      // Open Server Setup modal from Login screen
-      await page.getByRole('button', { name: /Server Setup/i }).click();
+      // Open controlled Server override modal from Login screen (defaults to Server Configured)
+      await page.getByRole('button', { name: /Server Configured|Server Setup/i }).click();
       const setupDlg = page.getByRole('dialog', { name: 'Configure Desktop Backend Server' });
       await setupDlg.waitFor({ state: 'visible', timeout: 8000 });
 

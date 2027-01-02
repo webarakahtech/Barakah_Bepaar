@@ -72,14 +72,18 @@ import {
   isPackContainerUnit,
   resolveDefaultPackContentUnit,
   roundStock3,
-  sumShopStocks
+  sumShopStocks,
+  validatePosSellingAndBaseQty
 } from '../../lib/uom';
 import {
   buildPackAndLoosePairSpec,
   convertPackContainerToCanonicalUnit,
   deriveMasterCompatibilityRates,
   formatPackAndPiecesBreakdown,
+  isUntouchedZeroStockProduct,
+  matchesNormalizedProductQuery,
   resolveAutoNormalizeTargetUnit,
+  resolveNewProductPackNormalization,
   roundFactorPrecision,
   sanitizeShopRatesOnSave,
   shouldAutoNormalizePackToNos,
@@ -149,6 +153,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const [openingQtyInput, setOpeningQtyInput] = useState('');
   const [openingCostInput, setOpeningCostInput] = useState('');
   const [openingDateInput, setOpeningDateInput] = useState(() => localTodayStr(0));
+  const [editOpeningMode, setEditOpeningMode] = useState(false);
 
   const [existingSearchQuery, setExistingSearchQuery] = useState('');
   const [selectedExistingProdId, setSelectedExistingProdId] = useState('');
@@ -298,16 +303,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
   const filteredProducts = store.products.filter(
     p =>
       !searchQuery.trim() ||
-      p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.tamilName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.barcode || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (p.variants || []).some(
-        v =>
-          v.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (v.code || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
-          (v.barcode || '').toLowerCase().includes(searchQuery.toLowerCase())
+      matchesNormalizedProductQuery(
+        searchQuery,
+        p.name,
+        p.tamilName,
+        p.code,
+        p.barcode,
+        p.category,
+        ...(p.variants || []).flatMap(v => [v.label, v.code, v.barcode])
       )
   );
 
@@ -392,6 +395,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     savePurchaseIntent(freshIntent);
     setMastersPurIntent(loadPurchaseIntent('masters_receiving') || freshIntent);
     // Reset CR-01 receiving & opening defaults
+    setEditOpeningMode(false);
     setNewStockMode('catalogue');
     setOpeningTargetLoc('Central');
     setOpeningQtyInput('');
@@ -400,12 +404,12 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setExistingSearchQuery('');
     const firstProd = store.products[0];
     setSelectedExistingProdId(firstProd?.id || '');
-    setRecvVendorId(firstProd?.defaultVendorId || store.vendors[0]?.id || '');
+    setRecvVendorId(store.vendors[0]?.id || firstProd?.defaultVendorId || '');
     setRecvTargetLoc('Central');
-    setRecvSelectedUnit(firstProd?.unit || defUnit);
+    setRecvSelectedUnit(defUnit);
     setRecvVariantId('');
     setRecvQty('');
-    setRecvCostPerUnit(firstProd && firstProd.purchasePrice > 0 ? String(firstProd.purchasePrice) : '');
+    setRecvCostPerUnit('');
     setRecvTaxAmount('0');
     setRecvOtherCharges('0');
     setRecvPaidAmount('');
@@ -617,6 +621,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     setExpandedSubRates({});
     setShowArchivedSubs(false);
     setNewStockMode('catalogue');
+    setEditOpeningMode(false);
+    setOpeningTargetLoc('Central');
+    setOpeningQtyInput('');
+    setOpeningCostInput(p.purchasePrice > 0 ? String(p.purchasePrice) : '');
+    setOpeningDateInput(localTodayStr(0));
     setProdModalOpen(true);
   };
 
@@ -715,7 +724,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       }
       return {
         ...v,
-        id: v.id.startsWith('var-new-') ? `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` : v.id,
+        id: v.id.startsWith('var-new-') ? `var-${v.id.slice(8)}` : v.id,
         code: finalCode,
         barcode: finalBc,
         taxSlabId: pTaxSlabId,
@@ -901,16 +910,25 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const trimmedCode = pCode.trim();
     const cleanName = pName.trim();
     const derivedTamil = extractTamilSegment(cleanName) || cleanName;
+    const editingProdObj = editingProdId ? store.products.find(x => x.id === editingProdId) : undefined;
+    const canApplyEditOpening = Boolean(
+      editingProdObj &&
+      editOpeningMode &&
+      isUntouchedZeroStockProduct(store, editingProdObj)
+    );
     const hqQty = editingProdId
-      ? Number(store.products.find(x => x.id === editingProdId)?.centralStock ?? 0)
+      ? (canApplyEditOpening && openingTargetLoc === 'Central'
+          ? Math.max(0, roundStock3(Number(openingQtyInput) || 0))
+          : Number(editingProdObj?.centralStock ?? 0))
       : (newStockMode === 'opening' && openingTargetLoc === 'Central'
           ? Math.max(0, roundStock3(Number(openingQtyInput) || 0))
           : 0);
     const lowThresholdVal = pLowThresh.trim() === '' ? 10 : Math.max(0, Number(pLowThresh) || 0);
     const boxSizeVal = Math.max(1, Number(pBoxSize) || 1);
-    const purchaseVal = !editingProdId && newStockMode === 'opening' && openingCostInput.trim() !== ''
-      ? Math.max(0, Number(openingCostInput) || 0)
-      : Math.max(0, Number(pPurchasePrice) || 0);
+    const purchaseVal =
+      ((!editingProdId && newStockMode === 'opening') || canApplyEditOpening) && openingCostInput.trim() !== ''
+        ? Math.max(0, Number(openingCostInput) || 0)
+        : Math.max(0, Number(pPurchasePrice) || 0);
 
     // Check explicit duplicate codes/barcodes BEFORE auto-filling blanks
     const effectiveCollisionEditId =
@@ -954,42 +972,24 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
       return;
     }
 
-    const matchedEditingUnitObj = baseUnits.find(
-      u => u.name.trim().toLowerCase() === pUnit.trim().toLowerCase()
-    );
-    const resolvedPackContentUnit = isPackContainerUnit(pUnit, baseUnits, matchedEditingUnitObj?.id)
-      ? resolveDefaultPackContentUnit(pUnit, pPackContentUnit, baseUnits, matchedEditingUnitObj?.id)
-      : undefined;
-
-    let saveUnit = pUnit;
-    let saveHqQty = hqQty;
-    let savePurchaseVal = purchaseVal;
-    let saveLowThresh = lowThresholdVal;
-    let saveVariants = cleanVariants;
-    const autoNormalizedPack = shouldAutoNormalizePackToNos({
+    const packNorm = resolveNewProductPackNormalization({
+      isEditing: Boolean(editingProdId),
       unit: pUnit,
       boxSize: boxSizeVal,
+      centralStock: hqQty,
+      purchasePrice: purchaseVal,
+      lowStockThreshold: lowThresholdVal,
       variants: cleanVariants,
-      packContentUnit: resolvedPackContentUnit,
+      packContentUnit: pPackContentUnit,
       baseUnits
     });
-    if (autoNormalizedPack) {
-      const conv = convertPackContainerToCanonicalUnit({
-        unit: pUnit,
-        boxSize: boxSizeVal,
-        centralStock: hqQty,
-        purchasePrice: purchaseVal,
-        lowStockThreshold: lowThresholdVal,
-        variants: cleanVariants,
-        packContentUnit: resolvedPackContentUnit,
-        baseUnits
-      });
-      saveUnit = conv.unit;
-      saveHqQty = conv.centralStock;
-      savePurchaseVal = conv.purchasePrice;
-      saveLowThresh = conv.lowStockThreshold;
-      saveVariants = conv.variants;
-    }
+    const resolvedPackContentUnit = packNorm.resolvedContentUnit;
+    const autoNormalizedPack = packNorm.willNormalize;
+    const saveUnit = packNorm.unit;
+    const saveHqQty = packNorm.centralStock;
+    const savePurchaseVal = packNorm.purchasePrice;
+    const saveLowThresh = packNorm.lowStockThreshold;
+    const saveVariants = packNorm.variants;
 
     const existingProdObj = editingProdId ? store.products.find(x => x.id === editingProdId) : undefined;
     const compatRates = deriveMasterCompatibilityRates(saveVariants, existingProdObj);
@@ -998,12 +998,35 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
     const brVal = compatRates.branchRate;
 
     if (editingProdId) {
+      const editOpenQtyNum = canApplyEditOpening ? roundStock3(Number(openingQtyInput)) : 0;
+      if (canApplyEditOpening) {
+        if (!Number.isFinite(editOpenQtyNum) || editOpenQtyNum <= 0) {
+          onNotify({ type: 'error', title: 'Invalid Opening Quantity', message: 'Enter an Opening Stock quantity greater than 0.' });
+          return;
+        }
+        const editDiscChk = validatePosSellingAndBaseQty(
+          editOpenQtyNum,
+          saveUnit,
+          saveUnit,
+          boxSizeVal,
+          1,
+          baseUnits,
+          packNorm.baseUnitId,
+          resolvedPackContentUnit
+        );
+        if (!editDiscChk.ok) {
+          onNotify({ type: 'error', title: 'Invalid Opening Quantity', message: editDiscChk.error || 'Verify opening quantity.' });
+          return;
+        }
+      }
       let updatedProd: AdminProduct | undefined;
       let floorAdjustedCount = 0;
       const nextProducts = store.products.map(p => {
         if (p.id !== editingProdId) return p;
         const keptShopStocks = { ...(p.shopStocks || {}) };
-        if (autoNormalizedPack && p.unit.trim().toLowerCase() !== saveUnit.trim().toLowerCase()) {
+        if (canApplyEditOpening && openingTargetLoc !== 'Central') {
+          keptShopStocks[openingTargetLoc] = editOpenQtyNum;
+        } else if (autoNormalizedPack && p.unit.trim().toLowerCase() !== saveUnit.trim().toLowerCase()) {
           const priorBoxScale = Math.max(1, Number(p.boxSize) > 1 ? Number(p.boxSize) : boxSizeVal);
           for (const [sid, qtyVal] of Object.entries(keptShopStocks)) {
             keptShopStocks[sid] = roundStock3((qtyVal || 0) * priorBoxScale);
@@ -1067,17 +1090,49 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         };
         return updatedProd;
       });
-      const nextStore = { ...store, products: nextProducts };
+      const editOpenAttr =
+        canApplyEditOpening && updatedProd
+          ? buildOpeningStockBatchAndMovement({
+              product: updatedProd,
+              locationId: openingTargetLoc,
+              qty: editOpenQtyNum,
+              actor: 'ADMIN',
+              dateIso: openingDateInput || localTodayStr(0)
+            })
+          : null;
+      const nextStore: AdminStoreData = {
+        ...store,
+        products: nextProducts,
+        ...(editOpenAttr
+          ? {
+              stockBatches: [editOpenAttr.batch, ...(store.stockBatches || [])],
+              stockMovements: [editOpenAttr.movement, ...(store.stockMovements || [])]
+            }
+          : {})
+      };
       if (onDeltaUpdate && updatedProd) {
-        const res = await onDeltaUpdate(nextStore, 'upsert_product', { product: updatedProd, preserveShopStocks: !autoNormalizedPack });
+        const res = await onDeltaUpdate(nextStore, 'upsert_product', {
+          product: updatedProd,
+          preserveShopStocks: !(canApplyEditOpening && openingTargetLoc !== 'Central') && !autoNormalizedPack,
+          ...(canApplyEditOpening
+            ? {
+                recordOpeningStock: true,
+                openingDate: openingDateInput || localTodayStr(0),
+                ...(editOpenAttr ? { openingBatch: editOpenAttr.batch, openingMovement: editOpenAttr.movement } : {})
+              }
+            : {})
+        });
         if (res && !res.ok) return;
       } else {
         onUpdateStore(nextStore);
       }
+      setEditOpeningMode(false);
       onNotify({
         type: 'success',
-        title: 'Product Master Updated',
-        message: `${cleanName} (#${trimmedCode}) synced.${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
+        title: canApplyEditOpening ? 'Product Updated & Opening Stock Recorded' : 'Product Master Updated',
+        message: canApplyEditOpening
+          ? `${cleanName} (#${trimmedCode}) updated with ${editOpenQtyNum} ${saveUnit} Opening Stock at ${openingTargetLoc === 'Central' ? 'HQ Warehouse' : (store.shops.find(s => s.id === openingTargetLoc)?.code || openingTargetLoc)}.`
+          : `${cleanName} (#${trimmedCode}) synced.${autoNormalizedPack ? ` Auto-normalized from ${pUnit} × ${boxSizeVal} for exact Box + Piece math.` : ''}${floorAdjustedCount > 0 ? ` Raised ${floorAdjustedCount} lower shop rate override(s) to HQ floor.` : ''}`
       });
     } else {
       const matchedNewBaseUnit = (store.baseUnits || []).find(
@@ -1093,6 +1148,20 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           return;
         }
         const scaledOpQty = autoNormalizedPack ? roundStock3(opQtyNum * boxSizeVal) : roundStock3(opQtyNum);
+        const openChk = validatePosSellingAndBaseQty(
+          scaledOpQty,
+          saveUnit,
+          saveUnit,
+          boxSizeVal,
+          1,
+          baseUnits,
+          matchedNewBaseUnit?.id,
+          !autoNormalizedPack ? resolvedPackContentUnit : undefined
+        );
+        if (!openChk.ok) {
+          onNotify({ type: 'error', title: 'Invalid Opening Quantity', message: openChk.error || 'Verify opening stock quantity.' });
+          return;
+        }
         if (openingTargetLoc !== 'Central') {
           openingShopStocks[openingTargetLoc] = scaledOpQty;
           openingShopTotal = scaledOpQty;
@@ -1176,6 +1245,17 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           onNotify({ type: 'error', title: 'Select Supplier', message: 'A valid supplier from Supplier Masters is required for Supplier Stock Receiving.' });
           return;
         }
+        const mappedRecvVarId = recvVariantId.startsWith('var-new-') ? `var-${recvVariantId.slice(8)}` : recvVariantId;
+        const matchedNewVar = mappedRecvVarId
+          ? (newProd.variants || []).find(v => v.id === mappedRecvVarId && !v.archived)
+          : undefined;
+        const newRecvOpts = getReceivingUnitOptions(newProd, store.baseUnits);
+        const hasCompatibleSelectedUnit = newRecvOpts.some(
+          o => o.unit.toLowerCase() === (recvSelectedUnit || '').trim().toLowerCase()
+        );
+        const resolvedRecvUnit = matchedNewVar
+          ? matchedNewVar.unit
+          : (hasCompatibleSelectedUnit ? (recvSelectedUnit || newProd.unit) : newProd.unit);
         const preview = computePurchaseReceivingPreview({
           product: newProd,
           vendor: purVendor,
@@ -1183,8 +1263,8 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
           baseUnits: store.baseUnits,
           targetLocation: recvTargetLoc,
           qtyInput: recvQty,
-          selectedUnit: recvSelectedUnit || newProd.unit,
-          variantId: recvVariantId,
+          selectedUnit: resolvedRecvUnit,
+          variantId: matchedNewVar?.id || '',
           costPerSelectedUnitInput: recvCostPerUnit === '' ? 0 : recvCostPerUnit,
           taxAmountInput: recvTaxAmount,
           otherChargesInput: recvOtherCharges,
@@ -1994,7 +2074,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <input
                             type="number"
-                            step="0.5"
+                            step="0.01"
                             min={item.hqRate}
                             value={draftVal}
                             onChange={e => setShopPriceDrafts(prev => ({ ...prev, [draftKey]: e.target.value }))}
@@ -2709,52 +2789,55 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
         const selectedExistingProd = !editingProdId && modalEntryMode === 'existing'
           ? (store.products.find(x => x.id === selectedExistingProdId) || null)
           : null;
-        const matchedExistingList = store.products.filter(p => {
-          const q = existingSearchQuery.trim().toLowerCase();
-          if (!q) return true;
-          return (
-            p.name.toLowerCase().includes(q) ||
-            (p.tamilName || '').toLowerCase().includes(q) ||
-            p.code.toLowerCase().includes(q) ||
-            (p.barcode || '').toLowerCase().includes(q)
-          );
-        });
+        const matchedExistingList = store.products.filter(p =>
+          matchesNormalizedProductQuery(
+            existingSearchQuery,
+            p.name,
+            p.tamilName,
+            p.code,
+            p.barcode,
+            ...(p.variants || []).flatMap(v => [v.label, v.code, v.barcode])
+          )
+        );
         const newBoxVal = Math.max(1, Number(pBoxSize) || 1);
         const modalUnitObj = baseUnits.find(u => u.name.trim().toLowerCase() === pUnit.trim().toLowerCase());
-        const resolvedModalContentUnit = isPackContainerUnit(pUnit, baseUnits, modalUnitObj?.id)
-          ? resolveDefaultPackContentUnit(pUnit, pPackContentUnit, baseUnits, modalUnitObj?.id)
-          : undefined;
-        const willNormalizeNewPack = !editingProdId && shouldAutoNormalizePackToNos({
+        const modalPackNorm = resolveNewProductPackNormalization({
+          isEditing: Boolean(editingProdId),
           unit: pUnit,
           boxSize: newBoxVal,
+          centralStock: Number(pCentralStock) || 0,
+          purchasePrice: Number(pPurchasePrice) || 0,
+          lowStockThreshold: Number(pLowThresh) || 0,
           variants: pVariants,
-          packContentUnit: resolvedModalContentUnit,
+          packContentUnit: pPackContentUnit,
           baseUnits
         });
-        const normTargetUnit = willNormalizeNewPack
-          ? resolveAutoNormalizeTargetUnit({
-              unit: pUnit,
-              boxSize: newBoxVal,
-              variants: pVariants,
-              packContentUnit: resolvedModalContentUnit,
-              baseUnits
-            })
-          : pUnit;
+        const resolvedModalContentUnit = modalPackNorm.resolvedContentUnit;
+        const willNormalizeNewPack = modalPackNorm.willNormalize;
+        const normTargetUnit = modalPackNorm.unit;
         const receivingProductPreviewObj: Pick<AdminProduct, 'unit' | 'baseUnitId' | 'boxSize' | 'packContentUnit' | 'packContentQty' | 'centralStock' | 'shopStocks' | 'variants'> =
           selectedExistingProd
             ? selectedExistingProd
             : {
                 unit: normTargetUnit || pUnit || 'Nos',
-                baseUnitId: willNormalizeNewPack ? undefined : modalUnitObj?.id,
+                baseUnitId: modalPackNorm.baseUnitId,
                 boxSize: newBoxVal,
                 packContentUnit: willNormalizeNewPack ? undefined : resolvedModalContentUnit,
                 packContentQty: newBoxVal > 1 ? newBoxVal : undefined,
                 centralStock: 0,
                 shopStocks: {},
-                variants: pVariants
+                variants: modalPackNorm.variants
               };
         const receivingUnitOptions = getReceivingUnitOptions(receivingProductPreviewObj, store.baseUnits);
-        const activeRecvUnit = recvSelectedUnit || receivingProductPreviewObj.unit || 'Nos';
+        const matchedRecvOpt =
+          (recvVariantId ? receivingUnitOptions.find(o => o.variantId === recvVariantId) : undefined) ||
+          receivingUnitOptions.find(o => !o.variantId && o.unit.toLowerCase() === (recvSelectedUnit || '').trim().toLowerCase()) ||
+          receivingUnitOptions[0];
+        const activeRecvUnit = matchedRecvOpt?.unit || receivingProductPreviewObj.unit || 'Nos';
+        const activeRecvVariantId = matchedRecvOpt?.variantId || '';
+        const activeRecvSelectValue = matchedRecvOpt
+          ? (matchedRecvOpt.variantId ? matchedRecvOpt.key : matchedRecvOpt.unit)
+          : activeRecvUnit;
         const activeRecvVendor = store.vendors.find(v => v.id === recvVendorId) || null;
         const receivingPreview =
           modalEntryMode === 'existing' || newStockMode === 'purchase'
@@ -2766,7 +2849,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 targetLocation: recvTargetLoc,
                 qtyInput: recvQty,
                 selectedUnit: activeRecvUnit,
-                variantId: recvVariantId,
+                variantId: activeRecvVariantId,
                 costPerSelectedUnitInput: recvCostPerUnit === '' ? 0 : recvCostPerUnit,
                 taxAmountInput: recvTaxAmount,
                 otherChargesInput: recvOtherCharges,
@@ -2830,7 +2913,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Unit / Pack *' : 'அலகு / பேக் *'}</label>
                 <select
-                  value={recvVariantId ? `var:${recvVariantId}` : activeRecvUnit}
+                  value={activeRecvSelectValue}
                   onChange={e => {
                     const val = e.target.value;
                     if (val.startsWith('var:')) {
@@ -2992,7 +3075,11 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                   type="button"
                   disabled={mastersPurLocked}
                   className={modalEntryMode === 'new' ? 'bb-btn-primary' : 'bb-btn-outline'}
-                  onClick={() => setModalEntryMode('new')}
+                  onClick={() => {
+                    setModalEntryMode('new');
+                    setRecvSelectedUnit(normTargetUnit || pUnit || getDefaultCountUnitName(store));
+                    setRecvVariantId('');
+                  }}
                 >
                   <Plus size={14} /> {isEnglish ? 'New Product' : 'புதிய பொருள்'}
                 </button>
@@ -3069,9 +3156,9 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         onChange={e => {
                           const q = e.target.value;
                           setExistingSearchQuery(q);
-                          const ql = q.trim().toLowerCase();
+                          const ql = q.trim();
                           const firstMatch = store.products.find(p =>
-                            !ql || p.name.toLowerCase().includes(ql) || (p.tamilName || '').toLowerCase().includes(ql) || p.code.toLowerCase().includes(ql) || (p.barcode || '').toLowerCase().includes(ql)
+                            !ql || matchesNormalizedProductQuery(ql, p.name, p.tamilName, p.code, p.barcode, ...(p.variants || []).flatMap(v => [v.label, v.code, v.barcode]))
                           );
                           if (firstMatch) {
                             setSelectedExistingProdId(firstMatch.id);
@@ -3216,6 +3303,10 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     onChange={e => {
                       const nextU = e.target.value;
                       setPUnit(nextU);
+                      if (!editingProdId && modalEntryMode === 'new') {
+                        setRecvSelectedUnit(nextU);
+                        setRecvVariantId('');
+                      }
                       const def = baseUnits.find(u => u.name.trim().toLowerCase() === nextU.trim().toLowerCase());
                       if (def?.defaultContentUnit) {
                         setPPackContentUnit(def.defaultContentUnit);
@@ -3251,6 +3342,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           packContentUnit: resolvedModalContentUnit,
                           baseUnits
                         });
+                        const factorScale = pUnit.trim().toLowerCase() === 'dozen' && (Number(pBoxSize) || 1) === 1 ? 12 : Math.max(1, Number(pBoxSize) || 1);
                         setPUnit(conv.unit);
                         setPPackContentUnit('');
                         setPCentralStock(String(conv.centralStock));
@@ -3258,6 +3350,18 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         setPLowThresh(String(conv.lowStockThreshold));
                         setPVariants(conv.variants);
                         setSizeDrafts({});
+                        if (!editingProdId && modalEntryMode === 'new') {
+                          setRecvSelectedUnit(conv.unit);
+                          setRecvVariantId('');
+                          const opNum = Number(openingQtyInput);
+                          if (openingQtyInput.trim() !== '' && Number.isFinite(opNum) && opNum > 0) {
+                            setOpeningQtyInput(String(roundStock3(opNum * factorScale)));
+                          }
+                          const opCostNum = Number(openingCostInput);
+                          if (openingCostInput.trim() !== '' && Number.isFinite(opCostNum) && opCostNum > 0) {
+                            setOpeningCostInput(String(Number((opCostNum / factorScale).toFixed(4))));
+                          }
+                        }
                       }}
                     >
                       Store as {resolveAutoNormalizeTargetUnit({ unit: pUnit, boxSize: Number(pBoxSize) || 1, variants: pVariants, packContentUnit: resolvedModalContentUnit, baseUnits })}
@@ -3336,34 +3440,86 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                 </div>
               </div>
 
-              {editingProdId ? (
-                <div style={{ gridColumn: '1 / -1', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}>
-                  <div>
-                    <strong>{isEnglish ? 'Current Inventory (Read-Only Here):' : 'தற்போதைய இருப்பு:'}</strong>{' '}
-                    HQ: <strong>{roundStock3(Number(pCentralStock) || 0)} {pUnit}</strong> · Shops:{' '}
-                    <strong>{sumShopStocks(store.products.find(x => x.id === editingProdId)?.shopStocks)} {pUnit}</strong>
+              {editingProdId ? (() => {
+                const editProdRef = store.products.find(x => x.id === editingProdId);
+                const canRecordInitialOpening = Boolean(editProdRef && isUntouchedZeroStockProduct(store, editProdRef));
+                const editOpenPreviewQty = roundStock3(Number(openingQtyInput) || 0);
+                const editOpenTargetLabel =
+                  openingTargetLoc === 'Central'
+                    ? (isEnglish ? 'HQ Warehouse' : 'தலைமை கிடங்கு')
+                    : (store.shops.find(s => s.id === openingTargetLoc)?.code || openingTargetLoc);
+                return (
+                <div style={{ gridColumn: '1 / -1', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--bb-border-soft)', background: 'var(--bb-surface-soft)', display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <div>
+                      <strong>{isEnglish ? 'Current Inventory (Read-Only Here):' : 'தற்போதைய இருப்பு:'}</strong>{' '}
+                      HQ: <strong>{roundStock3(Number(pCentralStock) || 0)} {pUnit}</strong> · Shops:{' '}
+                      <strong>{sumShopStocks(editProdRef?.shopStocks)} {pUnit}</strong>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {canRecordInitialOpening && (
+                        <button
+                          type="button"
+                          className={editOpeningMode ? 'bb-btn-primary' : 'bb-btn-outline'}
+                          style={{ padding: '4px 10px', fontSize: 11.5 }}
+                          onClick={() => setEditOpeningMode(v => !v)}
+                        >
+                          <Plus size={12} /> {editOpeningMode ? (isEnglish ? 'Cancel Opening Stock' : 'ரத்து') : (isEnglish ? 'Record Initial Opening Stock' : 'ஆரம்ப இருப்பு சேர்')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="bb-btn-outline"
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        onClick={() => {
+                          const pid = editingProdId;
+                          const prod = store.products.find(x => x.id === pid);
+                          setEditingProdId(null);
+                          setEditOpeningMode(false);
+                          setModalEntryMode('existing');
+                          setSelectedExistingProdId(pid);
+                          if (prod) {
+                            setRecvSelectedUnit(prod.unit);
+                            setRecvVendorId(prod.defaultVendorId || store.vendors[0]?.id || '');
+                            setRecvCostPerUnit(prod.purchasePrice > 0 ? String(prod.purchasePrice) : '');
+                          }
+                        }}
+                      >
+                        <Truck size={12} /> {isEnglish ? 'Receive More Stock' : 'சரக்கு பெறுக'}
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="bb-btn-outline"
-                    style={{ padding: '4px 10px', fontSize: 11.5 }}
-                    onClick={() => {
-                      const pid = editingProdId;
-                      const prod = store.products.find(x => x.id === pid);
-                      setEditingProdId(null);
-                      setModalEntryMode('existing');
-                      setSelectedExistingProdId(pid);
-                      if (prod) {
-                        setRecvSelectedUnit(prod.unit);
-                        setRecvVendorId(prod.defaultVendorId || store.vendors[0]?.id || '');
-                        setRecvCostPerUnit(prod.purchasePrice > 0 ? String(prod.purchasePrice) : '');
-                      }
-                    }}
-                  >
-                    <Truck size={12} /> {isEnglish ? 'Receive More Stock' : 'சரக்கு பெறுக'}
-                  </button>
+                  {canRecordInitialOpening && editOpeningMode && (
+                    <div style={{ borderTop: '1px dashed var(--bb-border)', paddingTop: 10, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Opening Location *' : 'இருப்பிடம் *'}</label>
+                        <select value={openingTargetLoc} onChange={e => setOpeningTargetLoc(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }}>
+                          <option value="Central">{isEnglish ? 'HQ Warehouse (Central)' : 'தலைமை கிடங்கு'}</option>
+                          {store.shops.filter(s => s.status === 'Active').map(s => <option key={s.id} value={s.id}>{s.code} — {s.name}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Opening Qty (${pUnit}) *` : `ஆரம்ப அளவு (${pUnit}) *`}</label>
+                        <input type="number" step="0.001" min="0.001" value={openingQtyInput} onChange={e => setOpeningQtyInput(e.target.value)} placeholder={`e.g. 50 ${pUnit}`} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? `Valuation Cost / ${pUnit} (₹)` : `மதிப்பு / ${pUnit} (₹)`}</label>
+                        <input type="number" step="0.01" min="0" value={openingCostInput} onChange={e => setOpeningCostInput(e.target.value)} placeholder="Optional" style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+                      </div>
+                      <div>
+                        <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Opening Date' : 'தேதி'}</label>
+                        <input type="date" value={openingDateInput} onChange={e => setOpeningDateInput(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
+                      </div>
+                      <div style={{ gridColumn: '1 / -1', fontSize: 12, color: editOpenPreviewQty > 0 ? 'var(--bb-accent-link)' : 'var(--bb-text-muted)', fontWeight: 600 }}>
+                        {editOpenPreviewQty > 0
+                          ? `Initial Opening Preview: +${editOpenPreviewQty} ${pUnit} will be recorded in ${editOpenTargetLabel} (non-payable Opening Stock entry).`
+                          : `Enter an Opening Qty in ${pUnit} to seed initial stock for this zero-history product.`}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              ) : (
+                );
+              })() : (
                 <div style={{ gridColumn: '1 / -1', border: '1px solid var(--bb-border)', borderRadius: 10, padding: 12, background: 'var(--bb-surface-soft)', display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <div style={{ fontSize: 13, fontWeight: 700 }}>
@@ -3381,7 +3537,14 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                           disabled={mastersPurLocked}
                           className={newStockMode === opt.id ? 'bb-btn-primary' : 'bb-btn-outline'}
                           style={{ padding: '5px 10px', fontSize: 11.5 }}
-                          onClick={() => setNewStockMode(opt.id as typeof newStockMode)}
+                          onClick={() => {
+                            const mode = opt.id as typeof newStockMode;
+                            setNewStockMode(mode);
+                            if (mode === 'purchase') {
+                              setRecvSelectedUnit(normTargetUnit || pUnit || getDefaultCountUnitName(store));
+                              setRecvVariantId('');
+                            }
+                          }}
                         >
                           {opt.label}
                         </button>
@@ -3397,7 +3560,28 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                     </div>
                   )}
 
-                  {newStockMode === 'opening' && (
+                  {newStockMode === 'opening' && (() => {
+                    const opRawNum = Number(openingQtyInput);
+                    const hasPositiveOp = openingQtyInput.trim() !== '' && Number.isFinite(opRawNum) && opRawNum > 0;
+                    const scaledOpQty = willNormalizeNewPack && hasPositiveOp ? roundStock3(opRawNum * newBoxVal) : (hasPositiveOp ? roundStock3(opRawNum) : 0);
+                    const destName = openingTargetLoc === 'Central'
+                      ? (isEnglish ? 'HQ Warehouse' : 'தலைமை கிடங்கு')
+                      : (store.shops.find(s => s.id === openingTargetLoc)?.code || openingTargetLoc);
+                    const opValidation = hasPositiveOp
+                      ? validatePosSellingAndBaseQty(
+                          scaledOpQty,
+                          normTargetUnit || pUnit,
+                          normTargetUnit || pUnit,
+                          newBoxVal,
+                          1,
+                          baseUnits,
+                          modalPackNorm.baseUnitId,
+                          willNormalizeNewPack ? undefined : resolvedModalContentUnit
+                        )
+                      : null;
+                    const rawValCost = openingCostInput.trim() !== '' ? (Number(openingCostInput) || 0) : (Number(pPurchasePrice) || 0);
+                    const normValCost = willNormalizeNewPack && newBoxVal > 1 ? Number((rawValCost / newBoxVal).toFixed(4)) : rawValCost;
+                    return (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
                       <div>
                         <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Opening Location *' : 'இருப்பிடம் *'}</label>
@@ -3418,8 +3602,37 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                         <label style={{ fontSize: 12, fontWeight: 600 }}>{isEnglish ? 'Opening Date' : 'தேதி'}</label>
                         <input type="date" value={openingDateInput} onChange={e => setOpeningDateInput(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', padding: 8, borderRadius: 8, border: '1px solid var(--bb-border)', marginTop: 4 }} />
                       </div>
+                      {hasPositiveOp && (
+                        <div
+                          role="status"
+                          style={{
+                            gridColumn: '1 / -1',
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            border: `1px solid ${opValidation?.ok ? 'var(--bb-border)' : 'var(--bb-status-red)'}`,
+                            background: 'var(--bb-surface)',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: opValidation?.ok ? 'var(--bb-accent-link)' : 'var(--bb-status-red)'
+                          }}
+                        >
+                          {opValidation?.ok ? (
+                            <>
+                              {willNormalizeNewPack && newBoxVal > 1
+                                ? `Normalized Opening Stock Preview: ${roundStock3(opRawNum)} ${pUnit} × ${newBoxVal} = +${scaledOpQty} ${normTargetUnit || pUnit} → ${destName}`
+                                : `Opening Stock Preview: +${scaledOpQty} ${normTargetUnit || pUnit} → ${destName}`}
+                              {normValCost > 0
+                                ? ` · Valuation: ₹${Number((scaledOpQty * normValCost).toFixed(2))} (₹${normValCost} / ${normTargetUnit || pUnit})`
+                                : ''}
+                            </>
+                          ) : (
+                            opValidation?.error
+                          )}
+                        </div>
+                      )}
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {newStockMode === 'purchase' && renderSupplierReceivingSection()}
                 </div>
@@ -3720,7 +3933,7 @@ export const AdminMastersView: React.FC<AdminMastersViewProps> = ({
                                     key={field}
                                     type="number"
                                     min="0"
-                                    step="0.5"
+                                    step="0.01"
                                     disabled={v.archived}
                                     value={displayVal}
                                     onChange={e => {

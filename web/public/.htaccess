@@ -36,12 +36,13 @@ Options -Indexes
   RewriteCond %{HTTP:Authorization} .
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-  # Do not rewrite API requests or existing files/directories
+  # Do not rewrite API requests, desktop downloads, or existing files/directories
   RewriteRule ^api/ - [L]
+  RewriteRule ^downloads/ - [L]
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
 
-  # SPA fallback to index.html
+  # SPA fallback to index.html (serves /download route cleanly, never /downloads/*.exe)
   RewriteRule ^ /index.html [L]
 </IfModule>

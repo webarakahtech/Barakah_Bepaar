@@ -167,7 +167,35 @@ fs.writeFileSync(path.join(outDir, manifestName), JSON.stringify(manifest, null,
 const sumLines = artifacts.map((a) => `${a.sha256.toLowerCase()}  ${a.relativePath}`);
 fs.writeFileSync(path.join(outDir, checksumsName), sumLines.join('\n') + '\n', 'utf8');
 
+// Also write ready-to-upload /downloads/desktop-release.json metadata matching exact built installer bytes & SHA-256
+const installerArt = artifacts.find((a) => a.kind === 'windows_nsis_installer');
+const portableArt = artifacts.find((a) => a.kind === 'windows_portable_executable');
+const desktopReleaseMeta = {
+  schemaVersion: '1.0',
+  appName: 'Barakah Bepaar',
+  version,
+  architecture: 'Windows x64 (64-bit)',
+  installerFilename: `Barakah-Bepaar-Setup-${version}-x64.exe`,
+  downloadPath: `/downloads/Barakah-Bepaar-Setup-${version}-x64.exe`,
+  portableFilename: `Barakah-Bepaar-${version}-Portable-x64.exe`,
+  portableDownloadPath: `/downloads/Barakah-Bepaar-${version}-Portable-x64.exe`,
+  sizeBytes: installerArt ? installerArt.sizeBytes : null,
+  sha256: installerArt ? installerArt.sha256.toLowerCase() : null,
+  portableSizeBytes: portableArt ? portableArt.sizeBytes : null,
+  portableSha256: portableArt ? portableArt.sha256.toLowerCase() : null,
+  signed: Boolean(installerArt?.authenticode?.status === 'Valid'),
+  authenticodeStatus: installerArt?.authenticode?.status || 'NotSigned',
+  defaultBackendUrl: 'https://bepaar.barakahtechnologies.com',
+  minWindows: 'Windows 10 / Windows 11 (64-bit)',
+  commitSha,
+  shortSha,
+  generatedAt: manifest.generatedAt,
+  publishNote: 'Upload the matching .exe binary and this desktop-release.json to Hostinger /public_html/downloads/ without modifying files manually.'
+};
+fs.writeFileSync(path.join(outDir, 'desktop-release.json'), JSON.stringify(desktopReleaseMeta, null, 2) + '\n', 'utf8');
+
 console.log(`Release manifest written: ${path.join(outDir, manifestName)}`);
 console.log(`Checksums written: ${path.join(outDir, checksumsName)}`);
+console.log(`Desktop download metadata written: ${path.join(outDir, 'desktop-release.json')}`);
 console.log(`Tracked commit: ${commitSha} (${branch}, v${version}, artifacts=${artifacts.length})`);
 

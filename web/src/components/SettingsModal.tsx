@@ -7,6 +7,13 @@ import {
   saveHardwareSettings
 } from '../lib/hardwareBridge';
 import { useModalFocusTrap } from '../lib/useModalFocusTrap';
+import { canSwitchBackendOrAccount } from '../lib/desktopReadiness';
+import {
+  getOutcomeUnknownCount,
+  getPendingOutboxCount,
+  getRejectedOutboxCount,
+  hasPendingAdminSync
+} from '../lib/offlineSync';
 import '../styles/classicTheme.css';
 
 export interface AppSettings {
@@ -453,6 +460,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               style={{ fontSize: 10, height: 22 }}
                               onClick={async () => {
                                 try {
+                                  let currentOrigin: string | null = null;
+                                  try {
+                                    if (backendStatus.apiTarget) {
+                                      currentOrigin = new URL(backendStatus.apiTarget).origin;
+                                    }
+                                  } catch {
+                                    currentOrigin = null;
+                                  }
+                                  let nextOrigin: string | null = null;
+                                  try {
+                                    nextOrigin = new URL(backendInput.trim()).origin;
+                                  } catch {
+                                    nextOrigin = null;
+                                  }
+                                  const switchGuard = canSwitchBackendOrAccount({
+                                    currentOrigin,
+                                    nextOrigin,
+                                    pendingOutbox: getPendingOutboxCount(),
+                                    rejectedOutbox: getRejectedOutboxCount(),
+                                    outcomeUnknown: getOutcomeUnknownCount(),
+                                    pendingAdminSync: hasPendingAdminSync()
+                                  });
+                                  if (!switchGuard.allowed) {
+                                    setBackendMsg({ ok: false, text: switchGuard.reason || 'Pending transactions prevent server change.' });
+                                    return;
+                                  }
                                   const next = await window.barakahFs?.saveBackendConfig?.({ apiTarget: backendInput.trim() });
                                   if (next) {
                                     setBackendStatus(next);

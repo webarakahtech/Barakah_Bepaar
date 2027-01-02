@@ -3,6 +3,7 @@ import { MdiShell } from './components/MdiShell';
 import { LoginScreen } from './components/LoginScreen';
 import { SettingsModal, AppSettings } from './components/SettingsModal';
 import { PosDialogHost } from './components/PosDialogHost';
+import { APP_VERSION } from './lib/version';
 import {
   BARAKAH_AUTH_REQUIRED_EVENT,
   BARAKAH_AUTH_VALIDATED_EVENT,
@@ -39,9 +40,16 @@ import {
 } from './lib/offlineSync';
 import { hydrateAdminStoreDefaults, loadAdminStore, saveAdminStore } from './lib/shopStore';
 import { getPermissionsForUser, hasAnyShopManagerPermission, savePermissionsForUser, UserLevel } from './lib/userStore';
+import {
+  evaluateShopActivationReadiness,
+  type InitialSyncStatus,
+  isCatalogSyncReadyForSession,
+  markCatalogSyncReadyForSession
+} from './lib/desktopReadiness';
 import './styles/classicTheme.css';
 
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then(m => ({ default: m.AdminLayout })));
+const DesktopDownloadPage = lazy(() => import('./components/DesktopDownloadPage').then(m => ({ default: m.DesktopDownloadPage })));
 const PosBillingScreen = lazy(() => import('./components/PosBillingScreen').then(m => ({ default: m.PosBillingScreen })));
 const CategoryMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.CategoryMasterScreen })));
 const ProductMasterScreen = lazy(() => import('./components/MasterScreens').then(m => ({ default: m.ProductMasterScreen })));
@@ -229,6 +237,42 @@ export const App: React.FC = () => {
       return null;
     }
   });
+
+  const [routePath, setRoutePath] = useState<string>(() => {
+    if (typeof window === 'undefined') return '/';
+    const clean = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+    return clean === '/download' ? '/download' : '/';
+  });
+
+  const [initialSyncState, setInitialSyncState] = useState<{ status: InitialSyncStatus; error: string }>(() => {
+    try {
+      const err = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('barakah_initial_sync_error') || '' : '';
+      return err ? { status: 'error', error: err } : { status: 'idle', error: '' };
+    } catch {
+      return { status: 'idle', error: '' };
+    }
+  });
+  const [retrySyncSeq, setRetrySyncSeq] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      const clean = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+      setRoutePath(clean === '/download' ? '/download' : '/');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateAppRoute = (nextPath: '/' | '/download') => {
+    setRoutePath(nextPath);
+    if (typeof window !== 'undefined' && window.history?.pushState) {
+      const current = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+      if (current !== nextPath) {
+        window.history.pushState({}, '', nextPath);
+      }
+    }
+  };
   const [activeModule, setActiveModule] = useState<string>('sales_billing');
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [swUpdateReg, setSwUpdateReg] = useState<ServiceWorkerRegistration | null>(null);
@@ -631,11 +675,15 @@ export const App: React.FC = () => {
         });
         if (sqlScope) {
           try {
-            await bootstrapDesktopSqliteForSession(sqlScope, {
+            const bootRes = await bootstrapDesktopSqliteForSession(sqlScope, {
               loadStore: loadAdminStore,
               saveStore: saveAdminStore,
               hydrateDefaults: hydrateAdminStoreDefaults
             });
+            if (bootRes && bootRes.hydratedFromSqlite && getPersistedStoreRevision() !== null) {
+              markCatalogSyncReadyForSession(currentUser.username, currentUser.shopId);
+              setInitialSyncState({ status: 'ready', error: '' });
+            }
           } catch {
             // Preserve active session continuity if bootstrap encounters transient issues
           }
@@ -643,11 +691,26 @@ export const App: React.FC = () => {
       }
       if (cancelled) return;
       if (runActiveExpiryCheck(false)) return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (
+          currentUser.role !== 'Administrator' &&
+          getPersistedStoreRevision() === null &&
+          !isCatalogSyncReadyForSession(currentUser.username, currentUser.shopId)
+        ) {
+          setInitialSyncState({
+            status: 'error',
+            error: 'No internet connection and no locally cached shop catalog found. Connect online to activate this terminal.'
+          });
+        }
+        return;
+      }
 
       const token = getApiToken();
       const identity = getApiSessionIdentity();
       if (!token && identity?.authMode !== 'offline_grant' && !identity) return;
+      if (!cancelled) {
+        setInitialSyncState(prev => ({ status: 'syncing', error: prev.error }));
+      }
 
       const authRes = await revalidateServerAuth({ force: true });
       if (cancelled) return;
@@ -743,12 +806,32 @@ export const App: React.FC = () => {
               if (hasSqliteDesktopBridge()) {
                 await mirrorCatalogSnapshotToDesktopSqlite(hydrated, storeRes.storeRevision);
               }
+              markCatalogSyncReadyForSession(currentUser.username, currentUser.shopId);
+              try {
+                sessionStorage.removeItem('barakah_initial_sync_error');
+              } catch {}
+              setInitialSyncState({ status: 'ready', error: '' });
               window.dispatchEvent(new CustomEvent(STORE_SYNCED_EVENT, { detail: hydrated }));
             }
           }
+        } else if (!cancelled && storeRes?.empty && currentUser.role !== 'Administrator') {
+          setInitialSyncState({
+            status: 'error',
+            error: 'Central HQ product catalog has not been initialized yet. Contact HQ Admin to initialize products first.'
+          });
         }
-      } catch {
-        // Offline / transient fetch errors preserve queued transactions cleanly
+      } catch (err) {
+        if (
+          !cancelled &&
+          currentUser.role !== 'Administrator' &&
+          getPersistedStoreRevision() === null &&
+          !isCatalogSyncReadyForSession(currentUser.username, currentUser.shopId)
+        ) {
+          setInitialSyncState({
+            status: 'error',
+            error: err instanceof Error ? err.message : 'Unable to sync assigned shop catalog from server.'
+          });
+        }
       }
     };
 
@@ -786,7 +869,7 @@ export const App: React.FC = () => {
       window.removeEventListener(BARAKAH_AUTH_VALIDATED_EVENT, onAuthValidated);
       window.removeEventListener('online', onOnline);
     };
-  }, [currentUser?.username]);
+  }, [currentUser?.username, retrySyncSeq]);
 
   // Enforce active offline session/grant expiry across open sessions, exact TTL boundary,
   // and laptop suspend/resume (visibilitychange & focus) without re-triggering startup sync loops.
@@ -941,6 +1024,15 @@ export const App: React.FC = () => {
     />
   );
 
+  // Public Official Windows Desktop Download route (/download) on web deployments
+  if (typeof window !== 'undefined' && !window.isElectron && routePath === '/download') {
+    return (
+      <Suspense fallback={<div style={{ padding: 24, fontFamily: 'sans-serif' }}>Loading Download Page...</div>}>
+        <DesktopDownloadPage onBack={() => navigateAppRoute('/')} />
+      </Suspense>
+    );
+  }
+
   // If not logged in, show Login Screen
   if (!currentUser) {
     return (
@@ -956,6 +1048,7 @@ export const App: React.FC = () => {
           }}
           isEnglish={isEnglish}
           onToggleLanguage={handleToggleLanguage}
+          onOpenDownloadPage={() => navigateAppRoute('/download')}
         />
         <PosDialogHost />
         {renderReAuthModal()}
@@ -976,6 +1069,142 @@ export const App: React.FC = () => {
             onToggleLanguage={handleToggleLanguage}
           />
         </Suspense>
+        <PosDialogHost />
+        {renderReAuthModal()}
+      </>
+    );
+  }
+
+  const shopActivation = evaluateShopActivationReadiness({
+    role: currentUser.role,
+    storeRevision: getPersistedStoreRevision(),
+    catalogSynced: isCatalogSyncReadyForSession(currentUser.username, currentUser.shopId),
+    initialSyncStatus: initialSyncState.status,
+    initialSyncError: initialSyncState.error,
+    isDevFallbackAllowed: isDevLoginFallbackAllowed(),
+    isElectron: typeof window !== 'undefined' && Boolean(window.isElectron),
+    hasApiIdentity: Boolean(getApiSessionIdentity())
+  });
+
+  if (!shopActivation.ready) {
+    return (
+      <>
+        <main
+          role="main"
+          aria-label="Shop Terminal Activation and Initial Sync"
+          style={{
+            minHeight: '100vh',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: '#F1F5F9',
+            padding: 20,
+            fontFamily: 'system-ui, -apple-system, sans-serif'
+          }}
+        >
+          <section
+            style={{
+              width: '100%',
+              maxWidth: 480,
+              background: '#FFFFFF',
+              borderRadius: 16,
+              border: '1px solid #CBD5E1',
+              padding: 24,
+              boxShadow: '0 10px 30px rgba(15, 23, 42, 0.08)'
+            }}
+          >
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#0369A1', marginBottom: 6 }}>
+              {isEnglish ? 'SHOP TERMINAL ACTIVATION' : 'கடை முனையம் செயல்படுத்தல்'}
+            </div>
+            <h1 style={{ margin: '0 0 8px', fontSize: 20, fontWeight: 800, color: '#0F172A' }}>
+              {shopActivation.reason === 'INITIAL_SYNC_FAILED'
+                ? (isEnglish ? 'Initial Shop Sync Incomplete' : 'முதல் ஒத்திசைவு முழுமையடையவில்லை')
+                : (isEnglish ? 'Syncing Assigned Shop Data...' : 'கடை தரவுகள் ஒத்திசைக்கப்படுகிறது...')}
+            </h1>
+            <p style={{ margin: '0 0 12px', fontSize: 13.5, lineHeight: 1.5, color: '#334155' }}>
+              {shopActivation.message}
+            </p>
+            <div
+              style={{
+                background: '#F8FAFC',
+                border: '1px solid #E2E8F0',
+                borderRadius: 10,
+                padding: '10px 12px',
+                fontSize: 12.5,
+                color: '#1E293B',
+                marginBottom: 14
+              }}
+            >
+              <div>
+                <strong>{isEnglish ? 'Account:' : 'கணக்கு:'}</strong> {currentUser.username} (
+                {currentUser.shopId || 'Assigned Shop'})
+              </div>
+              <div style={{ marginTop: 4, color: '#475569' }}>
+                {isEnglish
+                  ? 'Use one offline billing terminal per shop while disconnected to prevent conflicting offline bills.'
+                  : 'இணையம் இல்லாத போது ஒரு கடைக்கு ஒரு பில்லிங் கணினி மட்டும் பயன்படுத்தவும்.'}
+              </div>
+            </div>
+            {shopActivation.reason === 'INITIAL_SYNC_FAILED' && initialSyncState.error && (
+              <div
+                role="alert"
+                style={{
+                  background: '#FEF2F2',
+                  border: '1px solid #FECACA',
+                  color: '#991B1B',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                  fontSize: 12.5,
+                  marginBottom: 14
+                }}
+              >
+                {initialSyncState.error}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setInitialSyncState({ status: 'syncing', error: '' });
+                  setRetrySyncSeq(v => v + 1);
+                }}
+                disabled={initialSyncState.status === 'syncing'}
+                style={{
+                  minHeight: 44,
+                  padding: '0 18px',
+                  borderRadius: 10,
+                  border: 'none',
+                  background: '#0F172A',
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  fontSize: 13.5,
+                  cursor: initialSyncState.status === 'syncing' ? 'wait' : 'pointer'
+                }}
+              >
+                {initialSyncState.status === 'syncing'
+                  ? (isEnglish ? 'Syncing...' : 'ஒத்திசைக்கிறது...')
+                  : (isEnglish ? 'Retry Initial Sync' : 'மீண்டும் ஒத்திசைக்கவும்')}
+              </button>
+              <button
+                type="button"
+                onClick={handleLogOff}
+                style={{
+                  minHeight: 44,
+                  padding: '0 16px',
+                  borderRadius: 10,
+                  border: '1px solid #CBD5E1',
+                  background: '#FFFFFF',
+                  color: '#0F172A',
+                  fontWeight: 600,
+                  fontSize: 13.5,
+                  cursor: 'pointer'
+                }}
+              >
+                {isEnglish ? 'Sign Out' : 'வெளியேறு'}
+              </button>
+            </div>
+          </section>
+        </main>
         <PosDialogHost />
         {renderReAuthModal()}
       </>

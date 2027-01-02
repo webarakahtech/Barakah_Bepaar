@@ -2083,6 +2083,7 @@ export function collectCustomerUdharPayment(
     specificBillNo?: string;
     note?: string;
     shopId?: string;
+    date?: string;
     paymentId?: string;
     receivedBy?: string;
     operationId?: string;
@@ -2147,7 +2148,7 @@ export function collectCustomerUdharPayment(
   const now = new Date();
   const paymentLog: CustomerPaymentRecord = {
     id: params.paymentId || `cpay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    date: todayStr(0),
+    date: params.date?.trim() || todayStr(0),
     time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     customerCode: cust.code,
     customerName: cust.name,

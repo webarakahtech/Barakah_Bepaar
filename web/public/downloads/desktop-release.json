@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "appName": "Barakah Bepaar",
+  "version": "1.22.0",
+  "architecture": "Windows x64 (64-bit)",
+  "installerFilename": "Barakah-Bepaar-Setup-1.22.0-x64.exe",
+  "downloadPath": "/downloads/Barakah-Bepaar-Setup-1.22.0-x64.exe",
+  "portableFilename": "Barakah-Bepaar-1.22.0-Portable-x64.exe",
+  "portableDownloadPath": "/downloads/Barakah-Bepaar-1.22.0-Portable-x64.exe",
+  "sizeBytes": null,
+  "sha256": null,
+  "portableSizeBytes": null,
+  "portableSha256": null,
+  "signed": false,
+  "authenticodeStatus": "NotSigned",
+  "defaultBackendUrl": "https://bepaar.barakahtechnologies.com",
+  "minWindows": "Windows 10 / Windows 11 (64-bit)",
+  "commitSha": null,
+  "generatedAt": null,
+  "publishNote": "Upload the signed/unsigned release .exe and updated desktop-release.json from the release bundle to Hostinger /public_html/downloads/. Never commit .exe binaries to Git."
+}

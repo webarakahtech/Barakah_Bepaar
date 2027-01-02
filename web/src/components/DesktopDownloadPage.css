@@ -1,0 +1,356 @@
+.bb-dl-page {
+  min-height: 100vh;
+  background: #F5F7FA;
+  color: #0F172A;
+  font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  display: flex;
+  flex-direction: column;
+}
+
+.bb-dl-header {
+  background: linear-gradient(135deg, #0A1D26 0%, #153848 100%);
+  color: #FFFFFF;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.bb-dl-header-inner,
+.bb-dl-main,
+.bb-dl-footer-inner {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 0 20px;
+  box-sizing: border-box;
+}
+
+.bb-dl-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0;
+  flex-wrap: wrap;
+}
+
+.bb-dl-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bb-dl-brand-mark {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  padding: 6px;
+  object-fit: contain;
+}
+
+.bb-dl-brand-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.bb-dl-brand-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.bb-dl-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.1);
+  color: #FFFFFF;
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bb-dl-back-link:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.bb-dl-back-link:focus-visible,
+.bb-dl-btn-primary:focus-visible,
+.bb-dl-btn-secondary:focus-visible,
+.bb-dl-copy-btn:focus-visible {
+  outline: 3px solid #38BDF8;
+  outline-offset: 2px;
+}
+
+.bb-dl-hero {
+  padding: 20px 0 32px;
+}
+
+.bb-dl-hero h1 {
+  margin: 0 0 10px;
+  font-size: clamp(24px, 4vw, 34px);
+  line-height: 1.2;
+  font-weight: 800;
+}
+
+.bb-dl-hero-lead {
+  margin: 0;
+  max-width: 720px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.bb-dl-main {
+  flex: 1;
+  padding: 28px 20px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.bb-dl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 20px;
+  align-items: start;
+}
+
+.bb-dl-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+
+.bb-dl-card--primary {
+  border-color: #BAE6FD;
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.07);
+}
+
+.bb-dl-card h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 700;
+  color: #0F172A;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bb-dl-card h3 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #1E293B;
+}
+
+.bb-dl-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.bb-dl-status-pill--ready {
+  background: #DCFCE7;
+  color: #166534;
+  border: 1px solid #86EFAC;
+}
+
+.bb-dl-status-pill--pending {
+  background: #FEF3C7;
+  color: #92400E;
+  border: 1px solid #FCD34D;
+}
+
+.bb-dl-status-pill--error {
+  background: #FEE2E2;
+  color: #991B1B;
+  border: 1px solid #FCA5A5;
+}
+
+.bb-dl-meta-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+  padding: 0;
+}
+
+.bb-dl-meta-item {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.bb-dl-meta-item dt {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 3px;
+}
+
+.bb-dl-meta-item dd {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0F172A;
+  word-break: break-word;
+}
+
+.bb-dl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.bb-dl-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 22px;
+  border-radius: 12px;
+  border: none;
+  background: #0F172A;
+  color: #FFFFFF;
+  font-size: 14.5px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.bb-dl-btn-primary:hover:not([aria-disabled="true"]) {
+  background: #1E293B;
+}
+
+.bb-dl-btn-primary[aria-disabled="true"] {
+  background: #CBD5E1;
+  color: #475569;
+  cursor: not-allowed;
+}
+
+.bb-dl-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 0 18px;
+  border-radius: 12px;
+  border: 1.5px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #0F172A;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.bb-dl-btn-secondary:hover {
+  background: #F8FAFC;
+  border-color: #94A3B8;
+}
+
+.bb-dl-code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: #0F172A;
+  color: #E2E8F0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  word-break: break-all;
+}
+
+.bb-dl-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #475569;
+  background: #1E293B;
+  color: #F8FAFC;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bb-dl-copy-btn:hover {
+  background: #334155;
+}
+
+.bb-dl-callout {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.bb-dl-callout--warn {
+  background: #FFFBEB;
+  border: 1px solid #FCD34D;
+  color: #78350F;
+}
+
+.bb-dl-callout--info {
+  background: #F0F9FF;
+  border: 1px solid #BAE6FD;
+  color: #0C4A6E;
+}
+
+.bb-dl-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #334155;
+}
+
+.bb-dl-list li + li {
+  margin-top: 6px;
+}
+
+.bb-dl-footer {
+  border-top: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  padding: 16px 0;
+  font-size: 12.5px;
+  color: #475569;
+}
+
+.bb-dl-sr-status {
+  min-height: 20px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0369A1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}

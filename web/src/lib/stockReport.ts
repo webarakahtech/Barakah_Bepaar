@@ -20,6 +20,7 @@ import {
   sumShopStocks,
   toMilliUnits
 } from './uom';
+import { matchesNormalizedProductQuery } from './masterHelpers';
 
 export type StockVelocityFilter =
   | 'all'
@@ -432,9 +433,8 @@ export function buildStockReportData(
 
   for (const prod of store.products || []) {
     if (catFilter !== 'all' && prod.category !== catFilter) continue;
-    if (search) {
-      const hay = `${prod.name} ${prod.tamilName} ${prod.code} ${prod.barcode}`.toLowerCase();
-      if (!hay.includes(search)) continue;
+    if (search && !matchesNormalizedProductQuery(search, prod.name, prod.tamilName, prod.code, prod.barcode)) {
+      continue;
     }
 
     const pCost = Number(prod.purchasePrice) || 0;

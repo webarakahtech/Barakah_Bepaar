@@ -13,7 +13,8 @@ import {
   Info,
   Globe,
   Power,
-  Server
+  Server,
+  Download
 } from 'lucide-react';
 import { APP_VERSION_TAG } from '../lib/version';
 import { posConfirm } from '../lib/posDialog';
@@ -25,8 +26,15 @@ import {
   getPersistedStoreRevision,
   getRejectedOutboxCount,
   hasPendingAdminSync,
+  hasSqliteDesktopBridge,
+  mirrorCatalogSnapshotToDesktopSqlite,
   setPersistedStoreRevision
 } from '../lib/offlineSync';
+import {
+  canSwitchBackendOrAccount,
+  countUnresolvedOfflineOps,
+  markCatalogSyncReadyForSession
+} from '../lib/desktopReadiness';
 import {
   ApiError,
   cacheOfflineCredential,
@@ -48,6 +56,7 @@ interface LoginScreenProps {
   onLogin: (user: { username: string; role: string; shopId?: string }) => void;
   isEnglish: boolean;
   onToggleLanguage: (isEnglish: boolean) => void;
+  onOpenDownloadPage?: () => void;
 }
 
 const SLIDES = [
@@ -73,7 +82,8 @@ const REMEMBERED_ADMIN_KEY = 'barakah_remembered_admin_v1';
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLogin,
   isEnglish,
-  onToggleLanguage
+  onToggleLanguage,
+  onOpenDownloadPage
 }) => {
   const [loginMode, setLoginMode] = useState<'admin' | 'shop'>('admin');
   const [username, setUsername] = useState<string>(() => {
@@ -89,6 +99,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [loginStage, setLoginStage] = useState('');
 
   // Slideshow state
   const [currentSlide, setCurrentSlide] = useState(0);
@@ -127,9 +138,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     e.preventDefault();
     if (!window.barakahFs?.saveBackendConfig) return;
     setBackendModalError('');
+    const nextUrlText = backendInput.trim();
+    let nextOrigin: string | null = null;
+    try {
+      nextOrigin = new URL(nextUrlText).origin;
+    } catch {
+      nextOrigin = null;
+    }
+    const switchGuard = canSwitchBackendOrAccount({
+      currentOrigin: backendStatus?.origin || null,
+      nextOrigin,
+      pendingOutbox: getPendingOutboxCount(),
+      rejectedOutbox: getRejectedOutboxCount(),
+      outcomeUnknown: getOutcomeUnknownCount(),
+      pendingAdminSync: hasPendingAdminSync()
+    });
+    if (
+      !switchGuard.allowed ||
+      (backendStatus?.hasUnresolvedOperations && backendStatus?.origin && nextOrigin && backendStatus.origin !== nextOrigin)
+    ) {
+      setBackendModalError(
+        switchGuard.reason ||
+          `Cannot switch backend server while ${backendStatus?.pendingOperationsCount || 1} unresolved offline transaction(s) exist.`
+      );
+      return;
+    }
     setSavingBackend(true);
     try {
-      const next = await window.barakahFs.saveBackendConfig({ apiTarget: backendInput.trim() });
+      const next = await window.barakahFs.saveBackendConfig({ apiTarget: nextUrlText });
       setBackendStatus(next);
       setBackendInput(next.apiTarget || '');
       setShowBackendModal(false);
@@ -250,7 +286,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     };
 
     setIsSubmitting(true);
+    setLoginStage(isEnglish ? '1/2 Authenticating credentials...' : '1/2 கணக்கை சரிபார்க்கிறது...');
     try {
+      try {
+        sessionStorage.removeItem('barakah_initial_sync_error');
+      } catch {}
       const apiRes = await loginWithApi(trimmedUser, trimmedPass, loginMode);
       if (apiRes.permissions) {
         savePermissionsForUser(apiRes.user.username, apiRes.permissions);
@@ -279,6 +319,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         getRejectedOutboxCount() === 0 &&
         getOutcomeUnknownCount() === 0
       ) {
+        setLoginStage(isEnglish ? '2/2 Syncing assigned shop & catalog...' : '2/2 கடை மற்றும் பட்டியல் ஒத்திசைக்கிறது...');
         try {
           const revBeforeFetch = getPersistedStoreRevision();
           const storeRes = await fetchStoreFromApi();
@@ -290,14 +331,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               Math.floor(storeRes.storeRevision) < latestRev;
             if (!incomingOld && (revBeforeFetch === null || latestRev === null || latestRev === revBeforeFetch)) {
               const hydrated = hydrateAdminStoreDefaults(storeRes.store);
-              if (saveAdminStore(hydrated) && typeof storeRes.storeRevision === 'number') {
-                setPersistedStoreRevision(storeRes.storeRevision);
+              if (saveAdminStore(hydrated, { fromServerSync: true })) {
+                if (typeof storeRes.storeRevision === 'number') {
+                  setPersistedStoreRevision(storeRes.storeRevision);
+                }
+                if (hasSqliteDesktopBridge()) {
+                  await mirrorCatalogSnapshotToDesktopSqlite(hydrated, storeRes.storeRevision).catch(() => {});
+                }
+                markCatalogSyncReadyForSession(apiRes.user.username, apiRes.user.shopId);
               }
             }
+          } else if (storeRes?.empty && apiRes.user.role !== 'Administrator') {
+            try {
+              sessionStorage.setItem(
+                'barakah_initial_sync_error',
+                'Central HQ product catalog has not been initialized yet. Contact HQ Admin first.'
+              );
+            } catch {}
           }
-        } catch {
-          // Non-blocking fallback: App shell syncs asynchronously on mount
+        } catch (syncErr) {
+          if (apiRes.user.role !== 'Administrator') {
+            try {
+              sessionStorage.setItem(
+                'barakah_initial_sync_error',
+                syncErr instanceof Error
+                  ? syncErr.message
+                  : 'Unable to complete initial shop catalog sync.'
+              );
+            } catch {}
+          }
         }
+      } else {
+        markCatalogSyncReadyForSession(apiRes.user.username, apiRes.user.shopId);
       }
       rememberAdminIfNeeded();
       setFailedAttempts([]);
@@ -370,6 +435,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
     } finally {
       setIsSubmitting(false);
+      setLoginStage('');
     }
 
     // Explicit development-build-only fallback (dead-code eliminated in production & packaged Electron)
@@ -718,7 +784,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             {/* Primary CTA Button */}
             <button type="submit" className="bb-login-cta" disabled={isSubmitting}>
               {isSubmitting
-                ? (isEnglish ? 'Signing in...' : 'உள்நுழைகிறது...')
+                ? (loginStage || (isEnglish ? 'Signing in...' : 'உள்நுழைகிறது...'))
                 : (loginMode === 'admin' ? 'Login to HQ Dashboard' : 'Start Shop Counter')}
             </button>
           </form>
@@ -741,6 +807,40 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <strong style={{ color: '#0F172A', letterSpacing: 0.5 }}>BARAKAH TECH</strong>
             <span>· {APP_VERSION_TAG}</span>
           </div>
+
+          {/* Official Windows Desktop App Download CTA (Web Only) */}
+          {typeof window !== 'undefined' && !window.isElectron && (
+            <div style={{ marginTop: 14 }}>
+              <a
+                href="/download"
+                onClick={(e) => {
+                  if (onOpenDownloadPage) {
+                    e.preventDefault();
+                    onOpenDownloadPage();
+                  }
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  minHeight: 44,
+                  padding: '0 14px',
+                  borderRadius: 10,
+                  border: '1.5px solid #BAE6FD',
+                  background: '#F0F9FF',
+                  color: '#0C4A6E',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  textDecoration: 'none',
+                  cursor: 'pointer'
+                }}
+              >
+                <Download size={16} aria-hidden="true" />
+                <span>Download Desktop App (Windows)</span>
+              </a>
+            </div>
+          )}
 
           {/* Restricted Access Notice Box */}
           <div
@@ -797,7 +897,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 type="url"
                 value={backendInput}
                 onChange={(e) => setBackendInput(e.target.value)}
-                placeholder="https://pos.yourstore.com"
+                placeholder="https://bepaar.barakahtechnologies.com"
                 autoFocus
                 style={{
                   width: '100%',
@@ -808,6 +908,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   marginBottom: 8
                 }}
               />
+              {backendStatus?.hasUnresolvedOperations ||
+              countUnresolvedOfflineOps({
+                pendingOutbox: getPendingOutboxCount(),
+                rejectedOutbox: getRejectedOutboxCount(),
+                outcomeUnknown: getOutcomeUnknownCount(),
+                pendingAdminSync: hasPendingAdminSync()
+              }) > 0 ? (
+                <div
+                  style={{
+                    background: '#FFFBEB',
+                    border: '1px solid #FCD34D',
+                    color: '#92400E',
+                    borderRadius: 4,
+                    padding: '6px 8px',
+                    fontSize: 11.5,
+                    marginBottom: 10
+                  }}
+                >
+                  Server change is locked while unresolved offline transactions exist on this terminal. Sync pending bills before changing the server URL.
+                </div>
+              ) : null}
               <div style={{ fontSize: 11, color: '#64748B', marginBottom: 10 }}>
                 HTTPS is strictly enforced for remote servers. Saved locally outside installation files and preserved across updates.
               </div>

@@ -76,6 +76,7 @@ const { createBridgeServer, getBackendConfigStatus, writeBackendConfig } = requi
 
 const APP_NAME = 'BarakahBepaar';
 const APP_USER_MODEL_ID = 'com.barakahtech.bepaar.desktop';
+const USE_DEFAULT_PROD_BACKEND = process.env.BARAKAH_DISABLE_DEFAULT_BACKEND !== '1';
 
 if (typeof app.setAppUserModelId === 'function') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
@@ -122,7 +123,7 @@ function requireSqliteDb() {
   return sqliteStore.db;
 }
 
-function syncOutboxMetaCounts() {
+function syncOutboxMetaCounts({ isStartup = false } = {}) {
   if (!dataDir || !sqliteStore || !sqliteStore.db || sqliteStore.db.isClosed()) return;
   const counts = getOutboxCounts(sqliteStore.db);
   const unresolvedSqlite =
@@ -132,7 +133,8 @@ function syncOutboxMetaCounts() {
     Number(counts.outcomeUnknownCount || 0);
   const cutover = getBrowserMigrationCutoverStatus(sqliteStore.db);
   const lockStatus = getOriginLockStatus(dataDir);
-  if (unresolvedSqlite > 0 || cutover.cutoverActive || !lockStatus.hasUnresolvedOperations) {
+  const preserveStartupLock = isStartup && lockStatus.hasUnresolvedOperations && unresolvedSqlite === 0;
+  if (!preserveStartupLock && (unresolvedSqlite > 0 || cutover.cutoverActive || !lockStatus.hasUnresolvedOperations)) {
     updatePendingOperationsState(dataDir, {
       pendingCount: counts.pendingCount + counts.syncingCount,
       rejectedCount: counts.rejectedCount,
@@ -297,13 +299,16 @@ function registerIpcHandlers() {
 
   ipcMain.handle('barakah:fs:get-backend-config', (event) => {
     assertTrustedIpc(event);
-    return getBackendConfigStatus(dataDir);
+    return getBackendConfigStatus(dataDir, { useDefaultProductionBackend: USE_DEFAULT_PROD_BACKEND });
   });
 
   ipcMain.handle('barakah:fs:save-backend-config', (event, payload) => {
     assertTrustedIpc(event);
     const validated = validateBackendConfigArgs(payload);
-    const status = writeBackendConfig(dataDir, validated);
+    const status = writeBackendConfig(dataDir, {
+      ...validated,
+      useDefaultProductionBackend: USE_DEFAULT_PROD_BACKEND
+    });
     if (bridgeHandle && typeof bridgeHandle.reloadBackendConfig === 'function') {
       bridgeHandle.reloadBackendConfig();
     }
@@ -575,7 +580,7 @@ async function bootstrap() {
   dataDir = initResult.dataDir;
   configureHardwareEnvironment({ isPackaged: app.isPackaged, dataDir });
   sqliteStore = initializeSqliteWithRecovery(dataDir, { syncMetaFn: syncSqliteReadinessMeta });
-  syncOutboxMetaCounts();
+  syncOutboxMetaCounts({ isStartup: true });
 
   // Clear stale ServiceWorker/CacheStorage/HTTP caches across version upgrades while preserving
   // localStorage, IndexedDB (offline grants/keys), and barakah-data SQLite storage.
@@ -681,6 +686,7 @@ async function bootstrap() {
       appName: APP_NAME,
       appVersion: APP_VERSION,
       dataDir,
+      useDefaultProductionBackend: USE_DEFAULT_PROD_BACKEND,
       onApiResponse: handleBridgeApiResponse
     });
     allowedOrigin = bridgeHandle.origin;

@@ -659,6 +659,7 @@ describe('CR-01 Shared Masters, Stock Receiving, Unified Transfers & Stock Repor
       product: manjal,
       vendor: store.vendors[0],
       preview: purPreview,
+      date: '2026-12-20',
       lotNo: 'LOT-XLSX-1'
     });
     const fullReport = buildStockReportData(nextStore, {

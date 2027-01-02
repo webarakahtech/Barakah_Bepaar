@@ -3860,6 +3860,381 @@ async function main() {
   assert.equal(Number(salSettle.json.expensePostedAmount), 12000, 'CR-03: Salary settlement must deduct already-expensed 3000 advance (post 12000 incremental)');
   }
 
+  // =========================================================================
+  // 19. CR-04 (v1.22.0) VIMBAR P0 ZERO-STOCK, OPENING RECOVERY & LIFECYCLE
+  // =========================================================================
+  {
+    const adminToken = await login('QAADMIN', creds.admin);
+    const shop1Token = await login('QASHOP1', creds.shop1);
+
+    // 19a. Zero-stock Vimbar created with 0 stock, then recovered via recordOpeningStock ONLY while untouched
+    assert.equal((await api('/api/delta.php?action=upsert_product', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        operationId: 'op-cr04-vim-open-init',
+        product: {
+          id: 'prod-cr04-vimbar-open',
+          code: '6181',
+          name: 'VIM BAR OPEN TEST',
+          tamilName: 'விம் பார்',
+          category: 'Personal Care',
+          unit: 'Pcs',
+          baseUnitId: 'U-05',
+          boxSize: 60,
+          packContentQty: 60,
+          packContentUnit: 'Pcs',
+          packContentUnitId: 'U-05',
+          uomConfigStatus: 'resolved',
+          purchasePrice: 16.6667,
+          mrp: 30,
+          rate: 20,
+          wholesaleRate: 18,
+          branchRate: 19,
+          centralStock: 0,
+          shopStocks: {},
+          lowStockThreshold: 10,
+          barcode: '890618100001',
+          taxSlabId: 'TAX-0',
+          variants: [
+            { id: 'v-6181-box', code: '6181-S1', label: 'VIM BAR Box', unit: 'Box', factorToBase: 60, mrp: 1150, rate: 1150, wholesaleRate: 1120, branchRate: 1130, taxSlabId: 'TAX-0' },
+            { id: 'v-6181-pcs', code: '6181-S2', label: 'VIM BAR PCS', unit: 'Pcs', factorToBase: 1, mrp: 30, rate: 20, wholesaleRate: 18, branchRate: 19, taxSlabId: 'TAX-0' }
+          ]
+        }
+      }
+    })).status, 200, 'CR-04: Create zero-stock Vimbar opening test product');
+
+    const openRecover = await api('/api/delta.php?action=upsert_product', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        operationId: 'op-cr04-vim-open-recover',
+        recordOpeningStock: true,
+        product: {
+          id: 'prod-cr04-vimbar-open',
+          code: '6181',
+          name: 'VIM BAR OPEN TEST',
+          tamilName: 'விம் பார்',
+          category: 'Personal Care',
+          unit: 'Pcs',
+          baseUnitId: 'U-05',
+          boxSize: 60,
+          packContentQty: 60,
+          packContentUnit: 'Pcs',
+          packContentUnitId: 'U-05',
+          uomConfigStatus: 'resolved',
+          purchasePrice: 16.6667,
+          mrp: 30,
+          rate: 20,
+          wholesaleRate: 18,
+          branchRate: 19,
+          centralStock: 300,
+          shopStocks: {},
+          lowStockThreshold: 10,
+          barcode: '890618100001',
+          taxSlabId: 'TAX-0',
+          variants: [
+            { id: 'v-6181-box', code: '6181-S1', label: 'VIM BAR Box', unit: 'Box', factorToBase: 60, mrp: 1150, rate: 1150, wholesaleRate: 1120, branchRate: 1130, taxSlabId: 'TAX-0' },
+            { id: 'v-6181-pcs', code: '6181-S2', label: 'VIM BAR PCS', unit: 'Pcs', factorToBase: 1, mrp: 30, rate: 20, wholesaleRate: 18, branchRate: 19, taxSlabId: 'TAX-0' }
+          ]
+        }
+      }
+    });
+    assert.equal(openRecover.status, 200, `CR-04: Untouched zero-stock initial opening recovery must succeed (got ${JSON.stringify(openRecover.json)})`);
+
+    dbSnap = runSeeder('inspect');
+    assert.equal(Number(dbSnap.products['prod-cr04-vimbar-open'].central_stock), 300, 'CR-04: Opening stock recovery sets HQ stock to 300 Pcs');
+    assert.ok(dbSnap.stock_movements.some(m => m.product_id === 'prod-cr04-vimbar-open' && m.movement_type === 'OPENING_STOCK'), 'CR-04: OPENING_STOCK movement persisted');
+    assert.ok(dbSnap.admin_audit_logs.some(a => a.entity_id === 'prod-cr04-vimbar-open' && a.action_type === 'OPENING_STOCK'), 'CR-04: OPENING_STOCK audit log persisted');
+
+    // Second recordOpeningStock attempt on same product MUST reject 422 because stock & movement history now exist
+    const openRecoverAgain = await api('/api/delta.php?action=upsert_product', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        operationId: 'op-cr04-vim-open-dup',
+        recordOpeningStock: true,
+        product: {
+          id: 'prod-cr04-vimbar-open',
+          code: '6181',
+          name: 'VIM BAR OPEN TEST',
+          unit: 'Pcs',
+          boxSize: 60,
+          purchasePrice: 16.6667,
+          mrp: 30,
+          rate: 20,
+          wholesaleRate: 18,
+          branchRate: 19,
+          centralStock: 600,
+          shopStocks: {},
+          lowStockThreshold: 10,
+          taxSlabId: 'TAX-0',
+          variants: []
+        }
+      }
+    });
+    assert.equal(openRecoverAgain.status, 422, 'CR-04: Repeat recordOpeningStock after stock/history exists must reject 422');
+
+    // 19b. Full Vimbar lifecycle: New Product (0 stock) -> 5 Box Purchase Inward (300 Pcs) -> Allocate 1 Box (60 Pcs) -> POS Sale (10 Pcs)
+    assert.equal((await api('/api/delta.php?action=upsert_product', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        operationId: 'op-cr04-vim-init',
+        product: {
+          id: 'prod-cr04-vimbar',
+          code: '6182',
+          name: 'VIM BAR',
+          tamilName: 'விம் பார்',
+          category: 'Personal Care',
+          unit: 'Pcs',
+          baseUnitId: 'U-05',
+          boxSize: 60,
+          packContentQty: 60,
+          packContentUnit: 'Pcs',
+          packContentUnitId: 'U-05',
+          uomConfigStatus: 'resolved',
+          purchasePrice: 16.6667,
+          mrp: 30,
+          rate: 20,
+          wholesaleRate: 18,
+          branchRate: 19,
+          centralStock: 0,
+          shopStocks: {},
+          lowStockThreshold: 10,
+          barcode: '890618200001',
+          taxSlabId: 'TAX-0',
+          variants: [
+            { id: 'v-6182-box', code: '6182-S1', label: 'VIM BAR Box', unit: 'Box', factorToBase: 60, mrp: 1150, rate: 1150, wholesaleRate: 1120, branchRate: 1130, taxSlabId: 'TAX-0' },
+            { id: 'v-6182-pcs', code: '6182-S2', label: 'VIM BAR PCS', unit: 'Pcs', factorToBase: 1, mrp: 30, rate: 20, wholesaleRate: 18, branchRate: 19, taxSlabId: 'TAX-0' }
+          ]
+        }
+      }
+    })).status, 200, 'CR-04: Create Vimbar product for purchase lifecycle');
+
+    const vimPur = await api('/api/delta.php?action=purchase_inward', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        operationId: 'op-cr04-vim-pur',
+        purchase: {
+          id: 'pur-cr04-vim',
+          invoiceNo: 'PINV-CR04-VIM',
+          date: '2026-12-30',
+          vendorId: 'ven-cr01',
+          productId: 'prod-cr04-vimbar',
+          packType: 'Box',
+          selectedUnit: 'Box',
+          packCount: 5,
+          costPerSelectedUnit: 1000,
+          paidAmount: 5000,
+          paymentMode: 'CASH',
+          targetLocation: 'Central',
+          lotNo: 'LOT-VIM-60',
+          sourceScreen: 'Masters'
+        }
+      }
+    });
+    assert.equal(vimPur.status, 200, `CR-04: Vimbar 5 Box purchase inward failed: ${JSON.stringify(vimPur.json)}`);
+    assert.equal(Number(vimPur.json.productBalance.centralStock), 300, 'CR-04: 5 Box * 60 = 300 Pcs in HQ');
+
+    assert.equal((await api('/api/delta.php?action=allocate_stock', {
+      method: 'POST',
+      token: adminToken,
+      body: { productId: 'prod-cr04-vimbar', allocations: [{ id: 'alloc-vim-1', toShopId: 'shop-1', qty: 60 }] }
+    })).status, 200, 'CR-04: Allocate 60 Pcs (1 Box) to shop-1');
+
+    const vimSale = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: shop1Token,
+      body: {
+        id: 'bill-cr04-vim-e2e',
+        billNo: 'SH1-CR04-VIM',
+        operationId: 'op-cr04-vim-bill',
+        shopId: 'shop-1',
+        shopName: 'QA Store 1',
+        date: '2026-12-30',
+        time: '12:30 PM',
+        customerCode: 'F1',
+        customerName: 'Cash',
+        cashier: 'QASHOP1',
+        paymentMode: 'CASH',
+        isGstEnabled: true,
+        grossAmount: 200,
+        discountAmount: 0,
+        netAmount: 200,
+        paidAmount: 200,
+        pendingAmount: 0,
+        items: [
+          {
+            productId: 'prod-cr04-vimbar__v-6182-pcs',
+            baseProductId: 'prod-cr04-vimbar',
+            variantId: 'v-6182-pcs',
+            code: '6182-S2',
+            name: 'VIM BAR PCS',
+            qty: 10,
+            unit: 'Pcs',
+            factorToBase: 1,
+            baseQtyDeducted: 10,
+            rate: 20,
+            total: 200
+          }
+        ]
+      }
+    });
+    assert.equal(vimSale.status, 201, `CR-04: Vimbar 10 Pcs POS billing failed: ${JSON.stringify(vimSale.json)}`);
+
+    const vimStore = await api('/api/store.php', { token: adminToken });
+    const reloadedVim = vimStore.json.store.products.find(p => p.id === 'prod-cr04-vimbar');
+    assert.ok(reloadedVim, 'CR-04: Vimbar product must hydrate from GET /api/store.php');
+    assert.equal(reloadedVim.centralStock, 240, 'CR-04: Vimbar HQ stock after allocation = 240 Pcs');
+    assert.equal(reloadedVim.shopStocks['shop-1'], 50, 'CR-04: Vimbar shop-1 stock after 10 Pcs sale = 50 Pcs');
+
+    // =========================================================================
+    // 20. CR-04 FIVE-SHOP (SH1–SH5) SERVER SCOPING & CROSS-SHOP ISOLATION
+    // =========================================================================
+    for (const s of [
+      { id: 'shop-4', code: 'SH4', name: 'QA Store 4', location: 'Branch 4', cashierUsername: 'QASHOP4', status: 'Active' },
+      { id: 'shop-5', code: 'SH5', name: 'QA Store 5', location: 'Branch 5', cashierUsername: 'QASHOP5', status: 'Active' }
+    ]) {
+      assert.equal((await api('/api/delta.php?action=upsert_shop', {
+        method: 'POST',
+        token: adminToken,
+        body: { shop: s }
+      })).status, 200, `CR-04: Seed ${s.id} via upsert_shop`);
+    }
+
+    const sh4Pass = 'Cr04Shop4!2026';
+    const sh5Pass = 'Cr04Shop5!2026';
+    for (const u of [
+      { username: 'QASHOP4', password: sh4Pass, shopId: 'shop-4' },
+      { username: 'QASHOP5', password: sh5Pass, shopId: 'shop-5' }
+    ]) {
+      const cu = await api('/api/users.php', {
+        method: 'POST',
+        token: adminToken,
+        body: { username: u.username, password: u.password, level: 'User', shopId: u.shopId }
+      });
+      assert.ok(cu.status === 200 || cu.status === 201, `CR-04: Create ${u.username} assigned to ${u.shopId}`);
+    }
+
+    // Allocate distinct Vimbar stock to SH4 (30 Pcs) and SH5 (45 Pcs): HQ 240 -> 165
+    assert.equal((await api('/api/delta.php?action=allocate_stock', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        productId: 'prod-cr04-vimbar',
+        allocations: [
+          { id: 'alloc-vim-sh4', toShopId: 'shop-4', qty: 30 },
+          { id: 'alloc-vim-sh5', toShopId: 'shop-5', qty: 45 }
+        ]
+      }
+    })).status, 200, 'CR-04: Allocate Vimbar independently to shop-4 (30) and shop-5 (45)');
+
+    const shop4Token = await login('QASHOP4', sh4Pass);
+    const shop5Token = await login('QASHOP5', sh5Pass);
+
+    // Server-scoped GET /api/store.php must isolate SH4 vs SH5 shopStocks and hide HQ purchasePrice
+    const sh4StoreRes = await api('/api/store.php', { token: shop4Token });
+    const sh5StoreRes = await api('/api/store.php', { token: shop5Token });
+    const sh4Vim = sh4StoreRes.json.store.products.find(p => p.id === 'prod-cr04-vimbar');
+    const sh5Vim = sh5StoreRes.json.store.products.find(p => p.id === 'prod-cr04-vimbar');
+    assert.equal(sh4Vim.shopStocks['shop-4'], 30, 'CR-04: QASHOP4 sees own shop-4 stock (30)');
+    assert.equal(sh4Vim.shopStocks['shop-5'], undefined, 'CR-04: QASHOP4 must NOT see shop-5 stock');
+    assert.equal(sh4Vim.shopStocks['shop-1'], undefined, 'CR-04: QASHOP4 must NOT see shop-1 stock');
+    assert.equal(sh4Vim.purchasePrice, undefined, 'CR-04: QASHOP4 must never receive HQ purchasePrice');
+    assert.equal(sh5Vim.shopStocks['shop-5'], 45, 'CR-04: QASHOP5 sees own shop-5 stock (45)');
+    assert.equal(sh5Vim.shopStocks['shop-4'], undefined, 'CR-04: QASHOP5 must NOT see shop-4 stock');
+
+    // Cross-shop POS bill attempt (QASHOP4 trying to bill shop-5) MUST reject 403
+    const crossShopBill = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: shop4Token,
+      body: {
+        id: 'bill-cr04-cross-deny',
+        billNo: 'SH5-CROSS-BAD',
+        operationId: 'op-cr04-cross-deny',
+        shopId: 'shop-5',
+        shopName: 'QA Store 5',
+        date: '2026-12-30',
+        time: '12:40 PM',
+        customerCode: 'F1',
+        customerName: 'Cash',
+        cashier: 'QASHOP4',
+        paymentMode: 'CASH',
+        isGstEnabled: true,
+        grossAmount: 20,
+        discountAmount: 0,
+        netAmount: 20,
+        paidAmount: 20,
+        pendingAmount: 0,
+        items: [
+          {
+            productId: 'prod-cr04-vimbar__v-6182-pcs',
+            baseProductId: 'prod-cr04-vimbar',
+            variantId: 'v-6182-pcs',
+            code: '6182-S2',
+            name: 'VIM BAR PCS',
+            qty: 1,
+            unit: 'Pcs',
+            factorToBase: 1,
+            baseQtyDeducted: 1,
+            rate: 20,
+            total: 20
+          }
+        ]
+      }
+    });
+    assert.equal(crossShopBill.status, 403, 'CR-04: QASHOP4 billing against shop-5 must reject 403');
+
+    // Valid QASHOP4 bill (5 Pcs) deducts ONLY shop-4 (30 -> 25), leaving shop-5 (45) and HQ (165) intact
+    const sh4Sale = await api('/api/pos_bill.php', {
+      method: 'POST',
+      token: shop4Token,
+      body: {
+        id: 'bill-cr04-sh4-1',
+        billNo: 'SH4-CR04-1',
+        operationId: 'op-cr04-sh4-1',
+        shopId: 'shop-4',
+        shopName: 'QA Store 4',
+        date: '2026-12-30',
+        time: '12:45 PM',
+        customerCode: 'F1',
+        customerName: 'Cash',
+        cashier: 'QASHOP4',
+        paymentMode: 'CASH',
+        isGstEnabled: true,
+        grossAmount: 100,
+        discountAmount: 0,
+        netAmount: 100,
+        paidAmount: 100,
+        pendingAmount: 0,
+        items: [
+          {
+            productId: 'prod-cr04-vimbar__v-6182-pcs',
+            baseProductId: 'prod-cr04-vimbar',
+            variantId: 'v-6182-pcs',
+            code: '6182-S2',
+            name: 'VIM BAR PCS',
+            qty: 5,
+            unit: 'Pcs',
+            factorToBase: 1,
+            baseQtyDeducted: 5,
+            rate: 20,
+            total: 100
+          }
+        ]
+      }
+    });
+    assert.equal(sh4Sale.status, 201, `CR-04: QASHOP4 valid bill must succeed (got ${JSON.stringify(sh4Sale.json)})`);
+
+    const finalAdminVim = (await api('/api/store.php', { token: adminToken })).json.store.products.find(p => p.id === 'prod-cr04-vimbar');
+    assert.equal(finalAdminVim.centralStock, 165, 'CR-04: HQ stock after SH4+SH5 allocations = 165 Pcs');
+    assert.equal(finalAdminVim.shopStocks['shop-1'], 50, 'CR-04: shop-1 unchanged (50 Pcs)');
+    assert.equal(finalAdminVim.shopStocks['shop-4'], 25, 'CR-04: shop-4 deducted 30 -> 25 Pcs');
+    assert.equal(finalAdminVim.shopStocks['shop-5'], 45, 'CR-04: shop-5 isolated (45 Pcs)');
+  }
+
   console.log(JSON.stringify({
     ok: true,
     engine: 'REAL_PHP_8_3_AND_MARIADB_12_3_INNODB',

@@ -1,4 +1,4 @@
-import type { AdminBaseUnit, AdminProduct, ProductVariant } from './shopStore';
+import type { AdminBaseUnit, AdminProduct, AdminStoreData, ProductVariant } from './shopStore';
 import {
   getCanonicalUnitToken,
   getDefaultCountUnit,
@@ -6,7 +6,8 @@ import {
   getUomFamily,
   isPackContainerUnit,
   resolveDefaultPackContentUnit,
-  roundStock3
+  roundStock3,
+  sumShopStocks
 } from './uom';
 
 const PACK_UNITS = new Set(['box', 'bag', 'pack', 'dozen', 'tin', 'can', 'carton', 'crate', 'jar', 'bottle', 'tray', 'sack', 'bundle']);
@@ -547,4 +548,137 @@ export function formatPackAndPiecesBreakdown(
   }
 
   return { primary: `${qty} ${uTrim}`, breakdown: '', boxes: 0, loosePieces: qty };
+}
+
+/**
+ * Matches a product search query case-insensitively and tolerates missing spaces
+ * or punctuation (e.g. searching "Vimbar" matches "VIM BAR" or "VIM-BAR").
+ */
+export function matchesNormalizedProductQuery(
+  rawQuery: string,
+  ...fields: Array<string | number | undefined | null>
+): boolean {
+  const q = (rawQuery || '').trim().toLowerCase();
+  if (!q) return true;
+  const compactQ = q.replace(/[\s\-_./]+/g, '');
+  for (const raw of fields) {
+    if (raw === undefined || raw === null) continue;
+    const text = String(raw).trim().toLowerCase();
+    if (!text) continue;
+    if (text.includes(q)) return true;
+    if (compactQ && text.replace(/[\s\-_./]+/g, '').includes(compactQ)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if the product has any persisted inventory/billing history
+ * (purchases, movements, allocations, purchase returns, or sales bill lines).
+ */
+export function hasProductInventoryHistory(store: AdminStoreData, productId: string): boolean {
+  const pid = (productId || '').trim();
+  if (!pid) return false;
+  if ((store.purchases || []).some(pu => pu.productId === pid)) return true;
+  if ((store.stockMovements || []).some(mv => mv.productId === pid)) return true;
+  if ((store.allocations || []).some(al => al.productId === pid)) return true;
+  if ((store.purchaseReturns || []).some(pr => pr.productId === pid)) return true;
+  if (
+    (store.bills || []).some(b =>
+      (b.items || []).some(it => it.productId === pid || (typeof it.productId === 'string' && it.productId.startsWith(`${pid}__`)))
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Single shared normalization resolver used by BOTH live previews (Opening Stock & Purchase Receiving)
+ * and final New Product save so UI previews and persisted stock/units never diverge.
+ */
+export function resolveNewProductPackNormalization(params: {
+  isEditing: boolean;
+  unit: string;
+  boxSize: number;
+  centralStock: number;
+  purchasePrice: number;
+  lowStockThreshold: number;
+  variants: ProductVariant[];
+  packContentUnit?: string;
+  baseUnits?: AdminBaseUnit[];
+}): {
+  willNormalize: boolean;
+  resolvedContentUnit?: string;
+  unit: string;
+  baseUnitId?: string;
+  centralStock: number;
+  purchasePrice: number;
+  lowStockThreshold: number;
+  variants: ProductVariant[];
+} {
+  const boxSizeVal = Math.max(1, Number(params.boxSize) || 1);
+  const matchedUnitObj = params.baseUnits?.find(
+    u => u.name.trim().toLowerCase() === params.unit.trim().toLowerCase()
+  );
+  const resolvedContentUnit = isPackContainerUnit(params.unit, params.baseUnits, matchedUnitObj?.id)
+    ? resolveDefaultPackContentUnit(params.unit, params.packContentUnit, params.baseUnits, matchedUnitObj?.id)
+    : undefined;
+
+  const willNormalize =
+    !params.isEditing &&
+    shouldAutoNormalizePackToNos({
+      unit: params.unit,
+      boxSize: boxSizeVal,
+      variants: params.variants,
+      packContentUnit: resolvedContentUnit,
+      baseUnits: params.baseUnits
+    });
+
+  if (!willNormalize) {
+    return {
+      willNormalize: false,
+      resolvedContentUnit,
+      unit: params.unit,
+      baseUnitId: matchedUnitObj?.id,
+      centralStock: roundStock3(Number(params.centralStock) || 0),
+      purchasePrice: Number(params.purchasePrice) || 0,
+      lowStockThreshold: Number(params.lowStockThreshold) || 0,
+      variants: params.variants
+    };
+  }
+
+  const conv = convertPackContainerToCanonicalUnit({
+    unit: params.unit,
+    boxSize: boxSizeVal,
+    centralStock: params.centralStock,
+    purchasePrice: params.purchasePrice,
+    lowStockThreshold: params.lowStockThreshold,
+    variants: params.variants,
+    packContentUnit: resolvedContentUnit,
+    baseUnits: params.baseUnits
+  });
+
+  const convBaseUnitId =
+    conv.baseUnitId ??
+    params.baseUnits?.find((u) => u.name.trim().toLowerCase() === conv.unit.trim().toLowerCase())?.id;
+
+  return {
+    willNormalize: true,
+    resolvedContentUnit,
+    unit: conv.unit,
+    baseUnitId: convBaseUnitId,
+    centralStock: conv.centralStock,
+    purchasePrice: conv.purchasePrice,
+    lowStockThreshold: conv.lowStockThreshold,
+    variants: conv.variants
+  };
+}
+
+/**
+ * Resolves total distributed stock for a zero-history product check cleanly.
+ */
+export function isUntouchedZeroStockProduct(store: AdminStoreData, product: AdminProduct): boolean {
+  const hq = roundStock3(Number(product.centralStock) || 0);
+  const shops = sumShopStocks(product.shopStocks);
+  return hq <= 0 && shops <= 0 && !hasProductInventoryHistory(store, product.id);
 }

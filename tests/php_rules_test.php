@@ -978,4 +978,50 @@ try {
 }
 assert_true($ebNegThrew, 'CR-03 Current meter reading < previous reading must be rejected');
 
-echo "All PHP stock_rules & security unit tests passed (CR-03 + regression suite).\n";
+// CR-04 P0 Vimbar (5 Box x 60 Pcs @ ₹1000/Box) purchase normalization & discrete quantity safety
+$vimPurchaseCalc = compute_purchase_receiving_totals([
+    'baseUnit' => 'Pcs',
+    'baseUnitId' => 'U-05',
+    'boxSize' => 60,
+    'packCount' => 5,
+    'selectedUnit' => 'Box',
+    'costPerSelectedUnit' => 1000,
+    'taxAmount' => 0,
+    'otherCharges' => 0,
+    'paidAmount' => 5000,
+]);
+assert_true($vimPurchaseCalc['totalUnitsAdded'] === 300.0, 'CR-04 Vimbar: 5 Box (60 Pcs/Box) = 300 Pcs');
+assert_true($vimPurchaseCalc['selectedUnitCost'] === 1000.0 && abs($vimPurchaseCalc['costPerUnit'] - (1000.0 / 60.0)) < 0.01, 'CR-04 Vimbar: cost per normalized Pcs preserved accurately');
+assert_true($vimPurchaseCalc['totalAmount'] === 5000.0 && $vimPurchaseCalc['dueAmount'] === 0.0 && $vimPurchaseCalc['paymentStatus'] === 'PAID', 'CR-04 Vimbar: full payment totals exact');
+
+$vimFracPcsCaught = false;
+try {
+    compute_purchase_receiving_totals([
+        'baseUnit' => 'Pcs',
+        'boxSize' => 60,
+        'packCount' => 0.5,
+        'selectedUnit' => 'Pcs',
+        'costPerSelectedUnit' => 20,
+        'paidAmount' => 0,
+    ]);
+} catch (InvalidArgumentException $e) {
+    $vimFracPcsCaught = true;
+}
+assert_true($vimFracPcsCaught, 'CR-04 Vimbar: fractional Pcs receipt rejected');
+
+$vimFracBoxCaught = false;
+try {
+    compute_purchase_receiving_totals([
+        'baseUnit' => 'Pcs',
+        'boxSize' => 60,
+        'packCount' => 1.5,
+        'selectedUnit' => 'Box',
+        'costPerSelectedUnit' => 1000,
+        'paidAmount' => 0,
+    ]);
+} catch (InvalidArgumentException $e) {
+    $vimFracBoxCaught = true;
+}
+assert_true($vimFracBoxCaught, 'CR-04 Vimbar: fractional discrete Box receipt rejected');
+
+echo "All PHP stock_rules & security unit tests passed (CR-04 + CR-03 + regression suite).\n";

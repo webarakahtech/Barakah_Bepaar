@@ -978,13 +978,21 @@ function normalizeStr(v?: string): string {
   return (v || '').trim().toLowerCase();
 }
 
+function compactSearchStr(v: string): string {
+  return v.replace(/[\s\-_./]+/g, '');
+}
+
 export interface PosProductSearchEntry {
   prod: Product;
   code: string;
+  compactCode: string;
   barcode: string;
   name: string;
+  compactName: string;
   tamil: string;
+  compactTamil: string;
   vLabel: string;
+  compactVLabel: string;
   extraBarcodes: string[];
   idx: number;
 }
@@ -1017,7 +1025,20 @@ export function buildPosProductSearchIndex(products: Product[]): PosProductSearc
     const vLabel = normalizeStr(prod.variantLabel);
     const extraBarcodes = (prod.extraBarcodes || []).map(eb => normalizeStr(eb.barcode)).filter(Boolean);
 
-    entries[idx] = { prod, code, barcode, name, tamil, vLabel, extraBarcodes, idx };
+    entries[idx] = {
+      prod,
+      code,
+      compactCode: compactSearchStr(code),
+      barcode,
+      name,
+      compactName: compactSearchStr(name),
+      tamil,
+      compactTamil: compactSearchStr(tamil),
+      vLabel,
+      compactVLabel: compactSearchStr(vLabel),
+      extraBarcodes,
+      idx
+    };
 
     if (code && !exactCodeMap.has(code)) exactCodeMap.set(code, prod);
     if (barcode && !exactBarcodeMap.has(barcode)) exactBarcodeMap.set(barcode, prod);
@@ -1042,6 +1063,7 @@ export function filterAndRankPosProductsIndexed(
 ): Product[] {
   const query = normalizeStr(rawQuery);
   if (!query) return [];
+  const compactQuery = compactSearchStr(query);
   const allowBarcode = options.allowBarcodeLookup !== false && options.includeBarcode !== false;
 
   const tier0: Product[] = [];
@@ -1070,6 +1092,11 @@ export function filterAndRankPosProductsIndexed(
         e.name.includes(query) ||
         e.tamil.includes(query) ||
         e.vLabel.includes(query) ||
+        (compactQuery.length > 0 &&
+          (e.compactName.includes(compactQuery) ||
+            e.compactVLabel.includes(compactQuery) ||
+            e.compactTamil.includes(compactQuery) ||
+            e.compactCode.includes(compactQuery))) ||
         (allowBarcode && e.extraBarcodes.some(eb => eb.includes(query))))
     ) {
       tier3.push(e.prod);
@@ -1116,6 +1143,7 @@ export function filterAndRankPosProducts(
   const includeBarcode = opts?.includeBarcode ?? true;
   const query = normalizeStr(rawQuery);
   if (!query) return [];
+  const compactQuery = compactSearchStr(query);
 
   const scored: { prod: Product; score: number; idx: number }[] = [];
   for (let idx = 0; idx < products.length; idx++) {
@@ -1135,7 +1163,19 @@ export function filterAndRankPosProducts(
       score = 1;
     } else if (code.startsWith(query) || (includeBarcode && barcode.startsWith(query)) || vLabel.startsWith(query) || name.startsWith(query)) {
       score = 2;
-    } else if (code.includes(query) || (includeBarcode && barcode.includes(query)) || name.includes(query) || tamil.includes(query) || vLabel.includes(query) || extraSubMatch) {
+    } else if (
+      code.includes(query) ||
+      (includeBarcode && barcode.includes(query)) ||
+      name.includes(query) ||
+      tamil.includes(query) ||
+      vLabel.includes(query) ||
+      (compactQuery.length > 0 &&
+        (compactSearchStr(name).includes(compactQuery) ||
+          compactSearchStr(vLabel).includes(compactQuery) ||
+          compactSearchStr(tamil).includes(compactQuery) ||
+          compactSearchStr(code).includes(compactQuery))) ||
+      extraSubMatch
+    ) {
       score = 3;
     }
 

@@ -11,6 +11,7 @@ const { assertOriginSafe, recordOriginLock, getOriginLockStatus } = require('./l
 // and offline outbox visibility across restarts. Never silently hop ports on collision.
 const PRIMARY_BRIDGE_PORT = 41731;
 const MAX_PROXY_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
+const DEFAULT_PRODUCTION_API_TARGET = 'https://bepaar.barakahtechnologies.com';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -153,6 +154,18 @@ function readBackendConfig(dataDir, options = {}) {
     return { targetUrl: check.url, source: 'config/backend.json', rejectedReason: null, allowLoopbackHttp };
   }
 
+  if (options.useDefaultProductionBackend && process.env.BARAKAH_DISABLE_DEFAULT_BACKEND !== '1') {
+    const defCheck = validateApiTarget(DEFAULT_PRODUCTION_API_TARGET, { allowLoopbackHttp });
+    if (defCheck.valid) {
+      return {
+        targetUrl: defCheck.url,
+        source: 'default',
+        rejectedReason: null,
+        allowLoopbackHttp
+      };
+    }
+  }
+
   return { targetUrl: null, source: null, rejectedReason: null, allowLoopbackHttp };
 }
 
@@ -197,7 +210,8 @@ function writeBackendConfig(dataDir, payload = {}) {
     throw err;
   }
 
-  const currentCfg = readBackendConfig(dataDir, { allowLoopbackHttp });
+  const useDefaultProductionBackend = Boolean(payload.useDefaultProductionBackend);
+  const currentCfg = readBackendConfig(dataDir, { allowLoopbackHttp, useDefaultProductionBackend });
   const lockStatus = getOriginLockStatus(dataDir);
   if (
     currentCfg.targetUrl &&
@@ -231,7 +245,7 @@ function writeBackendConfig(dataDir, payload = {}) {
     'utf8'
   );
   fs.renameSync(tmpPath, configPath);
-  return getBackendConfigStatus(resolvedDir, { allowLoopbackHttp });
+  return getBackendConfigStatus(resolvedDir, { allowLoopbackHttp, useDefaultProductionBackend });
 }
 
 function isSafeRedirectLocation(locationHeader, targetBaseUrl, allowLoopbackHttp) {
@@ -441,6 +455,7 @@ async function createBridgeServer(options = {}) {
   const caCert = options.caCert;
   const onApiResponse = typeof options.onApiResponse === 'function' ? options.onApiResponse : null;
 
+  const useDefaultProductionBackend = Boolean(options.useDefaultProductionBackend);
   let backendConfig;
   if (options.apiTarget !== undefined) {
     if (options.apiTarget === null || options.apiTarget === '') {
@@ -452,7 +467,7 @@ async function createBridgeServer(options = {}) {
         : { targetUrl: null, source: 'options.apiTarget', rejectedReason: check.reason, allowLoopbackHttp };
     }
   } else {
-    backendConfig = readBackendConfig(options.dataDir, { allowLoopbackHttp });
+    backendConfig = readBackendConfig(options.dataDir, { allowLoopbackHttp, useDefaultProductionBackend });
   }
 
   const indexPath = path.join(distDir, 'index.html');
@@ -617,10 +632,10 @@ async function createBridgeServer(options = {}) {
     },
     reloadBackendConfig: () => {
       if (options.apiTarget !== undefined) {
-        return getBackendConfigStatus(options.dataDir, { allowLoopbackHttp });
+        return getBackendConfigStatus(options.dataDir, { allowLoopbackHttp, useDefaultProductionBackend });
       }
-      backendConfig = readBackendConfig(options.dataDir, { allowLoopbackHttp });
-      return getBackendConfigStatus(options.dataDir, { allowLoopbackHttp });
+      backendConfig = readBackendConfig(options.dataDir, { allowLoopbackHttp, useDefaultProductionBackend });
+      return getBackendConfigStatus(options.dataDir, { allowLoopbackHttp, useDefaultProductionBackend });
     },
     close: () =>
       new Promise((closeResolve) => {
@@ -632,6 +647,7 @@ async function createBridgeServer(options = {}) {
 module.exports = {
   createBridgeServer,
   PRIMARY_BRIDGE_PORT,
+  DEFAULT_PRODUCTION_API_TARGET,
   MIME_TYPES,
   isLoopbackHostname,
   validateApiTarget,

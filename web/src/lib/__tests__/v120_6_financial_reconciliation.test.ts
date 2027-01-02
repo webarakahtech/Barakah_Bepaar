@@ -169,7 +169,8 @@ describe('v1.20.6 Phase 2 Financial Reconciliation Regression Suite', () => {
       customerCode: 'C10',
       amount: 220,
       method: 'CASH',
-      shopId: 'shop-2'
+      shopId: 'shop-2',
+      date: '2026-12-24'
     } as Parameters<typeof collectCustomerUdharPayment>[1]);
 
     expect(afterCollect.customers[0].balance).toBe(0);
@@ -358,8 +359,8 @@ describe('v1.20.6 Phase 2 Financial Reconciliation Regression Suite', () => {
         }
       ]
     });
-    s220 = collectCustomerUdharPayment(s220, { customerCode: 'C220', amount: 100, method: 'CASH', specificBillNo: 'SH1-220', shopId: 'shop-1' });
-    s220 = collectCustomerUdharPayment(s220, { customerCode: 'C220', amount: 120, method: 'UPI', specificBillNo: 'SH1-220', shopId: 'shop-1' });
+    s220 = collectCustomerUdharPayment(s220, { customerCode: 'C220', amount: 100, method: 'CASH', specificBillNo: 'SH1-220', shopId: 'shop-1', date: '2026-12-24' });
+    s220 = collectCustomerUdharPayment(s220, { customerCode: 'C220', amount: 120, method: 'UPI', specificBillNo: 'SH1-220', shopId: 'shop-1', date: '2026-12-24' });
     const sum220 = computeUnifiedFinancialReconciliationSummary(s220, '2026-12-01', '2026-12-31', 'shop-1');
     expect(sum220.netSales).toBe(220);
     expect(sum220.attribution.creditOriginated).toBe(220);

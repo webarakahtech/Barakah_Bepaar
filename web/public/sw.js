@@ -1,4 +1,4 @@
-const CACHE_NAME = 'barakah-bepaar-shell-v3';
+const CACHE_NAME = 'barakah-bepaar-shell-v4';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -38,8 +38,15 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Never intercept PHP API endpoints
-  if (url.pathname.startsWith('/api/')) return;
+  // Never intercept PHP API endpoints or large desktop installer binaries
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/downloads/') ||
+    url.pathname.endsWith('.exe') ||
+    url.pathname.endsWith('.blockmap')
+  ) {
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   // Network-first for HTML & JS/CSS so Hostinger updates apply immediately, with offline cache fallback
