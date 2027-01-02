@@ -110,8 +110,8 @@ test.describe('CR-04 Phase A Web Download, Vimbar Inventory & Shop Activation Ga
   test('gates Shop Classic POS when initial catalog sync fails and unlocks cleanly on Retry', async ({ page }) => {
     const creds = getQaCreds();
     let failStore = true;
-    await page.route('**/api/store.php*', async (route) => {
-      if (failStore && route.request().method() === 'GET') {
+    await page.route(/\/api\/(store|sync)\.php/, async (route) => {
+      if (failStore) {
         await route.fulfill({
           status: 503,
           contentType: 'application/json',
