@@ -1009,19 +1009,27 @@ try {
 }
 assert_true($vimFracPcsCaught, 'CR-04 Vimbar: fractional Pcs receipt rejected');
 
-$vimFracBoxCaught = false;
+$vimFracBaseBoxCaught = false;
 try {
     compute_purchase_receiving_totals([
         'baseUnit' => 'Pcs',
         'boxSize' => 60,
-        'packCount' => 1.5,
+        'packCount' => 0.005,
         'selectedUnit' => 'Box',
         'costPerSelectedUnit' => 1000,
         'paidAmount' => 0,
     ]);
 } catch (InvalidArgumentException $e) {
-    $vimFracBoxCaught = true;
+    $vimFracBaseBoxCaught = true;
 }
-assert_true($vimFracBoxCaught, 'CR-04 Vimbar: fractional discrete Box receipt rejected');
+assert_true($vimFracBaseBoxCaught, 'CR-04 Vimbar: Box receipt resulting in fractional Pcs stock (0.005 Box = 0.3 Pcs) rejected');
+
+$vimPosFracBoxCaught = false;
+try {
+    validate_selling_quantity_for_unit(1.5, 'Box', 'Cart item quantity');
+} catch (InvalidArgumentException $e) {
+    $vimPosFracBoxCaught = true;
+}
+assert_true($vimPosFracBoxCaught, 'CR-04 Vimbar: fractional discrete Box (1.5 Box) rejected in POS billing');
 
 echo "All PHP stock_rules & security unit tests passed (CR-04 + CR-03 + regression suite).\n";
