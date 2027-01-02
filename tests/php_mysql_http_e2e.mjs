@@ -4116,6 +4116,15 @@ async function main() {
         body: { username: u.username, password: u.password, level: 'User', shopId: u.shopId }
       });
       assert.ok(cu.status === 200 || cu.status === 201, `CR-04: Create ${u.username} assigned to ${u.shopId}`);
+      const permRes = await api('/api/users.php?action=save_permissions', {
+        method: 'POST',
+        token: adminToken,
+        body: {
+          username: u.username,
+          permissions: { salesInformation: true, addCustomer: true, receiptInformation: true }
+        }
+      });
+      assert.equal(permRes.status, 200, `CR-04: Grant POS permissions to ${u.username}`);
     }
 
     // Allocate distinct Vimbar stock to SH4 (30 Pcs) and SH5 (45 Pcs): HQ 240 -> 165
